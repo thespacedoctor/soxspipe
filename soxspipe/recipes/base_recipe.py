@@ -3295,7 +3295,7 @@ class base_recipe:
     def _stamp_recipe_parameter_records(self, frame):
         """*record the recipe's own settings in the product header*
 
-        Arm-specific settings and the QC ranges are skipped; a nested settings
+        Arm-specific settings, the QC ranges and the wavelength ramps are skipped; a nested settings
         block is flattened into one record per inner key. A list value is written as its items joined by commas.
 
         **Key Arguments:**
@@ -3316,6 +3316,9 @@ class base_recipe:
         iterator = 1
         for k, v in self.recipeSettings.items():
             if k.lower() in ["uvb", "vis", "nir", "qc-acceptable-ranges"]:
+                continue
+            # THE RAMPS ARE KEYED BY ORDER NUMBER AND TRAVEL IN THE DISPERSION MAP HEADER (DY-2473)
+            if k == "wavelength-ramps":
                 continue
 
             records = v.items() if isinstance(v, dict) else [(k, v)]

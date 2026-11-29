@@ -309,6 +309,27 @@ def test_a_list_inside_a_settings_block_is_stamped_as_one_comma_separated_record
     assert header["ESO PRO REC1 PARAM2 VALUE"] == "10, 11"
 
 
+def test_the_wavelength_ramps_setting_is_not_stamped_as_parameter_records(tmp_path: Path, log: Any) -> None:
+    """The ramps are keyed by order number and travel in the map header, not as ``PARAM`` records (DY-2473)."""
+    # ARRANGE
+    calibrationPath = tmp_path / "master_bias.fits"
+    calibrationPath.write_bytes(b"synthetic calibration payload")
+    recipe = _keyword_recipe(tmp_path, log, _raw_frame_table(tmp_path, calibrationPath))
+    recipe.recipeSettings = {
+        "mph_line_set_min": 7,
+        "wavelength-ramps": {13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040}},
+    }
+    frame = CCDData(np.zeros((2, 2)), unit=u.electron, meta=instrument_header())
+
+    # ACT
+    recipe.update_fits_keywords(frame)
+
+    # ASSERT
+    header = frame.header
+    assert header["ESO PRO REC1 PARAM1 NAME"] == "mph_line_set_min"
+    assert "ESO PRO REC1 PARAM2 NAME" not in header
+
+
 def test_update_fits_keywords_stamps_raw_calibration_and_parameter_records(
     tmp_path: Path,
     log: Any,
