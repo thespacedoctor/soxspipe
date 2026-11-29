@@ -621,7 +621,7 @@ def _spectrum_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
         {
             "WAVE": [(low - 1e-5) * u.nm, middle * u.nm, high * u.nm],
             "FLUX_COUNTS": [9.0, 55.0, 42.0],
-            "VARIANCE": [9.0, 4.0, 49.0],
+            "ERR_COUNTS": [3.0, 2.0, 7.0],
             "FLUX_DENSITY_COUNTS": [1.111, 3.001, 9.5],
         }
     )
@@ -629,25 +629,25 @@ def _spectrum_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
         {
             "WAVE": [(low + 1e-5) * u.nm, high * u.nm],
             "FLUX_COUNTS": [15.6913, 58.0],
-            "VARIANCE": [9.0, 49.0],
+            "ERR_COUNTS": [3.0, 7.0],
             "FLUX_DENSITY_COUNTS": [3.3334, 10.5],
         }
     )
     return first, second
 
 
-def test_stack_extractions_computes_column_specific_rounded_medians(
+def test_stack_extractions_takes_per_column_medians_and_rounds_only_the_snr(
     log: Any,
     tmp_path: Path,
     passthrough_snr_qcs: None,
 ) -> None:
-    """The bin index decides merge-vs-split, then each column keeps its own decimal precision.
+    """The bin index decides merge-vs-split, then SNR is rounded and the counts are not.
 
     The first wavelength of each spectrum is in the same bin and merges (median), although the two values differ by
     2e-5 nm; the middle wavelength is in a bin of its own. WAVE is the exact grid wavelength of the bin (DY-2349), not
-    rounded to 2 dp, which moved a log-grid point by up to half a bin (DY-2348). FLUX_COUNTS at 3 dp, SNR at 2 dp and
-    FLUX_DENSITY_COUNTS at 3 dp each keep their own decimals rather than any other column's: the raw FLUX_COUNTS median
-    12.34565 would round to 12.35 at SNR's 2 dp, not the pinned 12.346.
+    rounded to 2 dp, which moved a log-grid point by up to half a bin (DY-2348). SOXS keeps FLUX_COUNTS and
+    FLUX_DENSITY_COUNTS at full precision (DY-2350), so the median 12.34565 stays as it is, and only SNR is rounded to
+    2 dp.
     """
     recipe = _stack_recipe(log, tmp_path)
     first, second = _spectrum_frames()
@@ -656,8 +656,8 @@ def test_stack_extractions_computes_column_specific_rounded_medians(
 
     assert len(stacked) == 3
     assert stacked["WAVE"].tolist() == GRID_WAVELENGTHS.tolist()
-    assert stacked["FLUX_COUNTS"].tolist() == pytest.approx([12.346, 55.0, 50.0], rel=1e-12)
-    assert stacked["FLUX_DENSITY_COUNTS"].tolist() == pytest.approx([2.222, 3.001, 10.0], rel=1e-12)
+    assert stacked["FLUX_COUNTS"].tolist() == pytest.approx([12.34565, 55.0, 50.0], rel=1e-12)
+    assert stacked["FLUX_DENSITY_COUNTS"].tolist() == pytest.approx([2.2222, 3.001, 10.0], rel=1e-12)
     # THE VARIANCE OF A TWO-SPECTRUM MEDIAN IS SUM(VAR) / 4 (DY-1675): 12.34565 / SQRT(4.5) AND 50 / SQRT(24.5)
     assert stacked["SNR"].tolist() == pytest.approx([5.82, 27.5, 10.10], rel=1e-12)
 
@@ -726,7 +726,7 @@ def test_stack_extractions_writes_wave_in_angstrom_with_two_decimal_formatting_f
     _, fitsPath = recipe.stack_extractions([first, second], notFlattened=True, orderJoins={"10-11": 1})
 
     asciiLines = Path(fitsPath.replace(".fits", ".txt")).read_text().splitlines()
-    assert asciiLines[0] == "WAVE FLUX_COUNTS VARIANCE FLUX_DENSITY_COUNTS SNR"
+    assert asciiLines[0] == "WAVE FLUX_COUNTS ERR_COUNTS FLUX_DENSITY_COUNTS SNR"
     # THE LITERAL IS INDEPENDENT OF THE GRID CODE: THE GRID POINT 1000 NM * EXP(-11650 * 17.83 / C) = 500.1348 NM
     assert asciiLines[1].startswith("5001.35 ")
     assert asciiLines[1].startswith(f"{GRID_WAVELENGTHS[0] * 10:.2f} ")

@@ -17,6 +17,12 @@ from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.log_wavelength_grid import grid_index, grid_step_kms, grid_wavelength
 from soxspipe.commonutils.on_target_frames import without_pointing
 from soxspipe.commonutils.response_basis import dispersion_binning
+from soxspipe.commonutils.spectrum_columns import (
+    error_counts,
+    is_soxs_instrument,
+    require_error_column,
+    variance_counts,
+)
 from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL, SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
 from soxspipe.commonutils.toolkit import utcnow_string
 from soxspipe.commonutils.wavelength_keywords import with_merged_spectrum_cards
@@ -46,7 +52,8 @@ def median_stack_variance(spectra: pd.DataFrame, groupKeys: np.ndarray) -> pd.Se
 
     **Key Arguments:**
 
-    - ``spectra`` -- the concatenated spectra (dataframe) with ``FLUX_COUNTS`` and ``VARIANCE``
+    - ``spectra`` -- the concatenated spectra (dataframe) with ``FLUX_COUNTS`` and ``ERR_COUNTS`` (``VARIANCE`` for an
+      X-Shooter spectrum)
     - ``groupKeys`` -- the key of the bin of each row of ``spectra``, in the order of its rows: the integer bin index on
       the log-wavelength grid for SOXS, the rounded wavelength for X-Shooter
 
@@ -67,7 +74,7 @@ def median_stack_variance(spectra: pd.DataFrame, groupKeys: np.ndarray) -> pd.Se
     # WHICH FAILS ON THEIR MIXED UNITS, AND CONCATENATED SPECTRA REPEAT INDEX LABELS, WHICH BREAKS ALIGNMENT
     flux = np.asarray(spectra["FLUX_COUNTS"].to_numpy(), dtype=np.float64)
     contributing = pd.Series(~np.isnan(flux))
-    variance = pd.Series(np.asarray(spectra["VARIANCE"].to_numpy(), dtype=np.float64)).where(contributing)
+    variance = pd.Series(variance_counts(spectra)).where(contributing)
     byBin = pd.Series(np.asarray(groupKeys))
     contributorCount = contributing.groupby(byBin).sum()
     hasMissingVariance = (contributing & variance.isna()).groupby(byBin).any()
@@ -132,7 +139,7 @@ class extraction_stacking:
 
         - ``isSoxs`` -- *True* for SOXS, *False* for X-Shooter, which keeps its linear grids
         """
-        return str(self.settings.get("instrument", "soxs")).lower() == "soxs"
+        return is_soxs_instrument(self.settings.get("instrument", "soxs"))
 
     def _stack_grid_step_kms(self) -> float | None:
         """*the log-wavelength step of the grid the spectra to stack sit on (km/s), or *None* for X-Shooter*
@@ -158,12 +165,13 @@ class extraction_stacking:
         **Key Arguments:**
 
         - ``mergedDataframe`` -- the concatenated spectra (dataframe) with ``WAVE`` as plain floats in nm, and a
-          ``VARIANCE``
+          ``ERR_COUNTS`` (``VARIANCE`` for X-Shooter)
 
         **Return:**
 
         - ``medians`` -- one row per bin, sorted by wavelength, with ``WAVE`` and the median of every other column,
-          except ``VARIANCE``, which is the variance of the median (see ``median_stack_variance``)
+          except the error column, which is the error (SOXS) or variance (X-Shooter) of the median (see
+          ``median_stack_variance``)
 
         **Raises:**
 
@@ -188,12 +196,14 @@ class extraction_stacking:
         binKeys = medians.index.to_numpy()
         medians = medians.reset_index(drop=True)
         medians["WAVE"] = binKeys if stepKms is None else grid_wavelength(binKeys, stepKms)
-        # THE FLUX IS THE MEDIAN, BUT THE MEDIAN OF THE INPUT VARIANCES IS THE ERROR OF ONE SPECTRUM, NOT OF THE STACK
-        # KEEP THE EXTRACTION'S FLOAT32 VARIANCE COLUMN TYPE; INTEGER OR FLOAT64 INPUT GIVES FLOAT64
-        varianceType = np.promote_types(np.asarray(mergedDataframe["VARIANCE"].to_numpy()).dtype, np.float32)
-        medians["VARIANCE"] = (
-            median_stack_variance(mergedDataframe, groupKeys).reindex(binKeys).to_numpy().astype(varianceType)
-        )
+        # THE FLUX IS THE MEDIAN, BUT THE MEDIAN OF THE INPUT ERRORS IS THE ERROR OF ONE SPECTRUM, NOT OF THE STACK
+        # KEEP THE EXTRACTION'S FLOAT32 ERROR COLUMN TYPE; INTEGER OR FLOAT64 INPUT GIVES FLOAT64
+        isSoxs = self._is_soxs()
+        errorName = require_error_column(mergedDataframe.columns, isSoxs)
+        errorType = np.promote_types(np.asarray(mergedDataframe[errorName].to_numpy()).dtype, np.float32)
+        stackVariance = median_stack_variance(mergedDataframe, groupKeys).reindex(binKeys).to_numpy().astype(errorType)
+        # SOXS HOLDS THE ERROR (DY-2350): THE STACK IS COMBINED AS A VARIANCE, AND ITS ROOT IS WRITTEN
+        medians[errorName] = np.sqrt(stackVariance) if isSoxs else stackVariance
         return medians
 
     def stack_extractions(self, dataFrameList, notFlattened=False, orderJoins=None):
@@ -225,7 +235,6 @@ class extraction_stacking:
         """
         self.log.debug("starting the ``stack_extractions`` method")
 
-        import numpy as np
         import pandas as pd
         from astropy import units as u
         from astropy.table import Table
@@ -287,14 +296,15 @@ class extraction_stacking:
             bin_specification="center",
         )
 
-        groupedDataframe["SNR"] = groupedDataframe["FLUX_COUNTS"].values / np.sqrt(groupedDataframe["VARIANCE"].values)
+        groupedDataframe["SNR"] = groupedDataframe["FLUX_COUNTS"].values / error_counts(groupedDataframe)
 
         # PREPARING THE HDU. WAVE IS A GRID POINT (SOXS) OR ROUNDED TO 4 DECIMALS (X-SHOOTER) BY THE GROUPING ABOVE.
         # ROUNDING IT TO 2 WOULD MOVE A LOG-GRID POINT BY UP TO HALF OF A BIN, SO ONLY THE LINEAR X-SHOOTER GRIDS KEEP
-        # THE 2-DECIMAL WAVE (DY-2348)
-        roundingDecimals = [("FLUX_COUNTS", 3), ("SNR", 2), ("FLUX_DENSITY_COUNTS", 3)]
+        # THE 2-DECIMAL WAVE (DY-2348). THE SOXS COUNTS KEEP THEIR FULL PRECISION AND ONLY SNR IS ROUNDED; X-SHOOTER
+        # KEEPS ITS 3-DECIMAL COUNTS (DY-2350)
+        roundingDecimals = [("SNR", 2)]
         if not self._is_soxs():
-            roundingDecimals.insert(0, ("WAVE", 2))
+            roundingDecimals = [("WAVE", 2), ("FLUX_COUNTS", 3), *roundingDecimals, ("FLUX_DENSITY_COUNTS", 3)]
         for col, decimals in roundingDecimals:
             # ONLY A NOT-FLATTENED STACK HAS A FLUX DENSITY COLUMN (DY-1622)
             if col not in groupedDataframe.columns:

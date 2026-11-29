@@ -65,8 +65,8 @@ def stare(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> soxs_sta
     return _recipe(soxs_stare, log, tmp_path, monkeypatch, "soxs")
 
 
-def _spectrum(waves: Any, fluxes: Any, variances: Any = None) -> pd.DataFrame:
-    """Return an order-merged spectrum shaped like the extraction's output."""
+def _spectrum(waves: Any, fluxes: Any, variances: Any = None, hasVarianceColumn: bool = False) -> pd.DataFrame:
+    """Return an order-merged spectrum like the extraction's output (X-Shooter's ``VARIANCE`` layout on request)."""
     waves = np.asarray(waves, dtype=float)
     fluxes = np.asarray(fluxes, dtype=float)
     variances = np.full(len(waves), 4.0) if variances is None else np.asarray(variances, dtype=float)
@@ -74,7 +74,7 @@ def _spectrum(waves: Any, fluxes: Any, variances: Any = None) -> pd.DataFrame:
         {
             "WAVE": [wave * u.nm for wave in waves],
             "FLUX_COUNTS": fluxes,
-            "VARIANCE": variances,
+            **({"VARIANCE": variances} if hasVarianceColumn else {"ERR_COUNTS": np.sqrt(variances)}),
             "SKY_COUNTS": np.zeros(len(waves)),
             "SNR": np.zeros(len(waves)),
             "FLUX_DENSITY_COUNTS": fluxes,
@@ -164,7 +164,7 @@ def test_each_bin_is_stacked_from_exactly_the_frames_that_cover_it(nod: soxs_nod
 
     # ASSERT: ONE FRAME GIVES ITS OWN VALUE, TWO FRAMES GIVE THE MEAN WITH THE VARIANCE OF THE MEAN
     assert list(stacked["FLUX_COUNTS"]) == pytest.approx([10.0] * 3 + [15.0] * 3 + [20.0] * 3)
-    assert list(stacked["VARIANCE"]) == pytest.approx([9.0] * 3 + [6.25] * 3 + [16.0] * 3)
+    assert list(np.asarray(stacked["ERR_COUNTS"]) ** 2) == pytest.approx([9.0] * 3 + [6.25] * 3 + [16.0] * 3)
 
 
 def test_three_frames_that_disagree_by_a_rounding_step_still_stack_as_three(nod: soxs_nod) -> None:
@@ -181,7 +181,7 @@ def test_three_frames_that_disagree_by_a_rounding_step_still_stack_as_three(nod:
 
     # ASSERT: N = 3, SO THE MEDIAN WITH THE VARIANCE (PI / 2) * MEAN(VAR) / N
     assert list(stacked["FLUX_COUNTS"]) == pytest.approx([2.0])
-    assert list(stacked["VARIANCE"]) == pytest.approx([2 * math.pi / 3])
+    assert list(np.asarray(stacked["ERR_COUNTS"]) ** 2) == pytest.approx([2 * math.pi / 3])
 
 
 def test_a_stare_recipe_stacks_its_nod_positions_by_bin_index(stare: soxs_stare) -> None:
@@ -204,7 +204,7 @@ def test_the_instrument_name_is_matched_without_regard_to_case(
     # WHICH ONLY THE LOWER-CASE NAME OPENS ON A CASE-SENSITIVE FILE SYSTEM
     recipe = _recipe(soxs_nod, log, tmp_path, monkeypatch, instrument)
     below, above = _four_decimal_boundary_around(FIRST_BIN)
-    frame = pd.DataFrame({"WAVE": [below, above], "FLUX_COUNTS": [10.0, 20.0], "VARIANCE": [4.0, 4.0]})
+    frame = pd.DataFrame({"WAVE": [below, above], "FLUX_COUNTS": [10.0, 20.0], "ERR_COUNTS": [2.0, 2.0]})
 
     # ACT
     medians = recipe._median_by_bin(frame)
@@ -221,8 +221,8 @@ def test_x_shooter_keeps_the_four_decimal_wavelength_grouping(
     recipe = _recipe(soxs_nod, log, tmp_path, monkeypatch, instrument)
     recipe.detectorParams = {}
     del recipe.masterHeaderFrame.header["ESO DET BINY"]
-    first = _spectrum([500.00001, 500.2], [10.0, 1.0])
-    second = _spectrum([500.00002, 500.2001], [20.0, 2.0])
+    first = _spectrum([500.00001, 500.2], [10.0, 1.0], hasVarianceColumn=True)
+    second = _spectrum([500.00002, 500.2001], [20.0, 2.0], hasVarianceColumn=True)
 
     # ACT
     stacked, _ = recipe.stack_extractions([first, second])
@@ -284,7 +284,7 @@ def test_a_wavelength_half_a_bin_off_the_grid_is_refused_but_a_rounding_step_is_
 def test_the_bin_median_leaves_the_frame_it_was_given_unchanged(nod: soxs_nod) -> None:
     # ARRANGE: THE CONCATENATED FRAME, WITH WAVE AS PLAIN FLOATS JUST OFF ITS GRID POINTS, AS THE STACK HANDS IT OVER
     waves = np.asarray(_grid(FIRST_BIN, 3)) * (1.0 + 1.0e-7)
-    frame = pd.DataFrame({"WAVE": waves, "FLUX_COUNTS": [1.0, 2.0, 3.0], "VARIANCE": [4.0, 4.0, 4.0]})
+    frame = pd.DataFrame({"WAVE": waves, "FLUX_COUNTS": [1.0, 2.0, 3.0], "ERR_COUNTS": [2.0, 2.0, 2.0]})
     columnsBefore = list(frame.columns)
     wavesBefore = frame["WAVE"].to_numpy().copy()
 
