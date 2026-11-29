@@ -15,6 +15,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.background_flux import background_counts
+from soxspipe.commonutils.qual_bits import QUAL_COLUMN, no_data_mask
 from soxspipe.commonutils.spectrum_columns import (
     BACKGROUND_COLUMN,
     ERR_COLUMN,
@@ -116,6 +117,8 @@ def _flux_calibrated_columns(
         if name in spectrum.columns:
             columns[name] = _column_values(spectrum, name)
     columns["SNR"] = _column_values(spectrum, "SNR")
+    if QUAL_COLUMN in spectrum.columns:
+        columns[QUAL_COLUMN] = np.asarray(spectrum[QUAL_COLUMN], dtype=np.int32)
     return columns
 
 
@@ -356,6 +359,14 @@ class flux_calibration:
         # ONLY A SOXS STARE SPECTRUM, WHICH CARRIES A SKY MODEL, HAS IT
         backgroundCounts = background_counts(self.extractedSpectrum, self.qc) if isSoxs else None
         backgroundCalibrated = None if backgroundCounts is None else calibrate_counts(backgroundCounts / binning)
+
+        # THIS STEP HAS NO 1/SIGMA^2 WEIGHTING: IT MULTIPLIES BIN BY BIN, SO A BIN WITH NO DATA IS KEPT AT 0 RATHER THAN
+        # LEFT OUT OF A SUM. IT STAYS 0 WHATEVER THE FACTORS ARE, SO NO NAN FROM THEM REACHES THE PRODUCT
+        isNoData = no_data_mask(self.extractedSpectrum)
+        flux_calibration = np.where(isNoData, 0.0, flux_calibration)
+        errorCalibrated = np.where(isNoData, 0.0, errorCalibrated)
+        if backgroundCalibrated is not None:
+            backgroundCalibrated = np.where(isNoData, 0.0, backgroundCalibrated)
 
         fluxCalSpectrum = pd.DataFrame(
             _flux_calibrated_columns(

@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.background_flux import APERTURE_WIDTH_QC_NAME
+from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
 from tests.factories import merged_spectrum, qc_row
 from tests.factories.flux_calibration import calibrate_spectrum
 
@@ -126,3 +127,17 @@ def test_an_xshooter_spectrum_keeps_its_columns_and_gets_no_bgflux(tmp_path, log
 
     # ASSERT
     assert "BGFLUX" not in table.columns
+
+
+def test_bgflux_of_a_bin_with_no_data_outside_the_response_range_is_zero_not_nan(tmp_path, log, monkeypatch) -> None:
+    # ARRANGE: THE RESPONSE COVERS 500 AND 600 NM ONLY, AND THE BIN AT 700 NM HAS NO DATA (QUAL BIT 1, DY-2352)
+    spectrum = merged_spectrum(
+        [500.0, 600.0, 700.0], [20.0, 40.0, 0.0], [16.0, 64.0, 0.0], [2.5, 2.5, 0.0], qual=[0, 0, QUAL_NO_DATA]
+    )
+
+    # ACT
+    table = calibrate_spectrum(tmp_path, log, monkeypatch, spectrum, responseWave=[500.0, 600.0], qc=_aperture_qc())
+
+    # ASSERT
+    assert table["BGFLUX"][2] == 0.0
+    assert np.isfinite(np.asarray(table["BGFLUX"][:2])).all()

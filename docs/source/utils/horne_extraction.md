@@ -103,6 +103,16 @@ The dispersion is the absolute value of the signed dispersion of the order (nm/p
 
 The merged spectrum gets `SPEC_SYE`, the largest `SKY SHIFT O<N> ERR` of its orders. In the VIS arm the g order usually sets it, so the gap in the u and g validation shows in the header. A NIR spectrum has no `SKY SHIFT O<N> ERR` QCs yet, so it has no `SPEC_SYE`, and the recipe log has one warning for it. `SPEC_SYE` is recommended, not mandatory, in the ESO Phase 3 standard, so `soxspipe check-phase3` gives a warning for a spectrum without it. The checker fails a negative `SPEC_SYE`.
 
+#### SOXS NIR: one velocity across the orders
+
+For SOXS NIR, the utility does not tune each order alone. It matches the sky lines of all orders to the catalogue and fits them together, so that an order with few lines takes the shift that its neighbours give it. The shift of a frame is a velocity, not a motion of the detector. Each row of an order is moved by $\Delta\lambda = \lambda \, v(\lambda)$. The velocity $v$ is one polynomial in wavelength that is the same for all orders, so two orders that overlap in wavelength get the same correction at the same wavelength, whatever their pixel scales. The polynomial has the degree `velocity-deg` (default 1). The fit works in pixels, so each line counts by its own pixel scale. It clips lines that are more than `clip-sigma` robust standard deviations from the fit.
+
+The orders in `own-correction-orders` (default `[10, 11]`) are not part of the velocity fit. These orders have an arc solution that sits several pixels from the others. They keep a correction in pixels: a polynomial in the order number (`order-deg`) and in the position along the order (`along-order-deg`), fitted to the lines of all orders, plus an offset of their own and, when they have `slope-min-lines` lines or more that span half the order, a slope of their own. An order that is not in the frame is ignored. An empty list puts every order on the velocity.
+
+The settings are in the `sky-tuning` block of the NIR part of each SOXS stare, nod, and offset recipe block. A `sky-tuning` block without a key uses the default. If the pixel fit has fewer than 10 matched lines, is rank-deficient, or scatters by more than 0.6 px after the fit, the utility does not use the global fit. It prints the reason, tunes each order alone, and writes the `SKY TUNING` QC as `skylines-per-order`. If only the velocity fit fails for one of these reasons, the utility prints the reason and every order, orders 10 and 11 included, takes the pixel correction, which is the correction of the releases before the velocity fit. The QC stays `skylines-global`.
+
+The `SKY SHIFT O<N>` QC of an order in the velocity fit is $\lambda v(\lambda)$ at the centre of the order, in nm. `SKY SHIFT O<N> PX` is the same shift as detector motion, using the signed dispersion of the order. `SKY FIT RMS PX` and `SKY FIT NLINES` count the lines of the velocity fit and of the pixel fit together.
+
 #### VIS r and i orders: sky-line signal-to-noise gate
 
 On a faint sky, the sky lines of a SOXS VIS order are too weak to centre, and the median shift of the matched lines is then a noise value. For each order that the utility measures from its own sky lines (the SOXS VIS r and i orders), it first computes the signal-to-noise ratio (SNR) of every catalogue calibration line in the `skyFlux` column, at the position the arc solution gives for the line:
@@ -155,6 +165,20 @@ On eight well-attached VIS stare frames from 2026 June and July, the model gave 
 The spectrum is extracted on each order separately. When all orders are extracted, they are merged together in a single spectrum. Since regions of different orders overlap in the wavelength space, they are first rectified on a common, equally spaced wavelength grid in order to merge together. Flux during resampling is conserved. 
 
 Before the merge resamples, it drops each pixel whose variance is more than 1 000 000 times the median variance of the 101 pixels around it. A pixel like this has almost no information, but resampling by linear interpolation would still carry its flux into the merged spectrum. The pixel is removed from the flux, variance, and sky columns. The extracted orders table keeps it. The merge writes the number of dropped pixels to the log. Set `merge-variance-clip-factor` in the recipe block of the settings file to change the factor. A settings file without the key uses 1 000 000, and `inf` switches the mask off. The value must be a number above 1. On the recorded VIS and NIR extractions, sky-line pixels reach 560 000 times the local median at most, so they are kept.
+
+#### The `QUAL` column
+
+The merged spectrum of a SOXS arm has a `QUAL` column of integers. 0 means a good bin. The bits add up when a bin has more than one reason.
+
+| Bit | Value | Meaning |
+|-----|-------|---------|
+| 1 | 1 | No data: no pixel overlaps the bin (for example the gap between two orders), or the variance clip left out every pixel that overlaps it. Flux and `ERR_COUNTS` are 0 and `SNR` is NaN. |
+| 2 | 2 | A pixel that contributes to the bin was masked (bad pixel) or rejected (cosmic ray) in its slice. |
+| 4 | 4 | The slit edge cuts the object in a slice that contributes to the bin. |
+
+A bin that loses only some of its pixels to the variance clip keeps the others and gets no bit 1. Bits 2 and 4 come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. The merge adds no row and drops no row. Bit 8 (stacks that rejected frames) is not set yet.
+
+The flux calibration keeps a bin with bit 1 at flux 0 and `ERR` 0, and a stack leaves such a bin out of its median and variance. A bin that has bit 1 in every frame of the stack keeps its row with bit 1.
 
 
 
