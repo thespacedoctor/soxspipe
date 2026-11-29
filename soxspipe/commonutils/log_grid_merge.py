@@ -49,6 +49,7 @@ class OrderPixels:
     - ``keep`` -- *True* for each pixel to use. A pixel left out leaves a hole, which other pixels do not fill
     - ``values`` -- the density columns to resample, by name, one value per pixel
     - ``variance`` -- the variance of the flux of each pixel
+    - ``flags`` -- the quality bits of each pixel (see ``qual_bits``), or *None* when no pixel carries one
     """
 
     wavelength: np.ndarray
@@ -56,6 +57,7 @@ class OrderPixels:
     keep: np.ndarray
     values: Mapping[str, np.ndarray]
     variance: np.ndarray
+    flags: np.ndarray | None = None
 
     def pixel_edges(self) -> tuple[np.ndarray, np.ndarray]:
         """*the lower and upper edge of each pixel*
@@ -80,6 +82,7 @@ class MergedOnGrid:
     - ``hasData`` -- *True* for each bin that at least one pixel overlaps
     - ``values`` -- the resampled density columns by name, 0 in a bin with no data
     - ``variance`` -- the resampled variance, 0 in a bin with no data
+    - ``flags`` -- the quality bits that any pixel overlapping a bin carries, 0 in a bin with no data
     - ``joinWavelengths`` -- the wavelength (nm) of each join after it was snapped to a bin edge, from red to blue
     """
 
@@ -88,6 +91,7 @@ class MergedOnGrid:
     hasData: np.ndarray
     values: Mapping[str, np.ndarray]
     variance: np.ndarray
+    flags: np.ndarray
     joinWavelengths: tuple[float, ...]
 
 
@@ -158,9 +162,17 @@ def _order_segments(orders: Sequence[OrderPixels], joinEdges: Sequence[int], ste
     return segments
 
 
-def _fill_segments(
-    segments: Sequence[_Segment], stepKms: float
-) -> tuple[int, np.ndarray, dict[str, np.ndarray], np.ndarray]:
+class _Filled(NamedTuple):
+    """The bins of the segments on one unbroken grid."""
+
+    firstIndex: int
+    hasData: np.ndarray
+    values: dict[str, np.ndarray]
+    variance: np.ndarray
+    flags: np.ndarray
+
+
+def _fill_segments(segments: Sequence[_Segment], stepKms: float) -> _Filled:
     """*resample each segment onto its bins and place them on one unbroken grid*
 
     A bin that two segments both claim keeps the first one's value. Bins no segment claims keep 0 and no data.
@@ -172,15 +184,14 @@ def _fill_segments(
 
     **Return:**
 
-    - ``firstIndex`` -- the grid index of the first bin
-    - ``hasData`` -- *True* for each bin that at least one pixel overlaps
-    - ``values`` -- the resampled density columns by name
-    - ``variance`` -- the resampled variance
+    - ``filled`` -- the grid index of the first bin, ``hasData`` (*True* for each bin that at least one pixel
+      overlaps), the resampled density columns by name, the resampled variance and the quality bits of each bin
     """
     firstIndex = min(segment.firstIndex for segment in segments)
     binCount = max(segment.lastIndex for segment in segments) - firstIndex + 1
     hasData = np.zeros(binCount, dtype=bool)
     variance = np.zeros(binCount)
+    flags = np.zeros(binCount, dtype=np.int64)
     values = {name: np.zeros(binCount) for name in segments[0].order.values}
 
     for order, segmentFirst, segmentLast in segments:
@@ -191,8 +202,10 @@ def _fill_segments(
         for name, column in order.values.items():
             values[name][window][fill] = weights.mean(column)[fill]
         variance[window][fill] = weights.propagate_variance(order.variance)[fill]
+        if order.flags is not None:
+            flags[window][fill] = weights.combine_flags(order.flags)[fill]
         hasData[window] |= fill
-    return firstIndex, hasData, values, variance
+    return _Filled(firstIndex, hasData, values, variance, flags)
 
 
 def merge_orders_on_log_grid(
@@ -221,12 +234,13 @@ def merge_orders_on_log_grid(
             f"got {len(joinWavelengths)}."
         )
     joinEdges = [snap_to_edge_index(wavelength, stepKms) for wavelength in joinWavelengths]
-    firstIndex, hasData, values, variance = _fill_segments(_order_segments(orders, joinEdges, stepKms), stepKms)
+    filled = _fill_segments(_order_segments(orders, joinEdges, stepKms), stepKms)
     return MergedOnGrid(
-        firstIndex=firstIndex,
-        wavelength=grid_wavelength(firstIndex + np.arange(len(hasData)), stepKms),
-        hasData=hasData,
-        values=values,
-        variance=variance,
+        firstIndex=filled.firstIndex,
+        wavelength=grid_wavelength(filled.firstIndex + np.arange(len(filled.hasData)), stepKms),
+        hasData=filled.hasData,
+        values=filled.values,
+        variance=filled.variance,
+        flags=filled.flags,
         joinWavelengths=tuple(float(grid_wavelength(edge - 0.5, stepKms)) for edge in joinEdges),
     )

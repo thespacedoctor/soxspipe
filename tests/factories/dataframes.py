@@ -257,6 +257,7 @@ def merged_spectrum(
     *,
     asTable: bool = False,
     hasVarianceColumn: bool = False,
+    qual: Sequence[int] | None = None,
 ) -> pd.DataFrame | Table:
     """Return an order-merged spectrum built like production.
 
@@ -265,7 +266,8 @@ def merged_spectrum(
     sky). A SOXS spectrum holds ``ERR_COUNTS``, the square root of ``variance``, as the SOXS merge writes it. With
     ``hasVarianceColumn`` it holds ``VARIANCE`` instead, as the X-Shooter merge does. ``SNR`` is the flux over the
     error. With ``asTable`` the result is a table of plain arrays that keep those dtypes. ``sky`` is optional: nod
-    and offset spectra carry no ``SKY_COUNTS``.
+    and offset spectra carry no ``SKY_COUNTS``. With ``qual`` the spectrum ends with an integer ``QUAL`` column, as
+    the SOXS merge writes it.
     """
     spectrum = pd.DataFrame()
     spectrum["WAVE"] = np.asarray(waves, dtype=np.float64) * u.nm
@@ -279,6 +281,8 @@ def merged_spectrum(
     if sky is not None:
         spectrum["SKY_COUNTS"] = np.asarray(sky, dtype=np.float32) * u.electron
     spectrum["SNR"] = spectrum["FLUX_COUNTS"].values / (errorCounts * u.electron)
+    if qual is not None:
+        spectrum["QUAL"] = np.asarray(qual, dtype=np.int32)
     if not asTable:
         return spectrum
     columns = {name: np.asarray(spectrum[name]) for name in spectrum.columns}
