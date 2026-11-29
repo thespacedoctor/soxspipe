@@ -66,6 +66,7 @@ def calibrate_and_capture_write(
     extinction: np.ndarray | None = None,
     header: fits.Header | None = None,
     settings: dict[str, object] | None = None,
+    qc: pd.DataFrame | None = None,
 ) -> dict[str, object]:
     """Run ``calibrate`` on ``spectrum`` and return the keyword arguments it hands to the writer."""
     import soxspipe.commonutils.toolkit as toolkit
@@ -90,6 +91,7 @@ def calibrate_and_capture_write(
         sofName="synthetic",
         productDir=str(tmp_path),
         kw=KEYWORDS.__getitem__,
+        qc=qc,
     )
     captured: list[dict[str, object]] = []
     monkeypatch.setattr(
