@@ -566,6 +566,40 @@ class horne_extraction(base_util):
             toHeader=True,
         )
 
+    def _record_aperture_width_qc(self, orderRectifiedImages):
+        """*add the ``EXTRACT APERTURE WIDTH`` QC: the rows of the rectified sky, which the flux calibration reads for
+        BGFLUX (DY-2351)*
+
+        ``SKY_COUNTS`` is the mean of the rectified sky over these rows, so the sky summed over the extraction aperture
+        is that mean times their number. Every order has the same number of rows. Only the flattened extraction of a
+        run that subtracted a sky model and carries ``SKY_COUNTS`` records it, so a nod or offset spectrum, and a stare
+        spectrum with no sky model, get no ``BGFLUX``. The row is kept out of the header.
+
+        **Key Arguments:**
+
+        - ``orderRectifiedImages`` -- the rectified images of each order, whose ``fluxSky`` has one row per aperture
+          pixel
+        """
+        from soxspipe.commonutils.background_flux import APERTURE_WIDTH_QC_NAME
+        from soxspipe.commonutils.toolkit import append_qc, utcnow_string
+
+        if self.subtractedFrame is None or not self.carrySkyCounts or self.notFlattened or isinstance(self.qc, bool):
+            return
+        skyImages = [images["fluxSky"] for images in orderRectifiedImages if "fluxSky" in images]
+        if not skyImages:
+            return
+        self.qc = append_qc(
+            self.qc,
+            recipeName=self.recipeName,
+            qcName=APERTURE_WIDTH_QC_NAME,
+            qcValue=int(skyImages[0].shape[0]),
+            qcComment="Extraction aperture width the sky is summed over",
+            obsDateUtc=self.dateObs,
+            reductionDateUtc=utcnow_string(),
+            qcUnit="px",
+            toHeader=False,
+        )
+
     def _unpack_trace(self, productPath, unpack_order_table):
         """*read the detected object trace and drop the orders of a SOXS VIS continuum that was badly fitted*
 
@@ -677,6 +711,7 @@ class horne_extraction(base_util):
         orderSlices = transformer.get_order_slices()
         wlMinMax = transformer.get_order_wavelength_ranges()
         orderRectifiedImages = transformer.get_order_rectified()
+        self._record_aperture_width_qc(orderRectifiedImages)
 
         # IF NO SKY FRAME WAS PROVIDED, FILL THE SKY COLUMN WITH ZEROS
         if not self.subtractedFrame:

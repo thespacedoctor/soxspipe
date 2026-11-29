@@ -3,10 +3,11 @@
 *The error and flux columns of a merged spectrum, in the SOXS layout and in the X-Shooter layout*
 
 A SOXS merged spectrum holds ``FLUX_COUNTS`` and ``ERR_COUNTS`` (the error in electrons), and, once a response was
-applied, ``FLUX`` and ``ERR``. An X-Shooter merged spectrum keeps the older layout: ``FLUX_COUNTS`` and ``VARIANCE``,
-and ``FLUX_CALIBRATED`` and ``ERR_CALIBRATED`` once calibrated. The layout follows the columns, so code that reads a
-spectrum finds the error and the calibrated flux whichever instrument made it. A writer decides its layout by the
-instrument, with ``is_soxs_instrument``, and ``require_error_column`` checks that the spectrum it was given agrees.
+applied, ``FLUX`` and ``ERR``. A stare spectrum also gets ``BGFLUX``, the subtracted sky (see ``background_flux``). An
+X-Shooter merged spectrum keeps the older layout: ``FLUX_COUNTS`` and ``VARIANCE``, and ``FLUX_CALIBRATED`` and
+``ERR_CALIBRATED`` once calibrated. The layout follows the columns, so code that reads a spectrum finds the error and
+the calibrated flux whichever instrument made it. A writer decides its layout by the instrument, with
+``is_soxs_instrument``, and ``require_error_column`` checks that the spectrum it was given agrees.
 
 Author
 : David Young
@@ -24,6 +25,7 @@ ERR_COUNTS_COLUMN = "ERR_COUNTS"
 VARIANCE_COLUMN = "VARIANCE"
 FLUX_COLUMN = "FLUX"
 ERR_COLUMN = "ERR"
+BACKGROUND_COLUMN = "BGFLUX"
 # THE X-SHOOTER NAMES OF THE CALIBRATED FLUX AND ERROR
 XSH_FLUX_COLUMN = "FLUX_CALIBRATED"
 XSH_ERR_COLUMN = "ERR_CALIBRATED"
