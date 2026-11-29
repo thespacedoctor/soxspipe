@@ -142,7 +142,7 @@ def test_a_spec_sye_of_zero_or_more_passes(tmp_path: Path, log: object, value: f
 
 
 def test_a_missing_spec_sye_is_a_warning_and_the_range_rule_is_not_applied(tmp_path: Path, log: object) -> None:
-    # ARRANGE: A NIR PRODUCT HAS NO SPEC_SYE UNTIL ITS ERROR FORMULAS EXIST
+    # ARRANGE: AN ARM WITH NO untuned SKY-SHIFT UNCERTAINTY HAS NO SPEC_SYE
     product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary={"SPEC_SYE": None})
 
     # ACT

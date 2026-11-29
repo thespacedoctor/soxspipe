@@ -1,0 +1,405 @@
+"""Contracts for the ``SKY SHIFT O<n> ERR`` QCs of the SOXS NIR orders and the ``SPEC_SYE`` they give (DY-2360).
+
+The formula follows the classification of each order's shift (DY-2461) and the design of DY-2307:
+
+- a global-fit order with its own offset: the standard error of that offset;
+- a global-fit order without one: ``SKY FIT RMS PX`` times the dispersion, with no root of n;
+- an order that keeps its own measured shift (``own-seed``, or a per-order fallback order): the standard error of the
+  median of its kept sky-line offsets;
+- an order that was not shifted: the per-arm ``untuned`` value of the detector parameters.
+
+VIS has the same QC (DY-2359, ``test_horne_sky_shift_error.py``), and the two share the recording, the untuned
+handling and the ``SPEC_SYE`` rule.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from astropy.io import fits
+
+from soxspipe.commonutils import nir_sky_refit
+from soxspipe.commonutils.horne_extraction import horne_extraction
+from soxspipe.commonutils.phase3 import fit_card_comment
+from soxspipe.commonutils.sky_shift_error import MEDIAN_ERROR_FACTOR
+from soxspipe.commonutils.wavelength_keywords import spec_sye_cards
+from tests.unit._horne_nir_scene import DISPERSION, ORDERS, build_extractor, build_orders, nir_parameters
+from tests.unit._horne_vis_scene import KEYWORDS, qc_by_name
+
+pytestmark = pytest.mark.unit
+
+ERROR_CARD = re.compile(r"^SKY SHIFT O(\d+) ERR$")
+SHIFT_CARD = re.compile(r"^SKY SHIFT O(\d+)$")
+# THE VALUE OF THE SHIPPED NIR DETECTOR PARAMETERS (nm)
+UNTUNED_NM = 0.2191
+ERROR_DECIMALS = 5
+ABSOLUTE_DISPERSION = abs(DISPERSION)
+OFFSET_ORDER = 12
+GENUINE_OFFSETS = {OFFSET_ORDER: 8.0}
+
+
+def _errors(extractor: horne_extraction) -> dict[int, float]:
+    if "qc_name" not in extractor.qc:
+        return {}
+    return {
+        int(ERROR_CARD.match(name).group(1)): value
+        for name, value in zip(extractor.qc["qc_name"], extractor.qc["qc_value"], strict=True)
+        if ERROR_CARD.match(name)
+    }
+
+
+def _tune(extractor: horne_extraction, scene: pd.DataFrame) -> pd.DataFrame:
+    return extractor._tune_or_skip(scene.copy(), "NIR")
+
+
+def _spy_fit_results(monkeypatch: pytest.MonkeyPatch) -> list:
+    results: list = []
+    original = nir_sky_refit.fit_with_iterated_matching
+
+    def spy(*args, **kwargs):
+        result = original(*args, **kwargs)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(nir_sky_refit, "fit_with_iterated_matching", spy)
+    return results
+
+
+def _measured_stats(extractor: horne_extraction, scene: pd.DataFrame) -> dict:
+    """The sky-line statistics of the first pass, which measures each order on its own."""
+    orders = np.sort(scene["order"].unique())
+    dispersions = extractor._signed_order_dispersions(scene, orders)
+    return extractor._measure_orders(scene.copy(), orders, "NIR", False, dispersions)[1]
+
+
+def _standard_error(stats: dict) -> float:
+    return MEDIAN_ERROR_FACTOR * stats["scatterNm"] / np.sqrt(stats["nLines"])
+
+
+# THE GLOBAL FIT
+
+
+def test_a_global_fit_order_with_its_own_offset_has_the_standard_error_of_that_offset(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+
+    # ACT
+    _tune(extractor, build_orders(offsets=GENUINE_OFFSETS))
+
+    # ASSERT
+    correction = extractor.skyCorrections[OFFSET_ORDER]
+    assert correction.source == "own-offset"
+    expected = correction.offsetErrorPx * ABSOLUTE_DISPERSION
+    assert expected > 0
+    assert _errors(extractor)[OFFSET_ORDER] == pytest.approx(expected, abs=10**-ERROR_DECIMALS)
+    assert qc_by_name(extractor, f"SKY SHIFT O{OFFSET_ORDER} SRC")["qc_value"] == "model"
+
+
+def test_a_global_fit_order_without_its_own_offset_has_the_fit_rms_times_the_dispersion(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders(offsets=GENUINE_OFFSETS))
+
+    # ASSERT: WITH NO ROOT OF n, WHATEVER THE LINE COUNT OF THE ORDER
+    globalOrders = [o for o, c in extractor.skyCorrections.items() if c.source == "global"]
+    assert globalOrders
+    expected = results[0].rmsPx * ABSOLUTE_DISPERSION
+    assert expected > 0
+    for order in globalOrders:
+        assert _errors(extractor)[order] == pytest.approx(expected, abs=10**-ERROR_DECIMALS)
+
+
+def test_a_global_fit_order_with_no_lines_of_its_own_has_the_fit_rms_times_the_dispersion(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE LAST ORDER HAS A FLAT SKY, SO IT TAKES THE MODEL'S SHIFT
+    quiet = ORDERS[-1]
+    extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders(linelessOrders=(quiet,)))
+
+    # ASSERT
+    assert extractor.skyCorrections[quiet].nLines == 0
+    assert _errors(extractor)[quiet] == pytest.approx(results[0].rmsPx * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS)
+
+
+def test_an_order_that_keeps_its_own_measured_shift_has_the_standard_error_of_its_median(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE: LIKE THE REAL O10: 3 SKY LINES, 8 px FROM THE DETECTOR SHIFT
+    scene = build_orders(offsets=GENUINE_OFFSETS, lineCounts={OFFSET_ORDER: 3})
+    (tmp_path / "stats").mkdir()
+    stats = _measured_stats(build_extractor(log, tmp_path / "stats"), scene)[OFFSET_ORDER]
+    extractor = build_extractor(log, tmp_path)
+
+    # ACT
+    _tune(extractor, scene)
+
+    # ASSERT
+    assert extractor.skyCorrections[OFFSET_ORDER].source == "own-seed"
+    assert stats["nLines"] >= 2
+    assert _errors(extractor)[OFFSET_ORDER] == pytest.approx(_standard_error(stats), abs=10**-ERROR_DECIMALS)
+    assert qc_by_name(extractor, f"SKY SHIFT O{OFFSET_ORDER} SRC")["qc_value"] == "measured"
+
+
+def test_a_global_fit_order_with_no_correction_has_the_untuned_value(log: object, tmp_path: Path) -> None:
+    # ARRANGE: THE LAST ORDER HAS NO DISPERSION, SO NO SHIFT IS APPLIED TO IT
+    unsigned = ORDERS[-1]
+    extractor = build_extractor(log, tmp_path)
+    realDispersions = extractor._signed_order_dispersions
+    extractor._signed_order_dispersions = lambda df, orders: {
+        o: d for o, d in realDispersions(df, orders).items() if o != unsigned
+    }
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert qc_by_name(extractor, f"SKY SHIFT O{unsigned} SRC")["qc_value"] == "none"
+    assert _errors(extractor)[unsigned] == UNTUNED_NM
+
+
+def test_every_nir_order_with_a_shift_card_has_an_error_card(log: object, tmp_path: Path) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+
+    # ACT
+    _tune(extractor, build_orders(offsets=GENUINE_OFFSETS))
+
+    # ASSERT
+    shiftOrders = {int(SHIFT_CARD.match(n).group(1)) for n in extractor.qc["qc_name"] if SHIFT_CARD.match(n)}
+    assert shiftOrders == set(ORDERS)
+    assert set(_errors(extractor)) == shiftOrders
+
+
+def test_an_error_card_is_a_per_order_header_qc_in_nm_with_a_comment_that_fits_its_card(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+
+    # ACT
+    _tune(extractor, build_orders(offsets={OFFSET_ORDER: 8.0, 13: 8.0}, lineCounts={13: 3}))
+
+    # ASSERT: ONE ORDER OF EACH FORMULA
+    rows = extractor.qc.loc[extractor.qc["qc_name"].str.match(ERROR_CARD)]
+    assert len(rows) == len(ORDERS)
+    assert set(rows["qc_unit"]) == {"nm"}
+    assert rows["to_header"].all()
+    values = pd.to_numeric(rows["qc_value"])
+    assert (values == values.round(ERROR_DECIMALS)).all()
+    assert len(set(rows["qc_comment"])) >= 3
+    for name, value, comment in zip(rows["qc_name"], rows["qc_value"], rows["qc_comment"], strict=True):
+        assert fit_card_comment(f"ESO QC {name}", value, comment) == comment, name
+
+
+# THE PER-ORDER FALLBACK
+
+
+def test_a_per_order_fallback_order_that_measured_its_lines_has_the_standard_error_of_its_median(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE: ONE ORDER HAS LINES, TOO FEW FOR THE GLOBAL FIT
+    scene = build_orders(linesOnly=ORDERS[:1])
+    (tmp_path / "stats").mkdir()
+    stats = _measured_stats(build_extractor(log, tmp_path / "stats"), scene)[ORDERS[0]]
+    extractor = build_extractor(log, tmp_path)
+
+    # ACT
+    _tune(extractor, scene)
+
+    # ASSERT
+    assert qc_by_name(extractor, "SKY TUNING")["qc_value"] == "skylines-per-order"
+    assert stats["nLines"] >= 2
+    assert _errors(extractor)[ORDERS[0]] == pytest.approx(_standard_error(stats), abs=10**-ERROR_DECIMALS)
+
+
+def test_a_per_order_fallback_order_with_no_sky_line_has_the_untuned_value(log: object, tmp_path: Path) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+
+    # ACT
+    _tune(extractor, build_orders(linesOnly=ORDERS[:1]))
+
+    # ASSERT
+    assert qc_by_name(extractor, f"SKY SHIFT O{ORDERS[1]} SRC")["qc_value"] == "none"
+    assert _errors(extractor)[ORDERS[1]] == UNTUNED_NM
+
+
+def test_an_order_measured_from_one_line_has_the_untuned_value(log: object, tmp_path: Path) -> None:
+    # ARRANGE: ONE LINE HAS NO SCATTER, SO ITS MEDIAN HAS NO STANDARD ERROR TO REPORT
+    extractor = build_extractor(log, tmp_path)
+
+    # ACT
+    error = extractor._measured_order_error({"nLines": 1, "scatterNm": 0.0})
+
+    # ASSERT
+    assert error.valueNm == UNTUNED_NM
+
+
+def test_the_per_order_tuning_of_the_generic_path_writes_the_same_cards(log: object, tmp_path: Path) -> None:
+    # ARRANGE: THE GLOBAL FIT IS SWITCHED OFF IN THE SETTINGS
+    extractor = build_extractor(log, tmp_path, sky_tuning={"global-fit": False})
+    scene = build_orders()
+    (tmp_path / "stats").mkdir()
+    stats = _measured_stats(build_extractor(log, tmp_path / "stats"), scene)
+
+    # ACT
+    _tune(extractor, scene)
+
+    # ASSERT
+    assert qc_by_name(extractor, "SKY TUNING")["qc_value"] == "skylines"
+    assert set(_errors(extractor)) == set(ORDERS)
+    assert _errors(extractor)[ORDERS[0]] == pytest.approx(_standard_error(stats[ORDERS[0]]), abs=10**-ERROR_DECIMALS)
+
+
+# TUNING SKIPPED
+
+
+def test_every_nir_order_has_the_untuned_value_when_tuning_is_switched_off(log: object, tmp_path: Path) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert _errors(extractor) == dict.fromkeys(ORDERS, UNTUNED_NM)
+    assert qc_by_name(extractor, f"SKY SHIFT O{ORDERS[0]} ERR")["qc_unit"] == "nm"
+
+
+def test_a_nir_frame_with_an_attached_arc_has_no_error_cards_and_one_warning(log: object, tmp_path: Path) -> None:
+    # ARRANGE: THE NIR YAML HAS NO attached-arc VALUE, AS IT WAS NOT MEASURED (DY-2378)
+    assert "attached-arc" not in nir_parameters()["sky-shift-uncertainty-nm"]
+    extractor = build_extractor(log, tmp_path)
+    extractor._arc_attachment = lambda: (1.0, 1.0)
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert _errors(extractor) == {}
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert len(warnings) == 1
+    assert "attached-arc" in warnings[0]
+
+
+def test_a_nir_arm_without_the_untuned_value_has_no_card_for_the_orders_that_need_it_and_one_warning(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+    extractor.detectorParams = {k: v for k, v in nir_parameters().items() if k != "sky-shift-uncertainty-nm"}
+    unsigned = ORDERS[-1]
+    realDispersions = extractor._signed_order_dispersions
+    extractor._signed_order_dispersions = lambda df, orders: {
+        o: d for o, d in realDispersions(df, orders).items() if o != unsigned
+    }
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert set(_errors(extractor)) == set(ORDERS) - {unsigned}
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert len(warnings) == 1
+    assert f"orders {unsigned}" in warnings[0]
+
+
+# A RECIPE WITH MORE THAN ONE EXTRACTION KEEPS THE LARGEST ERROR OF EACH ORDER
+
+
+def test_a_second_nir_extraction_keeps_the_larger_error_of_each_order_in_one_row(log: object, tmp_path: Path) -> None:
+    # ARRANGE: THE FIRST EXTRACTION IS TUNED (SMALL ERRORS), THE SECOND IS NOT (THE UNTUNED VALUE)
+    extractor = build_extractor(log, tmp_path)
+    _tune(extractor, build_orders())
+    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert _errors(extractor) == dict.fromkeys(ORDERS, UNTUNED_NM)
+    assert len(extractor.qc.loc[extractor.qc["qc_name"].str.match(ERROR_CARD)]) == len(ORDERS)
+
+
+def test_a_second_nir_extraction_with_a_smaller_error_does_not_lower_it(log: object, tmp_path: Path) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
+    _tune(extractor, build_orders())
+    extractor.recipeSettings = {}
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert _errors(extractor) == dict.fromkeys(ORDERS, UNTUNED_NM)
+
+
+# OTHER INSTRUMENTS
+
+
+def test_x_shooter_nir_writes_no_error_cards(log: object, tmp_path: Path) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path, inst="XSH", sky_tuning={"global-fit": False})
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert _errors(extractor) == {}
+    assert qc_by_name(extractor, f"SKY SHIFT O{ORDERS[0]} SRC")["qc_value"] == "measured"
+
+
+# SPEC_SYE
+
+
+def test_a_nir_merged_spectrum_header_has_spec_sye_equal_to_the_largest_order_error(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+    extractor.kw = {**KEYWORDS, "SLIT_NIR": "ESO INS OPTI5 NAME"}.__getitem__
+    extractor.notFlattened = False
+    extractor.onTargetFrames = None
+    extractor.settings = {"instrument": "soxs"}
+    _tune(extractor, build_orders(offsets=GENUINE_OFFSETS, lineCounts={OFFSET_ORDER: 3}))
+
+    # ACT
+    header = extractor._merged_spectrum_header(fits.Header())
+
+    # ASSERT: THE own-seed ORDER, MEASURED FROM 3 LINES, HAS THE LARGEST ERROR
+    errors = _errors(extractor)
+    assert header["SPEC_SYE"] == pytest.approx(max(errors.values()))
+    assert max(errors, key=errors.get) == OFFSET_ORDER
+    assert not [m for level, m in log.messages if level == "warning" and "SPEC_SYE" in m]
+
+
+def test_spec_sye_of_a_nir_arm_with_the_untuned_value_for_every_order_is_that_value(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
+    _tune(extractor, build_orders())
+
+    # ACT
+    cards = spec_sye_cards(extractor.qc, "NIR", log)
+
+    # ASSERT
+    assert [(keyword, value) for keyword, value, _ in cards] == [("SPEC_SYE", UNTUNED_NM)]

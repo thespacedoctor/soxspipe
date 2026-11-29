@@ -1,4 +1,4 @@
-"""*the pure parts of the uncertainty of an order's sky shift (DY-2359)*
+"""*the pure parts of the uncertainty of an order's sky shift (DY-2359, DY-2360)*
 
 The ``SKY SHIFT O<n> ERR`` QC is the uncertainty (nm) of the wavelength shift that the skyline tuning applied to order
 n. Its formula depends on where the shift came from (DY-2307):
@@ -6,7 +6,9 @@ n. Its formula depends on where the shift came from (DY-2307):
 - a shift measured from the sky lines of the order has the standard error of the median of the kept line offsets,
   ``scatter * sqrt(pi / 2) / sqrt(n)``;
 - a shift predicted by a model has the model's rms in px, times the dispersion of the order. The model's rms for the
-  VIS r order is in ``r-from-i-transfer``, and for the u and g orders in ``ug-wavelength-transfer``;
+  VIS r order is in ``r-from-i-transfer``, and for the u and g orders in ``ug-wavelength-transfer``. A NIR order of the
+  global fit has the standard error of its own offset (``nir_sky_refit``), or, with no offset of its own, the rms of
+  the fit (``SKY FIT RMS PX``);
 - an order that was not shifted has the fixed per-arm uncertainty of an untuned wavelength solution, in the
   ``sky-shift-uncertainty-nm`` block of the detector parameters.
 
@@ -34,6 +36,9 @@ MEDIAN_ERROR_FACTOR = math.sqrt(math.pi / 2)
 SKY_SHIFT_ERROR_QC_PATTERN = re.compile(r"SKY SHIFT O\d+ ERR")
 
 UNCERTAINTY_KEY = "sky-shift-uncertainty-nm"
+# A MEASURED SHIFT NEEDS THIS MANY KEPT LINES TO HAVE A SCATTER, AND SO A STANDARD ERROR OF ITS MEDIAN (DY-2360)
+MIN_LINES_FOR_SCATTER = 2
+
 # THE TWO WAYS A SOLUTION CAN BE LEFT UNTUNED: TUNING SWITCHED OFF OR AN ORDER THAT FAILED (untuned), AND TUNING
 # SKIPPED BECAUSE AN ARC IS ATTACHED TO THE SCIENCE FRAME (attached-arc, DY-1665)
 UNTUNED_KEY = "untuned"
