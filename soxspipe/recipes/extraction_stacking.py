@@ -103,6 +103,51 @@ class extraction_stacking:
     # MERGED SPECTRUM ITS LAMRMS, LAMNLIN AND SPEC_ERR CARDS (DY-2358)
     dispMap = None
 
+    # THE barycentric_correction APPLIED TO THE FINAL SCIENCE SPECTRUM, OR None WHEN NONE WAS (A STANDARD STAR,
+    # X-SHOOTER, OR A SPECTRUM WITH NO TARGET POSITION). THE 2D SPECTRUM SCALES ITS WAVELENGTH AXIS BY ITS
+    # ``wavelengthFactor`` (DY-2361)
+    barycentricCorrection = None
+
+    # TRUE WHILE THE RECIPE WRITES A SPECTRUM THAT IS NOT THE FINAL ONE OF ITS SOF, SUCH AS THE `_F<n>` SPECTRUM OF A
+    # STARE FRAME. IT STAYS TOPOCENTRIC
+    isIntermediatePass = False
+
+    def _is_science_spectrum(self) -> bool:
+        """*whether the recipe's final spectrum is a SOXS science spectrum, which takes the barycentric correction*
+
+        A standard star stays topocentric, because its response is the calibration (ADR 0001). So does X-Shooter, whose
+        code paths do not change, and a spectrum that is not the final one of its SOF (``isIntermediatePass``).
+
+        **Return:**
+
+        - ``isScience`` -- *True* for the final SOXS object spectrum, *False* for a standard star, X-Shooter or an
+          intermediate spectrum
+        """
+        isStandard = bool(getattr(self, "generateReponseCurve", False)) or "-std" in self.recipeName
+        return self._is_soxs() and not isStandard and not self.isIntermediatePass
+
+    def _barycentre_science_spectrum(self, spectrumPath: str | None = None) -> None:
+        """*shift the wavelengths of the final science spectrum to the barycentric frame, after flux calibration*
+
+        The flux calibration measures the response and the extinction on the observed wavelengths, so the shift is the
+        last change to the spectrum. A standard star, X-Shooter, and a spectrum with no target position or time are left
+        topocentric. The velocity that was applied is kept in ``barycentricCorrection`` for the 2D spectrum (DY-2361).
+        Updates ``self.barycentricCorrection``.
+
+        **Key Arguments:**
+
+        - ``spectrumPath`` -- the path to the final merged spectrum. Default *None*, which is
+          ``<SOF stem>_SPECTRUM.fits`` under the current filename template
+        """
+        from soxspipe.commonutils.barycentric_correction import apply_barycentric_correction
+
+        self.barycentricCorrection = None
+        if not self._is_science_spectrum():
+            return
+        if spectrumPath is None:
+            spectrumPath = f"{self.productDir}/{self.filenameTemplate.replace('.fits', SPECTRUM_SUFFIX + '.fits')}"
+        self.barycentricCorrection = apply_barycentric_correction(spectrumPath, self.onTargetFrames, self.log)
+
     def _merged_spectrum_header(self, header: Any = None) -> Any:
         """*the header of the merged spectrum: a frame header with the frame-accounting, target and wavelength cards*
 

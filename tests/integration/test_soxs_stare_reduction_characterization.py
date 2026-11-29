@@ -192,6 +192,13 @@ def _patch_stare(
     monkeypatch.setattr(
         import_module("soxspipe.commonutils.spectrum_ascii"), "write_ascii_spectrum_product", fake_write_ascii
     )
+    # THE FAKE EXTRACTOR WRITES NO SPECTRUM FILE, SO THERE IS NOTHING TO SHIFT. THE SHIFT IS TESTED IN
+    # `test_barycentric_final_spectrum.py` (DY-2361)
+    monkeypatch.setattr(
+        import_module("soxspipe.commonutils.barycentric_correction"),
+        "apply_barycentric_correction",
+        lambda *_, **__: None,
+    )
     toolkit = import_module("soxspipe.commonutils.toolkit")
     monkeypatch.setattr(toolkit, "quicklook_image", lambda **kwargs: captured["quicklook"].append(kwargs))
     monkeypatch.setattr(

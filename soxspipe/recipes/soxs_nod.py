@@ -409,6 +409,8 @@ class soxs_nod(extraction_stacking, base_recipe):
                 responseFunctionPath, stackedSpectrum, allFrameA, allFrameB
             )
 
+        # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
+        self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
 

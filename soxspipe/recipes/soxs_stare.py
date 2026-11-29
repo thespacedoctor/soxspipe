@@ -633,6 +633,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         qcTables = []
         productPath = None
         forceFailure = False
+        # THE `_F<N>` SPECTRA ARE INTERMEDIATE: THEY STAY TOPOCENTRIC (DY-2361)
+        self.isIntermediatePass = True
         try:
             for index, (frame, name) in enumerate(zip(allObjectFrames, allObjectNames, strict=True), start=1):
                 self.log.print(f"\n# EXTRACTING OBJECT FRAME {index} OF {len(allObjectFrames)} ({name}) ON ITS OWN")
@@ -647,6 +649,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
                 qcTables.append(self.report_output())
                 self.qc, self.products = self._empty_qc_and_product_tables(pd)
         finally:
+            self.isIntermediatePass = False
             self.sofName, self.filenameTemplate, self.onTargetFrames = sofName, filenameTemplate, onTargetFrames
             self.recipeSettings, self.subtractSky = recipeSettings, subtractSky
 
@@ -939,6 +942,9 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
                     "as failed and will not be used to flux-calibrate other frames."
                 )
 
+        # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
+        if extraction.extractionPath:
+            self._barycentre_science_spectrum(extraction.extractionPath)
         self._write_ascii_spectrum(extraction.extractionPath, bool(filePathFluxcal))
         self._plot_merged_spectrum_qcs(
             extraction.mergedSpectrum,

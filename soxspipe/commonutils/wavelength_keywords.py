@@ -258,7 +258,9 @@ def with_merged_spectrum_cards(
     """*give a header every card a merged spectrum takes from its recipe, on a copy*
 
     The frame-accounting and target position cards of the on-target list, then the wavelength-calibration and
-    resolution cards. The three places that write a merged spectrum header use this one composition.
+    resolution cards, then (SOXS only) the topocentric frame and the velocity of the on-target frames (DY-2361). The
+    three places that write a merged spectrum header use this one composition. The final science spectrum is shifted
+    to the barycentric frame later, after flux calibration.
 
     **Key Arguments:**
 
@@ -284,7 +286,9 @@ def with_merged_spectrum_cards(
     )
     ```
     """
+    from soxspipe.commonutils.barycentric_correction import with_velocity_cards
     from soxspipe.commonutils.on_target_frames import with_frame_accounting
 
     stamped = with_frame_accounting(header, entries, log)
-    return with_wavelength_keywords(stamped, dispMapPath, arm, kw, settings, log, qc)
+    stamped = with_wavelength_keywords(stamped, dispMapPath, arm, kw, settings, log, qc)
+    return with_velocity_cards(stamped, entries, log) if _is_soxs(settings) else stamped

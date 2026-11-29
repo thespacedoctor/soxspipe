@@ -3,6 +3,7 @@
 :::{toctree}
 :maxdepth: 1
 
+barycentric_correction
 clip_and_stack
 create_dispersion_map
 detect_continuum
