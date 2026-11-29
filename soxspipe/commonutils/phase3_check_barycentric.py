@@ -8,8 +8,9 @@ The standard makes ``SPECSYS`` mandatory and allows several frames. These checks
 Earth's motion. Standards, ``_F<n>`` and ``_CYCLES`` spectra stay topocentric, but they are never sent to ESO, so the
 frame rule applies to a file named as a Phase 3 product only.
 
-A product with no ``ESO QC VRAD BARYCOR`` gets a warning, not a failure: the joined product drops the ``QC`` cards of
-its arms, and the join issue decides what it records.
+A product with no ``ESO QC VRAD BARYCOR`` gets a warning, not a failure. This is temporary: ``soxs-join`` does not
+exist yet, and DY-2393 says the joined product writes ``VRAD`` as the mean of its arms. When the join writes the
+velocity cards, a missing ``BARYCOR`` on a barycentric product should become a failure.
 
 Author
 : David Young

@@ -18,6 +18,7 @@ from astropy.io import fits
 from astropy.table import Table
 
 from soxspipe.commonutils.barycentric_correction import SPEED_OF_LIGHT_KMS
+from soxspipe.commonutils.phase3_check_barycentric import MAX_VELOCITY_KMS
 from soxspipe.recipes import soxs_nod, soxs_offset
 from tests.factories import pipeline_settings, response_product_fits
 from tests.integration.test_merged_spectrum_header import (
@@ -72,7 +73,7 @@ def test_a_stacked_spectrum_is_topocentric_and_records_the_velocity_of_its_frame
     # ASSERT: EVERY MERGED SPECTRUM HAS THE CARDS, AND NONE IS SHIFTED UNTIL THE RECIPE SHIFTS IT
     header = fits.getheader(filePath)
     assert header["SPECSYS"] == "TOPOCENT"
-    assert abs(header["ESO QC VRAD BARYCOR"]) < 31.0
+    assert abs(header["ESO QC VRAD BARYCOR"]) < MAX_VELOCITY_KMS
     assert "ESO QC VRAD HELICOR" in header
 
 
@@ -332,9 +333,9 @@ def _stare_shift_spy(recipe: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[list
     shifted: list[Any] = []
     calls: list[str] = []
 
-    def shift(spectrumPath: Any = None) -> None:
+    def shift(spectrumPath: Any = None, *, isFinal: bool = True) -> None:
         calls.append("barycentre")
-        shifted.append(spectrumPath)
+        shifted.append((spectrumPath, isFinal))
 
     monkeypatch.setattr(recipe, "_barycentre_science_spectrum", shift)
     written = recipe._write_ascii_spectrum
@@ -359,7 +360,7 @@ def test_the_stare_recipe_shifts_the_stacked_spectrum_before_the_ascii_file(
     recipe.produce_product()
 
     # ASSERT: THE SHIFT TAKES THE PATH OF THE SPECTRUM THE EXTRACTION WROTE
-    assert shifted == [str(tmp_path / "extracted.fits")]
+    assert shifted == [(str(tmp_path / "extracted.fits"), True)]
     assert calls == ["barycentre", "ascii"]
 
 
@@ -402,7 +403,6 @@ def test_the_spectrum_of_a_stare_frame_extracted_on_its_own_does_not_reach_the_s
 
     # ASSERT
     assert applied == []
-    assert recipe.isIntermediatePass is False
 
 
 def test_the_stare_recipe_leaves_the_spectrum_of_a_standard_star_topocentric(
@@ -421,3 +421,48 @@ def test_the_stare_recipe_leaves_the_spectrum_of_a_standard_star_topocentric(
     # ASSERT: THE RECIPE'S OWN SHIFT RUNS, AND IT NEVER REACHES THE FILE OF A STANDARD
     assert applied == []
     assert recipe.barycentricCorrection is None
+
+
+def test_a_spectrum_that_is_not_final_is_never_shifted_whatever_the_recipe(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe = _science_recipe(soxs_nod, tmp_path, log, monkeypatch, NOD_NAMES, NOD_ON_NAMES)
+    _, filePath = recipe.stack_extractions([_spectrum()])
+    topocentric = _wave(filePath)
+
+    # ACT
+    recipe._barycentre_science_spectrum(isFinal=False)
+
+    # ASSERT
+    assert fits.getheader(filePath)["SPECSYS"] == "TOPOCENT"
+    np.testing.assert_array_equal(_wave(filePath), topocentric)
+    assert recipe.barycentricCorrection is None
+
+
+@pytest.mark.parametrize(("recipeClass", "names", "onNames"), RECIPES)
+def test_the_not_flattened_spectrum_of_a_standard_is_topocentric_and_has_the_velocity_cards(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, recipeClass: type, names: list[str], onNames: list[str]
+) -> None:
+    # ARRANGE
+    recipe = _science_recipe(recipeClass, tmp_path, log, monkeypatch, names, onNames)
+    recipe.generateReponseCurve = True
+
+    # ACT
+    _, filePath = recipe.stack_extractions([_spectrum()], notFlattened=True)
+
+    # ASSERT: DY-2303: EVERY MERGED SPECTRUM WRITES SPECSYS
+    header = fits.getheader(filePath)
+    assert filePath.endswith("_SPECTRUM_NOTFLAT.fits")
+    assert header["SPECSYS"] == "TOPOCENT"
+    assert abs(header["ESO QC VRAD BARYCOR"]) < MAX_VELOCITY_KMS
+    assert "ESO QC VRAD HELICOR" in header
+
+
+def test_the_standard_star_check_is_one_method_for_every_recipe_that_stacks_extractions() -> None:
+    # ASSERT: THE MIXIN HOLDS IT, SO NOD, OFFSET AND STARE ALL ANSWER THE SAME WAY
+    from soxspipe.recipes import soxs_stare
+    from soxspipe.recipes.extraction_stacking import extraction_stacking
+
+    for recipeClass in (soxs_nod, soxs_offset, soxs_stare):
+        assert recipeClass._is_standard_star is extraction_stacking._is_standard_star

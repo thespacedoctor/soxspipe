@@ -30,7 +30,7 @@ from .sky_shift_error import (
 )
 from .spectrum_columns import ERR_COUNTS_COLUMN, is_soxs_instrument
 from .spectrum_names import SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
-from .wavelength_keywords import with_merged_spectrum_cards
+from .wavelength_keywords import with_merged_spectrum_cards, with_soxs_velocity_cards
 
 if TYPE_CHECKING:
     import numpy as np
@@ -885,8 +885,9 @@ class horne_extraction(base_util):
         """*the header of the merged spectrum: the frame header with the on-target list and wavelength solution cards*
 
         The not-flattened spectrum feeds the response only, so it gets no wavelength-calibration, resolution or
-        ``SPEC_SYE`` cards (DY-2358, DY-2359). ``SPEC_SYE`` is the largest ``SKY SHIFT O<n> ERR`` in the QC table. The
-        cards go on a copy.
+        ``SPEC_SYE`` cards (DY-2358, DY-2359). It still gets ``SPECSYS`` and the velocity cards, as every merged
+        spectrum does (DY-2361). ``SPEC_SYE`` is the largest ``SKY SHIFT O<n> ERR`` in the QC table. The cards go on a
+        copy.
 
         **Key Arguments:**
 
@@ -897,7 +898,8 @@ class horne_extraction(base_util):
         - ``stamped`` -- a stamped copy of ``header``
         """
         if self.notFlattened:
-            return with_frame_accounting(header, self.onTargetFrames, self.log)
+            stamped = with_frame_accounting(header, self.onTargetFrames, self.log)
+            return with_soxs_velocity_cards(stamped, self.onTargetFrames, self.settings, self.log)
         return with_merged_spectrum_cards(
             header, self.onTargetFrames, self.dispersionMap, self.arm, self.kw, self.settings, self.log, self.qc
         )

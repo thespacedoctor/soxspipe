@@ -484,15 +484,6 @@ class soxs_nod(extraction_stacking, base_recipe):
             return True
         return isEnabled and not isOverridden
 
-    def _is_standard_star(self):
-        """*check whether the SOF is a standard star, whose SOF gives one response curve*
-
-        **Return:**
-
-        - ``isStandard`` -- True for a standard star
-        """
-        return bool(self.generateReponseCurve or "-std" in self.recipeName)
-
     def _copy_frames_for_cycle_pass(self, allFrameA, allFrameB, allFrameANames, allFrameBNames, shouldStack):
         """*keep the frames the per-cycle inspection pass of a stacked standard star will need*
 

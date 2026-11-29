@@ -25,7 +25,7 @@ from soxspipe.commonutils.spectrum_columns import (
 )
 from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL, SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
 from soxspipe.commonutils.toolkit import utcnow_string
-from soxspipe.commonutils.wavelength_keywords import with_merged_spectrum_cards
+from soxspipe.commonutils.wavelength_keywords import with_merged_spectrum_cards, with_soxs_velocity_cards
 
 if TYPE_CHECKING:
     import numpy as np
@@ -108,41 +108,48 @@ class extraction_stacking:
     # ``wavelengthFactor`` (DY-2361)
     barycentricCorrection = None
 
-    # TRUE WHILE THE RECIPE WRITES A SPECTRUM THAT IS NOT THE FINAL ONE OF ITS SOF, SUCH AS THE `_F<n>` SPECTRUM OF A
-    # STARE FRAME. IT STAYS TOPOCENTRIC
-    isIntermediatePass = False
+    def _is_standard_star(self) -> bool:
+        """*check whether the SOF is a standard star, whose SOF gives one response curve*
+
+        Every recipe has ``generateReponseCurve`` from ``base_recipe``. A ``-std`` recipe name is a standard star too.
+
+        **Return:**
+
+        - ``isStandard`` -- True for a standard star
+        """
+        return bool(self.generateReponseCurve or "-std" in self.recipeName)
 
     def _is_science_spectrum(self) -> bool:
         """*whether the recipe's final spectrum is a SOXS science spectrum, which takes the barycentric correction*
 
         A standard star stays topocentric, because its response is the calibration (ADR 0001). So does X-Shooter, whose
-        code paths do not change, and a spectrum that is not the final one of its SOF (``isIntermediatePass``).
+        code paths do not change.
 
         **Return:**
 
-        - ``isScience`` -- *True* for the final SOXS object spectrum, *False* for a standard star, X-Shooter or an
-          intermediate spectrum
+        - ``isScience`` -- *True* for a SOXS object spectrum, *False* for a standard star or X-Shooter
         """
-        isStandard = bool(getattr(self, "generateReponseCurve", False)) or "-std" in self.recipeName
-        return self._is_soxs() and not isStandard and not self.isIntermediatePass
+        return self._is_soxs() and not self._is_standard_star()
 
-    def _barycentre_science_spectrum(self, spectrumPath: str | None = None) -> None:
+    def _barycentre_science_spectrum(self, spectrumPath: str | None = None, *, isFinal: bool = True) -> None:
         """*shift the wavelengths of the final science spectrum to the barycentric frame, after flux calibration*
 
         The flux calibration measures the response and the extinction on the observed wavelengths, so the shift is the
-        last change to the spectrum. A standard star, X-Shooter, and a spectrum with no target position or time are left
-        topocentric. The velocity that was applied is kept in ``barycentricCorrection`` for the 2D spectrum (DY-2361).
-        Updates ``self.barycentricCorrection``.
+        last change to the spectrum. A standard star, X-Shooter, a spectrum that is not final, and a spectrum with no
+        target position or time are left topocentric. The velocity that was applied is kept in
+        ``barycentricCorrection`` for the 2D spectrum (DY-2361). Updates ``self.barycentricCorrection``.
 
         **Key Arguments:**
 
         - ``spectrumPath`` -- the path to the final merged spectrum. Default *None*, which is
           ``<SOF stem>_SPECTRUM.fits`` under the current filename template
+        - ``isFinal`` -- *False* for a spectrum that is not the final one of its SOF, such as the ``_F<n>`` spectrum of
+          one stare frame, which stays topocentric. Default *True*
         """
         from soxspipe.commonutils.barycentric_correction import apply_barycentric_correction
 
         self.barycentricCorrection = None
-        if not self._is_science_spectrum():
+        if not isFinal or not self._is_science_spectrum():
             return
         if spectrumPath is None:
             spectrumPath = f"{self.productDir}/{self.filenameTemplate.replace('.fits', SPECTRUM_SUFFIX + '.fits')}"
@@ -327,8 +334,14 @@ class extraction_stacking:
         # SELECTING HEADER A_MINUS_B (IS THIS THE SAME?)
         self.update_fits_keywords(frame=self.masterHeaderFrame)
         # THE NOT-FLATTENED SPECTRUM FEEDS THE RESPONSE ONLY, SO IT CARRIES NO FRAME ACCOUNTING
-        # ITS HEADER IS THE MASTER HEADER WITHOUT THE POINTING RA AND DEC (DY-2357)
-        header = without_pointing(self.masterHeaderFrame.header) if notFlattened else self._merged_spectrum_header()
+        # ITS HEADER IS THE MASTER HEADER WITHOUT THE POINTING RA AND DEC (DY-2357), BUT IT STILL HAS SPECSYS AND THE
+        # VELOCITY CARDS, AS EVERY MERGED SPECTRUM DOES (DY-2361)
+        if notFlattened:
+            header = with_soxs_velocity_cards(
+                without_pointing(self.masterHeaderFrame.header), self.onTargetFrames, self.settings, self.log
+            )
+        else:
+            header = self._merged_spectrum_header()
 
         set_header_card(header, kw("PRO_TYPE"), "REDUCED")
         set_header_card(header, kw("PRO_CATG"), f"SCI_SLIT_FLUX_{self.arm}".upper())

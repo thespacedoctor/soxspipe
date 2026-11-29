@@ -31,10 +31,17 @@ Date Created
 from __future__ import annotations
 
 import copy
+import logging
 import math
-from typing import Any
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.sky_shift_error import SKY_SHIFT_ERROR_QC_PATTERN
+
+if TYPE_CHECKING:
+    from astropy.io.fits import Header
+
+    from soxspipe.commonutils.on_target_frames import on_target_frame
 
 SOXS_INSTRUMENT = "soxs"
 
@@ -252,6 +259,42 @@ def with_wavelength_keywords(
     return stamped
 
 
+def with_soxs_velocity_cards(
+    header: Header,
+    entries: Sequence[on_target_frame] | None,
+    settings: Mapping[str, Any],
+    log: logging.Logger | None = None,
+) -> Header:
+    """*give a SOXS merged spectrum header the topocentric frame and the velocity of its frames, on a copy*
+
+    Every merged spectrum writes ``SPECSYS``, the not-flattened spectrum of a standard star too (DY-2303). An
+    X-Shooter header gets an unchanged copy, because its code paths do not change. See ``with_velocity_cards``.
+
+    **Key Arguments:**
+
+    - ``header`` -- the header to stamp. It is not changed
+    - ``entries`` -- the on-target list of the spectrum, or None
+    - ``settings`` -- the settings dictionary
+    - ``log`` -- logger. Default *None*
+
+    **Return:**
+
+    - ``stamped`` -- a stamped copy of ``header``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.wavelength_keywords import with_soxs_velocity_cards
+    header = with_soxs_velocity_cards(header, self.onTargetFrames, self.settings, self.log)
+    ```
+    """
+    from soxspipe.commonutils.barycentric_correction import with_velocity_cards
+
+    if not _is_soxs(settings):
+        return copy.deepcopy(header)
+    return with_velocity_cards(header, entries, log)
+
+
 def with_merged_spectrum_cards(
     header: Any, entries: Any, dispMapPath: Any, arm: str, kw: Any, settings: Any, log: Any, qc: Any = None
 ) -> Any:
@@ -286,9 +329,8 @@ def with_merged_spectrum_cards(
     )
     ```
     """
-    from soxspipe.commonutils.barycentric_correction import with_velocity_cards
     from soxspipe.commonutils.on_target_frames import with_frame_accounting
 
     stamped = with_frame_accounting(header, entries, log)
     stamped = with_wavelength_keywords(stamped, dispMapPath, arm, kw, settings, log, qc)
-    return with_velocity_cards(stamped, entries, log) if _is_soxs(settings) else stamped
+    return with_soxs_velocity_cards(stamped, entries, settings, log)

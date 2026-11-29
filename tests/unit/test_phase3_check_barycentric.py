@@ -95,7 +95,7 @@ def test_a_velocity_that_is_not_a_number_fails(tmp_path: Path, log: object) -> N
 def test_a_barycentric_product_with_no_barycentric_velocity_gets_a_warning_not_a_failure(
     tmp_path: Path, log: object
 ) -> None:
-    # ARRANGE: THE JOINED PRODUCT DROPS THE QC CARDS OF ITS ARMS, SO A MISSING VELOCITY IS NOT A FAILURE
+    # ARRANGE: SOXS-JOIN DOES NOT WRITE THE VELOCITY CARDS YET, SO A MISSING VELOCITY IS A WARNING FOR NOW
     product = phase3_spectrum_file(
         tmp_path / PRODUCT_NAME, log, primary={"SPECSYS": "BARYCENT", hierarch(BARYCOR): None, hierarch(HELICOR): None}
     )

@@ -18,6 +18,7 @@ from astropy.table import Table
 from astropy.utils import iers
 
 from soxspipe.commonutils.barycentric_correction import (
+    SECONDS_PER_DAY,
     SPEED_OF_LIGHT_KMS,
     apply_barycentric_correction,
     check_site_against_header,
@@ -191,7 +192,7 @@ def test_the_correction_of_a_list_is_the_velocity_at_the_mean_midpoint_towards_t
     # ASSERT
     assert correction is not None
     assert correction.barycentricKms == pytest.approx(ORBITAL_SPEED_KMS, abs=HAND_CALCULATION_TOLERANCE_KMS)
-    assert correction.midpointMjd == pytest.approx(EQUINOX_MJD + 300 / 86400, abs=1e-9)
+    assert correction.midpointMjd == pytest.approx(EQUINOX_MJD + 300 / SECONDS_PER_DAY, abs=1e-9)
     assert _warnings(log) == []
 
 
@@ -460,3 +461,15 @@ def test_applying_the_correction_checks_the_location_cards_of_the_file(tmp_path:
 
     # ASSERT
     assert any("ESO TEL GEOLAT" in message for message in _warnings(log))
+
+
+@pytest.mark.parametrize("value", ["N/A", "", "-29.2584 S", None])
+def test_a_location_card_that_is_not_a_number_gives_a_warning_and_does_not_raise(log: Any, value: Any) -> None:
+    # ARRANGE: THE SITE CHECK IS ADVISORY, SO A BAD CARD MUST NEVER STOP A REDUCTION
+    header = fits.Header({hierarch("ESO TEL GEOLAT"): value if value is not None else fits.card.Undefined()})
+
+    # ACT
+    check_site_against_header(header, log)
+
+    # ASSERT
+    assert any("ESO TEL GEOLAT" in message and "not a number" in message for message in _warnings(log))

@@ -95,13 +95,15 @@ class nod_stare_stacking:
     # ITS FRAMES WITH THEM
     objectFrameNames = ()
 
-    def _reduce_nod_frames_as_stare(self, allObjectFrames, rawFrames):
+    def _reduce_nod_frames_as_stare(self, allObjectFrames, rawFrames, *, isFinal=True):
         """*align and stack the A and B frames apart, then reduce the stacks with the stare tail*
 
         **Key Arguments:**
 
         - ``allObjectFrames`` -- the A and B object frames, in observation order
         - ``rawFrames`` -- the raw file names the product header lists, or *False* to list every raw frame of the SOF
+        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric.
+          Default *True*
 
         **Return:**
 
@@ -111,7 +113,7 @@ class nod_stare_stacking:
         framesA, framesB, namesA, namesB = self._split_nod_frames(allObjectFrames)
         inputs = self._read_reduction_inputs(self.kw, self.arm)
         stacks = list(self._stack_nod_positions(framesA, framesB, namesA, namesB, inputs))
-        return self._reduce_nod_positions(stacks, allObjectFrames, rawFrames, inputs)
+        return self._reduce_nod_positions(stacks, allObjectFrames, rawFrames, inputs, isFinal=isFinal)
 
     def _split_nod_frames(self, allObjectFrames):
         """*split the object frames into the A and B frames and refuse a set that is not balanced*
@@ -375,6 +377,8 @@ class nod_stare_stacking:
         allObjectFrames: list[Any],
         rawFrames: list[str] | bool,
         inputs: reduction_inputs,
+        *,
+        isFinal: bool = True,
     ) -> tuple[str, bool | str]:
         """*extract the A and B stacks, combine the two extractions, then flux-calibrate and write the product*
 
@@ -389,6 +393,8 @@ class nod_stare_stacking:
         - ``allObjectFrames`` -- the A and B object frames, in observation order
         - ``rawFrames`` -- the raw file names the product header lists, or *False* to list every raw frame of the SOF
         - ``inputs`` -- the ``reduction_inputs`` of `_read_reduction_inputs`
+        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric.
+          Default *True*
 
         **Return:**
 
@@ -406,7 +412,7 @@ class nod_stare_stacking:
             )
         self._leave_untraced_positions_out_of_the_list(extractions, frameNames)
         combined = self._combine_extractions(extractions)
-        forceFailure = self._finish_extraction(combined, allObjectFrames, inputs.responseFunctionPath)
+        forceFailure = self._finish_extraction(combined, allObjectFrames, inputs.responseFunctionPath, isFinal=isFinal)
         return combined.productPath, forceFailure
 
     def _leave_untraced_positions_out_of_the_list(

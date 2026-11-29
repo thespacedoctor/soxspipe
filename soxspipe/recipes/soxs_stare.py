@@ -633,8 +633,6 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         qcTables = []
         productPath = None
         forceFailure = False
-        # THE `_F<N>` SPECTRA ARE INTERMEDIATE: THEY STAY TOPOCENTRIC (DY-2361)
-        self.isIntermediatePass = True
         try:
             for index, (frame, name) in enumerate(zip(allObjectFrames, allObjectNames, strict=True), start=1):
                 self.log.print(f"\n# EXTRACTING OBJECT FRAME {index} OF {len(allObjectFrames)} ({name}) ON ITS OWN")
@@ -644,12 +642,12 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
                 self.recipeSettings, self.subtractSky = copy.deepcopy(recipeSettings), subtractSky
                 # THE SPECTRUM OF THIS FRAME COUNTS THIS FRAME ONLY
                 self.onTargetFrames = None if onTargetFrames is None else frames_named(onTargetFrames, [name])
-                productPath, frameFailure = self._reduce_object_frames([frame], rawFrames=[name])
+                # THE `_F<N>` SPECTRUM OF ONE FRAME IS NOT THE FINAL ONE, SO IT STAYS TOPOCENTRIC (DY-2361)
+                productPath, frameFailure = self._reduce_object_frames([frame], rawFrames=[name], isFinal=False)
                 forceFailure = self._combine_failures(forceFailure, frameFailure)
                 qcTables.append(self.report_output())
                 self.qc, self.products = self._empty_qc_and_product_tables(pd)
         finally:
-            self.isIntermediatePass = False
             self.sofName, self.filenameTemplate, self.onTargetFrames = sofName, filenameTemplate, onTargetFrames
             self.recipeSettings, self.subtractSky = recipeSettings, subtractSky
 
@@ -677,7 +675,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             return new
         return current or new
 
-    def _reduce_object_frames(self, allObjectFrames, rawFrames=False):
+    def _reduce_object_frames(self, allObjectFrames, rawFrames=False, *, isFinal=True):
         """*stack the object frames, then detrend, sky-subtract, extract and flux-calibrate the stack*
 
         The frames of a nodding SOF reduced in stare mode are aligned along the slit before they are stacked, as the
@@ -688,6 +686,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``allObjectFrames`` -- the object frames to stack; one frame is used as it is
         - ``rawFrames`` -- the raw file names the product header lists. Default *False* lists every raw frame of
           the SOF
+        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric.
+          Default *True*
 
         **Return:**
 
@@ -696,7 +696,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
           when a standard star has no object trace
         """
         if self.reduceNodAsStare and len(allObjectFrames) > 1:
-            return self._reduce_nod_frames_as_stare(allObjectFrames, rawFrames)
+            return self._reduce_nod_frames_as_stare(allObjectFrames, rawFrames, isFinal=isFinal)
 
         combined_object_notflattened = self.clip_and_stack(
             frames=allObjectFrames,
@@ -704,7 +704,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             ignore_input_masks=True,
             post_stack_clipping=False,
         )
-        return self._reduce_stacked_object(combined_object_notflattened, allObjectFrames, rawFrames)
+        return self._reduce_stacked_object(combined_object_notflattened, allObjectFrames, rawFrames, isFinal=isFinal)
 
     def _read_reduction_inputs(self, kw, arm):
         """*read the master bias, the dark and the master flat, and locate the calibration tables*
@@ -739,6 +739,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         combined_object_notflattened: Any,
         allObjectFrames: list[Any],
         rawFrames: list[str] | bool = False,
+        *,
+        isFinal: bool = True,
     ) -> tuple[str, bool | str]:
         """*detrend, sky-subtract, extract and flux-calibrate the stack of the object frames*
 
@@ -748,6 +750,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``allObjectFrames`` -- the object frames in the stack
         - ``rawFrames`` -- the raw file names the product header lists. Default *False* lists every raw frame of
           the SOF
+        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric.
+          Default *True*
 
         **Return:**
 
@@ -757,7 +761,9 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         """
         inputs = self._read_reduction_inputs(self.kw, self.arm)
         extraction = self._extract_stack(combined_object_notflattened, allObjectFrames, rawFrames, inputs)
-        forceFailure = self._finish_extraction(extraction, allObjectFrames, inputs.responseFunctionPath)
+        forceFailure = self._finish_extraction(
+            extraction, allObjectFrames, inputs.responseFunctionPath, isFinal=isFinal
+        )
         return extraction.productPath, forceFailure
 
     def _extract_stack(
@@ -901,6 +907,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         extraction: stack_extraction,
         objectFrames: list[Any],
         responseFunctionPath: str | bool,
+        *,
+        isFinal: bool = True,
     ) -> bool | str:
         """*flux-calibrate the extraction, or build the response curve of a standard, then write the ASCII and plots*
 
@@ -913,6 +921,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``extraction`` -- the ``stack_extraction`` of `_extract_stack`, or of the combined positions of a nodding SOF
         - ``objectFrames`` -- the raw object frames in the extraction; they must share one exposure time (DY-1714)
         - ``responseFunctionPath`` -- the path to the response table, or False when there is none
+        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric.
+          Default *True*
 
         **Return:**
 
@@ -944,7 +954,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
 
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         if extraction.extractionPath:
-            self._barycentre_science_spectrum(extraction.extractionPath)
+            self._barycentre_science_spectrum(extraction.extractionPath, isFinal=isFinal)
         self._write_ascii_spectrum(extraction.extractionPath, bool(filePathFluxcal))
         self._plot_merged_spectrum_qcs(
             extraction.mergedSpectrum,

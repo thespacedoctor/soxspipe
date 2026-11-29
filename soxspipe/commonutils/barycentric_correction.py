@@ -24,11 +24,17 @@ from __future__ import annotations
 
 import copy
 import logging
+import os
 import warnings
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from astropy.io.fits import Header
+
+    from soxspipe.commonutils.on_target_frames import on_target_frame
 
 SPEED_OF_LIGHT_KMS = 299792.458
 SECONDS_PER_DAY = 86400.0
@@ -58,7 +64,7 @@ SITE_CHECKS = (
     ("ESO TEL GEOELEV", LA_SILLA_ELEVATION_M, 100.0, "m"),
 )
 
-# THE KIND OF CORRECTION THAT astropy NAMES
+# THE KIND OF CORRECTION THAT ASTROPY NAMES
 BARYCENTRIC_KIND = "barycentric"
 HELIOCENTRIC_KIND = "heliocentric"
 
@@ -147,7 +153,7 @@ def radial_velocity_corrections(raDeg: float, decDeg: float, mjd: float) -> bary
     )
 
 
-def mean_midpoint_mjd(entries: Sequence[Any], log: Any = None) -> float | None:
+def mean_midpoint_mjd(entries: Sequence[on_target_frame], log: logging.Logger | None = None) -> float | None:
     """*the mean of the midpoints of the on-target frames (MJD, UTC)*
 
     The midpoint of a frame is its ``MJD-OBS`` plus half of its time on target. A frame with no readable start or time
@@ -184,7 +190,9 @@ def mean_midpoint_mjd(entries: Sequence[Any], log: Any = None) -> float | None:
     return sum(midpoints) / len(midpoints)
 
 
-def correction_for_frames(entries: Sequence[Any] | None, log: Any = None) -> barycentric_correction | None:
+def correction_for_frames(
+    entries: Sequence[on_target_frame] | None, log: logging.Logger | None = None
+) -> barycentric_correction | None:
     """*the barycentric correction of a product: one velocity for its on-target frames*
 
     The position is that of the earliest frame that has one (see ``first_target_position``), and the time is the mean
@@ -225,7 +233,7 @@ def correction_for_frames(entries: Sequence[Any] | None, log: Any = None) -> bar
     return radial_velocity_corrections(*position, midpointMjd)
 
 
-def velocity_cards(correction: barycentric_correction) -> list[tuple[str, Any, str]]:
+def velocity_cards(correction: barycentric_correction) -> list[tuple[str, float, str | None]]:
     """*the* ``ESO QC VRAD BARYCOR`` *and* ``ESO QC VRAD HELICOR`` *cards of a correction*
 
     **Key Arguments:**
@@ -253,7 +261,9 @@ def velocity_cards(correction: barycentric_correction) -> list[tuple[str, Any, s
     return [(keyword, value, fit_card_comment(keyword, value, comment)) for keyword, value, comment in cards]
 
 
-def with_velocity_cards(header: Any, entries: Sequence[Any] | None, log: Any = None) -> Any:
+def with_velocity_cards(
+    header: Header, entries: Sequence[on_target_frame] | None, log: logging.Logger | None = None
+) -> Header:
     """*give a merged spectrum header its velocity cards and the topocentric frame, on a copy*
 
     Every merged spectrum records the velocity of its on-target frames (``ESO QC VRAD BARYCOR`` and ``HELICOR``), and
@@ -292,7 +302,9 @@ def with_velocity_cards(header: Any, entries: Sequence[Any] | None, log: Any = N
 
 
 def apply_barycentric_correction(
-    filePath: Any, entries: Sequence[Any] | None, log: Any = None
+    filePath: str | os.PathLike[str],
+    entries: Sequence[on_target_frame] | None,
+    log: logging.Logger | None = None,
 ) -> barycentric_correction | None:
     """*shift the wavelengths of a written merged spectrum to the barycentric frame*
 
@@ -350,11 +362,13 @@ def apply_barycentric_correction(
     return correction
 
 
-def check_site_against_header(header: Any, log: Any = None) -> None:
+def check_site_against_header(header: Header, log: logging.Logger | None = None) -> None:
     """*warn when the* ``ESO TEL GEO`` *cards of a header differ from the fixed La Silla location*
 
     The velocity always uses the fixed location. The cards of a frame are only a check on it, so a card that is not
     there gives no warning, and a card that is there but far from the fixed location gives one that names it.
+
+    A card that is not a number gives a warning that names it. The check never raises.
 
     **Key Arguments:**
 
@@ -373,7 +387,15 @@ def check_site_against_header(header: Any, log: Any = None) -> None:
         value = header.get(keyword)
         if value is None:
             continue
-        if abs(float(value) - fixed) > tolerance:
+        try:
+            difference = abs(float(value) - fixed)
+        except (TypeError, ValueError):
+            log.warning(
+                f"{keyword} is {value!r}, which is not a number, so it cannot check the fixed La Silla location. "
+                "The correction does not use the card."
+            )
+            continue
+        if difference > tolerance:
             log.warning(
                 f"{keyword} is {value} {unit}, which is not the fixed La Silla location ({fixed} {unit}) the "
                 "barycentric correction uses. The correction does not use the card."
