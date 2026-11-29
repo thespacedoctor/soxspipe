@@ -9,7 +9,7 @@ n. Its formula depends on where the shift came from (DY-2307):
   VIS r order is in ``r-from-i-transfer``, and for the u and g orders in ``ug-wavelength-transfer``;
 - a NIR order of the global fit with its own offset has the standard error of that offset (``nir_sky_refit``). Every
   other NIR order of the fit (the model alone, or its own measured shift) has the rms of the fit (``SKY FIT RMS PX``)
-  times the dispersion, with no root of n (``nir_shift_error_nm``);
+  times the dispersion, with no root of n (``nir_shift_error_for``);
 - an order that was not shifted has the fixed per-arm uncertainty of an untuned wavelength solution, in the
   ``sky-shift-uncertainty-nm`` block of the detector parameters.
 
@@ -30,16 +30,22 @@ import re
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from soxspipe.commonutils.nir_sky_refit import SOURCE_OWN_OFFSET
 
 # THE STANDARD ERROR OF THE MEDIAN OF A NORMAL SAMPLE IS THIS FACTOR TIMES THE STANDARD ERROR OF THE MEAN (1.2533)
 MEDIAN_ERROR_FACTOR = math.sqrt(math.pi / 2)
+
+# THE VALUES OF ``order_sky_correction.source`` IN nir_sky_refit: THE MODEL ALONE, THE MODEL PLUS THE ORDER'S OWN
+# OFFSET, AND THE ORDER'S OWN MEASURED SHIFT. THEY LIVE HERE, IN THE LEAF MODULE, SO THAT nir_sky_refit AND THE ERROR
+# FORMULA SHARE THEM WITHOUT IMPORTING EACH OTHER
+SOURCE_GLOBAL = "global"
+SOURCE_OWN_OFFSET = "own-offset"
+SOURCE_OWN_SEED = "own-seed"
 
 # THE NAME OF THE PER-ORDER QC, AND THE PATTERN THAT FINDS IT AGAIN: ONE SOURCE, SO A RENAME CANNOT DROP SPEC_SYE
 SKY_SHIFT_ERROR_QC_PATTERN = re.compile(r"SKY SHIFT O\d+ ERR")
 
 UNCERTAINTY_KEY = "sky-shift-uncertainty-nm"
-# WHAT A NIR ORDER'S ERROR IS BASED ON (nir_shift_error_nm): ITS OWN OFFSET, THE FIT RMS, OR THE UNTUNED VALUE
+# WHAT A NIR ORDER'S ERROR IS BASED ON (nir_shift_error_for): ITS OWN OFFSET, THE FIT RMS, OR THE UNTUNED VALUE
 NIR_OFFSET_BASIS = "offset"
 NIR_FIT_BASIS = "fit"
 NIR_UNTUNED_BASIS = "untuned"
@@ -136,7 +142,7 @@ class nir_shift_error(NamedTuple):
     basis: str
 
 
-def nir_shift_error_nm(
+def nir_shift_error_for(
     source: str | None,
     offsetErrorPx: float | None,
     dispersionNmPerPx: float | None,
@@ -165,8 +171,8 @@ def nir_shift_error_nm(
     **Usage:**
 
     ```python
-    from soxspipe.commonutils.sky_shift_error import nir_shift_error_nm
-    error = nir_shift_error_nm(
+    from soxspipe.commonutils.sky_shift_error import nir_shift_error_for
+    error = nir_shift_error_for(
         correction.source, correction.offsetErrorPx, correction.geometry.dispersionNmPerPx, result.rmsPx, untunedNm
     )
     ```

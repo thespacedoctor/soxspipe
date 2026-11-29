@@ -11,15 +11,18 @@ import math
 import numpy as np
 import pytest
 
-from soxspipe.commonutils.nir_sky_refit import SOURCE_GLOBAL, SOURCE_OWN_OFFSET, SOURCE_OWN_SEED
 from soxspipe.commonutils.sky_shift_error import (
     ATTACHED_ARC_KEY,
     NIR_FIT_BASIS,
     NIR_OFFSET_BASIS,
+    NIR_UNTUNED_BASIS,
     SKY_SHIFT_ERROR_QC_PATTERN,
+    SOURCE_GLOBAL,
+    SOURCE_OWN_OFFSET,
+    SOURCE_OWN_SEED,
     UNTUNED_KEY,
     median_standard_error_nm,
-    nir_shift_error_nm,
+    nir_shift_error_for,
     sky_shift_error_qc_name,
     uncertainty_of_untuned_order_nm,
 )
@@ -159,7 +162,7 @@ NIR_UNTUNED_NM = 0.2191
 
 def test_a_nir_order_with_its_own_offset_has_the_standard_error_of_that_offset_times_the_dispersion() -> None:
     # ACT
-    error = nir_shift_error_nm(SOURCE_OWN_OFFSET, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
+    error = nir_shift_error_for(SOURCE_OWN_OFFSET, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
 
     # ASSERT
     assert error.basis == NIR_OFFSET_BASIS
@@ -168,7 +171,7 @@ def test_a_nir_order_with_its_own_offset_has_the_standard_error_of_that_offset_t
 
 def test_a_nir_order_with_its_own_offset_does_not_need_the_fit_rms() -> None:
     # ACT
-    error = nir_shift_error_nm(SOURCE_OWN_OFFSET, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, None, NIR_UNTUNED_NM)
+    error = nir_shift_error_for(SOURCE_OWN_OFFSET, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, None, NIR_UNTUNED_NM)
 
     # ASSERT
     assert error.basis == NIR_OFFSET_BASIS
@@ -179,7 +182,7 @@ def test_a_nir_order_with_no_offset_of_its_own_has_the_fit_rms_times_the_dispers
     source: str,
 ) -> None:
     # ACT: THE ORDER'S OWN OFFSET ERROR, IF IT HAD ONE, IS NOT USED
-    error = nir_shift_error_nm(source, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
+    error = nir_shift_error_for(source, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
 
     # ASSERT
     assert error.basis == NIR_FIT_BASIS
@@ -188,7 +191,7 @@ def test_a_nir_order_with_no_offset_of_its_own_has_the_fit_rms_times_the_dispers
 
 def test_a_nir_order_with_its_own_offset_but_no_offset_error_takes_the_fit_rms() -> None:
     # ACT
-    error = nir_shift_error_nm(SOURCE_OWN_OFFSET, None, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
+    error = nir_shift_error_for(SOURCE_OWN_OFFSET, None, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
 
     # ASSERT
     assert error.basis == NIR_FIT_BASIS
@@ -201,16 +204,16 @@ def test_a_nir_order_with_no_fit_rms_or_no_shift_has_the_untuned_value(
     source: str | None, fitRmsPx: float | None
 ) -> None:
     # ACT
-    error = nir_shift_error_nm(source, None, DISPERSION_NM_PER_PX, fitRmsPx, NIR_UNTUNED_NM)
+    error = nir_shift_error_for(source, None, DISPERSION_NM_PER_PX, fitRmsPx, NIR_UNTUNED_NM)
 
     # ASSERT
     assert error.valueNm == NIR_UNTUNED_NM
-    assert error.basis == UNTUNED_KEY
+    assert error.basis == NIR_UNTUNED_BASIS
 
 
 def test_a_nir_order_with_no_shift_has_the_untuned_value_even_with_a_fit_rms() -> None:
     # ACT
-    error = nir_shift_error_nm(None, None, None, FIT_RMS_PX, NIR_UNTUNED_NM)
+    error = nir_shift_error_for(None, None, None, FIT_RMS_PX, NIR_UNTUNED_NM)
 
     # ASSERT
     assert error.valueNm == NIR_UNTUNED_NM
@@ -218,7 +221,7 @@ def test_a_nir_order_with_no_shift_has_the_untuned_value_even_with_a_fit_rms() -
 
 def test_a_nir_order_that_needs_the_untuned_value_of_an_arm_without_one_has_no_error() -> None:
     # ACT
-    error = nir_shift_error_nm(None, None, None, None, None)
+    error = nir_shift_error_for(None, None, None, None, None)
 
     # ASSERT
     assert error is None

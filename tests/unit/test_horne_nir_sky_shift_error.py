@@ -230,6 +230,26 @@ def test_every_order_of_a_per_order_fallback_has_the_untuned_value_as_there_is_n
     assert _errors(extractor) == dict.fromkeys(ORDERS, UNTUNED_NM)
 
 
+def test_a_global_fit_rejected_for_its_rms_leaves_every_order_the_untuned_value_not_the_rejected_rms(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE LIMIT IS BELOW THE RMS OF EVEN THIS SMOOTH SCENE, SO THE FIT IS REJECTED WITH AN RMS IN HAND
+    monkeypatch.setattr(nir_sky_refit, "MAX_GLOBAL_RMS_PX", 1e-9)
+    extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert "fit rms" in results[0].fallbackReason
+    assert results[0].rmsPx * ABSOLUTE_DISPERSION != UNTUNED_NM
+    assert results[0].rmsPx > 0
+    assert qc_by_name(extractor, "SKY TUNING")["qc_value"] == "skylines-per-order"
+    assert "SKY FIT RMS PX" not in set(extractor.qc["qc_name"])
+    assert _errors(extractor) == dict.fromkeys(ORDERS, UNTUNED_NM)
+
+
 def test_the_per_order_tuning_of_the_generic_path_writes_the_same_cards(log: object, tmp_path: Path) -> None:
     # ARRANGE: THE GLOBAL FIT IS SWITCHED OFF IN THE SETTINGS
     extractor = build_extractor(log, tmp_path, sky_tuning={"global-fit": False})

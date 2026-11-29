@@ -13,13 +13,13 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.nir_sky_refit import (
-    MEDIAN_SE_FACTOR,
     MIN_CLIP_SCALE_PX,
     MIN_OFFSET_LINES,
     fit_nir_sky_model,
     order_geometry,
     sky_tuning_settings,
 )
+from soxspipe.commonutils.sky_shift_error import MEDIAN_ERROR_FACTOR
 from soxspipe.commonutils.ug_wavelength_transfer import detector_px_to_nm_shift
 
 pytestmark = pytest.mark.unit
@@ -64,7 +64,7 @@ def test_an_order_with_enough_lines_reports_the_standard_error_of_its_offset() -
     result = fit_nir_sky_model(lines, _geometry(), SETTINGS)
 
     # ASSERT: NO SCATTER, SO THE POOLED SIGMA IS ITS FLOOR
-    expected = MEDIAN_SE_FACTOR * MIN_CLIP_SCALE_PX / math.sqrt(LINES_PER_ORDER)
+    expected = MEDIAN_ERROR_FACTOR * MIN_CLIP_SCALE_PX / math.sqrt(LINES_PER_ORDER)
     assert result.fallbackReason is None
     for o in ORDERS:
         assert result.corrections[o].offsetErrorPx == pytest.approx(expected, rel=1e-6)

@@ -29,6 +29,12 @@ import numpy as np
 import pandas as pd
 
 from soxspipe.commonutils.polynomials import solve_linear_poly_coefficients
+from soxspipe.commonutils.sky_shift_error import (
+    MEDIAN_ERROR_FACTOR,
+    SOURCE_GLOBAL,
+    SOURCE_OWN_OFFSET,
+    SOURCE_OWN_SEED,
+)
 from soxspipe.commonutils.ug_wavelength_transfer import detector_px_to_nm_shift, nm_shift_to_detector_px
 
 # THE SKY-TUNING SETTINGS KEYS AND THEIR DEFAULTS, USED WHEN A (OLDER) WORKSPACE SETTINGS FILE HAS NO BLOCK
@@ -72,13 +78,6 @@ MIN_OWN_SEED_LINES = 2
 OFFSET_SHRINK_Z = 3.0
 # AN ORDER IS REPORTED AS TAKING ITS OWN OFFSET (``source``) WHEN THAT OFFSET IS AT LEAST THIS MANY px
 SOURCE_OFFSET_PX = 0.1
-# THE VALUES OF ``order_sky_correction.source``: THE MODEL ALONE, THE MODEL PLUS THE ORDER'S OWN OFFSET, AND THE
-# ORDER'S OWN MEASURED SHIFT
-SOURCE_GLOBAL = "global"
-SOURCE_OWN_OFFSET = "own-offset"
-SOURCE_OWN_SEED = "own-seed"
-# STANDARD ERROR OF A MEDIAN, IN UNITS OF sigma / sqrt(n), FOR NORMAL SCATTER
-MEDIAN_SE_FACTOR = 1.2533
 # THE FIRST MATCH USES THE RIGID SEED, THE LATER ONES THE PREVIOUS FIT
 MATCH_ITERATIONS = 3
 # THE FLOOR OF THE ROBUST SCATTER (px), SO A NOISE-FREE FIT DOES NOT CLIP ITS OWN ROUNDING ERROR
@@ -603,7 +602,7 @@ def _order_offsets(lineOrders: np.ndarray, residual: np.ndarray) -> dict[int, or
     sigma = max(MAD_TO_SIGMA * float(np.median(np.abs(within))), MIN_CLIP_SCALE_PX)
     offsets = {}
     for o in orders:
-        standardError = sigma * MEDIAN_SE_FACTOR / math.sqrt((lineOrders == o).sum())
+        standardError = sigma * MEDIAN_ERROR_FACTOR / math.sqrt((lineOrders == o).sum())
         z2 = (medians[o] / standardError) ** 2
         offsets[o] = order_offset(medians[o] * z2 / (z2 + OFFSET_SHRINK_Z**2), standardError)
     return offsets
