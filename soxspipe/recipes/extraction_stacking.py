@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.log_wavelength_grid import grid_index, grid_step_kms, grid_wavelength
 from soxspipe.commonutils.on_target_frames import without_pointing
+from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, no_data_mask
 from soxspipe.commonutils.response_basis import dispersion_binning
 from soxspipe.commonutils.spectrum_columns import (
     error_counts,
@@ -195,8 +196,24 @@ class extraction_stacking:
                     "the master header gives, so the spectra were merged with another binning. Please check the "
                     "binning cards of the frames."
                 )
-        medians = mergedDataframe.groupby(by=groupKeys).median()
-        binKeys = medians.index.to_numpy()
+        isNoData = no_data_mask(mergedDataframe)
+        hasQual = QUAL_COLUMN in mergedDataframe.columns
+        # A ROW WITH NO DATA HOLDS 0, WHICH WOULD PULL THE MEDIAN DOWN. IT STAYS OUT OF THE MEDIAN AND THE VARIANCE
+        contributors = mergedDataframe.loc[~isNoData].drop(columns=[QUAL_COLUMN] if hasQual else [])
+        contributorKeys = groupKeys[~isNoData]
+        medians = contributors.groupby(by=contributorKeys).median()
+        # EVERY BIN OF THE INPUT KEEPS ITS ROW. A BIN WITH NO CONTRIBUTOR HAS NO DATA IN ANY SPECTRUM
+        binKeys = np.unique(groupKeys)
+        medians = medians.reindex(binKeys)
+        hasNoContributor = ~np.isin(binKeys, contributorKeys)
+        zeroColumns = [name for name in medians.columns if name != "SNR"]
+        medians.loc[hasNoContributor, zeroColumns] = 0.0
+        if hasQual:
+            medians.insert(
+                list(mergedDataframe.columns).index(QUAL_COLUMN),
+                QUAL_COLUMN,
+                self._combined_qual(mergedDataframe, groupKeys, binKeys, isNoData),
+            )
         medians = medians.reset_index(drop=True)
         medians["WAVE"] = binKeys if stepKms is None else grid_wavelength(binKeys, stepKms)
         # THE FLUX IS THE MEDIAN, BUT THE MEDIAN OF THE INPUT ERRORS IS THE ERROR OF ONE SPECTRUM, NOT OF THE STACK
@@ -204,10 +221,42 @@ class extraction_stacking:
         isSoxs = self._is_soxs()
         errorName = require_error_column(mergedDataframe.columns, isSoxs)
         errorType = np.promote_types(np.asarray(mergedDataframe[errorName].to_numpy()).dtype, np.float32)
-        stackVariance = median_stack_variance(mergedDataframe, groupKeys).reindex(binKeys).to_numpy().astype(errorType)
+        stackVariance = median_stack_variance(contributors, contributorKeys).reindex(binKeys).to_numpy()
+        stackVariance = np.where(hasNoContributor, 0.0, stackVariance).astype(errorType)
         # SOXS HOLDS THE ERROR (DY-2350): THE STACK IS COMBINED AS A VARIANCE, AND ITS ROOT IS WRITTEN
         medians[errorName] = np.sqrt(stackVariance) if isSoxs else stackVariance
         return medians
+
+    @staticmethod
+    def _combined_qual(
+        mergedDataframe: pd.DataFrame, groupKeys: np.ndarray, binKeys: np.ndarray, isNoData: np.ndarray
+    ) -> np.ndarray:
+        """*the ``QUAL`` bits of each bin of a stack*
+
+        A bin takes every bit that a contributing spectrum carries. A spectrum with no data in the bin does not
+        contribute. A bin with no contributing spectrum has ``QUAL_NO_DATA``.
+
+        **Key Arguments:**
+
+        - ``mergedDataframe`` -- the concatenated spectra, with a ``QUAL`` column
+        - ``groupKeys`` -- the bin key of each row
+        - ``binKeys`` -- the sorted distinct bin keys
+        - ``isNoData`` -- *True* for each row with no data
+
+        **Return:**
+
+        - ``qual`` -- the integer bits of each bin of ``binKeys``
+        """
+        import numpy as np
+
+        qual = np.asarray(mergedDataframe[QUAL_COLUMN], dtype=np.int64)
+        binPosition = np.searchsorted(binKeys, groupKeys)
+        combined = np.zeros(len(binKeys), dtype=np.int64)
+        np.bitwise_or.at(combined, binPosition[~isNoData], qual[~isNoData])
+        hasNoContributor = np.ones(len(binKeys), dtype=bool)
+        hasNoContributor[binPosition[~isNoData]] = False
+        combined[hasNoContributor] = QUAL_NO_DATA
+        return combined.astype(np.int32)
 
     def stack_extractions(self, dataFrameList, notFlattened=False, orderJoins=None):
         """*merge the extractions of the nodding cycles, or of the nod positions of a stare-mode nodding SOF*
@@ -238,6 +287,7 @@ class extraction_stacking:
         """
         self.log.debug("starting the ``stack_extractions`` method")
 
+        import numpy as np
         import pandas as pd
         from astropy import units as u
         from astropy.table import Table
@@ -299,7 +349,10 @@ class extraction_stacking:
             bin_specification="center",
         )
 
-        groupedDataframe["SNR"] = groupedDataframe["FLUX_COUNTS"].values / error_counts(groupedDataframe)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            snr = groupedDataframe["FLUX_COUNTS"].values / error_counts(groupedDataframe)
+        # A BIN WITH NO DATA HAS NO SNR, AS IN THE MERGE
+        groupedDataframe["SNR"] = np.where(no_data_mask(groupedDataframe), np.nan, snr)
 
         # PREPARING THE HDU. WAVE IS A GRID POINT (SOXS) OR ROUNDED TO 4 DECIMALS (X-SHOOTER) BY THE GROUPING ABOVE.
         # ROUNDING IT TO 2 WOULD MOVE A LOG-GRID POINT BY UP TO HALF OF A BIN, SO ONLY THE LINEAR X-SHOOTER GRIDS KEEP

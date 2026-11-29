@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.qual_bits import QUAL_COLUMN, no_data_mask
 from soxspipe.commonutils.spectrum_columns import (
     ERR_COLUMN,
     FLUX_COLUMN,
@@ -106,6 +107,8 @@ def _flux_calibrated_columns(
         if name in spectrum.columns:
             columns[name] = _column_values(spectrum, name)
     columns["SNR"] = _column_values(spectrum, "SNR")
+    if QUAL_COLUMN in spectrum.columns:
+        columns[QUAL_COLUMN] = np.asarray(spectrum[QUAL_COLUMN], dtype=np.int32)
     return columns
 
 
@@ -342,6 +345,11 @@ class flux_calibration:
             responseFactors,
             extinctionCorrectionFactor,
         )
+
+        # A BIN WITH NO DATA HOLDS 0 AND STAYS 0 WHATEVER THE FACTORS ARE, SO NO NAN FROM THEM REACHES THE PRODUCT
+        isNoData = no_data_mask(self.extractedSpectrum)
+        flux_calibration = np.where(isNoData, 0.0, flux_calibration)
+        errorCalibrated = np.where(isNoData, 0.0, errorCalibrated)
 
         fluxCalSpectrum = pd.DataFrame(
             _flux_calibrated_columns(self.extractedSpectrum, flux_calibration, errorCalibrated, isSoxs, errorName)
