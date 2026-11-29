@@ -281,8 +281,9 @@ class flux_calibration:
         ``FLUX`` and ``ERR``, in front of ``FLUX_COUNTS`` and ``ERR_COUNTS``. ``ERR`` is ``ERR_COUNTS`` through exactly
         the factors of ``FLUX``. A stare spectrum, which carries a sky model and whose extraction recorded the width of
         its aperture in the QC table, also gets ``BGFLUX`` after ``ERR``: the sky times the aperture width, in
-        electrons, through the same factors as ``FLUX`` (see ``background_counts``). An X-Shooter spectrum, which has
-        ``VARIANCE``, keeps ``FLUX_CALIBRATED``, ``ERR_CALIBRATED`` and ``VARIANCE``.
+        electrons, through the same factors as ``FLUX`` (see ``background_counts``). The width is read from the QC table
+        that ``horne_extraction`` wrote, so the recipe must pass the same ``qc`` object on to the calibration. An
+        X-Shooter spectrum, which has ``VARIANCE``, keeps ``FLUX_CALIBRATED``, ``ERR_CALIBRATED`` and ``VARIANCE``.
 
         **Return:**
 
@@ -341,33 +342,20 @@ class flux_calibration:
         # THE RESPONSE SCALES FLAT-FIELDED ELECTRONS PER UNBINNED PIXEL, SO A BINNED SPECTRUM IS SCALED DOWN FIRST
         binning = dispersion_binning(self.header, self.arm, self.kw)
         counts = counts_per_unbinned_pixel(self.extractedSpectrum, binning)
-        flux_calibration = _calculate_flux_calibration(
-            counts,
-            self.exptime,
-            responseFactors,
-            extinctionCorrectionFactor,
-        )
-        # THE ERROR IS THE ERROR OF THE COUNTS, PASSED THROUGH THE SAME FACTORS AS THE FLUX
-        errorCalibrated = _calculate_flux_calibration(
-            error_counts(self.extractedSpectrum) / binning,
-            self.exptime,
-            responseFactors,
-            extinctionCorrectionFactor,
-        )
 
-        # THE SKY SUBTRACTED UNDER THE OBJECT, SUMMED OVER THE EXTRACTION APERTURE, IS CALIBRATED LIKE THE FLUX. ONLY A
-        # SOXS STARE SPECTRUM, WHICH CARRIES A SKY MODEL, HAS IT
-        backgroundCounts = background_counts(self.extractedSpectrum, self.qc) if isSoxs else None
-        backgroundCalibrated = (
-            None
-            if backgroundCounts is None
-            else _calculate_flux_calibration(
-                backgroundCounts / binning,
-                self.exptime,
-                responseFactors,
-                extinctionCorrectionFactor,
+        def calibrate_counts(unbinnedCounts: Any) -> Any:
+            """Pass counts per unbinned pixel through the exposure time, extinction and response factors."""
+            return _calculate_flux_calibration(
+                unbinnedCounts, self.exptime, responseFactors, extinctionCorrectionFactor
             )
-        )
+
+        flux_calibration = calibrate_counts(counts)
+        # THE ERROR IS THE ERROR OF THE COUNTS, PASSED THROUGH THE SAME FACTORS AS THE FLUX
+        errorCalibrated = calibrate_counts(error_counts(self.extractedSpectrum) / binning)
+        # THE SKY SUBTRACTED UNDER THE OBJECT, SUMMED OVER THE EXTRACTION APERTURE, GOES THROUGH THE SAME FACTORS TOO.
+        # ONLY A SOXS STARE SPECTRUM, WHICH CARRIES A SKY MODEL, HAS IT
+        backgroundCounts = background_counts(self.extractedSpectrum, self.qc) if isSoxs else None
+        backgroundCalibrated = None if backgroundCounts is None else calibrate_counts(backgroundCounts / binning)
 
         fluxCalSpectrum = pd.DataFrame(
             _flux_calibrated_columns(

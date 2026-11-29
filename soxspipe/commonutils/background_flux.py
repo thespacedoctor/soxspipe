@@ -18,36 +18,60 @@ Date Created
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
+    import pandas as pd
+    from astropy.table import Table
 
 APERTURE_WIDTH_QC_NAME = "EXTRACT APERTURE WIDTH"
 
 
-def aperture_width_px(qcTable: Any) -> float | None:
+def aperture_width_px(qcTable: pd.DataFrame | bool | None) -> float | None:
     """*the width in pixels of the extraction aperture that the extraction recorded in the QC table*
 
     **Key Arguments:**
 
-    - ``qcTable`` -- the QC table of the recipe, or *None*
+    - ``qcTable`` -- the QC table of the recipe. Anything that is not a data frame (*None*, or the *False* of a recipe
+      with no QC table) has no width
 
     **Return:**
 
-    - ``width`` -- the value of the last ``EXTRACT APERTURE WIDTH`` row. *None* when the table has no such row or the
-      value is not a finite number above 0
+    - ``width`` -- the value of the ``EXTRACT APERTURE WIDTH`` rows, which must all agree. *None* when the table has no
+      such row or the value is not a finite number above 0
+
+    **Raises:**
+
+    - ``ValueError`` -- if the rows hold different finite widths, such as two extractions with different apertures
+
+    **Usage:**
+
+        width = aperture_width_px(self.qc)
     """
     import pandas as pd
 
     if not isinstance(qcTable, pd.DataFrame) or not {"qc_name", "qc_value"} <= set(qcTable.columns):
         return None
     rows = qcTable.loc[qcTable["qc_name"] == APERTURE_WIDTH_QC_NAME, "qc_value"]
-    if rows.empty:
+    widths = pd.to_numeric(rows, errors="coerce")
+    finiteWidths = sorted({float(width) for width in widths if math.isfinite(width)})
+    if len(finiteWidths) > 1:
+        raise ValueError(
+            f"The QC table holds {len(finiteWidths)} different {APERTURE_WIDTH_QC_NAME} values "
+            f"({', '.join(f'{width:g}' for width in finiteWidths)} px), so the sky cannot be summed over one aperture."
+        )
+    if not finiteWidths or finiteWidths[0] <= 0:
         return None
-    width = pd.to_numeric(rows.iloc[-1:], errors="coerce").iloc[0]
-    return float(width) if math.isfinite(width) and width > 0 else None
+    return finiteWidths[0]
 
 
-def background_counts(spectrum: Any, qcTable: Any) -> Any:
+def background_counts(spectrum: pd.DataFrame | Table, qcTable: pd.DataFrame | bool | None) -> np.ndarray | None:
     """*the subtracted sky summed over the extraction aperture at each wavelength, in electrons*
+
+    The width of the aperture is read from the QC table that ``horne_extraction`` wrote, so the recipe must pass on the
+    same ``qc`` object that the extraction returned to the flux calibration. A table from another run, or one without
+    the extraction's rows, gives no background.
 
     **Key Arguments:**
 
@@ -58,6 +82,10 @@ def background_counts(spectrum: Any, qcTable: Any) -> Any:
 
     - ``counts`` -- ``SKY_COUNTS`` times the aperture width, in float64. *None* when the spectrum has no
       ``SKY_COUNTS`` column or the extraction recorded no aperture width, as in a nod or offset spectrum
+
+    **Usage:**
+
+        counts = background_counts(mergedSpectrum, self.qc)
     """
     import numpy as np
 

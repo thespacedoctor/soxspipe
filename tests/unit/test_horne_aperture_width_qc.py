@@ -38,10 +38,11 @@ def _extract(
     hasSkyModel: bool = True,
     carrySkyCounts: bool = True,
     notFlattened: str = "",
+    rowCounts: tuple[int, ...] = (APERTURE_ROWS,),
 ) -> pd.DataFrame:
-    """Run the extraction with a rectified sky image of ``APERTURE_ROWS`` rows and return its QC table."""
+    """Run the extraction with one rectified sky image per entry of ``rowCounts`` and return its QC table."""
     extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
-    skyImage = {"fluxSky": np.full((APERTURE_ROWS, 3), FLAT_SKY)}
+    skyImages = [{"fluxSky": np.full((rows, 3), FLAT_SKY)} for rows in rowCounts]
 
     class SkyTransformer:
         def __init__(self, **kwargs: object) -> None:
@@ -51,13 +52,13 @@ def _extract(
             pass
 
         def get_order_slices(self) -> list[pd.DataFrame]:
-            return [pd.DataFrame({"order": [10, 10]})]
+            return [pd.DataFrame({"order": [10, 10]}) for _ in rowCounts]
 
         def get_order_wavelength_ranges(self) -> list[tuple[float, float]]:
-            return [(499.0, 503.0)]
+            return [(499.0, 503.0) for _ in rowCounts]
 
         def get_order_rectified(self) -> list[dict[str, np.ndarray]]:
-            return [skyImage]
+            return skyImages
 
     monkeypatch.setattr(
         importlib.import_module("soxspipe.commonutils.image_transformer"), "image_transformer", SkyTransformer
@@ -78,6 +79,14 @@ def test_the_extraction_records_the_rows_of_the_rectified_sky_as_the_aperture_wi
 
     # ASSERT
     assert aperture_width_px(qc) == APERTURE_ROWS
+
+
+def test_the_extraction_raises_when_the_rectified_sky_images_differ_in_row_count(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE, ACT, ASSERT: ONE APERTURE WIDTH CANNOT DESCRIBE ORDERS WITH DIFFERENT ROW COUNTS
+    with pytest.raises(ValueError, match=r"10.*12"):
+        _extract(log, monkeypatch, rowCounts=(12, 10))
 
 
 def test_the_extraction_records_no_aperture_width_without_a_sky_model(

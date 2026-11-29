@@ -79,7 +79,7 @@ def test_background_counts_is_none_without_a_qc_table() -> None:
     assert counts is None
 
 
-def test_aperture_width_is_the_last_row_when_the_extraction_recorded_it_twice() -> None:
+def test_aperture_width_is_the_value_when_the_extraction_recorded_it_twice_and_the_rows_agree() -> None:
     # ARRANGE: THE TWO NOD POSITIONS OF A STARE-MODE NODDING SOF EACH RECORD THE WIDTH
     qc = pd.concat([_aperture_qc(12), _aperture_qc(12)], ignore_index=True)
 
@@ -88,6 +88,15 @@ def test_aperture_width_is_the_last_row_when_the_extraction_recorded_it_twice() 
 
     # ASSERT
     assert width == 12.0
+
+
+def test_aperture_width_raises_and_names_the_widths_when_the_recorded_rows_disagree() -> None:
+    # ARRANGE
+    qc = pd.concat([_aperture_qc(12), _aperture_qc(14)], ignore_index=True)
+
+    # ACT, ASSERT
+    with pytest.raises(ValueError, match=r"12.*14"):
+        aperture_width_px(qc)
 
 
 @pytest.mark.parametrize("badWidth", [0, -3, np.nan, "wide"], ids=["zero", "negative", "nan", "text"])

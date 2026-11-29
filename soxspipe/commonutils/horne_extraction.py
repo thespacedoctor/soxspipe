@@ -566,7 +566,7 @@ class horne_extraction(base_util):
             toHeader=True,
         )
 
-    def _record_aperture_width_qc(self, orderRectifiedImages):
+    def _record_aperture_width_qc(self, orderRectifiedImages: "list[dict[str, np.ndarray]]") -> None:
         """*add the ``EXTRACT APERTURE WIDTH`` QC: the rows of the rectified sky, which the flux calibration reads for
         BGFLUX (DY-2351)*
 
@@ -579,6 +579,10 @@ class horne_extraction(base_util):
 
         - ``orderRectifiedImages`` -- the rectified images of each order, whose ``fluxSky`` has one row per aperture
           pixel
+
+        **Raises:**
+
+        - ``ValueError`` -- if the ``fluxSky`` images of the orders differ in their number of rows
         """
         from soxspipe.commonutils.background_flux import APERTURE_WIDTH_QC_NAME
         from soxspipe.commonutils.toolkit import append_qc, utcnow_string
@@ -588,11 +592,17 @@ class horne_extraction(base_util):
         skyImages = [images["fluxSky"] for images in orderRectifiedImages if "fluxSky" in images]
         if not skyImages:
             return
+        rowCounts = sorted({int(image.shape[0]) for image in skyImages})
+        if len(rowCounts) > 1:
+            raise ValueError(
+                "The rectified sky images of the orders have different numbers of rows "
+                f"({', '.join(map(str, rowCounts))}), so there is no single aperture width to sum the sky over."
+            )
         self.qc = append_qc(
             self.qc,
             recipeName=self.recipeName,
             qcName=APERTURE_WIDTH_QC_NAME,
-            qcValue=int(skyImages[0].shape[0]),
+            qcValue=rowCounts[0],
             qcComment="Extraction aperture width the sky is summed over",
             obsDateUtc=self.dateObs,
             reductionDateUtc=utcnow_string(),
