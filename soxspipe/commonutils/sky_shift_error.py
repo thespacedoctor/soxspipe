@@ -6,9 +6,10 @@ n. Its formula depends on where the shift came from (DY-2307):
 - a shift measured from the sky lines of the order has the standard error of the median of the kept line offsets,
   ``scatter * sqrt(pi / 2) / sqrt(n)``;
 - a shift predicted by a model has the model's rms in px, times the dispersion of the order. The model's rms for the
-  VIS r order is in ``r-from-i-transfer``, and for the u and g orders in ``ug-wavelength-transfer``. A NIR order of the
-  global fit has the standard error of its own offset (``nir_sky_refit``), or, with no offset of its own, the rms of
-  the fit (``SKY FIT RMS PX``);
+  VIS r order is in ``r-from-i-transfer``, and for the u and g orders in ``ug-wavelength-transfer``;
+- a NIR order of the global fit with its own offset has the standard error of that offset (``nir_sky_refit``). Every
+  other NIR order of the fit (the model alone, or its own measured shift) has the rms of the fit (``SKY FIT RMS PX``)
+  times the dispersion, with no root of n (``nir_shift_error_nm``);
 - an order that was not shifted has the fixed per-arm uncertainty of an untuned wavelength solution, in the
   ``sky-shift-uncertainty-nm`` block of the detector parameters.
 
@@ -27,7 +28,9 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NamedTuple
+
+from soxspipe.commonutils.nir_sky_refit import SOURCE_OWN_OFFSET
 
 # THE STANDARD ERROR OF THE MEDIAN OF A NORMAL SAMPLE IS THIS FACTOR TIMES THE STANDARD ERROR OF THE MEAN (1.2533)
 MEDIAN_ERROR_FACTOR = math.sqrt(math.pi / 2)
@@ -36,8 +39,10 @@ MEDIAN_ERROR_FACTOR = math.sqrt(math.pi / 2)
 SKY_SHIFT_ERROR_QC_PATTERN = re.compile(r"SKY SHIFT O\d+ ERR")
 
 UNCERTAINTY_KEY = "sky-shift-uncertainty-nm"
-# A MEASURED SHIFT NEEDS THIS MANY KEPT LINES TO HAVE A SCATTER, AND SO A STANDARD ERROR OF ITS MEDIAN (DY-2360)
-MIN_LINES_FOR_SCATTER = 2
+# WHAT A NIR ORDER'S ERROR IS BASED ON (nir_shift_error_nm): ITS OWN OFFSET, THE FIT RMS, OR THE UNTUNED VALUE
+NIR_OFFSET_BASIS = "offset"
+NIR_FIT_BASIS = "fit"
+NIR_UNTUNED_BASIS = "untuned"
 
 # THE TWO WAYS A SOLUTION CAN BE LEFT UNTUNED: TUNING SWITCHED OFF OR AN ORDER THAT FAILED (untuned), AND TUNING
 # SKIPPED BECAUSE AN ARC IS ATTACHED TO THE SCIENCE FRAME (attached-arc, DY-1665)
@@ -122,3 +127,54 @@ def uncertainty_of_untuned_order_nm(detectorParams: Mapping[str, Any], kind: str
     if not math.isfinite(errorNm) or errorNm <= 0:
         raise ValueError(f"the {UNCERTAINTY_KEY} detector parameters need a finite positive `{kind}` value")
     return errorNm
+
+
+class nir_shift_error(NamedTuple):
+    """The uncertainty (nm) of a NIR order's applied sky shift and the ``NIR_*_BASIS`` that gave it."""
+
+    valueNm: float
+    basis: str
+
+
+def nir_shift_error_nm(
+    source: str | None,
+    offsetErrorPx: float | None,
+    dispersionNmPerPx: float | None,
+    fitRmsPx: float | None,
+    untunedNm: float | None,
+) -> nir_shift_error | None:
+    """*the uncertainty of a NIR order's sky shift, by where the shift came from (DY-2307, DY-2360)*
+
+    - ``SOURCE_OWN_OFFSET`` with an offset error: that standard error (px) times ``|dispersion|``
+    - any other order of a global fit (``SOURCE_GLOBAL``, ``SOURCE_OWN_SEED``): ``fitRmsPx`` times ``|dispersion|``,
+      with no root of n. An own-offset order with no offset error, which the fit never gives, takes this too
+    - no shift (``source`` *None*), or no finite fit rms to use, as on the per-order fallback: ``untunedNm``
+
+    **Key Arguments:**
+
+    - ``source`` -- the ``order_sky_correction.source`` of the order, or *None* if no shift was applied
+    - ``offsetErrorPx`` -- the standard error (px) of the order's own offset, or *None*
+    - ``dispersionNmPerPx`` -- the signed dispersion (nm/px) of the order, or *None* if it has none
+    - ``fitRmsPx`` -- ``SKY FIT RMS PX``, the rms (px) of the global fit, or *None* if no fit was used
+    - ``untunedNm`` -- the arm's ``untuned`` value (nm), or *None* if it has none
+
+    **Return:**
+
+    - ``error`` -- the ``nir_shift_error``, or *None* if the order needs ``untunedNm`` and the arm has none
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.sky_shift_error import nir_shift_error_nm
+    error = nir_shift_error_nm(
+        correction.source, correction.offsetErrorPx, correction.geometry.dispersionNmPerPx, result.rmsPx, untunedNm
+    )
+    ```
+    """
+    if source is not None and dispersionNmPerPx is not None:
+        scaleNm = abs(dispersionNmPerPx)
+        if source == SOURCE_OWN_OFFSET and offsetErrorPx is not None:
+            return nir_shift_error(offsetErrorPx * scaleNm, NIR_OFFSET_BASIS)
+        if fitRmsPx is not None and math.isfinite(fitRmsPx):
+            return nir_shift_error(fitRmsPx * scaleNm, NIR_FIT_BASIS)
+    return None if untunedNm is None else nir_shift_error(untunedNm, NIR_UNTUNED_BASIS)

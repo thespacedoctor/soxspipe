@@ -72,6 +72,11 @@ MIN_OWN_SEED_LINES = 2
 OFFSET_SHRINK_Z = 3.0
 # AN ORDER IS REPORTED AS TAKING ITS OWN OFFSET (``source``) WHEN THAT OFFSET IS AT LEAST THIS MANY px
 SOURCE_OFFSET_PX = 0.1
+# THE VALUES OF ``order_sky_correction.source``: THE MODEL ALONE, THE MODEL PLUS THE ORDER'S OWN OFFSET, AND THE
+# ORDER'S OWN MEASURED SHIFT
+SOURCE_GLOBAL = "global"
+SOURCE_OWN_OFFSET = "own-offset"
+SOURCE_OWN_SEED = "own-seed"
 # STANDARD ERROR OF A MEDIAN, IN UNITS OF sigma / sqrt(n), FOR NORMAL SCATTER
 MEDIAN_SE_FACTOR = 1.2533
 # THE FIRST MATCH USES THE RIGID SEED, THE LATER ONES THE PREVIOUS FIT
@@ -137,9 +142,10 @@ class order_sky_correction:
     - ``geometry`` -- the order's ``order_geometry``
     - ``perOrderOffsetPx`` -- the part of ``shiftPx`` that is this order's own offset from the global model, 0 when
       unsupported. Default 0
-    - ``source`` -- where ``shiftPx`` came from: ``global`` (the model), ``own-offset`` (the model plus an offset of at
-      least ``SOURCE_OFFSET_PX`` from the order's own lines) or ``own-seed`` (the order's own measured shift, kept
-      because it has too few lines for an offset, or because no line matched about either seed). Default ``global``
+    - ``source`` -- where ``shiftPx`` came from: ``SOURCE_GLOBAL`` (the model), ``SOURCE_OWN_OFFSET`` (the model plus an
+      offset of at least ``SOURCE_OFFSET_PX`` from the order's own lines) or ``SOURCE_OWN_SEED`` (the order's own
+      measured shift, kept because it has too few lines for an offset, or because no line matched about either seed).
+      Default ``SOURCE_GLOBAL``
     - ``globalSeedLines`` -- the lines the order matched about the global seed within ``MAX_TIGHT_TOLERANCE_NM`` in the
       first round, or *None* if it supplied none. Default *None*
     - ``ownSeedLines`` -- the same about the order's own seed, or *None* if it had no usable own seed. Default *None*
@@ -154,7 +160,7 @@ class order_sky_correction:
     nLines: int
     geometry: order_geometry
     perOrderOffsetPx: float = 0.0
-    source: str = "global"
+    source: str = SOURCE_GLOBAL
     globalSeedLines: int | None = None
     ownSeedLines: int | None = None
     offsetErrorPx: float | None = None
@@ -571,7 +577,14 @@ def _fit_order_slopes(lines, t, globalResidual, kept, settings):
     return slopes, newKept
 
 
-def _order_offsets(lineOrders, residual):
+class order_offset(NamedTuple):
+    """An order's offset from the global model and the standard error of that offset, both in px (DY-2360)."""
+
+    valuePx: float
+    errorPx: float
+
+
+def _order_offsets(lineOrders: np.ndarray, residual: np.ndarray) -> dict[int, order_offset]:
     """*the part of each order's median offset from the global model that is statistically significant (px)*
 
     An order keeps ``z^2 / (z^2 + OFFSET_SHRINK_Z^2)`` of its median residual, with ``z`` the median in standard errors.
@@ -580,22 +593,20 @@ def _order_offsets(lineOrders, residual):
 
     **Return:**
 
-    - ``offsets`` -- ``{order: offset (px)}``
-    - ``standardErrors`` -- ``{order: standard error (px) of its median residual}``, for the same orders (DY-2360)
+    - ``offsets`` -- ``{order: order_offset}``: the kept offset and the standard error of the order's median residual
     """
     orders = [o for o in np.unique(lineOrders) if (lineOrders == o).sum() >= MIN_OFFSET_LINES]
     if not orders:
-        return {}, {}
+        return {}
     medians = {o: float(np.median(residual[lineOrders == o])) for o in orders}
     within = np.concatenate([residual[lineOrders == o] - medians[o] for o in orders])
     sigma = max(MAD_TO_SIGMA * float(np.median(np.abs(within))), MIN_CLIP_SCALE_PX)
     offsets = {}
-    standardErrors = {}
     for o in orders:
-        standardErrors[o] = sigma * MEDIAN_SE_FACTOR / math.sqrt((lineOrders == o).sum())
-        z2 = (medians[o] / standardErrors[o]) ** 2
-        offsets[o] = medians[o] * z2 / (z2 + OFFSET_SHRINK_Z**2)
-    return offsets, standardErrors
+        standardError = sigma * MEDIAN_SE_FACTOR / math.sqrt((lineOrders == o).sum())
+        z2 = (medians[o] / standardError) ** 2
+        offsets[o] = order_offset(medians[o] * z2 / (z2 + OFFSET_SHRINK_Z**2), standardError)
+    return offsets
 
 
 def _fit_with_offsets(design, y, lineOrders, clipSigma):
@@ -607,31 +618,36 @@ def _fit_with_offsets(design, y, lineOrders, clipSigma):
 
     **Return:**
 
-    - ``(coefficients, kept, offsets, offsetErrors)`` -- ``offsetErrors`` are the standard errors (px) of the last
-      round's offsets. *None* if the design matrix is rank-deficient
+    - ``(coefficients, kept, offsets)`` -- ``offsets`` is ``{order: order_offset}`` of the last round. *None* if the
+      design matrix is rank-deficient
     """
     fit = _robust_fit(design, y, clipSigma)
     offsets = {}
-    offsetErrors = {}
     for _ in range(OFFSET_ITERATIONS):
         if fit is None:
             return None
-        offsets, offsetErrors = _order_offsets(lineOrders, y - design @ fit[0])
-        offsetPx = np.array([offsets.get(o, 0.0) for o in lineOrders])
+        offsets = _order_offsets(lineOrders, y - design @ fit[0])
+        offsetPx = _offsets_px(offsets, lineOrders)
         fit = _robust_fit(design, y - offsetPx, clipSigma)
     if fit is None:
         return None
-    return fit[0], fit[1], offsets, offsetErrors
+    return fit[0], fit[1], offsets
 
 
-def _build_corrections(lines, coefficients, slopes, offsets, offsetErrors, kept, geometry, normalise, settings):
+def _offsets_px(offsets: Mapping[int, order_offset], lineOrders: np.ndarray) -> np.ndarray:
+    """*the offset (px) of the order of each line, 0 for an order with none*"""
+    return np.array([offsets[o].valuePx if o in offsets else 0.0 for o in lineOrders])
+
+
+def _build_corrections(lines, coefficients, slopes, offsets, kept, geometry, normalise, settings):
     """*the ``order_sky_correction`` of every order in ``geometry``*"""
     nOrderTerms = settings.orderDeg + 1
     counts = lines.loc[kept, "order"].value_counts()
     corrections = {}
     for o, orderGeometry in geometry.items():
         m = float(normalise(o))
-        offset = float(offsets.get(o, 0.0))
+        orderOffset = offsets.get(o)
+        offset = 0.0 if orderOffset is None else float(orderOffset.valuePx)
         shiftPx = float(sum(coefficients[i] * m**i for i in range(nOrderTerms))) + offset
         along = [float(c) for c in coefficients[nOrderTerms:]] or [0.0]
         slope = float(slopes.get(o, 0.0))
@@ -644,8 +660,8 @@ def _build_corrections(lines, coefficients, slopes, offsets, offsetErrors, kept,
             nLines=int(counts.get(o, 0)),
             geometry=orderGeometry,
             perOrderOffsetPx=offset,
-            source="own-offset" if abs(offset) >= SOURCE_OFFSET_PX else "global",
-            offsetErrorPx=float(offsetErrors[o]) if o in offsetErrors else None,
+            source=SOURCE_OWN_OFFSET if abs(offset) >= SOURCE_OFFSET_PX else SOURCE_GLOBAL,
+            offsetErrorPx=None if orderOffset is None else float(orderOffset.errorPx),
         )
     return corrections
 
@@ -713,8 +729,8 @@ def fit_nir_sky_model(lines, geometry, settings) -> sky_refit_result:
     fit = _fit_with_offsets(design, residual, lineOrders, settings.clipSigma)
     if fit is None:
         return _fallback(lines, "the global model is rank-deficient (too few distinct orders or positions)")
-    coefficients, kept, offsets, offsetErrors = fit
-    offsetPx = np.array([offsets.get(o, 0.0) for o in lineOrders])
+    coefficients, kept, offsets = fit
+    offsetPx = _offsets_px(offsets, lineOrders)
     slopes, kept = _fit_order_slopes(lines, t, residual - design @ coefficients - offsetPx, kept, settings)
 
     modelPx = design @ coefficients + offsetPx + np.array([slopes.get(o, 0.0) for o in lineOrders]) * t
@@ -724,9 +740,7 @@ def fit_nir_sky_model(lines, geometry, settings) -> sky_refit_result:
         return _fallback(lines, f"fit rms {rmsPx:0.2f} px (max {MAX_GLOBAL_RMS_PX})", rmsPx, clipFraction)
 
     lines = lines.assign(residualPx=residual, modelPx=modelPx, clipped=~kept)
-    corrections = _build_corrections(
-        lines, coefficients, slopes, offsets, offsetErrors, kept, geometry, normalise, settings
-    )
+    corrections = _build_corrections(lines, coefficients, slopes, offsets, kept, geometry, normalise, settings)
     return sky_refit_result(
         corrections, tuple(float(c) for c in coefficients), int(kept.sum()), rmsPx, clipFraction, lines, None
     )
@@ -902,7 +916,7 @@ def _kept_own_seed_corrections(orderLines, geometry, seedPx, ownSeedsPx):
         seedLines[o] = (match.globalLines, match.ownLines)
         if match.keepsOwnSeed and len(match.matched) < MIN_OFFSET_LINES:
             rigid = _rigid_correction(o, ownSeedsPx[o], geometry[o])
-            kept[o] = replace(rigid, nLines=len(match.matched), source="own-seed")
+            kept[o] = replace(rigid, nLines=len(match.matched), source=SOURCE_OWN_SEED)
         else:
             frames.append(match.matched)
     return frames, kept, seedLines

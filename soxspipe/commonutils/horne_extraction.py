@@ -20,12 +20,16 @@ from .extraction_notes import extraction_note_logger, format_extraction_notes
 from .figure_guard import closes_its_figures
 from .filenamer import filenamer
 from .on_target_frames import with_frame_accounting
+from .nir_sky_refit import SOURCE_GLOBAL, SOURCE_OWN_OFFSET, SOURCE_OWN_SEED
 from .sky_shift_error import (
     ATTACHED_ARC_KEY,
-    MIN_LINES_FOR_SCATTER,
+    NIR_FIT_BASIS,
+    NIR_OFFSET_BASIS,
+    NIR_UNTUNED_BASIS,
     UNCERTAINTY_KEY,
     UNTUNED_KEY,
     median_standard_error_nm,
+    nir_shift_error_nm,
     sky_shift_error_qc_name,
     uncertainty_of_untuned_order_nm,
 )
@@ -39,7 +43,7 @@ if TYPE_CHECKING:
     from astropy.io.fits import Header
 
     from .log_grid_merge import OrderPixels
-    from .nir_sky_refit import order_sky_correction
+    from .nir_sky_refit import order_sky_correction, sky_refit_result
 
 os.environ["TERM"] = "vt100"
 
@@ -81,6 +85,12 @@ SHIFT_SOURCE_MODEL = "model"
 SHIFT_SOURCE_NONE = "none"
 # AN ORDER THE TUNING NEVER MEASURED (NO DATA OR NO MATCHED LINE) HAS NO STATISTICS TO CARRY ITS SOURCE
 NO_SKY_LINE_SHIFT_SOURCE = shift_source(SHIFT_SOURCE_NONE, "no sky line matched")
+# THE SKY SHIFT O<n> SRC CLASS OF A NIR GLOBAL-FIT ORDER BY ITS SOURCE: ONLY AN OWN-SEED ORDER KEEPS ITS MEASURED SHIFT
+NIR_SOURCE_CLASSES = {
+    SOURCE_GLOBAL: SHIFT_SOURCE_MODEL,
+    SOURCE_OWN_OFFSET: SHIFT_SOURCE_MODEL,
+    SOURCE_OWN_SEED: SHIFT_SOURCE_MEASURED,
+}
 # THE 80-CHARACTER FITS CARD LEAVES ABOUT 31 CHARACTERS FOR THE COMMENT OF A SKY SHIFT O<n> SRC CARD
 SNR_REFUSAL_COMMENT = "sky-line SNR below threshold"
 SECOND_LINE_REFUSAL_COMMENT = "2nd sky line SNR below min"
@@ -95,14 +105,18 @@ ERROR_MEASURED_COMMENT = "SE of median of sky lines"
 ERROR_R_PREDICTED_COMMENT = "r-from-i model rms"
 ERROR_R_COMBINED_COMMENT = "measured + r-from-i model"
 ERROR_UG_MODEL_COMMENT = "u/g model rms"
-ERROR_NIR_OFFSET_COMMENT = "SE of own offset"
-ERROR_NIR_FIT_COMMENT = "global-fit rms"
 ERROR_UNTUNED_COMMENT = "untuned arm value"
 ERROR_ATTACHED_ARC_COMMENT = "attached-arc arm value"
 # THE ERROR CARD IS WRITTEN TO THE 5TH DECIMAL (0.01 pm): THE VALUES ARE 0.0008 TO 0.08 nm
 SHIFT_ERROR_DECIMALS = 5
 # THE COMMENT OF THE ERROR CARD OF AN ORDER THE TUNING LEFT UNSHIFTED, BY THE KEY OF ITS sky-shift-uncertainty-nm VALUE
 UNTUNED_ERROR_COMMENTS = {UNTUNED_KEY: ERROR_UNTUNED_COMMENT, ATTACHED_ARC_KEY: ERROR_ATTACHED_ARC_COMMENT}
+# THE COMMENT OF THE ERROR CARD OF A NIR ORDER, BY WHAT ITS ERROR IS BASED ON (nir_shift_error_nm)
+NIR_ERROR_COMMENTS = {
+    NIR_OFFSET_BASIS: "SE of own offset",
+    NIR_FIT_BASIS: "global-fit rms",
+    NIR_UNTUNED_BASIS: ERROR_UNTUNED_COMMENT,
+}
 
 # WIDTH IN COLUMNS OVER WHICH THE LOCAL FRACTION OF USABLE PIXELS IS MEASURED IN EACH SLIT ROW
 PROFILE_SUPPORT_WINDOW = 51
@@ -1389,7 +1403,7 @@ class horne_extraction(base_util):
                 extractedOrdersDF, arm, orders, shiftsNm, orderStats, dispersions, True
             )
             return tuned, SKY_TUNING_PER_ORDER_QC_VALUE
-        return self._apply_global_fit(extractedOrdersDF, orders, result, orderStats), SKY_TUNING_GLOBAL_QC_VALUE
+        return self._apply_global_fit(extractedOrdersDF, orders, result), SKY_TUNING_GLOBAL_QC_VALUE
 
     def _print_and_note(self, message):
         """Print a message and, when the log collects extraction notes, note it for the QC plots."""
@@ -1483,7 +1497,7 @@ class horne_extraction(base_util):
         except (TypeError, ValueError):
             return None
 
-    def _apply_global_fit(self, extractedOrdersDF, orders, result, orderStats):
+    def _apply_global_fit(self, extractedOrdersDF, orders, result):
         """*add the global fit's corrections to the wavelengths and record the sky-shift, error and fit QCs*
 
         **Key Arguments:**
@@ -1491,7 +1505,6 @@ class horne_extraction(base_util):
         - ``extractedOrdersDF`` -- a data-frame containing the extracted orders
         - ``orders`` -- the orders, in the order the QCs are recorded
         - ``result`` -- the ``sky_refit_result`` of a fit that did not fall back
-        - ``orderStats`` -- the first-pass sky-line statistics of each measured order
 
         **Return:**
 
@@ -1525,18 +1538,17 @@ class horne_extraction(base_util):
                 f"\t\t{correction.shift_nm:0.2f} nm shift (slope {correction.slope_px:0.2f} px) applied to order "
                 f"{orderText} from {correction.nLines} sky lines ({correction.source}{seedText})"
             )
-            if correction.source == "own-seed":
+            if correction.source == SOURCE_OWN_SEED:
                 self.log.info(
                     f"order {orderText}: {correction.nLines} sky lines are too few for an offset, "
                     "so the order keeps its own measured shift"
                 )
             self._record_order_shift_qc(o, correction.shift_nm, correction.shiftPx)
-            # ONLY AN OWN-SEED ORDER KEEPS ITS MEASURED SHIFT; GLOBAL AND OWN-OFFSET SHIFTS COME FROM THE MODEL
-            sourceValue = SHIFT_SOURCE_MEASURED if correction.source == "own-seed" else SHIFT_SOURCE_MODEL
+            sourceValue = NIR_SOURCE_CLASSES[correction.source]
             sources[int(o)] = shift_source(sourceValue, f"{correction.source} fit, {correction.nLines} sky lines")
             self._record_order_source_qc(o, sources[int(o)])
         self.skyShiftSources = {o: source.value for o, source in sources.items()}
-        self._record_global_fit_errors(orders, result, orderStats)
+        self._record_global_fit_errors(orders, result)
         self._record_global_fit_qcs(result)
         if self.debug:
             self._plot_nir_sky_fit(result)
@@ -1679,8 +1691,12 @@ class horne_extraction(base_util):
         return arm.upper() == "VIS" and self.inst.upper() == "SOXS"
 
     def _is_soxs_nir(self, arm):
-        """Return whether the arm is the SOXS NIR arm, the only other one with ``SKY SHIFT O<n> ERR`` QCs (DY-2360)."""
+        """Return whether the arm is the SOXS NIR arm (DY-2360)."""
         return arm.upper() == "NIR" and self.inst.upper() == "SOXS"
+
+    def _has_sky_shift_error_formulas(self, arm):
+        """Return whether the arm has ``SKY SHIFT O<n> ERR`` QCs: the SOXS VIS and NIR arms (DY-2359, DY-2360)."""
+        return self._is_soxs_vis(arm) or self._is_soxs_nir(arm)
 
     def _order_dispersions(self, extractedOrdersDF, uniqueOrders, tolerateReadErrors):
         """*the signed dispersion of each order, optionally returning none if the dispersion map cannot be read*
@@ -2324,8 +2340,9 @@ class horne_extraction(base_util):
         """*the uncertainty of the sky shift of each order, from where its shift came from (DY-2359, DY-2307)*
 
         Only the SOXS VIS and NIR arms have these formulas. The NIR global fit does not come here (see
-        ``_record_global_fit_errors``), but its per-order fallback does. An order whose uncertainty cannot be found,
-        because the arm has no ``untuned`` value, gets no error and one warning names it.
+        ``_record_global_fit_errors``), but its per-order fallback does, and has no ``SKY FIT RMS PX``, so every NIR
+        order has the ``untuned`` value. An order whose uncertainty cannot be found, because the arm has no ``untuned``
+        value, gets no error and one warning names it.
 
         **Key Arguments:**
 
@@ -2339,12 +2356,12 @@ class horne_extraction(base_util):
 
         - ``errors`` -- ``{order: shift_error}``, empty for an arm with no error formulas
         """
+        if not self._has_sky_shift_error_formulas(arm):
+            return {}
         if self._is_soxs_vis(arm):
             found = {o: self._vis_order_error(o, sources[o], orderStats.get(o), dispersions) for o in uniqueOrders}
-        elif self._is_soxs_nir(arm):
-            found = {o: self._nir_order_error(sources[o], orderStats.get(o)) for o in uniqueOrders}
         else:
-            return {}
+            found = {o: self._nir_correction_error(None, None) for o in uniqueOrders}
         return self._keep_found_errors(found, uniqueOrders)
 
     def _keep_found_errors(
@@ -2397,7 +2414,7 @@ class horne_extraction(base_util):
         from soxspipe.commonutils.ug_wavelength_transfer import load_ug_rms_px
 
         if source.value == SHIFT_SOURCE_MEASURED:
-            return self._measured_order_error(stats)
+            return shift_error(median_standard_error_nm(stats["scatterNm"], stats["nLines"]), ERROR_MEASURED_COMMENT)
         if source.value == SHIFT_SOURCE_MODEL and stats is not None:
             return stats["shiftError"]
         if source.value == SHIFT_SOURCE_MODEL:
@@ -2412,82 +2429,62 @@ class horne_extraction(base_util):
         valueNm = uncertainty_of_untuned_order_nm(self.detectorParams, kind)
         return None if valueNm is None else shift_error(valueNm, UNTUNED_ERROR_COMMENTS[kind])
 
-    def _measured_order_error(self, stats: Mapping[str, Any]) -> shift_error | None:
-        """*the uncertainty of a shift measured from the order's own sky lines: the standard error of their median*
-
-        One kept line has no scatter, so the order has the per-arm ``untuned`` value instead (DY-2360). The VIS guards
-        keep at least ``MIN_LINES_FOR_SCATTER`` lines, so only a NIR order tuned on its own can be there.
-
-        **Key Arguments:**
-
-        - ``stats`` -- the order's sky-line statistics: ``nLines`` and ``scatterNm``
-
-        **Return:**
-
-        - ``error`` -- the order's ``shift_error``, or *None* if it needs the ``untuned`` value and the arm has none
-        """
-        if stats["nLines"] < MIN_LINES_FOR_SCATTER:
-            return self._untuned_error(UNTUNED_KEY)
-        return shift_error(median_standard_error_nm(stats["scatterNm"], stats["nLines"]), ERROR_MEASURED_COMMENT)
-
-    def _nir_order_error(self, source: shift_source, stats: Mapping[str, Any] | None) -> shift_error | None:
-        """*the uncertainty of one NIR order tuned on its own: its standard error or the untuned value*
-
-        - ``measured``: the standard error of the median of the kept sky-line offsets
-        - ``none``: the per-arm untuned value, as the shift is a placeholder; *None* if the arm has no such value
-
-        **Key Arguments:**
-
-        - ``source`` -- the ``shift_source`` of the order's applied shift
-        - ``stats`` -- the order's sky-line statistics, or *None* if it was not measured
-
-        **Return:**
-
-        - ``error`` -- the order's ``shift_error``, or *None* when the arm has no ``untuned`` value for it
-        """
-        if source.value == SHIFT_SOURCE_MEASURED:
-            return self._measured_order_error(stats)
-        return self._untuned_error(UNTUNED_KEY)
-
-    def _record_global_fit_errors(
-        self, orders: Sequence[Any], result: Any, orderStats: Mapping[Any, dict[str, Any]]
-    ) -> None:
+    def _record_global_fit_errors(self, orders: Sequence[Any], result: "sky_refit_result") -> None:
         """*write the ``SKY SHIFT O<n> ERR`` QC of every order of a NIR global fit (DY-2360, DY-2307)*
 
-        - ``own-seed`` (the order's own measured shift): the standard error of the median of its first-pass lines
-        - ``own-offset`` (the model plus an offset of the order's own): the standard error of that offset
-        - ``global`` (the model alone, even for an order with no lines): ``SKY FIT RMS PX`` times the dispersion
-        - no correction (no shift applied): the per-arm untuned value
+        The formula is ``nir_shift_error_nm``: the standard error of the offset of an ``own-offset`` order,
+        ``SKY FIT RMS PX`` times the dispersion for every other order with a correction (``global``, and ``own-seed``,
+        whose own measured shift is not given a standard error of its median), and the ``untuned`` value for an order
+        with no correction.
 
         **Key Arguments:**
 
         - ``orders`` -- the orders, in the order the QCs are recorded
         - ``result`` -- the ``sky_refit_result`` of a fit that did not fall back
-        - ``orderStats`` -- the first-pass sky-line statistics of each measured order, which give the ``own-seed`` error
         """
-        found = {
-            o: self._nir_correction_error(result.corrections.get(int(o)), result.rmsPx, orderStats.get(o))
-            for o in orders
-        }
+        found = {o: self._nir_correction_error(result.corrections.get(int(o)), result.rmsPx) for o in orders}
         for o, error in self._keep_found_errors(found, orders).items():
             self._record_order_error_qc(o, error)
 
     def _nir_correction_error(
-        self, correction: Any, rmsPx: float, stats: Mapping[str, Any] | None
+        self, correction: "order_sky_correction | None", fitRmsPx: float | None
     ) -> shift_error | None:
-        """Return the ``shift_error`` of one order of a NIR global fit, or *None* if it lacks an ``untuned`` value."""
+        """*the ``shift_error`` of one NIR order, from its correction and the rms of the fit that gave it*
+
+        An ``own-offset`` order with no offset error, which the fit never gives, takes the fit rms like a ``global``
+        order, and the log says so at debug level.
+
+        **Key Arguments:**
+
+        - ``correction`` -- the order's ``order_sky_correction``, or *None* if no shift was applied
+        - ``fitRmsPx`` -- ``SKY FIT RMS PX``, or *None* when there was no global fit (the per-order tuning)
+
+        **Return:**
+
+        - ``error`` -- the order's ``shift_error``, or *None* if it needs the ``untuned`` value and the arm has none
+        """
+        untunedNm = uncertainty_of_untuned_order_nm(self.detectorParams, UNTUNED_KEY)
         if correction is None:
-            return self._untuned_error(UNTUNED_KEY)
-        if correction.source == "own-seed":
-            return self._measured_order_error(stats)
-        dispersionNm = abs(correction.geometry.dispersionNmPerPx)
-        if correction.source == "own-offset" and correction.offsetErrorPx is not None:
-            return shift_error(correction.offsetErrorPx * dispersionNm, ERROR_NIR_OFFSET_COMMENT)
-        return shift_error(rmsPx * dispersionNm, ERROR_NIR_FIT_COMMENT)
+            error = nir_shift_error_nm(None, None, None, fitRmsPx, untunedNm)
+        else:
+            if correction.source == SOURCE_OWN_OFFSET and correction.offsetErrorPx is None:
+                self.log.debug(f"order {correction.order}: own offset has no standard error, so the fit rms is used")
+            error = nir_shift_error_nm(
+                correction.source,
+                correction.offsetErrorPx,
+                correction.geometry.dispersionNmPerPx,
+                fitRmsPx,
+                untunedNm,
+            )
+        return None if error is None else shift_error(error.valueNm, NIR_ERROR_COMMENTS[error.basis])
 
     def _record_untuned_error_qcs(self, extractedOrdersDF: "pd.DataFrame", arm: str, kind: str) -> None:
         """*write the per-arm untuned uncertainty as the ``SKY SHIFT O<n> ERR`` QC of every order, for a SOXS VIS or NIR
         frame whose tuning was skipped (DY-2359, DY-2360)*
+
+        The NIR arm has no ``attached-arc`` value, as none was measured (DY-2378), so a NIR frame with an attached arc
+        takes the ``untuned`` value, and one info line says so (Dave, 2026-11-29). A VIS arm with no value for ``kind``
+        has no error QCs and one warning.
 
         **Key Arguments:**
 
@@ -2497,10 +2494,17 @@ class horne_extraction(base_util):
         """
         import numpy as np
 
-        if not (self._is_soxs_vis(arm) or self._is_soxs_nir(arm)):
+        if not self._has_sky_shift_error_formulas(arm):
             return
         orders = np.sort(extractedOrdersDF["order"].unique())
         error = self._untuned_error(kind)
+        if error is None and kind == ATTACHED_ARC_KEY and self._is_soxs_nir(arm):
+            self.log.info(
+                f"The NIR detector parameters have no `{kind}` value in `{UNCERTAINTY_KEY}`, "
+                f"so the `{UNTUNED_KEY}` value is the SKY SHIFT O<n> ERR of every order"
+            )
+            kind = UNTUNED_KEY
+            error = self._untuned_error(kind)
         if error is None:
             self._warn_of_missing_untuned_value(kind, "every order")
             return

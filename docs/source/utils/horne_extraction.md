@@ -92,18 +92,19 @@ For a SOXS VIS or NIR spectrum, every order gets a `SKY SHIFT O<N> ERR` QC (in n
 
 | Shift of the order | `SKY SHIFT O<N> ERR` |
 | --- | --- |
-| Measured from the sky lines (`measured`: the VIS i order, the VIS r order when it is not predicted, and a NIR order that keeps its own measured shift or is tuned on its own) | The standard error of the median of the kept sky-line offsets: the scatter of the offsets (nm) times 1.2533, divided by the square root of the number of kept lines. One kept line has no scatter, so the order has the `untuned` value |
+| Measured from the sky lines (`measured`: the VIS i order, and the VIS r order when it is not predicted) | The standard error of the median of the kept sky-line offsets: the scatter of the offsets (nm) times 1.2533, divided by the square root of the number of kept lines |
 | r order predicted from i (`model`, `predicted`) | The rms of the r-from-i model (`rms_px` of `r-from-i-transfer`, 0.364 px) times the dispersion of the order |
 | r order measured and predicted (`model`, `combined`) | The uncertainty of the inverse-variance combination of the measured shift and the prediction, times the dispersion |
 | u and g orders from the transfer model (`model`) | The leave-one-night-out rms of the model (`rms_px` of `ug-wavelength-transfer`: 0.96 px for u and 1.14 px for g) times the dispersion of the order. The rms comes from arcs only |
 | NIR order of the global fit with an offset of its own (`model`, `own-offset`) | The standard error of that offset (px) times the dispersion of the order. The fit computes it to decide how much of the offset the order keeps |
-| NIR order of the global fit with no offset of its own (`model`, `global`), including an order with no sky lines | `SKY FIT RMS PX` times the dispersion of the order, with no square root of the number of lines |
+| Every other NIR order of the global fit: an order that takes the model alone (`model`, `global`, including an order with no sky lines), and an order that keeps its own measured shift (`measured`, `own-seed`) | `SKY FIT RMS PX` times the dispersion of the order, with no square root of the number of lines. An `own-seed` order does not get the standard error of the median of its own lines |
+| NIR order tuned without the global fit (`skylines-per-order` after a fallback, or `global-fit` switched off) | `untuned` in `sky-shift-uncertainty-nm`, because no `SKY FIT RMS PX` exists |
 | No shift applied (`none`), and every order when the tuning is switched off | `untuned` in `sky-shift-uncertainty-nm` of the detector parameters of the arm |
-| Every order when an arc is attached | `attached-arc` in `sky-shift-uncertainty-nm`. The NIR detector parameters have no such value, so a NIR frame with an attached arc has no `SKY SHIFT O<N> ERR` QCs and the log has one warning |
+| Every order when an arc is attached | VIS: `attached-arc` in `sky-shift-uncertainty-nm`. NIR: the `untuned` value, because the NIR detector parameters have no `attached-arc` value (none was measured), and the log has one info line that says so |
 
 The dispersion is the absolute value of the signed dispersion of the order (nm/px). The QC is rounded to 5 decimals. A nod or offset recipe extracts more than once (each nod position, each cycle), and the QC table keeps the largest value of each order over those extractions.
 
-The merged spectrum gets `SPEC_SYE`, the largest `SKY SHIFT O<N> ERR` of its orders, for both arms. In the VIS arm the g order usually sets it, so the gap in the u and g validation shows in the header. A spectrum with no `SKY SHIFT O<N> ERR` QC, for example a NIR frame with an attached arc, has no `SPEC_SYE`, and the recipe log has one warning for it. `SPEC_SYE` is recommended, not mandatory, in the ESO Phase 3 standard, so `soxspipe check-phase3` gives a warning for a spectrum without it. The checker fails a negative `SPEC_SYE`.
+The merged spectrum gets `SPEC_SYE`, the largest `SKY SHIFT O<N> ERR` of its orders, for both arms. In the VIS arm the g order usually sets it, so the gap in the u and g validation shows in the header. A NIR frame with an attached arc has the `untuned` value in every order, so its `SPEC_SYE` is that value. A spectrum with no `SKY SHIFT O<N> ERR` QC, for example one from an arm whose detector parameters have no `untuned` value, has no `SPEC_SYE`, and the recipe log has one warning for it. `SPEC_SYE` is recommended, not mandatory, in the ESO Phase 3 standard, so `soxspipe check-phase3` gives a warning for a spectrum without it. The checker fails a negative `SPEC_SYE`.
 
 #### VIS r and i orders: sky-line signal-to-noise gate
 
