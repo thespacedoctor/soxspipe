@@ -14,6 +14,7 @@ from functools import lru_cache
 from os.path import expanduser
 
 from soxspipe.commonutils.polynomials import chebyshev_order_wavelength_polynomials
+from soxspipe.commonutils.wavelength_ramp import polynomial_wavelengths_nm, ramps_from_header
 
 os.environ["TERM"] = "vt100"
 
@@ -77,6 +78,51 @@ def read_dispersion_map_axes(dispersionMapPath):
     return _read_dispersion_map_axes(resolvedPath, os.path.getmtime(resolvedPath))
 
 
+@lru_cache(maxsize=32)
+def _read_wavelength_ramps(resolvedPath, mtime):
+    """*read the wavelength ramps from a dispersion-map FITS file's primary header, cached per (resolved path, mtime)*
+
+    **Key Arguments:**
+
+    - ``resolvedPath`` -- the fully resolved (realpath) path to the dispersion-map FITS file
+    - ``mtime`` -- the file's last-modified time (cache is keyed on this so it self-invalidates if the file changes)
+
+    **Return:**
+
+    - ``ramps`` -- ``{order: order_end_ramp}``, empty for a map that carries none (DY-2473)
+
+    **Usage:**
+
+    ```python
+    ramps = _read_wavelength_ramps(resolvedPath, mtime)
+    ```
+    """
+    from astropy.io import fits
+
+    return ramps_from_header(fits.getheader(resolvedPath, 0))
+
+
+def read_wavelength_ramps(dispersionMapPath):
+    """*read a dispersion map's wavelength ramps, cached per resolved path and modification time*
+
+    **Key Arguments:**
+
+    - ``dispersionMapPath`` -- path to the dispersion-map FITS file (``~`` is expanded)
+
+    **Return:**
+
+    - ``ramps`` -- ``{order: order_end_ramp}``, empty for a map that carries none
+
+    **Usage:**
+
+    ```python
+    ramps = read_wavelength_ramps(dispersionMapPath)
+    ```
+    """
+    resolvedPath = os.path.realpath(expanduser(dispersionMapPath))
+    return _read_wavelength_ramps(resolvedPath, os.path.getmtime(resolvedPath))
+
+
 def dispersion_map_to_pixel_arrays(
     log,
     dispersionMapPath,
@@ -128,10 +174,11 @@ def dispersion_map_to_pixel_arrays(
     # AGAINST THE SAME MAP SKIP DISK I/O AND RE-PARSING)
     axesData = read_dispersion_map_axes(dispersionMapPath)
     coeff, poly = _load_axis_polynomials(log, axesData)
+    polynomialInput = _with_ramp_removed(orderPixelTable, read_wavelength_ramps(dispersionMapPath))
 
     # CONVERT THE ORDER-SORTED WAVELENGTH ARRAYS INTO ARRAYS OF PIXEL TUPLES
-    orderPixelTable["fit_x"] = poly["x"](orderPixelTable, *coeff["x"])
-    orderPixelTable["fit_y"] = poly["y"](orderPixelTable, *coeff["y"])
+    orderPixelTable["fit_x"] = poly["x"](polynomialInput, *coeff["x"])
+    orderPixelTable["fit_y"] = poly["y"](polynomialInput, *coeff["y"])
 
     orderPixelTable["fit_x"] = orderPixelTable["fit_x"].astype(np.float32)
     orderPixelTable["fit_y"] = orderPixelTable["fit_y"].astype(np.float32)
@@ -140,6 +187,41 @@ def dispersion_map_to_pixel_arrays(
 
     log.debug("completed the ``dispersion_map_to_pixel_arrays`` function")
     return orderPixelTable
+
+
+def _with_ramp_removed(orderPixelTable, ramps):
+    """*the table the polynomials are evaluated on: the true wavelengths with the map's wavelength ramps taken off*
+
+    **Key Arguments:**
+
+    - ``orderPixelTable`` -- a data-frame including 'order', 'wavelength' and 'slit_position' columns
+    - ``ramps`` -- ``{order: order_end_ramp}`` of the map. With none, the table itself is returned
+
+    **Return:**
+
+    - ``polynomialInput`` -- a table with the three columns the polynomials read. The caller's table is not changed
+
+    **Usage:**
+
+    ```python
+    polynomialInput = _with_ramp_removed(orderPixelTable, ramps)
+    ```
+    """
+    if not ramps:
+        return orderPixelTable
+
+    import pandas as pd
+
+    return pd.DataFrame(
+        {
+            "order": orderPixelTable["order"].to_numpy(),
+            "wavelength": polynomial_wavelengths_nm(
+                orderPixelTable["order"].to_numpy(), orderPixelTable["wavelength"].to_numpy(dtype=float), ramps
+            ),
+            "slit_position": orderPixelTable["slit_position"].to_numpy(),
+        },
+        index=orderPixelTable.index,
+    )
 
 
 def _load_axis_polynomials(log, axesData):
