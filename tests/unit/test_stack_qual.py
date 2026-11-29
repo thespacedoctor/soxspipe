@@ -15,14 +15,11 @@ import pandas as pd
 import pytest
 from astropy.table import Table
 
+from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE
 from soxspipe.recipes import soxs_nod
 from tests.unit.test_stack_by_bin_index import FIRST_BIN, _grid, _recipe, _spectrum
 
 pytestmark = pytest.mark.unit
-
-NO_DATA_BIT = 1
-MASKED_BIT = 2
-SLIT_EDGE_BIT = 4
 
 
 @pytest.fixture
@@ -34,7 +31,7 @@ def _flagged_spectrum(first: int, fluxes: list[float], qual: list[int], variance
     """Return a merged spectrum whose rows with bit 1 hold flux 0, error 0 and no SNR, as the merge writes them."""
     count = len(fluxes)
     qual = np.asarray(qual, dtype=np.int32)
-    isNoData = (qual & NO_DATA_BIT) != 0
+    isNoData = (qual & QUAL_NO_DATA) != 0
     variances = np.full(count, 4.0) if variances is None else np.asarray(variances, dtype=float)
     spectrum = _spectrum(_grid(first, count), np.where(isNoData, 0.0, fluxes), np.where(isNoData, 0.0, variances))
     spectrum["SNR"] = np.where(isNoData, np.nan, 5.0)
@@ -44,7 +41,7 @@ def _flagged_spectrum(first: int, fluxes: list[float], qual: list[int], variance
 
 def test_a_bin_with_bit_1_in_one_spectrum_takes_the_value_of_the_other_not_the_mean_with_zero(nod: soxs_nod) -> None:
     # ARRANGE: BIN 1 HAS NO DATA IN SPECTRUM A. SPECTRUM B HOLDS 20 WITH A VARIANCE OF 16
-    first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0, 10.0], [0, NO_DATA_BIT, 0])
+    first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0, 10.0], [0, QUAL_NO_DATA, 0])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 20.0, 10.0], [0, 0, 0], [4.0, 16.0, 4.0])
 
     # ACT
@@ -58,8 +55,8 @@ def test_a_bin_with_bit_1_in_one_spectrum_takes_the_value_of_the_other_not_the_m
 
 def test_a_bin_with_bit_1_in_every_spectrum_keeps_its_row_with_zero_flux_error_and_bit_1(nod: soxs_nod) -> None:
     # ARRANGE: BIN 1 IS IN THE GAP BETWEEN TWO ORDERS IN BOTH SPECTRA
-    first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0, 10.0], [0, NO_DATA_BIT, 0])
-    second = _flagged_spectrum(FIRST_BIN, [20.0, 0.0, 20.0], [0, NO_DATA_BIT, 0])
+    first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0, 10.0], [0, QUAL_NO_DATA, 0])
+    second = _flagged_spectrum(FIRST_BIN, [20.0, 0.0, 20.0], [0, QUAL_NO_DATA, 0])
 
     # ACT
     stacked, filePath = nod.stack_extractions([first, second])
@@ -69,7 +66,7 @@ def test_a_bin_with_bit_1_in_every_spectrum_keeps_its_row_with_zero_flux_error_a
     assert stacked["FLUX_COUNTS"][1] == 0.0
     assert stacked["ERR_COUNTS"][1] == 0.0
     assert stacked["SKY_COUNTS"][1] == 0.0
-    assert list(stacked["QUAL"]) == [0, NO_DATA_BIT, 0]
+    assert list(stacked["QUAL"]) == [0, QUAL_NO_DATA, 0]
     assert np.isnan(Table.read(filePath, mask_invalid=False)["SNR"][1])
 
 
@@ -88,19 +85,19 @@ def test_a_bin_that_only_some_spectra_cover_is_not_flagged_when_one_covers_it(no
 
 def test_bits_2_and_4_of_every_contributing_spectrum_reach_the_bin(nod: soxs_nod) -> None:
     # ARRANGE: THE TWO SPECTRA CARRY DIFFERENT BITS IN BIN 0, AND ONLY SPECTRUM A CARRIES BIT 2 IN BIN 1
-    first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0, 10.0], [MASKED_BIT, MASKED_BIT, 0])
-    second = _flagged_spectrum(FIRST_BIN, [10.0, 10.0, 10.0], [SLIT_EDGE_BIT, 0, 0])
+    first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0, 10.0], [QUAL_MASKED_PIXEL, QUAL_MASKED_PIXEL, 0])
+    second = _flagged_spectrum(FIRST_BIN, [10.0, 10.0, 10.0], [QUAL_SLIT_EDGE, 0, 0])
 
     # ACT
     stacked, _ = nod.stack_extractions([first, second])
 
     # ASSERT
-    assert list(stacked["QUAL"]) == [MASKED_BIT | SLIT_EDGE_BIT, MASKED_BIT, 0]
+    assert list(stacked["QUAL"]) == [QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE, QUAL_MASKED_PIXEL, 0]
 
 
 def test_the_bits_of_a_bin_that_a_spectrum_has_no_data_in_do_not_reach_the_stack(nod: soxs_nod) -> None:
     # ARRANGE: A BIN WITH NO DATA CARRIES NO OTHER BIT, BUT EVEN IF A FILE HELD ONE, IT DOES NOT CONTRIBUTE
-    first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0], [0, NO_DATA_BIT | MASKED_BIT])
+    first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0], [0, QUAL_NO_DATA | QUAL_MASKED_PIXEL])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 20.0], [0, 0])
 
     # ACT
@@ -116,7 +113,7 @@ def test_a_stack_of_three_leaves_out_the_spectrum_with_bit_1_when_it_counts_its_
     spectra = [
         _flagged_spectrum(FIRST_BIN, [10.0], [0], [9.0]),
         _flagged_spectrum(FIRST_BIN, [20.0], [0], [16.0]),
-        _flagged_spectrum(FIRST_BIN, [0.0], [NO_DATA_BIT]),
+        _flagged_spectrum(FIRST_BIN, [0.0], [QUAL_NO_DATA]),
     ]
 
     # ACT
@@ -129,7 +126,7 @@ def test_a_stack_of_three_leaves_out_the_spectrum_with_bit_1_when_it_counts_its_
 
 def test_the_stack_has_one_row_for_every_bin_of_the_union_of_the_spectra(nod: soxs_nod) -> None:
     # ARRANGE: SPECTRUM A COVERS BINS 0 TO 3 AND HAS NO DATA IN BINS 1 AND 2. SPECTRUM B COVERS BINS 3 TO 5
-    first = _flagged_spectrum(FIRST_BIN, [1.0, 0.0, 0.0, 1.0], [0, NO_DATA_BIT, NO_DATA_BIT, 0])
+    first = _flagged_spectrum(FIRST_BIN, [1.0, 0.0, 0.0, 1.0], [0, QUAL_NO_DATA, QUAL_NO_DATA, 0])
     second = _flagged_spectrum(FIRST_BIN + 3, [1.0, 1.0, 1.0], [0, 0, 0])
 
     # ACT
@@ -137,12 +134,12 @@ def test_the_stack_has_one_row_for_every_bin_of_the_union_of_the_spectra(nod: so
 
     # ASSERT
     assert len(stacked) == 6
-    assert list(stacked["QUAL"]) == [0, NO_DATA_BIT, NO_DATA_BIT, 0, 0, 0]
+    assert list(stacked["QUAL"]) == [0, QUAL_NO_DATA, QUAL_NO_DATA, 0, 0, 0]
 
 
 def test_the_qual_column_keeps_its_place_and_is_written_as_integers(nod: soxs_nod) -> None:
     # ARRANGE
-    first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [MASKED_BIT, 0])
+    first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [QUAL_MASKED_PIXEL, 0])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [0, 0])
 
     # ACT
@@ -152,7 +149,7 @@ def test_the_qual_column_keeps_its_place_and_is_written_as_integers(nod: soxs_no
     assert stacked.colnames.index("QUAL") == list(first.columns).index("QUAL")
     written = Table.read(filePath)
     assert np.issubdtype(np.asarray(written["QUAL"]).dtype, np.integer)
-    assert list(written["QUAL"]) == [MASKED_BIT, 0]
+    assert list(written["QUAL"]) == [QUAL_MASKED_PIXEL, 0]
 
 
 def test_spectra_without_a_qual_column_stack_as_they_did_and_get_none(nod: soxs_nod) -> None:
@@ -172,8 +169,8 @@ def test_the_bin_median_leaves_the_concatenated_frame_unchanged_when_it_has_flag
     # ARRANGE
     frame = pd.concat(
         [
-            _flagged_spectrum(FIRST_BIN, [10.0, 0.0], [0, NO_DATA_BIT]),
-            _flagged_spectrum(FIRST_BIN, [20.0, 0.0], [MASKED_BIT, NO_DATA_BIT]),
+            _flagged_spectrum(FIRST_BIN, [10.0, 0.0], [0, QUAL_NO_DATA]),
+            _flagged_spectrum(FIRST_BIN, [20.0, 0.0], [QUAL_MASKED_PIXEL, QUAL_NO_DATA]),
         ]
     )
     frame["WAVE"] = [float(x.value) for x in frame["WAVE"]]
@@ -216,7 +213,7 @@ def test_merged_spectra_with_a_gap_stack_leaving_the_gap_out_of_the_median(log: 
         log, pd.concat([_vis_order(2, 601.6, 200, 100.0), _vis_order(3, 600.0, 20, 100.0)], ignore_index=True)
     )
     noGap = _vis_merge(log, _vis_order(2, 600.0, 220, 200.0))
-    gap = (np.asarray(withGap["QUAL"]) & NO_DATA_BIT).astype(bool)
+    gap = (np.asarray(withGap["QUAL"]) & QUAL_NO_DATA).astype(bool)
     assert gap.any()
 
     # ACT

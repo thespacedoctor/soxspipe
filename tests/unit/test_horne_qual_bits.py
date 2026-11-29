@@ -13,14 +13,12 @@ import pytest
 
 from soxspipe.commonutils.horne_extraction import horne_extraction
 from soxspipe.commonutils.log_wavelength_grid import grid_index
+from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE
 from tests.factories import soxs_merge_extractor
 
 pytestmark = pytest.mark.unit
 
 NIR_STEP_KMS = 13.16
-NO_DATA_BIT = 1
-MASKED_BIT = 2
-SLIT_EDGE_BIT = 4
 
 
 def _extractor(log: object) -> horne_extraction:
@@ -91,8 +89,8 @@ def test_a_gap_between_orders_keeps_its_rows_with_bit_1_and_zero_flux_and_error(
     noData = extractor.noDataBins
     assert noData.any()
     assert len(merged) == len(noData)
-    np.testing.assert_array_equal(_qual(merged)[noData], NO_DATA_BIT)
-    np.testing.assert_array_equal(_qual(merged)[~noData] & NO_DATA_BIT, 0)
+    np.testing.assert_array_equal(_qual(merged)[noData], QUAL_NO_DATA)
+    np.testing.assert_array_equal(_qual(merged)[~noData] & QUAL_NO_DATA, 0)
     assert (merged["FLUX_COUNTS"].values.value[noData] == 0.0).all()
     assert (merged["ERR_COUNTS"].values.value[noData] == 0.0).all()
 
@@ -107,7 +105,7 @@ def test_a_bin_that_loses_every_pixel_to_the_variance_clip_gets_bit_1(log: objec
     merged, _ = extractor.merge_extracted_orders(orders)
 
     # ASSERT: THE FLAGGED BINS ARE EXACTLY THE ONES WITH NO DATA, AND THEY HOLD 0
-    flagged = (_qual(merged) & NO_DATA_BIT).astype(bool)
+    flagged = (_qual(merged) & QUAL_NO_DATA).astype(bool)
     assert flagged.any()
     np.testing.assert_array_equal(flagged, extractor.noDataBins)
     assert (merged["FLUX_COUNTS"].values.value[flagged] == 0.0).all()
@@ -134,63 +132,68 @@ def test_a_masked_slice_sets_bit_2_on_the_bins_it_overlaps_and_no_other(log: obj
     # ARRANGE: SLICE 100 (1005.0 NM) HAS A MASKED PIXEL
     extractor = _extractor(log)
     orders = _order(10, 1000.0, 400, 50.0)
-    orders.loc[100, "qual"] = MASKED_BIT
+    orders.loc[100, "qual"] = QUAL_MASKED_PIXEL
 
     # ACT
     merged, _ = extractor.merge_extracted_orders(orders)
 
     # ASSERT
     qual = _qual(merged)
-    assert qual[_bin_position(merged, 1005.0)] == MASKED_BIT
+    assert qual[_bin_position(merged, 1005.0)] == QUAL_MASKED_PIXEL
     assert qual[_bin_position(merged, 1003.0)] == 0
     assert qual[_bin_position(merged, 1008.0)] == 0
-    assert set(np.unique(qual)) == {0, MASKED_BIT}
+    assert set(np.unique(qual)) == {0, QUAL_MASKED_PIXEL}
 
 
 def test_a_slit_edge_slice_sets_bit_4(log: object) -> None:
     # ARRANGE
     extractor = _extractor(log)
     orders = _order(10, 1000.0, 400, 50.0)
-    orders.loc[100, "qual"] = SLIT_EDGE_BIT
+    orders.loc[100, "qual"] = QUAL_SLIT_EDGE
 
     # ACT
     merged, _ = extractor.merge_extracted_orders(orders)
 
     # ASSERT
-    assert _qual(merged)[_bin_position(merged, 1005.0)] == SLIT_EDGE_BIT
+    assert _qual(merged)[_bin_position(merged, 1005.0)] == QUAL_SLIT_EDGE
 
 
 def test_bits_2_and_4_of_neighbouring_slices_meet_in_the_bin_they_both_overlap(log: object) -> None:
     # ARRANGE: SLICES 100 AND 101 MEET AT 1005.025 NM
     extractor = _extractor(log)
     orders = _order(10, 1000.0, 400, 50.0)
-    orders.loc[100, "qual"] = MASKED_BIT
-    orders.loc[101, "qual"] = SLIT_EDGE_BIT
+    orders.loc[100, "qual"] = QUAL_MASKED_PIXEL
+    orders.loc[101, "qual"] = QUAL_SLIT_EDGE
 
     # ACT
     merged, _ = extractor.merge_extracted_orders(orders)
 
     # ASSERT
-    assert _qual(merged)[_bin_position(merged, 1005.025)] == MASKED_BIT | SLIT_EDGE_BIT
+    assert _qual(merged)[_bin_position(merged, 1005.025)] == QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE
 
 
 def test_the_bits_of_a_slice_the_variance_clip_leaves_out_do_not_reach_the_bins(log: object) -> None:
     # ARRANGE: THE SPIKE SLICE IS MASKED TOO, BUT IT HAS NO WEIGHT AFTER THE CLIP
     extractor = _extractor(log)
     orders = _order(10, 1000.0, 400, 1000.0)
-    orders.loc[200, ["extractedFluxOptimal", "varianceSpectrum", "skyFlux", "qual"]] = [-2.0e6, 5.0e12, 5.0e5, 6]
+    orders.loc[200, ["extractedFluxOptimal", "varianceSpectrum", "skyFlux", "qual"]] = [
+        -2.0e6,
+        5.0e12,
+        5.0e5,
+        QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE,
+    ]
 
     # ACT
     merged, _ = extractor.merge_extracted_orders(orders)
 
     # ASSERT
-    assert not (_qual(merged) & (MASKED_BIT | SLIT_EDGE_BIT)).any()
+    assert not (_qual(merged) & (QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE)).any()
 
 
 def test_the_bits_follow_the_order_each_bin_is_cut_from(log: object) -> None:
     # ARRANGE: ONLY THE RED ORDER IS MASKED. THE ORDERS OVERLAP FROM 1005 TO 1010 NM AND JOIN AT 1007.5 NM
     extractor = _extractor(log)
-    red = _order(10, 1005.0, 200, 100.0, qual=MASKED_BIT)
+    red = _order(10, 1005.0, 200, 100.0, qual=QUAL_MASKED_PIXEL)
     blue = _order(11, 995.0, 300, 200.0, qual=0)
 
     # ACT
@@ -198,7 +201,7 @@ def test_the_bits_follow_the_order_each_bin_is_cut_from(log: object) -> None:
 
     # ASSERT
     waves = merged["WAVE"].values.value
-    np.testing.assert_array_equal(_qual(merged)[waves > joins["10-11"]], MASKED_BIT)
+    np.testing.assert_array_equal(_qual(merged)[waves > joins["10-11"]], QUAL_MASKED_PIXEL)
     np.testing.assert_array_equal(_qual(merged)[waves < joins["10-11"]], 0)
 
 

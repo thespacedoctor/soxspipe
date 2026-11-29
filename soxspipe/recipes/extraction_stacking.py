@@ -212,7 +212,7 @@ class extraction_stacking:
             medians.insert(
                 list(mergedDataframe.columns).index(QUAL_COLUMN),
                 QUAL_COLUMN,
-                self._combined_qual(mergedDataframe, groupKeys, binKeys, isNoData),
+                self._combined_qual(mergedDataframe, groupKeys, binKeys, isNoData, hasNoContributor),
             )
         medians = medians.reset_index(drop=True)
         medians["WAVE"] = binKeys if stepKms is None else grid_wavelength(binKeys, stepKms)
@@ -229,7 +229,11 @@ class extraction_stacking:
 
     @staticmethod
     def _combined_qual(
-        mergedDataframe: pd.DataFrame, groupKeys: np.ndarray, binKeys: np.ndarray, isNoData: np.ndarray
+        mergedDataframe: pd.DataFrame,
+        groupKeys: np.ndarray,
+        binKeys: np.ndarray,
+        isNoData: np.ndarray,
+        hasNoContributor: np.ndarray,
     ) -> np.ndarray:
         """*the ``QUAL`` bits of each bin of a stack*
 
@@ -242,6 +246,7 @@ class extraction_stacking:
         - ``groupKeys`` -- the bin key of each row
         - ``binKeys`` -- the sorted distinct bin keys
         - ``isNoData`` -- *True* for each row with no data
+        - ``hasNoContributor`` -- *True* for each bin of ``binKeys`` that no spectrum contributes to
 
         **Return:**
 
@@ -253,8 +258,6 @@ class extraction_stacking:
         binPosition = np.searchsorted(binKeys, groupKeys)
         combined = np.zeros(len(binKeys), dtype=np.int64)
         np.bitwise_or.at(combined, binPosition[~isNoData], qual[~isNoData])
-        hasNoContributor = np.ones(len(binKeys), dtype=bool)
-        hasNoContributor[binPosition[~isNoData]] = False
         combined[hasNoContributor] = QUAL_NO_DATA
         return combined.astype(np.int32)
 

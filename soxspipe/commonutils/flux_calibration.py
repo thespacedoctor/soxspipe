@@ -346,7 +346,8 @@ class flux_calibration:
             extinctionCorrectionFactor,
         )
 
-        # A BIN WITH NO DATA HOLDS 0 AND STAYS 0 WHATEVER THE FACTORS ARE, SO NO NAN FROM THEM REACHES THE PRODUCT
+        # THIS STEP HAS NO 1/SIGMA^2 WEIGHTING: IT MULTIPLIES BIN BY BIN, SO A BIN WITH NO DATA IS KEPT AT 0 RATHER THAN
+        # LEFT OUT OF A SUM. IT STAYS 0 WHATEVER THE FACTORS ARE, SO NO NAN FROM THEM REACHES THE PRODUCT
         isNoData = no_data_mask(self.extractedSpectrum)
         flux_calibration = np.where(isNoData, 0.0, flux_calibration)
         errorCalibrated = np.where(isNoData, 0.0, errorCalibrated)

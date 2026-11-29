@@ -12,12 +12,11 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.horne_extraction import compute_boxcar_extractions, compute_extractions, extract_single_order
+from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_SLIT_EDGE
 from tests.unit.test_horne_extraction_helpers import _slit_edge_images
 
 pytestmark = pytest.mark.unit
 
-MASKED_BIT = 2
-SLIT_EDGE_BIT = 4
 
 # A FIVE-ROW SLIT PROFILE, NORMALISED TO 1, WITH THE OBJECT IN ROWS 1 TO 4 AND A FAINT WING IN ROW 0
 PROFILE = np.array([0.002, 0.2, 0.3, 0.3, 0.198])
@@ -60,7 +59,7 @@ def test_a_masked_pixel_with_profile_weight_sets_bit_2_on_its_slice_only() -> No
     result = compute_extractions(slices, images, order=24)
 
     # ASSERT
-    assert result["qual"].tolist() == [0, MASKED_BIT, 0]
+    assert result["qual"].tolist() == [0, QUAL_MASKED_PIXEL, 0]
 
 
 def test_a_pixel_the_residual_clip_rejects_sets_bit_2() -> None:
@@ -72,7 +71,7 @@ def test_a_pixel_the_residual_clip_rejects_sets_bit_2() -> None:
     result = compute_extractions(slices, images, order=24)
 
     # ASSERT
-    assert result["qual"].tolist() == [0, MASKED_BIT, 0]
+    assert result["qual"].tolist() == [0, QUAL_MASKED_PIXEL, 0]
 
 
 def test_a_masked_pixel_with_no_profile_weight_sets_no_bit() -> None:
@@ -99,7 +98,7 @@ def test_the_bits_stay_with_their_slice_when_the_slices_are_sorted_by_wavelength
 
     # ASSERT
     assert result["wavelengthMean"].tolist() == [500.0, 501.0, 502.0]
-    assert result["qual"].tolist() == [0, 0, MASKED_BIT]
+    assert result["qual"].tolist() == [0, 0, QUAL_MASKED_PIXEL]
 
 
 def test_a_masked_pixel_sets_bit_2_in_a_boxcar_extraction() -> None:
@@ -111,7 +110,7 @@ def test_a_masked_pixel_sets_bit_2_in_a_boxcar_extraction() -> None:
     result = compute_boxcar_extractions(slices, images)
 
     # ASSERT
-    assert result["qual"].tolist() == [0, MASKED_BIT, 0]
+    assert result["qual"].tolist() == [0, QUAL_MASKED_PIXEL, 0]
 
 
 def test_an_off_order_pixel_sets_no_bit_in_a_boxcar_extraction() -> None:
@@ -165,7 +164,7 @@ def test_a_slice_cut_off_by_the_slit_edge_gets_bit_4(log: object) -> None:
 
     # ASSERT: THE SLICES THE SPILL TEST FLAGS ARE THE ONES WITH BIT 4
     assert result["slitEdgeTruncated"].any()
-    np.testing.assert_array_equal((result["qual"] & SLIT_EDGE_BIT) != 0, result["slitEdgeTruncated"])
+    np.testing.assert_array_equal((result["qual"] & QUAL_SLIT_EDGE) != 0, result["slitEdgeTruncated"])
 
 
 def test_a_slice_with_a_masked_pixel_and_a_slit_edge_cut_gets_both_bits(log: object) -> None:
@@ -178,7 +177,7 @@ def test_a_slice_with_a_masked_pixel_and_a_slit_edge_cut_gets_both_bits(log: obj
 
     # ASSERT
     row = result.loc[np.isclose(result["wavelengthMean"], 600.0 - 0.1 * 40)].iloc[0]
-    assert row["qual"] == MASKED_BIT | SLIT_EDGE_BIT
+    assert row["qual"] == QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE
 
 
 def test_a_slice_the_slit_edge_does_not_cut_gets_no_bit_4(log: object) -> None:
@@ -189,4 +188,4 @@ def test_a_slice_the_slit_edge_does_not_cut_gets_no_bit_4(log: object) -> None:
     result = _extract(slices, images, log, boxcarOnly=True)
 
     # ASSERT
-    assert not (result["qual"] & SLIT_EDGE_BIT).any()
+    assert not (result["qual"] & QUAL_SLIT_EDGE).any()
