@@ -29,8 +29,8 @@ STEP_KMS = 17.83
 SLIT_STEP_ARCSEC = 0.272
 SLIT_ROWS = 7
 BINS = 12
-CALIBRATED_UNIT = "erg/(s cm2 Angstrom)"
-COUNTS_UNIT = "ct"
+CALIBRATED_UNIT = "erg.cm**(-2).s**(-1).angstrom**(-1)"
+COUNTS_UNIT = "count"
 EXTENSION_NAMES = ["FLUX", "ERR", "QUAL"]
 WCS_KEYWORDS = (
     "CTYPE1",
