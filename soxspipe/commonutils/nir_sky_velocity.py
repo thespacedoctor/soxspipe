@@ -288,7 +288,7 @@ def fit_velocity_model(
         return fallback_result(lines, "the velocity model is rank-deficient (too few distinct wavelengths)")
     coefficients, kept = fit
     modelPx = design @ coefficients
-    rmsPx = float(np.sqrt(np.mean((residualPx - modelPx)[kept] ** 2)))
+    rmsPx = _kept_rms_px(residualPx - modelPx, kept)
     clipFraction = float(1.0 - kept.mean())
     if rmsPx > MAX_GLOBAL_RMS_PX:
         return fallback_result(lines, f"fit rms {rmsPx:0.2f} px (max {MAX_GLOBAL_RMS_PX})", rmsPx, clipFraction)
@@ -353,6 +353,53 @@ def _fit_velocity_with_iterated_matching(
     return replace(result, corrections=corrections)
 
 
+def _kept_rms_px(scatterPx: np.ndarray, kept: np.ndarray) -> float:
+    """*the rms (px) of the scatter of the kept lines*
+
+    **Key Arguments:**
+
+    - ``scatterPx`` -- the offset of each line from its model (px)
+    - ``kept`` -- the boolean mask of the lines that were not clipped
+
+    **Return:**
+
+    - ``rmsPx`` -- the root mean square of the kept scatter
+    """
+    return float(np.sqrt(np.mean(scatterPx[kept] ** 2)))
+
+
+def velocity_fit_rms_px(result: sky_refit_result) -> float | None:
+    """*the rms (px) of the kept sky lines of the velocity orders about the velocity (DY-2360)*
+
+    ``result.rmsPx`` of a joined result pools these lines with those of the own-correction orders, which the pixel model
+    fitted. The uncertainty of a velocity order's shift is the scatter about the velocity that set it, so it is taken
+    from the lines of the velocity orders alone, on each line's own pixel scale as ``rmsPx`` is.
+
+    **Key Arguments:**
+
+    - ``result`` -- the ``sky_refit_result`` of ``fit_nir_sky_corrections``
+
+    **Return:**
+
+    - ``rmsPx`` -- the rms (px), or *None* when no order took the velocity or none of its lines was kept
+
+    **Usage:**
+
+    ```python
+    rmsPx = velocity_fit_rms_px(result)
+    ```
+    """
+    velocityOrders = [o for o, correction in result.corrections.items() if correction.velocity is not None]
+    lines = result.lines
+    if not velocityOrders or not {"residualPx", "modelPx", "clipped"} <= set(lines.columns):
+        return None
+    isKept = lines["order"].isin(velocityOrders).to_numpy() & ~lines["clipped"].to_numpy(dtype=bool)
+    if not isKept.any():
+        return None
+    rmsPx = _kept_rms_px((lines["residualPx"] - lines["modelPx"]).to_numpy(dtype=float), isKept)
+    return rmsPx if math.isfinite(rmsPx) else None
+
+
 def _joined_result(velocity: sky_refit_result, pixel: sky_refit_result, ownOrders: set[int]) -> sky_refit_result:
     """*the velocity result with the pixel corrections of ``ownOrders`` added, counting the lines of both fits*
 
@@ -375,7 +422,7 @@ def _joined_result(velocity: sky_refit_result, pixel: sky_refit_result, ownOrder
         velocity,
         corrections={**velocity.corrections, **ownCorrections},
         nLines=int(kept.sum()),
-        rmsPx=float(np.sqrt(np.mean(scatterPx[kept] ** 2))),
+        rmsPx=_kept_rms_px(scatterPx, kept),
         clipFraction=float(1.0 - kept.mean()),
         lines=lines,
     )

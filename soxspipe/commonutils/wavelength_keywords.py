@@ -11,7 +11,7 @@ aperture and is far above the value for the slit.
 
 ``SPEC_SYE`` is the largest of the per-order ``SKY SHIFT O<n> ERR`` QCs, the uncertainty of the sky shift applied to
 each order (DY-2307, DY-2359). The extraction writes those QCs, and for a stack each one is already the largest over
-the frames or cycles. Only the VIS arm writes them so far, so a NIR spectrum has no ``SPEC_SYE`` yet.
+the frames or cycles. Both SOXS arms write them (DY-2359 VIS, DY-2360 NIR), so the rule is the same for both.
 
 A card that cannot be computed is left out, with one warning in the recipe log. ``SPEC_RES`` is mandatory, so the
 warning says the arm fails: the Phase 3 checker fails the missing card, and ``soxs-join`` treats the arm as a failed
@@ -189,7 +189,8 @@ def spec_sye_cards(qcTable: Any, arm: str, log: Any) -> Cards:
     **Return:**
 
     - ``cards`` -- one ``SPEC_SYE`` tuple (nm). Empty, with one warning, when the table holds no finite error row: the
-      arm writes none (NIR, until its error formulas exist), or there is no QC table
+      arm has no value to write for its orders (no ``untuned`` value in its detector parameters), or there is no QC
+      table
 
     **Usage:**
 

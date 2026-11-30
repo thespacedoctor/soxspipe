@@ -1,7 +1,8 @@
 """Contracts for the ``SKY SHIFT O<n> ERR`` QCs: the uncertainty (nm) of each VIS order's applied sky shift (DY-2359).
 
 The formula follows the classification of the shift that DY-2461 records (``measured``, ``model`` or ``none``), and
-the design of DY-2307 gives each case its own formula. NIR gets no error QC here (DY-2360).
+the design of DY-2307 gives each case its own formula. The NIR formulas are in
+``test_horne_nir_sky_shift_error.py`` (DY-2360).
 """
 
 from __future__ import annotations
@@ -17,8 +18,6 @@ from soxspipe.commonutils.horne_extraction import horne_extraction, shift_error,
 from soxspipe.commonutils.phase3 import fit_card_comment
 from soxspipe.commonutils.sky_shift_error import MEDIAN_ERROR_FACTOR, SKY_SHIFT_ERROR_QC_PATTERN
 from soxspipe.commonutils.ug_wavelength_transfer import combine_r_sigma_px
-from tests.unit._horne_nir_scene import build_extractor as build_nir_extractor
-from tests.unit._horne_nir_scene import build_orders as build_nir_orders
 from tests.unit._horne_vis_scene import (
     KEYWORDS,
     RI_DISPERSION,
@@ -359,30 +358,7 @@ def test_a_skipped_vis_frame_of_an_arm_without_the_value_has_no_error_cards_and_
     assert "attached-arc" in warnings[0]
 
 
-# NO ERROR CARDS FOR THE OTHER ARMS (DY-2360 ADDS NIR)
-
-
-def test_nir_global_fit_writes_no_error_cards(log: object, tmp_path: Path) -> None:
-    # ARRANGE
-    extractor = build_nir_extractor(log, tmp_path)
-
-    # ACT
-    extractor._tune_or_skip(build_nir_orders(), "NIR")
-
-    # ASSERT
-    assert _errors(extractor) == {}
-
-
-def test_nir_with_tuning_switched_off_writes_no_error_cards(log: object, tmp_path: Path) -> None:
-    # ARRANGE
-    extractor = build_nir_extractor(log, tmp_path)
-    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
-
-    # ACT
-    extractor._tune_or_skip(build_nir_orders(), "NIR")
-
-    # ASSERT
-    assert _errors(extractor) == {}
+# NO ERROR CARDS FOR THE OTHER INSTRUMENTS (THE NIR ARM IS IN test_horne_nir_sky_shift_error.py)
 
 
 def test_x_shooter_vis_writes_no_error_cards(log: object, tmp_path: Path) -> None:

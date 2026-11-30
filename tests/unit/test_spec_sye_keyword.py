@@ -1,8 +1,8 @@
 """The ``SPEC_SYE`` card of a merged spectrum: the largest ``SKY SHIFT O<n> ERR`` over its orders (DY-2359).
 
 The QC rows come from the extraction (one per order, already the largest over the frames and cycles of a stack). The
-card is left out, with one warning, when there is no row to take it from, which is the case for every NIR spectrum
-until the NIR error formulas exist.
+card is left out, with one warning, when there is no row to take it from, for example for an arm that has no
+``untuned`` value in its detector parameters. Both arms write the rows (VIS in DY-2359, NIR in DY-2360).
 """
 
 from __future__ import annotations

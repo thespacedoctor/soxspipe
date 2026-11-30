@@ -8,9 +8,9 @@ These checks add house rules of this ticket (DY-2358): ``LAMRMS`` and ``SPEC_ERR
 least 1, and ``SPEC_ERR = LAMRMS / sqrt(LAMNLIN)``. ESO's own X-Shooter products use ``LAMRMS / LAMNLIN``, which the
 standard does not say.
 
-``SPEC_SYE`` is recommended, so a product without it (every NIR product until its sky-shift error formulas exist,
-DY-2359) gets a warning from the presence check and no failure. The standard lets ``SPEC_SYE`` be 0 when the systematic
-error is insignificant, so the house rule of DY-2359 is only that it is not negative.
+``SPEC_SYE`` is recommended, so a product without it (an arm whose detector parameters have no ``untuned`` sky-shift
+uncertainty, DY-2359, DY-2360) gets a warning from the presence check and no failure. The standard lets ``SPEC_SYE``
+be 0 when the systematic error is insignificant, so the house rule of DY-2359 is only that it is not negative.
 
 Author
 : David Young

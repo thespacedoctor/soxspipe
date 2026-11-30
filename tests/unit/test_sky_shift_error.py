@@ -13,9 +13,17 @@ import pytest
 
 from soxspipe.commonutils.sky_shift_error import (
     ATTACHED_ARC_KEY,
+    NIR_FIT_BASIS,
+    NIR_OFFSET_BASIS,
+    NIR_UNTUNED_BASIS,
+    NIR_VELOCITY_BASIS,
     SKY_SHIFT_ERROR_QC_PATTERN,
+    SOURCE_GLOBAL,
+    SOURCE_OWN_OFFSET,
+    SOURCE_OWN_SEED,
     UNTUNED_KEY,
     median_standard_error_nm,
+    nir_shift_error_for,
     sky_shift_error_qc_name,
     uncertainty_of_untuned_order_nm,
 )
@@ -143,3 +151,99 @@ def test_the_error_qc_name_is_found_again_by_its_pattern(order: object) -> None:
 def test_the_pattern_matches_no_other_qc(other: str) -> None:
     # ASSERT
     assert SKY_SHIFT_ERROR_QC_PATTERN.fullmatch(other) is None
+
+
+# THE NIR FORMULAS (DY-2360, DY-2307)
+
+OFFSET_ERROR_PX = 0.04
+FIT_RMS_PX = 0.2
+DISPERSION_NM_PER_PX = -0.05
+NIR_UNTUNED_NM = 0.2191
+
+
+def test_a_nir_order_with_its_own_offset_has_the_standard_error_of_that_offset_times_the_dispersion() -> None:
+    # ACT
+    error = nir_shift_error_for(SOURCE_OWN_OFFSET, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
+
+    # ASSERT
+    assert error.basis == NIR_OFFSET_BASIS
+    assert error.valueNm == pytest.approx(OFFSET_ERROR_PX * abs(DISPERSION_NM_PER_PX))
+
+
+def test_a_nir_order_with_its_own_offset_does_not_need_the_fit_rms() -> None:
+    # ACT
+    error = nir_shift_error_for(SOURCE_OWN_OFFSET, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, None, NIR_UNTUNED_NM)
+
+    # ASSERT
+    assert error.basis == NIR_OFFSET_BASIS
+
+
+@pytest.mark.parametrize("source", [SOURCE_GLOBAL, SOURCE_OWN_SEED])
+def test_a_nir_order_with_no_offset_of_its_own_has_the_fit_rms_times_the_dispersion_with_no_root_of_n(
+    source: str,
+) -> None:
+    # ACT: THE ORDER'S OWN OFFSET ERROR, IF IT HAD ONE, IS NOT USED
+    error = nir_shift_error_for(source, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
+
+    # ASSERT
+    assert error.basis == NIR_FIT_BASIS
+    assert error.valueNm == pytest.approx(FIT_RMS_PX * abs(DISPERSION_NM_PER_PX))
+
+
+def test_a_nir_order_whose_rms_is_the_velocity_fits_has_the_velocity_basis_and_the_same_value() -> None:
+    # ACT
+    error = nir_shift_error_for(
+        SOURCE_GLOBAL, None, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM, isVelocityRms=True
+    )
+
+    # ASSERT
+    assert error.basis == NIR_VELOCITY_BASIS
+    assert error.valueNm == pytest.approx(FIT_RMS_PX * abs(DISPERSION_NM_PER_PX))
+
+
+def test_an_own_offset_order_keeps_the_offset_basis_whatever_the_rms_is() -> None:
+    # ACT
+    error = nir_shift_error_for(
+        SOURCE_OWN_OFFSET, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM, isVelocityRms=True
+    )
+
+    # ASSERT
+    assert error.basis == NIR_OFFSET_BASIS
+
+
+def test_a_nir_order_with_its_own_offset_but_no_offset_error_takes_the_fit_rms() -> None:
+    # ACT
+    error = nir_shift_error_for(SOURCE_OWN_OFFSET, None, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
+
+    # ASSERT
+    assert error.basis == NIR_FIT_BASIS
+    assert error.valueNm == pytest.approx(FIT_RMS_PX * abs(DISPERSION_NM_PER_PX))
+
+
+@pytest.mark.parametrize("fitRmsPx", [None, float("nan")])
+@pytest.mark.parametrize("source", [None, SOURCE_GLOBAL, SOURCE_OWN_SEED])
+def test_a_nir_order_with_no_fit_rms_or_no_shift_has_the_untuned_value(
+    source: str | None, fitRmsPx: float | None
+) -> None:
+    # ACT
+    error = nir_shift_error_for(source, None, DISPERSION_NM_PER_PX, fitRmsPx, NIR_UNTUNED_NM)
+
+    # ASSERT
+    assert error.valueNm == NIR_UNTUNED_NM
+    assert error.basis == NIR_UNTUNED_BASIS
+
+
+def test_a_nir_order_with_no_shift_has_the_untuned_value_even_with_a_fit_rms() -> None:
+    # ACT
+    error = nir_shift_error_for(None, None, None, FIT_RMS_PX, NIR_UNTUNED_NM)
+
+    # ASSERT
+    assert error.valueNm == NIR_UNTUNED_NM
+
+
+def test_a_nir_order_that_needs_the_untuned_value_of_an_arm_without_one_has_no_error() -> None:
+    # ACT
+    error = nir_shift_error_for(None, None, None, None, None)
+
+    # ASSERT
+    assert error is None

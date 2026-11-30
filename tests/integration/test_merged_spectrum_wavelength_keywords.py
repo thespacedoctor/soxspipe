@@ -275,12 +275,31 @@ def test_the_header_given_to_the_nod_flux_calibration_has_spec_sye(
     assert captured[0]["header"]["SPEC_SYE"] == max(SKY_SHIFT_ERRORS_NM.values())
 
 
-def test_a_nir_spectrum_has_no_spec_sye_one_warning_and_only_a_checker_warning(
+def test_the_stacked_nir_spectrum_file_has_spec_sye_and_the_checker_accepts_it(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe = _with_slit_and_map(
+        _recipe(soxs_nod, tmp_path, log, monkeypatch, NOD_NAMES), "SLIT1.0", disp_tab_with_qcs(tmp_path, **_wave_qcs())
+    )
+    recipe.arm = "NIR"
+    _with_sky_shift_errors(recipe, SKY_SHIFT_ERRORS_NM)
+
+    # ACT
+    _, filePath = recipe.stack_extractions([_spectrum()])
+
+    # ASSERT
+    assert fits.getheader(filePath)["SPEC_SYE"] == max(SKY_SHIFT_ERRORS_NM.values())
+    assert [m for m in _warnings(log) if "SPEC_SYE" in m] == []
+    assert [f.message for f in check_phase3(filePath) if "SPEC_SYE" in f.message] == []
+
+
+def test_a_spectrum_whose_recipe_holds_no_sky_shift_error_has_no_spec_sye_one_warning_and_only_a_checker_warning(
     tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from soxspipe.commonutils.phase3_check import WARNING
 
-    # ARRANGE: THE NIR ARM WRITES NO SKY SHIFT ERROR QCs YET
+    # ARRANGE: NO EXTRACTION WROTE AN ERROR QC, FOR EXAMPLE AN ARM WITH NO untuned VALUE
     recipe = _with_slit_and_map(
         _recipe(soxs_nod, tmp_path, log, monkeypatch, NOD_NAMES), "SLIT1.0", disp_tab_with_qcs(tmp_path, **_wave_qcs())
     )
