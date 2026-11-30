@@ -10,6 +10,7 @@ import pytest
 
 from tests.unit._nir_line_tables import (
     HGI_5F_ARC_LINES,
+    HGI_5F_SLIT_INDICES,
     MPH_TABLE,
     OBSERVED_WAVELENGTH_ATOL_NM,
     SPH_TABLE,
@@ -20,10 +21,8 @@ from tests.unit._nir_line_tables import (
 pytestmark = pytest.mark.unit
 
 
-@pytest.mark.parametrize(("order", "ion", "ritz", "arc", "rowCount"), HGI_5F_ARC_LINES)
-def test_hgi_5f_set_carries_the_arc_wavelength_in_every_row(
-    order: int, ion: str, ritz: float, arc: float, rowCount: int
-) -> None:
+@pytest.mark.parametrize(("order", "ion", "arc"), [(o, i, a) for o, i, _, a in HGI_5F_ARC_LINES])
+def test_hgi_5f_set_carries_the_arc_wavelength_in_every_row(order: int, ion: str, arc: float) -> None:
     # ARRANGE
     table = read_table(SPH_TABLE)
 
@@ -31,13 +30,11 @@ def test_hgi_5f_set_carries_the_arc_wavelength_in_every_row(
     arcRows = set_rows(table, order, ion, arc, OBSERVED_WAVELENGTH_ATOL_NM)
 
     # ASSERT
-    assert len(arcRows) == rowCount
+    assert sorted(arcRows["slit_index"]) == HGI_5F_SLIT_INDICES[arc]
 
 
-@pytest.mark.parametrize(("order", "ion", "ritz", "arc", "rowCount"), HGI_5F_ARC_LINES)
-def test_hgi_5f_set_no_longer_carries_the_ritz_wavelength(
-    order: int, ion: str, ritz: float, arc: float, rowCount: int
-) -> None:
+@pytest.mark.parametrize(("order", "ion", "ritz"), [(o, i, r) for o, i, r, _ in HGI_5F_ARC_LINES])
+def test_hgi_5f_set_no_longer_carries_the_ritz_wavelength(order: int, ion: str, ritz: float) -> None:
     # ARRANGE
     table = read_table(SPH_TABLE)
 
@@ -48,9 +45,9 @@ def test_hgi_5f_set_no_longer_carries_the_ritz_wavelength(
     assert len(ritzRows) == 0
 
 
-@pytest.mark.parametrize(("order", "ion", "ritz", "arc", "rowCount"), HGI_5F_ARC_LINES)
+@pytest.mark.parametrize(("order", "ion", "ritz", "arc"), HGI_5F_ARC_LINES)
 def test_multi_pinhole_table_carries_neither_wavelength_of_the_set(
-    order: int, ion: str, ritz: float, arc: float, rowCount: int
+    order: int, ion: str, ritz: float, arc: float
 ) -> None:
     # ARRANGE
     table = read_table(MPH_TABLE)
