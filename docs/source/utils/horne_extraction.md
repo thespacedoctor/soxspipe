@@ -160,6 +160,37 @@ If a guard fails, the recipe does not fail. The u and g orders keep their calibr
 
 On eight well-attached VIS stare frames from 2026 June and July, the model gave an rms error against the shift measured on an attached arc of 1.03 px (u) and 1.11 px (g). With no correction, the rms error was 1.54 px and 1.51 px. The rms of the Balmer line cores in g went from 0.080 nm to 0.068 nm. The output of the `soxs_stare`, `soxs_stare_std`, `soxs_nod`, `soxs_nod_std` and `soxs_offset` recipes for VIS u and g is therefore different from earlier versions.
 
+#### Rotator flexure: `SKY FLEX PRED PX` and `SKY FLEX RESID PX`
+
+The spectra move on the detector with the angle of the derotator (`ESO ADA ABSROT`). Daytime arcs are taken with the derotator parked at 0 degrees, so a night frame at another angle sits at a different place than its arc solution says. One harmonic in the angle describes the shift of the sky lines against a daytime arc:
+
+$$
+F(\theta) = c + a\cos\theta + b\sin\theta
+$$
+
+$F$ is in detector pixels along the dispersion axis. A positive value means the features moved to larger pixel numbers. This is the same sign as `SKY SHIFT O<N> PX`. The shift of a science frame against its arc is $F(\theta_{sci}) - F(\theta_{arc})$. A daytime arc has no usable `ESO ADA ABSROT`, and its reference is 0, not $F(0^\circ)$, because the curve is measured against the daytime arcs.
+
+The coefficients $c$, $a$ (`cos`) and $b$ (`sin`) are in the `rotator-flexure-model` block of `soxs_detector_parameters.yaml`, with the rms of the prediction (`rms_px`) and where they came from:
+
+| Arm | Curve | $c$ (px) | $a$ (px) | $b$ (px) | `rms_px` (px) |
+| --- | ----- | -------- | -------- | -------- | ------------- |
+| SOXS VIS | order 1 (r) | 0.213 | -0.796 | -1.485 | 0.45 |
+| SOXS VIS | order 4 (i) | 0.55 | -1.115 | -1.446 | 0.56 |
+| SOXS NIR | one curve for every order | -3.17 | 2.64 | 2.09 | 0.70 |
+
+The VIS curves are fitted to 61 multi-pinhole arcs. The NIR curve is fitted to 5 night arcs and 29 science frames together. No frame covers a rotator angle of -180 to -100 degrees, where the NIR curve predicts -5.7 to -6.5 px. This is an extrapolation. The VIS u and g orders have no curve: the `ug-wavelength-transfer` model covers them. X-Shooter has no `rotator-flexure-model` block, so nothing changes there.
+
+For each frame, the utility writes two QCs:
+
+- `SKY FLEX PRED PX` is the shift that the model predicts for the frame.
+- `SKY FLEX RESID PX` is the shift that the sky lines gave minus the prediction. For SOXS VIS, the sky shift is `SKY SHIFT O4 PX`, the i order. For SOXS NIR, it is the median of the `SKY SHIFT O<N> PX` values of the orders fitted to their sky lines, counted once for each sky line.
+
+The utility logs a warning when the absolute value of `SKY FLEX RESID PX` is more than 2 px. This is about 3 times the rms of the model. It can mean a wrong sky-line match, or a frame that is off the curve. The QC has no acceptable range, so it never fails a recipe. It changes no wavelength: the products have the same data with and without it.
+
+The utility writes no flexure QC, and logs one info line, when the frame has no usable `ESO ADA ABSROT` (a daytime frame, or the placeholder of 0 for both `ESO ADA ABSROT` and `ESO TEL PARANG START`), when no order has a shift measured from its sky lines, or when the model has no curve for the order. It writes no flexure QC and logs no info line when the tuning is skipped (attached arc, or `tune-wavelength-to-skylines: False`) or when `apply-flexure-model` is `False`. A nod or offset recipe extracts more than once. The QC table always holds the values of the last extraction: if the last extraction makes no check, the cards of the earlier one are removed.
+
+Set `apply-flexure-model: False` in the recipe block of the settings file to switch the model off. The default is `True`. A settings file without the key uses the model. Any value other than `True` or `False` raises an error. The `soxspipe prep` command adds the key to a session settings file that lacks it.
+
 ### 4 Merging of spectral orders
 
 The spectrum is extracted on each order separately. When all orders are extracted, they are merged together in a single spectrum. Since regions of different orders overlap in the wavelength space, they are first rectified on a common, equally spaced wavelength grid in order to merge together. Flux during resampling is conserved. 

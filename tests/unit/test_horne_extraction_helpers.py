@@ -1896,6 +1896,7 @@ def test_skyline_tuning_recovers_the_offset_of_a_flat_topped_line_with_a_central
     recordedShifts: list[float] = []
     extractor._record_order_shift_qc = lambda order, shift, shiftPx=None: recordedShifts.append(shift)
     extractor._record_order_source_qc = lambda *args, **kwargs: None
+    extractor._record_flexure_qcs = lambda *args, **kwargs: None
     extractor._signed_order_dispersions = lambda *args: {}
     extractor.detectorParams = {}
 
@@ -2710,6 +2711,7 @@ def test_wavelength_tuning_shifts_only_the_orders_it_measures_and_leaves_vis_u_a
     )
     extractor._record_order_shift_qc = lambda order, shift, shiftPx=None: recordedOrders.append((order, shift))
     extractor._record_order_source_qc = lambda *args, **kwargs: None
+    extractor._record_flexure_qcs = lambda *args, **kwargs: None
     extractor._record_order_error_qc = lambda *args, **kwargs: None
     # A BRIGHT SKY, SO THE DY-1663 SKY-LINE SNR GATE PASSES
     extractor._order_sky_line_snrs = lambda *args: np.array([100.0, 100.0])
