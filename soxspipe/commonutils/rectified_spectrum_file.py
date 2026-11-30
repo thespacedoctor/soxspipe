@@ -6,7 +6,7 @@ The file (``write_rectified_spectrum``) has an empty primary HDU and the ``FLUX`
 extensions of the ESO ``HDUCLASS`` scheme (``rectified_spectrum`` builds the spectrum). All three share one WCS:
 ``AWAV-LOG`` (air wavelength, nm, log-spaced as the grid of the arm is) by ``SLIT`` (arcsec from the middle of the slit
 rows). A science spectrum scales ``CRVAL1`` and ``CDELT1`` by ``1 + v / c`` with the velocity of its 1D spectrum.
-``FLUX`` and ``ERR`` have a ``BUNIT``: ``ct`` (electrons) for a run with no response, and the flux unit of the 1D
+``FLUX`` and ``ERR`` have a ``BUNIT``: ``count`` (electrons) for a run with no response, and the flux unit of the 1D
 spectrum for a calibrated run. ``spectrum_names.rectified_2d_file_name`` names the file.
 
 :Author:
@@ -308,7 +308,7 @@ def rectified_hdulist(
     """*the FITS file of a 2D spectrum: an empty primary HDU and the ``FLUX``, ``ERR`` and ``QUAL`` images*
 
     The images follow the ESO ``HDUCLASS`` scheme and share one WCS (see ``rectified_wcs_cards``). ``FLUX`` and ``ERR``
-    have a ``BUNIT``: the flux unit of the calibrated 1D spectrum, or ``ct`` (electrons) for a run with no response.
+    have a ``BUNIT``: the flux unit of the calibrated 1D spectrum, or ``count`` (electrons) for a run with no response.
     ``QUAL`` has none. The primary header is ``header`` with ``PRODCATG = 'ANCILLARY.2DSPECTRUM'``, ``ORIGFILE``,
     ``FLUXCAL``, ``SPECSYS`` and, for a barycentric spectrum, the velocity cards.
 
