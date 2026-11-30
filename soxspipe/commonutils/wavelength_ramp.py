@@ -52,7 +52,9 @@ class order_end_ramp(NamedTuple):
 
     **Usage:**
 
-        ramp = order_end_ramp(jointNm=1549.097, slopeAngstromPerNm=0.040)
+    ```python
+    ramp = order_end_ramp(jointNm=1549.097, slopeAngstromPerNm=0.040)
+    ```
     """
 
     jointNm: float
@@ -121,7 +123,9 @@ def read_ramp_settings(block: Any) -> dict[int, order_end_ramp]:
 
     **Usage:**
 
-        ramps = read_ramp_settings(self.recipeSettings.get("wavelength-ramps"))
+    ```python
+    ramps = read_ramp_settings(self.recipeSettings.get("wavelength-ramps"))
+    ```
     """
     if block is None:
         return {}
@@ -160,8 +164,10 @@ def ramp_cards(ramps: Mapping[int, order_end_ramp]) -> list[tuple[str, Any, str]
 
     **Usage:**
 
-        for keyword, value, comment in ramp_cards(ramps):
-            set_header_card(header, keyword, value, comment)
+    ```python
+    for keyword, value, comment in ramp_cards(ramps):
+        set_header_card(header, keyword, value, comment)
+    ```
     """
     cards: list[tuple[str, Any, str]] = []
     for order in sorted(ramps):
@@ -190,7 +196,9 @@ def ramps_from_header(header: Mapping[str, Any]) -> dict[int, order_end_ramp]:
 
     **Usage:**
 
-        ramps = ramps_from_header(fits.getheader(dispersionMapPath))
+    ```python
+    ramps = ramps_from_header(fits.getheader(dispersionMapPath))
+    ```
     """
     values: dict[int, dict[str, float]] = {}
     for keyword in header:
@@ -240,7 +248,9 @@ def ramp_correction_angstrom(
 
     **Usage:**
 
-        correction = ramp_correction_angstrom([13], [1565.0], ramps)
+    ```python
+    correction = ramp_correction_angstrom([13], [1565.0], ramps)
+    ```
     """
     wavelengths = np.asarray(wavelengthsNm, dtype=float)
     joints, slopes, hasRamp = _per_order_arrays(orders, ramps)
@@ -269,7 +279,9 @@ def polynomial_wavelengths_nm(
 
     **Usage:**
 
-        polynomialNm = polynomial_wavelengths_nm(orderPixelTable["order"], orderPixelTable["wavelength"], ramps)
+    ```python
+    polynomialNm = polynomial_wavelengths_nm(orderPixelTable["order"], orderPixelTable["wavelength"], ramps)
+    ```
     """
     wavelengths = np.asarray(wavelengthsNm, dtype=float)
     if not ramps:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -120,7 +121,8 @@ def _soxs_nir_map(destination: Path, *, technique: str = "ECHELLE,MULTI-PINHOLE"
 
 
 @pytest.fixture(autouse=True)
-def clear_ramp_caches() -> None:
+def clear_ramp_caches() -> Iterator[None]:
+    """*start and end every test with empty ramp caches and an empty missing-ramp log record*"""
     _read_wavelength_ramps.cache_clear()
     _ABSENT_RAMPS_LOGGED.clear()
     yield
