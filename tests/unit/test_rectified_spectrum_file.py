@@ -305,6 +305,15 @@ def test_the_primary_header_drops_the_associations_and_table_cards_of_the_produc
     header["TDMAX1"] = 2400.0
     header["NELEM"] = 1000
     header["VOCLASS"] = "SPECTRUM v2.0"
+    header["VOPUB"] = "ESO/SAF"
+    header["THEAP"] = 0
+    header["TLMIN1"] = 0
+    header["TELAPSE"] = 3600.0
+    header["TEXPTIME"] = 3000.0
+    header["TELESCOP"] = "ESO-NTT"
+    header["TMID"] = 60000.5
+    header["NCOMBINE"] = 2
+    header["PROV1"] = "SOXS.2026-01-12T01:23:45.678.fits"
     header["SPEC_BIN"] = 0.01
     header["WAVELMIN"] = 350.0
     header["WAVELMAX"] = 2400.0
@@ -315,12 +324,15 @@ def test_the_primary_header_drops_the_associations_and_table_cards_of_the_produc
     # ASSERT
     dropped = [
         "ASSON1", "ASSOC1", "ASSOM2", "TFIELDS", "TTYPE1", "TFORM1", "TUNIT1", "TUCD1", "TUTYP1", "TDMIN1",
-        "TDMAX1", "NELEM", "VOCLASS", "SPEC_BIN",
+        "TDMAX1", "NELEM", "VOCLASS", "VOPUB", "THEAP", "TLMIN1", "SPEC_BIN",
     ]  # fmt: skip
     assert [keyword for keyword in dropped if keyword in primary] == []
     assert primary["OBJECT"] == "AT2026abc"
     assert primary["WAVELMIN"] == 350.0
     assert primary["WAVELMAX"] == 2400.0
+    kept = {"TELAPSE": 3600.0, "TEXPTIME": 3000.0, "TELESCOP": "ESO-NTT", "TMID": 60000.5, "NCOMBINE": 2}
+    assert {keyword: primary[keyword] for keyword in kept} == kept
+    assert primary["PROV1"].startswith("SOXS.")
     assert header["ASSON1"].endswith("preview.png")
 
 
