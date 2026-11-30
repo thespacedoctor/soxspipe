@@ -128,6 +128,27 @@ develop since then named each cause (DY-2441):
   0.821538 to 0.793157 and from 0.823077 to 0.800933.
 
 DY-1717, DY-2173, DY-2171, DY-2170, DY-1928, DY-2424 and DY-2358 did not move them.
+
+Seven NIR entries were re-recorded on 2026-11-30 for the order 11 and 12 Hg I 1692.090 nm wavelength and the removed
+order 11 Ne I 1716.194 nm set in both NIR pinhole line tables (DY-2484). These are provisional: each new centre is the
+value of one local run of the branch (a Mac, one thread, the CI raw data, develop 52288ba0 plus this change), not the
+mean of six CI runs. The same local run of develop read three of the four NIR `XY RES MEDIAN` values that this change
+moves within 2.2% of the recorded CI centres (the fourth is below), so the local numbers stand in for CI ones here.
+Two local runs of each side agreed on every value. The moves, with the develop value of the same local run in brackets:
+
+- NIR dispersion solution `XY RES MEDIAN` 0.19957 to 0.20124 on 2025-05-14 (develop 0.20021) and 0.24295 to 0.23891 on
+  2025-11-28 (0.23756), and `GOODLINES FRAC` 0.800933 to 0.799378 on 2025-11-28 (0.800933). `DETLINES NUM` did not
+  move. The change itself adds 0.51% and 0.57% to `XY RES MEDIAN`.
+- NIR spatial solution `XY RES MEDIAN` 0.13957 to 0.1333 on 2025-05-14 (develop 0.13164) and 0.13778 to 0.13349 on
+  2025-11-28 (0.13759), and `GOODLINES FRAC` 0.5529 to 0.557717 (0.56397) and 0.467116 to 0.473627 (0.474649). The
+  change itself adds 1.26% and takes 2.98% off `XY RES MEDIAN`. On 2025-05-14 develop had already fallen 5.7% below
+  the old centre, so most of that move belongs to merges since 2026-11-20 and the re-record absorbs it.
+- The NIR standard-star `SNR MEDIAN` (+0.03%), `EFF MEDIAN` (0%) and the response curve (0.26% or less) moved inside
+  their bands and were left as they are.
+
+Six CI runs of the branch must confirm these centres before the PR merges. The same local run of develop also reads
+the NIR nod standard `EFF MEDIAN` at 0.1073 and `SNR MEDIAN` at 130.91 (DY-2348, DY-2376), which this change does not
+move and which are not re-recorded here.
 """
 
 from __future__ import annotations
@@ -265,8 +286,9 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-disp-solution",
         sofName="20250514T121150_NIR_3_DSOL_PINHOLE_15_0S_SOXS.sof",
         values={
-            # 0.25505 AND 611 UNTIL 2026-11-20 (DY-1970); 0.2334, 0.835616 AND 605 UNTIL 2026-11-27 (DY-2441)
-            "XY RES MEDIAN": level(0.19957),
+            # 0.25505 AND 611 UNTIL 2026-11-20 (DY-1970); 0.2334, 0.835616 AND 605 UNTIL 2026-11-27 (DY-2441);
+            # 0.19957 UNTIL 2026-11-30 (DY-2484)
+            "XY RES MEDIAN": level(0.20124),
             "GOODLINES FRAC": fraction(0.793157),
             "DETLINES NUM": count(586),
         },
@@ -295,9 +317,10 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-disp-solution",
         sofName="20251128T122146_NIR_3_DSOL_PINHOLE_15_0S_SOXS.sof",
         values={
-            # 0.29097 AND 603 UNTIL 2026-11-20 (DY-1970); 0.2664, 0.838661 AND 597 UNTIL 2026-11-27 (DY-2441)
-            "XY RES MEDIAN": level(0.24295),
-            "GOODLINES FRAC": fraction(0.800933),
+            # 0.29097 AND 603 UNTIL 2026-11-20 (DY-1970); 0.2664, 0.838661 AND 597 UNTIL 2026-11-27 (DY-2441);
+            # 0.24295 AND 0.800933 UNTIL 2026-11-30 (DY-2484)
+            "XY RES MEDIAN": level(0.23891),
+            "GOODLINES FRAC": fraction(0.799378),
             "DETLINES NUM": count(575),
         },
     ),
@@ -377,9 +400,9 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-spat-solution",
         sofName="20250514T121227_NIR_3_SSOL_MULTPIN_15_0S_SOXS.sof",
         values={
-            # 0.15177 UNTIL 2026-11-20 (DY-2084, DY-1970)
-            "XY RES MEDIAN": level(0.13957),
-            "GOODLINES FRAC": fraction(0.5529),
+            # 0.15177 UNTIL 2026-11-20 (DY-2084, DY-1970); 0.13957 AND 0.5529 UNTIL 2026-11-30 (DY-2484)
+            "XY RES MEDIAN": level(0.1333),
+            "GOODLINES FRAC": fraction(0.557717),
             "PINHOLE COUNT MIN": count(9),
         },
     ),
@@ -396,9 +419,9 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-spat-solution",
         sofName="20251128T122217_NIR_3_SSOL_MULTPIN_15_0S_SOXS.sof",
         values={
-            # 0.15931 UNTIL 2026-11-20 (DY-2084, DY-1970)
-            "XY RES MEDIAN": level(0.13778),
-            "GOODLINES FRAC": fraction(0.467116),
+            # 0.15931 UNTIL 2026-11-20 (DY-2084, DY-1970); 0.13778 AND 0.467116 UNTIL 2026-11-30 (DY-2484)
+            "XY RES MEDIAN": level(0.13349),
+            "GOODLINES FRAC": fraction(0.473627),
             "PINHOLE COUNT MIN": count(9),
         },
     ),
