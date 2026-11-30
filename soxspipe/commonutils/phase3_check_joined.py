@@ -4,18 +4,22 @@
 
 Only a joined product has an ``EXPOSURE`` column and the join's own ``ESO QC`` cards, and the checks of one file take a
 product for a joined one when it has both: the column alone is a rule of the table projection, and a per-arm product
-may carry it in a test. ``check_joined_against_arms`` is asked about a joined product, so it needs neither sign. The
-checks of one file look for the cards the join writes (``ESO QC NIR SCALE``, ``ESO QC NIR SCALE ERR`` and
-``ESO QC NIR APERTURE``), the cards of an arm that the joined writer drops (``ESO DET``, ``INS``, ``SEQ`` and the
-``ESO QC`` cards of an arm), and the cards it keeps (``ESO OBS``, ``TPL`` and ``TEL``).
+may carry it in a test. A file name cannot tell the two apart yet: the shared test products have a name with no arm
+field, which is the name of a joined product (DY-2328), and the recipe that names real products does not exist yet
+(DY-2372). ``check_joined_against_arms`` is asked about a joined product, so it needs neither sign. The checks of one
+file look for the cards the join writes (``ESO QC NIR SCALE``, ``NIR SCALE ERR`` and ``NIR APERTURE``, and
+``APERTURE`` in the table header), the cards of an arm that the joined writer drops (``ESO DET``, ``INS``, ``SEQ`` and
+the ``ESO QC`` cards of an arm), and the cards it keeps (``ESO OBS``, ``TPL`` and ``TEL``).
 
 ``check_joined_against_arms`` reads the joined product and the merged spectra of its arms. It applies the rules of the
 spec (DY-2393) to the arm cards, with its own arithmetic, and reports each joined card that differs: ``EXPTIME`` is the
-median of the arms and ``TEXPTIME`` the maximum, ``MJD-OBS`` the earliest and ``MJD-END`` the latest, ``NCOMBINE`` and
-``LAMNLIN`` the sums, ``SPEC_RES`` and the two velocities the means, ``LAMRMS`` pooled, ``SPEC_SYE`` the maximum, and
-``PROVi`` the frames of both arms. It also checks that the ``OBS``, ``TPL`` and ``TEL`` cards are the UV-VIS arm's and
-that the two arms are of one observation. It needs three files, so it is a function of its own and not a registered
-check.
+median of the arms and ``TEXPTIME`` the maximum, ``MJD-OBS`` the earliest and ``MJD-END`` the latest (with ``TELAPSE``
+and ``TMID`` following from them), ``NCOMBINE`` and ``LAMNLIN`` the sums, ``SPEC_RES`` and the two velocities the
+means, ``LAMRMS`` pooled with ``SPEC_ERR`` from it, ``SPEC_SYE`` the maximum, ``PROVi`` the frames of both arms,
+``OBIDi`` and the programme IDs the distinct values, and ``WAVELMIN``, ``WAVELMAX`` and ``SNR`` those of the joined
+table. It also checks that the ``OBS``, ``TPL`` and ``TEL`` cards are the UV-VIS arm's. Arms of different observations
+are a failure. Arms with different target positions are a warning, a recommendation that awaits Dave's ruling. It
+needs three files, so it is a function of its own and not a registered check: ``soxs-join`` (DY-2372) calls it.
 
 Author
 : David Young
@@ -27,45 +31,78 @@ Date Created
 from __future__ import annotations
 
 import math
-import re
 import statistics
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from soxspipe.commonutils.joined_keywords import IDENTITY_CARDS, identity_mismatches
+from soxspipe.commonutils.barycentric_correction import BARYCOR_CARD, HELICOR_CARD
+from soxspipe.commonutils.joined_keywords import (
+    APERTURE_CARD,
+    INSTRUME_CARD,
+    INSTRUME_VALUE,
+    OBSERVATION_BLOCK_PATTERN,
+    PROGRAMME_PATTERN,
+    QC_PREFIX,
+    SECONDS_PER_DAY,
+    SNR_CARD,
+    TELAPSE_CARD,
+    TMID_CARD,
+    WAVELMAX_CARD,
+    WAVELMIN_CARD,
+    identity_mismatches,
+    target_mismatches,
+)
+from soxspipe.commonutils.on_target_frames import (
+    EXPTIME_CARD,
+    MJD_END_CARD,
+    MJD_OBS_CARD,
+    MULTI_PROGRAMME,
+    NCOMBINE_CARD,
+    PROG_ID_CARD,
+    TEXPTIME_CARD,
+)
+from soxspipe.commonutils.phase3 import JOINED_DROPPED_PREFIXES
 from soxspipe.commonutils.phase3_check_framework import (
+    EXTENSION,
     PRIMARY,
     Finding,
     Phase3Product,
     fail,
+    is_number,
     register_check,
     table_columns,
+    warn,
+)
+from soxspipe.commonutils.phase3_check_provenance import PROVENANCE_PATTERN
+from soxspipe.commonutils.qual_bits import QUAL_COLUMN
+from soxspipe.commonutils.spectrum_columns import ERR_COLUMN, EXPOSURE_COLUMN, FLUX_COLUMN, WAVE_COLUMN
+from soxspipe.commonutils.wavelength_keywords import (
+    LAMNLIN_CARD,
+    LAMRMS_CARD,
+    SPEC_ERR_CARD,
+    SPEC_RES_CARD,
+    SPEC_SYE_CARD,
 )
 
 if TYPE_CHECKING:
+    import re
+
     from astropy.io.fits import Header
 
 JOINED_RULE = "house rule, DY-2369"
 CROSS_CHECK_NAME = "check_joined_against_arms"
 
-# THE COLUMN THAT ONLY A JOINED PRODUCT HAS
-JOINED_COLUMN = "EXPOSURE"
-
-NIR_SCALE_CARD = "ESO QC NIR SCALE"
-NIR_SCALE_ERR_CARD = "ESO QC NIR SCALE ERR"
-NIR_APERTURE_CARD = "ESO QC NIR APERTURE"
-BARYCOR_CARD = "ESO QC VRAD BARYCOR"
-HELICOR_CARD = "ESO QC VRAD HELICOR"
+NIR_SCALE_CARD = f"{QC_PREFIX}NIR SCALE"
+NIR_SCALE_ERR_CARD = f"{QC_PREFIX}NIR SCALE ERR"
+NIR_APERTURE_CARD = f"{QC_PREFIX}NIR APERTURE"
 
 # THE ESO QC CARDS THE JOIN WRITES, AND THOSE A JOINED PRODUCT HOLDS: THE JOIN'S OWN AND THE MEAN VELOCITIES OF THE ARMS
 JOIN_QC_CARDS = (NIR_SCALE_CARD, NIR_SCALE_ERR_CARD, NIR_APERTURE_CARD)
 JOINED_QC_CARDS = (*JOIN_QC_CARDS, BARYCOR_CARD, HELICOR_CARD)
-QC_PREFIX = "ESO QC "
 
-# THE ESO CARDS OF AN ARM THAT THE JOINED WRITER DROPS, AND THE GROUPS IT KEEPS FROM THE UV-VIS ARM
-DROPPED_PREFIXES = ("ESO DET ", "ESO INS ", "ESO SEQ ")
+# THE GROUPS OF CARDS THE JOINED HEADER KEEPS FROM THE UV-VIS ARM
 KEPT_PREFIXES = ("ESO OBS ", "ESO TPL ", "ESO TEL ")
 
 # THE FIRST CARDS NAMED IN A MESSAGE THAT LISTS MANY
@@ -73,19 +110,13 @@ MAX_LISTED = 3
 
 EXPOSURE_TOLERANCE_S = 1e-3
 VALUE_TOLERANCE = 1e-9
-PROVENANCE_PATTERN = re.compile(r"PROV(\d+)")
-
-
-def _is_number(value: object) -> bool:
-    """*return True for a finite int or float, a bool never passing as a number*"""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _has_exposure_column(product: Phase3Product) -> bool:
     """*return True when the first extension of a product has an* ``EXPOSURE`` *column*"""
     if not product.isBinTable or product.extension is None:
         return False
-    return any(name == JOINED_COLUMN for _, name, _ in table_columns(product.extension))
+    return any(name == EXPOSURE_COLUMN for _, name, _ in table_columns(product.extension))
 
 
 def is_joined_product(product: Phase3Product) -> bool:
@@ -116,13 +147,20 @@ def _listed(keywords: list[str]) -> str:
 
 
 def _card_range_finding(
-    header: Header, keyword: str, isValid: Callable[[float], bool], text: str, isRequired: bool
+    header: Header | None,
+    hduName: str,
+    keyword: str,
+    isValid: Callable[[float], bool],
+    text: str,
+    isRequired: bool,
 ) -> list[Finding]:
     """*a failure for a card that is missing (when required), is not a number, or is outside its range*"""
-    if keyword not in header:
-        return [fail(f"{keyword} is missing, a joined product records it ({JOINED_RULE})")] if isRequired else []
+    if header is None or keyword not in header:
+        if not isRequired:
+            return []
+        return [fail(f"{keyword} is missing from the {hduName} header, a joined product has it ({JOINED_RULE})")]
     value = header[keyword]
-    if _is_number(value) and isValid(value):
+    if is_number(value) and isValid(value):
         return []
     return [fail(f"{keyword} is {value!r}, it must be a number {text} ({JOINED_RULE})")]
 
@@ -150,18 +188,16 @@ def check_joined_product_records_the_nir_scale(product: Phase3Product) -> list[F
     if not is_joined_product(product):
         return []
     header = product.header(PRIMARY)
-    return _card_range_finding(header, NIR_SCALE_CARD, lambda value: value > 0, "above 0", True) + _card_range_finding(
-        header, NIR_SCALE_ERR_CARD, lambda value: value >= 0, "of 0 or more", True
-    )
+    return _card_range_finding(
+        header, PRIMARY, NIR_SCALE_CARD, lambda value: value > 0, "above 0", True
+    ) + _card_range_finding(header, PRIMARY, NIR_SCALE_ERR_CARD, lambda value: value >= 0, "of 0 or more", True)
 
 
 @register_check(needsTableHeader=True)
 def check_joined_product_records_the_apertures(product: Phase3Product) -> list[Finding]:
-    """*report a joined product with no* ``ESO QC NIR APERTURE``, *or an aperture that is not above 0*
+    """*report a joined product with no* ``ESO QC NIR APERTURE`` *or no table-header* ``APERTURE``, *or one not above 0*
 
-    ``APERTURE`` is the UV-VIS slit width. It is mandatory in the extension header, so the presence check reports it
-    missing. This check reads the value from the extension header, and from the primary header when that is where it
-    is.
+    ``APERTURE`` is the UV-VIS slit width, and the standard keeps it in the header of the table.
 
     **Key Arguments:**
 
@@ -179,10 +215,9 @@ def check_joined_product_records_the_apertures(product: Phase3Product) -> list[F
     """
     if not is_joined_product(product):
         return []
-    findings = _card_range_finding(product.primary, NIR_APERTURE_CARD, lambda value: value > 0, "above 0", True)
-    for header in (product.primary, product.extension):
-        findings += _card_range_finding(header, "APERTURE", lambda value: value > 0, "above 0", False)
-    return findings
+    return _card_range_finding(
+        product.primary, PRIMARY, NIR_APERTURE_CARD, lambda value: value > 0, "above 0", True
+    ) + _card_range_finding(product.extension, EXTENSION, APERTURE_CARD, lambda value: value > 0, "above 0", True)
 
 
 @register_check(needsTableHeader=True)
@@ -205,8 +240,7 @@ def check_joined_product_drops_the_cards_of_an_arm(product: Phase3Product) -> li
     """
     if not is_joined_product(product):
         return []
-    kept = [key for key in product.primary if key.startswith(DROPPED_PREFIXES)]
-    kept += [key for key in product.primary if key.startswith(QC_PREFIX) and key not in JOINED_QC_CARDS]
+    kept = [key for key in product.primary if key.startswith(JOINED_DROPPED_PREFIXES) and key not in JOINED_QC_CARDS]
     if not kept:
         return []
     return [
@@ -270,26 +304,30 @@ def check_joined_product_is_a_soxs_product(product: Phase3Product) -> list[Findi
         return []
     header = product.primary
     findings = []
-    if "INSTRUME" in header and header["INSTRUME"] != "SOXS":
-        findings.append(fail(f"INSTRUME is {header['INSTRUME']!r}, a joined product is 'SOXS' ({JOINED_RULE})"))
-    exptime, texptime = header.get("EXPTIME"), header.get("TEXPTIME")
-    if _is_number(exptime) and _is_number(texptime) and exptime > texptime + EXPOSURE_TOLERANCE_S:
+    if INSTRUME_CARD in header and header[INSTRUME_CARD] != INSTRUME_VALUE:
         findings.append(
             fail(
-                f"EXPTIME ({exptime} s) is above TEXPTIME ({texptime} s), but the median of the arms is not above the "
-                "longest"
+                f"{INSTRUME_CARD} is {header[INSTRUME_CARD]!r}, a joined product is {INSTRUME_VALUE!r} ({JOINED_RULE})"
+            )
+        )
+    exptime, texptime = header.get(EXPTIME_CARD), header.get(TEXPTIME_CARD)
+    if is_number(exptime) and is_number(texptime) and exptime > texptime + EXPOSURE_TOLERANCE_S:
+        findings.append(
+            fail(
+                f"{EXPTIME_CARD} ({exptime} s) is above {TEXPTIME_CARD} ({texptime} s), but the median of the arms "
+                "is not above the longest"
             )
         )
     return findings
 
 
-def _header_or_none(path: str | Path) -> tuple[Header | None, str]:
-    """*read the primary header of a file, or return None and the reason it cannot be read*"""
+def _header_or_none(path: str | Path, index: int = 0) -> tuple[Header | None, str]:
+    """*read a header of a file, or return None and the reason it cannot be read*"""
     from astropy.io import fits
 
     try:
-        return fits.getheader(path, 0), ""
-    except (OSError, ValueError) as error:
+        return fits.getheader(path, index), ""
+    except (OSError, ValueError, IndexError) as error:
         return None, str(error)
 
 
@@ -300,7 +338,7 @@ def _compare(joined: Header, keyword: str, expected: float | None, rule: str) ->
     value = joined.get(keyword)
     if value is None:
         return [fail(f"{keyword} is missing, the arms give {expected:.10g} ({rule})")]
-    if _is_number(value) and math.isclose(value, expected, rel_tol=VALUE_TOLERANCE, abs_tol=VALUE_TOLERANCE):
+    if is_number(value) and math.isclose(value, expected, rel_tol=VALUE_TOLERANCE, abs_tol=VALUE_TOLERANCE):
         return []
     return [fail(f"{keyword} is {value!r}, the {rule} of the arms is {expected:.10g}")]
 
@@ -308,7 +346,7 @@ def _compare(joined: Header, keyword: str, expected: float | None, rule: str) ->
 def _pair(vis: Header, nir: Header, keyword: str) -> tuple[float, float] | None:
     """*the numbers of a card in the two arms, or None when either arm lacks it*"""
     values = (vis.get(keyword), nir.get(keyword))
-    return (values[0], values[1]) if all(_is_number(value) for value in values) else None
+    return (values[0], values[1]) if all(is_number(value) for value in values) else None
 
 
 def _combined(vis: Header, nir: Header, keyword: str, rule: Callable[[tuple[float, float]], float]) -> float | None:
@@ -319,58 +357,120 @@ def _combined(vis: Header, nir: Header, keyword: str, rule: Callable[[tuple[floa
 
 def _pooled_rms(vis: Header, nir: Header) -> float | None:
     """*the RMS of the two wavelength solutions pooled over their lines, or None when an arm lacks a value*"""
-    rms, lines = _pair(vis, nir, "LAMRMS"), _pair(vis, nir, "LAMNLIN")
+    rms, lines = _pair(vis, nir, LAMRMS_CARD), _pair(vis, nir, LAMNLIN_CARD)
     if rms is None or lines is None or sum(lines) < 1:
         return None
     return math.sqrt(sum(count * value**2 for count, value in zip(lines, rms, strict=True)) / sum(lines))
 
 
+def _spec_err(vis: Header, nir: Header) -> float | None:
+    """*the pooled RMS over the root of the summed line count, or None when the arms give no pooled RMS*"""
+    rms, lines = _pooled_rms(vis, nir), _pair(vis, nir, LAMNLIN_CARD)
+    return None if rms is None or lines is None else rms / math.sqrt(sum(lines))
+
+
 def _rule_findings(joined: Header, vis: Header, nir: Header) -> list[Finding]:
     """*the findings for the cards of the joined product that are a rule applied to the cards of the arms*"""
     rules = (
-        ("EXPTIME", _combined(vis, nir, "EXPTIME", statistics.median), "median"),
-        ("TEXPTIME", _combined(vis, nir, "TEXPTIME", max), "maximum"),
-        ("MJD-OBS", _combined(vis, nir, "MJD-OBS", min), "earliest"),
-        ("MJD-END", _combined(vis, nir, "MJD-END", max), "latest"),
-        ("NCOMBINE", _combined(vis, nir, "NCOMBINE", sum), "sum"),
-        ("LAMNLIN", _combined(vis, nir, "LAMNLIN", sum), "sum"),
-        ("LAMRMS", _pooled_rms(vis, nir), "pooled value"),
-        ("SPEC_RES", _combined(vis, nir, "SPEC_RES", statistics.fmean), "mean"),
-        ("SPEC_SYE", _combined(vis, nir, "SPEC_SYE", max), "maximum"),
+        (EXPTIME_CARD, _combined(vis, nir, EXPTIME_CARD, statistics.median), "median"),
+        (TEXPTIME_CARD, _combined(vis, nir, TEXPTIME_CARD, max), "maximum"),
+        (MJD_OBS_CARD, _combined(vis, nir, MJD_OBS_CARD, min), "earliest"),
+        (MJD_END_CARD, _combined(vis, nir, MJD_END_CARD, max), "latest"),
+        (NCOMBINE_CARD, _combined(vis, nir, NCOMBINE_CARD, sum), "sum"),
+        (LAMNLIN_CARD, _combined(vis, nir, LAMNLIN_CARD, sum), "sum"),
+        (LAMRMS_CARD, _pooled_rms(vis, nir), "pooled value"),
+        (SPEC_ERR_CARD, _spec_err(vis, nir), "pooled error"),
+        (SPEC_RES_CARD, _combined(vis, nir, SPEC_RES_CARD, statistics.fmean), "mean"),
+        (SPEC_SYE_CARD, _combined(vis, nir, SPEC_SYE_CARD, max), "maximum"),
         (BARYCOR_CARD, _combined(vis, nir, BARYCOR_CARD, statistics.fmean), "mean"),
         (HELICOR_CARD, _combined(vis, nir, HELICOR_CARD, statistics.fmean), "mean"),
     )
     return [finding for keyword, expected, rule in rules for finding in _compare(joined, keyword, expected, rule)]
 
 
-def _frames(header: Header) -> list[object]:
-    """*the values of the* ``PROVi`` *cards of a header, in order of* ``i``"""
-    numbered = [(int(match.group(1)), key) for key in header if (match := PROVENANCE_PATTERN.fullmatch(key))]
+def _extension_time_findings(joinedExtension: Header | None, vis: Header, nir: Header) -> list[Finding]:
+    """*the findings for* ``TELAPSE`` *and* ``TMID``, *which follow from the earliest start and the latest end*"""
+    starts, ends = _pair(vis, nir, MJD_OBS_CARD), _pair(vis, nir, MJD_END_CARD)
+    if joinedExtension is None or starts is None or ends is None:
+        return []
+    start, end = min(starts), max(ends)
+    return _compare(joinedExtension, TELAPSE_CARD, (end - start) * SECONDS_PER_DAY, "elapsed time") + _compare(
+        joinedExtension, TMID_CARD, (start + end) / 2, "mid time"
+    )
+
+
+def _numbered(header: Header, pattern: re.Pattern[str]) -> list[object]:
+    """*the values of the numbered cards that match a pattern, in order of their numbers*"""
+    numbered = [(int(match.group(1)), key) for key in header if (match := pattern.fullmatch(key))]
     return [header[key] for _, key in sorted(numbered)]
 
 
-def _join_card_findings(joined: Header, joinedPath: str | Path) -> list[Finding]:
-    """*the findings for the cards and the column that a joined product must have, whatever the file looks like*"""
+def _programmes(header: Header) -> list[object]:
+    """*the programme IDs of a header: its* ``PROGIDi`` *cards when it has several, else its* ``PROG_ID``"""
+    programme = header.get(PROG_ID_CARD)
+    if programme == MULTI_PROGRAMME:
+        return _numbered(header, PROGRAMME_PATTERN)
+    return [] if programme is None else [programme]
+
+
+def _list_findings(joined: Header, vis: Header, nir: Header) -> list[Finding]:
+    """*the findings for the frames, observation blocks and programmes of the joined product*"""
+    findings = []
+    frames = _numbered(vis, PROVENANCE_PATTERN) + _numbered(nir, PROVENANCE_PATTERN)
+    if _numbered(joined, PROVENANCE_PATTERN) != frames:
+        findings.append(fail(f"the PROVi cards are {_numbered(joined, PROVENANCE_PATTERN)}, the frames are {frames}"))
+    blocks = list(dict.fromkeys(_numbered(vis, OBSERVATION_BLOCK_PATTERN) + _numbered(nir, OBSERVATION_BLOCK_PATTERN)))
+    if _numbered(joined, OBSERVATION_BLOCK_PATTERN) != blocks:
+        found = _numbered(joined, OBSERVATION_BLOCK_PATTERN)
+        findings.append(fail(f"the OBIDi cards are {found}, the distinct IDs of the arms are {blocks}"))
+    programmes = list(dict.fromkeys(_programmes(vis) + _programmes(nir)))
+    expectedId = programmes[0] if len(programmes) == 1 else MULTI_PROGRAMME
+    if programmes and joined.get(PROG_ID_CARD) != expectedId:
+        findings.append(fail(f"{PROG_ID_CARD} is {joined.get(PROG_ID_CARD)!r}, the arms give {expectedId!r}"))
+    expectedList = programmes if len(programmes) > 1 else []
+    if _numbered(joined, PROGRAMME_PATTERN) != expectedList:
+        found = _numbered(joined, PROGRAMME_PATTERN)
+        findings.append(fail(f"the PROGIDi cards are {found}, the programmes of the arms are {expectedList}"))
+    return findings
+
+
+def _table_findings(joinedPath: str | Path, joined: Header) -> list[Finding]:
+    """*the findings for the* ``EXPOSURE`` *column, and for the array cards against the table*"""
+    import numpy as np
     from astropy.io import fits
 
-    findings = [
+    with fits.open(joinedPath) as hdus:
+        isTable = len(hdus) > 1 and isinstance(hdus[1], fits.BinTableHDU)
+        data = hdus[1].data if isTable else None
+        names = list(hdus[1].columns.names) if isTable else []
+        columns = {name: np.asarray(data[name], dtype=float).ravel() for name in names if name != EXPOSURE_COLUMN}
+    findings = []
+    if EXPOSURE_COLUMN not in names:
+        findings.append(fail(f"the table has no {EXPOSURE_COLUMN} column, a joined product has one ({JOINED_RULE})"))
+    if WAVE_COLUMN in columns:
+        wave = columns[WAVE_COLUMN]
+        findings += _compare(joined, WAVELMIN_CARD, float(wave.min()), "smallest WAVE")
+        findings += _compare(joined, WAVELMAX_CARD, float(wave.max()), "largest WAVE")
+    if {FLUX_COLUMN, ERR_COLUMN, QUAL_COLUMN} <= columns.keys():
+        flux, err, qual = columns[FLUX_COLUMN], columns[ERR_COLUMN], columns[QUAL_COLUMN]
+        isGood = (qual == 0) & np.isfinite(flux) & np.isfinite(err) & (err > 0)
+        if isGood.any():
+            findings += _compare(joined, SNR_CARD, float(np.median(flux[isGood] / err[isGood])), "median of FLUX / ERR")
+    return findings
+
+
+def _join_card_findings(joined: Header) -> list[Finding]:
+    """*the findings for the join's own QC cards, whatever the file looks like*"""
+    return [
         fail(f"{card} is missing, a joined product records it ({JOINED_RULE})")
         for card in JOIN_QC_CARDS
         if card not in joined
     ]
-    with fits.open(joinedPath) as hdus:
-        columns = hdus[1].columns.names if len(hdus) > 1 and isinstance(hdus[1], fits.BinTableHDU) else []
-    if JOINED_COLUMN not in columns:
-        findings.append(fail(f"the table has no {JOINED_COLUMN} column, a joined product has one ({JOINED_RULE})"))
-    return findings
 
 
 def _carried_card_findings(joined: Header, vis: Header, nir: Header) -> list[Finding]:
-    """*the findings for provenance, carried cards, and arms that are not of one observation*"""
+    """*the findings for the cards kept from the UV-VIS arm, and for arms that are not of one observation*"""
     findings = []
-    expected = _frames(vis) + _frames(nir)
-    if _frames(joined) != expected:
-        findings.append(fail(f"the PROVi cards are {_frames(joined)}, the raw frames of the two arms are {expected}"))
     for keyword in (key for key in joined if key.startswith(KEPT_PREFIXES)):
         if keyword not in vis:
             findings.append(fail(f"{keyword} is in the joined header but not in the UV-VIS arm"))
@@ -381,15 +481,17 @@ def _carried_card_findings(joined: Header, vis: Header, nir: Header) -> list[Fin
                     "header keeps the UV-VIS card"
                 )
             )
+    findings.extend(fail(f"the two arms are not of one observation: {text}") for text in identity_mismatches(vis, nir))
     findings.extend(
-        fail(f"the two arms are not of one observation: {mismatch} (cards checked: {', '.join(IDENTITY_CARDS)})")
-        for mismatch in identity_mismatches(vis, nir)
+        warn(f"the two arms have different target positions: {text}") for text in target_mismatches(vis, nir)
     )
     return findings
 
 
 def check_joined_against_arms(joinedPath: str | Path, visPath: str | Path, nirPath: str | Path) -> list[Finding]:
     """*check the keywords of a joined product against the merged spectra of its two arms*
+
+    This is not a registered check, because it needs the paths of the two arm files. ``soxs-join`` (DY-2372) calls it.
 
     **Key Arguments:**
 
@@ -399,8 +501,8 @@ def check_joined_against_arms(joinedPath: str | Path, visPath: str | Path, nirPa
 
     **Return:**
 
-    - ``findings`` -- a list of ``Finding`` records, empty when every joined card follows from the arms. A file that
-      cannot be opened gives one failure and stops the check
+    - ``findings`` -- a list of ``Finding`` records, empty when every joined card follows from the arms. Arms with
+      different target positions give a warning. A file that cannot be opened gives one failure and stops the check
 
     **Usage:**
 
@@ -417,7 +519,9 @@ def check_joined_against_arms(joinedPath: str | Path, visPath: str | Path, nirPa
                 replace(fail(f"the {label} file {path} cannot be opened as FITS: {reason}"), check=CROSS_CHECK_NAME)
             ]
         headers[label] = header
-    findings = _join_card_findings(headers["joined"], joinedPath)
-    findings += _rule_findings(headers["joined"], headers["UV-VIS"], headers["NIR"])
-    findings += _carried_card_findings(headers["joined"], headers["UV-VIS"], headers["NIR"])
+    joined, vis, nir = headers["joined"], headers["UV-VIS"], headers["NIR"]
+    joinedExtension, _ = _header_or_none(joinedPath, 1)
+    findings = _join_card_findings(joined) + _table_findings(joinedPath, joined)
+    findings += _rule_findings(joined, vis, nir) + _extension_time_findings(joinedExtension, vis, nir)
+    findings += _list_findings(joined, vis, nir) + _carried_card_findings(joined, vis, nir)
     return [replace(finding, check=CROSS_CHECK_NAME) for finding in findings]

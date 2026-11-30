@@ -16,19 +16,20 @@ Date Created
 
 from __future__ import annotations
 
-import math
-
 from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE, FLUXERR_ABSOLUTE
-from soxspipe.commonutils.phase3_check_framework import EXTENSION, PRIMARY, Finding, Phase3Product, fail, register_check
+from soxspipe.commonutils.phase3_check_framework import (
+    EXTENSION,
+    PRIMARY,
+    Finding,
+    Phase3Product,
+    fail,
+    is_number,
+    register_check,
+)
 from soxspipe.commonutils.phase3_check_headers import HOUSE_RULE
 
 RA_RANGE = (0.0, 360.0)
 DEC_RANGE = (-90.0, 90.0)
-
-
-def _is_number(value: object) -> bool:
-    """*return True for a finite int or float, a bool never passing as a number*"""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 @register_check
@@ -53,7 +54,7 @@ def check_absolute_spectrum_has_the_absolute_flux_error(product: Phase3Product) 
     if primary.get("FLUXCAL") != FLUXCAL_ABSOLUTE or "FLUXERR" not in primary:
         return []
     fluxerr = primary["FLUXERR"]
-    if _is_number(fluxerr) and fluxerr == FLUXERR_ABSOLUTE:
+    if is_number(fluxerr) and fluxerr == FLUXERR_ABSOLUTE:
         return []
     return [
         fail(
@@ -115,7 +116,7 @@ def check_target_position_is_on_the_sky(product: Phase3Product) -> list[Finding]
             continue
         for keyword, (low, high), isHighIncluded in (("RA", RA_RANGE, False), ("DEC", DEC_RANGE, True)):
             value = header.get(keyword)
-            if not _is_number(value):
+            if not is_number(value):
                 continue
             if value < low or value > high or (value == high and not isHighIncluded):
                 closing = "]" if isHighIncluded else ")"

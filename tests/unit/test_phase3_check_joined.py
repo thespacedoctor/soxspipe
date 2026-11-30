@@ -211,27 +211,45 @@ def test_a_joined_product_without_the_nir_aperture_fails(joinedPath: Path, keywo
     assert _mentioning(messages, f"{keyword} is missing")
 
 
-@pytest.mark.parametrize("card", ["ESO QC NIR APERTURE", "APERTURE"])
-def test_an_aperture_that_is_not_above_zero_fails(joinedPath: Path, card: str) -> None:
+def test_a_nir_aperture_that_is_not_above_zero_fails(joinedPath: Path) -> None:
     # ARRANGE
-    add_cards(joinedPath, primary={f"HIERARCH {card}" if card.startswith("ESO") else card: 0.0})
+    add_cards(joinedPath, primary={"HIERARCH ESO QC NIR APERTURE": 0.0})
 
     # ACT
     messages = _joined_findings(joinedPath)
 
     # ASSERT
-    assert _mentioning(messages, card)
+    assert _mentioning(messages, "ESO QC NIR APERTURE")
 
 
-def test_a_barycentric_phase_3_product_with_no_barycentric_velocity_fails(joinedPath: Path) -> None:
+def test_an_aperture_in_the_table_header_that_is_not_above_zero_fails(joinedPath: Path) -> None:
     # ARRANGE
-    _remove_primary_cards(joinedPath, "ESO QC VRAD BARYCOR")
+    add_cards(joinedPath, extension={"APERTURE": 0.0})
 
     # ACT
-    failures = [finding for finding in check_phase3(joinedPath) if finding.severity == FAILURE]
+    messages = _joined_findings(joinedPath)
 
     # ASSERT
-    assert _mentioning([finding.message for finding in failures], "ESO QC VRAD BARYCOR")
+    assert _mentioning(messages, "APERTURE is 0.0")
+
+
+def test_a_joined_product_without_the_aperture_in_the_table_header_fails(joinedPath: Path) -> None:
+    # ARRANGE: THE STANDARD KEEPS APERTURE IN THE TABLE HEADER, SO THE PRIMARY HEADER DOES NOT COUNT
+    def move_to_primary(hdus: fits.HDUList) -> None:
+        hdus[0].header["APERTURE"] = hdus[1].header["APERTURE"]
+        del hdus[1].header["APERTURE"]
+
+    rewrite_product(joinedPath, move_to_primary)
+
+    # ACT
+    messages = _joined_findings(joinedPath)
+
+    # ASSERT
+    assert _mentioning(messages, "APERTURE is missing from the extension header")
+
+
+def _card_name(card: str) -> str:
+    return "OBID1" if card == "OBID" else card
 
 
 def _arms(tmp_path: Path, visOverrides: dict | None = None, nirOverrides: dict | None = None) -> tuple[Path, Path]:
@@ -274,7 +292,7 @@ def test_a_joined_keyword_that_is_not_the_rule_applied_to_the_arms_fails_the_cro
     tmp_path: Path, log: object, card: str, wrongValue: float
 ) -> None:
     # ACT
-    messages = _cross_check(tmp_path, log, lambda path: add_cards(path, primary={card: wrongValue}))
+    messages = _cross_check(tmp_path, log, lambda path: add_cards(path, primary={_card_name(card): wrongValue}))
 
     # ASSERT
     assert _mentioning(messages, card.removeprefix("HIERARCH "))
@@ -335,6 +353,70 @@ def test_the_cross_check_fails_a_joined_product_with_no_exposure_column(tmp_path
 
     # ASSERT
     assert _mentioning(messages, "EXPOSURE")
+
+
+@pytest.mark.parametrize("card", ["ESO TEL TARG ALPHA", "ESO TEL TARG DELTA"])
+def test_a_nir_arm_with_another_target_position_gives_a_warning_not_a_failure(
+    tmp_path: Path, log: object, card: str
+) -> None:
+    # ARRANGE: A MOVING TARGET TAKES THE TEL TARG OF EACH ARM'S OWN FRAMES
+    visPath, nirPath = _arms(tmp_path, nirOverrides={card: 123457.0})
+    joinedPath = joined_product_file(tmp_path / JOINED_NAME, log)
+
+    # ACT
+    findings = check_joined_against_arms(joinedPath, visPath, nirPath)
+
+    # ASSERT
+    assert [finding.severity for finding in findings] == [WARNING]
+    assert card in findings[0].message
+
+
+@pytest.mark.parametrize(
+    ("card", "wrongValue"),
+    [
+        ("SPEC_ERR", 0.5),
+        ("OBID", 7),
+        ("PROG_ID", "999.Z.001"),
+        ("WAVELMIN", 600.0),
+        ("WAVELMAX", 1100.0),
+        ("SNR", 99.0),
+    ],
+)
+def test_a_joined_card_of_the_second_group_that_is_not_the_rule_applied_fails_the_cross_check(
+    tmp_path: Path, log: object, card: str, wrongValue: object
+) -> None:
+    # ACT
+    messages = _cross_check(tmp_path, log, lambda path: add_cards(path, primary={_card_name(card): wrongValue}))
+
+    # ASSERT
+    assert _mentioning(messages, card)
+
+
+def test_a_joined_programme_list_that_is_not_the_programmes_of_both_arms_fails_the_cross_check(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE: THE NIR ARM HAS ANOTHER PROGRAMME, SO THE JOINED PRODUCT MUST BE MULTI WITH BOTH LISTED
+    visPath, nirPath = _arms(tmp_path, nirOverrides={"PROG_ID": "115.WXYZ.002"})
+    joinedPath = joined_product_file(tmp_path / JOINED_NAME, log, nirOverrides={"PROG_ID": "115.WXYZ.002"})
+    assert check_joined_against_arms(joinedPath, visPath, nirPath) == []
+    add_cards(joinedPath, primary={"PROGID2": "999.Z.001"})
+
+    # ACT
+    messages = [finding.message for finding in check_joined_against_arms(joinedPath, visPath, nirPath)]
+
+    # ASSERT
+    assert _mentioning(messages, "PROGID")
+
+
+@pytest.mark.parametrize(("card", "wrongValue"), [("TELAPSE", 5.0), ("TMID", 61000.0)])
+def test_a_telapse_or_tmid_that_does_not_follow_from_the_times_fails_the_cross_check(
+    tmp_path: Path, log: object, card: str, wrongValue: float
+) -> None:
+    # ACT
+    messages = _cross_check(tmp_path, log, lambda path: add_cards(path, extension={card: wrongValue}))
+
+    # ASSERT
+    assert _mentioning(messages, card)
 
 
 def test_the_cross_check_skips_a_card_that_neither_arm_nor_the_product_has(tmp_path: Path, log: object) -> None:

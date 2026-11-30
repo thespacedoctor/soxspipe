@@ -17,6 +17,7 @@ from soxspipe.commonutils.on_target_frames import (
     build_on_target_frames,
     frame_accounting_cards,
     frames_named,
+    programme_cards,
     read_on_target_frame,
     with_frame_accounting,
     without_frames,
@@ -622,3 +623,28 @@ def test_stamping_with_no_list_removes_only_the_pointing_on_a_copy(entries: Any)
     assert (stamped["OBJECT"], stamped["NCOMBINE"], stamped["PROV1"]) == ("SN2026ob", 3, "SOXS.old")
     assert stamped["EXPTIME"] == 600.0
     assert header["RA"] == 7.58343
+
+
+def test_programme_cards_give_the_one_id_as_prog_id() -> None:
+    # ACT
+    cards = programme_cards(["115.ABCD.001"])
+
+    # ASSERT
+    assert [(keyword, value) for keyword, value, _ in cards] == [("PROG_ID", "115.ABCD.001")]
+
+
+def test_programme_cards_give_multi_and_a_progid_card_for_each_of_several_ids() -> None:
+    # ACT
+    cards = programme_cards(["115.ABCD.001", "115.WXYZ.002"])
+
+    # ASSERT
+    assert [(keyword, value) for keyword, value, _ in cards] == [
+        ("PROG_ID", "MULTI"),
+        ("PROGID1", "115.ABCD.001"),
+        ("PROGID2", "115.WXYZ.002"),
+    ]
+
+
+def test_programme_cards_are_empty_for_no_programme() -> None:
+    # ACT / ASSERT
+    assert programme_cards([]) == []

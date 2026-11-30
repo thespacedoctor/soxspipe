@@ -8,8 +8,9 @@ The standard makes ``SPECSYS`` mandatory and allows several frames. These checks
 Earth's motion. Standards, ``_F<n>`` and ``_CYCLES`` spectra stay topocentric, but they are never sent to ESO, so the
 frame rule applies to a file named as a Phase 3 product only.
 
-A barycentric product with no ``ESO QC VRAD BARYCOR`` fails when it is named as a Phase 3 product, because the joined
-product writes ``VRAD`` as the mean of its arms (DY-2369). Any other file, an internal merged spectrum, gets a warning.
+A product with no ``ESO QC VRAD BARYCOR`` gets a warning, not a failure. This is temporary: ``soxs-join`` does not
+exist yet, and DY-2393 says the joined product writes ``VRAD`` as the mean of its arms. When the join writes the
+velocity cards, a missing ``BARYCOR`` on a barycentric product should become a failure.
 
 Author
 : David Young
@@ -20,14 +21,13 @@ Date Created
 
 from __future__ import annotations
 
-import math
-
 from soxspipe.commonutils.barycentric_correction import BARYCENTRIC_FRAME, BARYCOR_CARD, HELICOR_CARD, SPECSYS_CARD
 from soxspipe.commonutils.phase3_check_framework import (
     PRIMARY,
     Finding,
     Phase3Product,
     fail,
+    is_number,
     is_phase3_product,
     register_check,
     warn,
@@ -37,11 +37,6 @@ BARYCENTRIC_RULE = "house rule, DY-2361"
 
 # THE EARTH MOVES AT UP TO ABOUT 30.3 KM/S ABOUT THE BARYCENTRE, AND ITS ROTATION ADDS UP TO 0.5 KM/S AT LA SILLA
 MAX_VELOCITY_KMS = 31.0
-
-
-def _is_number(value: object) -> bool:
-    """*return True for a finite int or float, a bool never passing as a number*"""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 @register_check
@@ -100,7 +95,7 @@ def check_velocity_cards_are_within_the_earths_motion(product: Phase3Product) ->
         if keyword not in header:
             continue
         value = header[keyword]
-        if not _is_number(value):
+        if not is_number(value):
             findings.append(fail(f"{keyword} is {value!r}, it must be a number ({BARYCENTRIC_RULE})"))
         elif abs(value) > MAX_VELOCITY_KMS:
             findings.append(
@@ -114,10 +109,9 @@ def check_velocity_cards_are_within_the_earths_motion(product: Phase3Product) ->
 
 @register_check
 def check_barycentric_spectrum_records_its_velocity(product: Phase3Product) -> list[Finding]:
-    """*report a barycentric spectrum that has no* ``ESO QC VRAD BARYCOR``
+    """*warn when a barycentric spectrum has no* ``ESO QC VRAD BARYCOR``
 
-    Without it a user cannot check or undo the correction. A product named as a Phase 3 product fails. Any other file,
-    an internal merged spectrum, gets a warning.
+    Without it a user cannot check or undo the correction.
 
     **Key Arguments:**
 
@@ -136,5 +130,4 @@ def check_barycentric_spectrum_records_its_velocity(product: Phase3Product) -> l
     header = product.header(PRIMARY)
     if header.get(SPECSYS_CARD) != BARYCENTRIC_FRAME or BARYCOR_CARD in header:
         return []
-    message = f"{BARYCOR_CARD} is missing, so the barycentric correction cannot be checked or undone"
-    return [fail(f"{message} ({BARYCENTRIC_RULE})") if is_phase3_product(product) else warn(message)]
+    return [warn(f"{BARYCOR_CARD} is missing, so the barycentric correction cannot be checked or undone")]

@@ -381,6 +381,35 @@ def _time_cards(entries: Sequence[on_target_frame]) -> list[tuple[str, Any, str]
     return cards
 
 
+def programme_cards(programmes: Sequence[str]) -> list[tuple[str, Any, str]]:
+    """*the* ``PROG_ID`` *card, and the* ``PROGID<i>`` *cards when there are several programmes*
+
+    **Key Arguments:**
+
+    - ``programmes`` -- the distinct programme IDs, in order
+
+    **Return:**
+
+    - ``cards`` -- ``(keyword, value, comment)`` tuples: ``PROG_ID`` with the one ID, or ``MULTI`` with a ``PROGID<i>``
+      for each ID. Empty for no programme
+
+    **Usage:**
+
+    ```python
+    for keyword, value, comment in programme_cards(["115.ABCD.001", "115.WXYZ.002"]):
+        set_header_card(header, keyword, value, comment)
+    ```
+    """
+    if len(programmes) == 1:
+        return [(PROG_ID_CARD, programmes[0], "ESO programme ID")]
+    if not programmes:
+        return []
+    return [
+        (PROG_ID_CARD, MULTI_PROGRAMME, "Several ESO programmes, see PROGIDi"),
+        *((f"PROGID{index}", progId, "ESO programme ID") for index, progId in enumerate(programmes, start=1)),
+    ]
+
+
 def frame_accounting_cards(entries: Sequence[on_target_frame]) -> list[tuple[str, Any, str]]:
     """*the frame-accounting cards of an on-target list*
 
@@ -410,12 +439,7 @@ def frame_accounting_cards(entries: Sequence[on_target_frame]) -> list[tuple[str
         (f"OBID{index}", obsId, "Observation block ID")
         for index, obsId in enumerate(_distinct([entry.obsId for entry in entries]), start=1)
     )
-    programmes = _distinct([entry.progId for entry in entries])
-    if len(programmes) == 1:
-        cards.append((PROG_ID_CARD, programmes[0], "ESO programme ID"))
-    elif programmes:
-        cards.append((PROG_ID_CARD, MULTI_PROGRAMME, "Several ESO programmes, see PROGIDi"))
-        cards.extend((f"PROGID{index}", progId, "ESO programme ID") for index, progId in enumerate(programmes, start=1))
+    cards.extend(programme_cards(_distinct([entry.progId for entry in entries])))
     cards.extend(
         (f"PROV{index}", entry.provenance, "Originating raw frame") for index, entry in enumerate(entries, start=1)
     )

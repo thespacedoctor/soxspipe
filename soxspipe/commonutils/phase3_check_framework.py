@@ -15,6 +15,7 @@ Date Created
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,6 +87,27 @@ def warn(message: str) -> Finding:
     ```
     """
     return Finding(WARNING, message)
+
+
+def is_number(value: object) -> bool:
+    """*return True for a finite int or float, a bool never passing as a number*
+
+    **Key Arguments:**
+
+    - ``value`` -- the header value to look at
+
+    **Return:**
+
+    - ``isNumber`` -- True for a finite int or float
+
+    **Usage:**
+
+    ```python
+    if is_number(header.get("SPEC_RES")):
+        resolution = header["SPEC_RES"]
+    ```
+    """
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 @dataclass(frozen=True)

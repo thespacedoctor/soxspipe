@@ -42,6 +42,10 @@ def _build(kw: Any, joined: Any, visOverrides: dict | None = None, nirOverrides:
     )
 
 
+def _extension(keywords: Any) -> dict[str, Any]:
+    return {keyword: value for keyword, value, _ in keywords.extension}
+
+
 def _qc(keywords: Any) -> dict[str, Any]:
     return dict(zip(keywords.qc["qc_name"], keywords.qc["qc_value"], strict=True))
 
@@ -318,16 +322,17 @@ def test_snr_leaves_out_bins_with_no_error_even_when_their_quality_is_zero(kw: A
     assert header["SNR"] == pytest.approx(10.0, abs=1e-9)
 
 
-def test_snr_is_zero_when_no_bin_is_good(kw: Any, joined: Any) -> None:
+def test_a_joined_spectrum_with_no_good_bin_has_no_snr_and_cannot_be_made(kw: Any, joined: Any) -> None:
     # ARRANGE
     changed = _with_table(joined, QUAL=np.ones(len(joined.table), dtype=np.int32))
 
     # ACT
-    keywords = _build(kw, changed)
+    with pytest.raises(JoinedKeywordError) as error:
+        _build(kw, changed)
 
     # ASSERT
-    assert keywords.header["SNR"] == 0.0
-    assert any("SNR" in warning for warning in keywords.warnings)
+    assert error.value.arm is None
+    assert "SNR" in str(error.value)
 
 
 def test_instrume_is_soxs_whatever_the_arm_header_says(kw: Any, joined: Any) -> None:
@@ -362,14 +367,38 @@ def test_the_joined_spectrum_keeps_the_barycentric_frame_of_its_arms(kw: Any, jo
     assert header["SPECSYS"] == "BARYCENT"
 
 
-def test_aperture_is_the_vis_slit_width_in_degrees_and_the_nir_slit_is_a_qc(kw: Any, joined: Any) -> None:
+def test_aperture_is_the_vis_slit_width_in_degrees_in_the_extension_and_the_nir_slit_is_a_qc(
+    kw: Any, joined: Any
+) -> None:
     # ARRANGE: A 1.0 ARCSEC VIS SLIT AND A 5.0 ARCSEC NIR SLIT, WITH THE JH SUFFIX THAT A NIR SLIT NAME CAN HAVE
     # ACT
     keywords = _build(kw, joined)
 
     # ASSERT
-    assert keywords.header["APERTURE"] == pytest.approx(1.0 * DEGREES_PER_ARCSEC, rel=1e-12)
+    assert _extension(keywords)["APERTURE"] == pytest.approx(1.0 * DEGREES_PER_ARCSEC, rel=1e-12)
+    assert "APERTURE" not in keywords.header
     assert _qc(keywords)["NIR APERTURE"] == pytest.approx(5.0 * DEGREES_PER_ARCSEC, rel=1e-12)
+
+
+def test_telapse_and_tmid_follow_from_the_joined_start_and_end(kw: Any, joined: Any) -> None:
+    # ARRANGE: THE NIR ARM STARTS FIRST AND THE VIS ARM ENDS LAST
+    visOverrides = {"MJD-OBS": 61000.1005, "MJD-END": 61000.121}
+    nirOverrides = {"MJD-OBS": 61000.1, "MJD-END": 61000.12}
+
+    # ACT
+    extension = _extension(_build(kw, joined, visOverrides, nirOverrides))
+
+    # ASSERT
+    assert extension["TELAPSE"] == pytest.approx((61000.121 - 61000.1) * SECONDS_PER_DAY, abs=1e-4)
+    assert extension["TMID"] == pytest.approx((61000.1 + 61000.121) / 2, abs=1e-9)
+
+
+def test_the_extension_cards_are_not_in_the_primary_header(kw: Any, joined: Any) -> None:
+    # ACT
+    header = _build(kw, joined).header
+
+    # ASSERT
+    assert not [card for card in ("APERTURE", "TELAPSE", "TMID") if card in header]
 
 
 @pytest.mark.parametrize("arm", ["VIS", "NIR"])
@@ -463,15 +492,7 @@ def test_a_texptime_within_the_elapsed_time_gives_no_warning(kw: Any, joined: An
     assert keywords.warnings == ()
 
 
-@pytest.mark.parametrize(
-    ("card", "nirValue"),
-    [
-        ("ESO OBS ID", 43),
-        ("ESO TPL START", "2026-01-02T05:00:00"),
-        ("ESO TEL TARG ALPHA", 123457.0),
-        ("ESO TEL TARG DELTA", -270001.0),
-    ],
-)
+@pytest.mark.parametrize(("card", "nirValue"), [("ESO OBS ID", 43), ("ESO TPL START", "2026-01-02T05:00:00")])
 def test_arms_of_different_observations_cannot_be_joined(kw: Any, joined: Any, card: str, nirValue: Any) -> None:
     # ARRANGE
     nirOverrides = {card: nirValue}
@@ -483,6 +504,21 @@ def test_arms_of_different_observations_cannot_be_joined(kw: Any, joined: Any, c
     # ASSERT
     assert error.value.arm is None
     assert card in str(error.value)
+
+
+@pytest.mark.parametrize(("card", "nirValue"), [("ESO TEL TARG ALPHA", 123457.0), ("ESO TEL TARG DELTA", -270001.0)])
+def test_arms_with_different_target_positions_are_joined_with_a_warning(
+    kw: Any, joined: Any, card: str, nirValue: float
+) -> None:
+    # ARRANGE: A MOVING TARGET TAKES THE TEL TARG OF EACH ARM'S OWN FRAMES (DY-2393)
+    nirOverrides = {card: nirValue}
+
+    # ACT
+    keywords = _build(kw, joined, nirOverrides=nirOverrides)
+
+    # ASSERT
+    assert any(card in warning for warning in keywords.warnings)
+    assert keywords.header[card] == arm_product_header("VIS")[card]
 
 
 def test_an_identity_card_that_only_one_arm_has_is_not_compared(kw: Any, joined: Any) -> None:
@@ -511,3 +547,15 @@ def test_the_header_is_a_copy_that_keeps_the_obs_tpl_and_tel_cards_of_the_vis_ar
     assert header["ESO TPL START"] == "2026-01-02T03:04:05"
     assert header["ESO TEL TARG ALPHA"] == 123456.789
     assert (header["RA"], header["DEC"], header["OBJECT"]) == (150.1, -27.5, "SYNTHETIC TARGET")
+
+
+def test_arms_with_no_lines_leave_the_pooled_accuracy_cards_out_with_a_warning(kw: Any, joined: Any) -> None:
+    # ARRANGE: NO LINES IN EITHER SOLUTION, SO THE POOLED RMS WOULD DIVIDE BY 0
+    overrides = {"LAMNLIN": 0}
+
+    # ACT
+    keywords = _build(kw, joined, overrides, overrides)
+
+    # ASSERT
+    assert not [card for card in ("LAMRMS", "LAMNLIN", "SPEC_ERR") if card in keywords.header]
+    assert any("LAMNLIN" in warning for warning in keywords.warnings)

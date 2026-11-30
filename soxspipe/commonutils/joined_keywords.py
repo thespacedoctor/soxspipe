@@ -7,15 +7,17 @@ of its own on-target frames. The joined spectrum is one product, so its header t
 cards that count or measure the observation with the values the two arms give together, and records the NIR scale
 factor, the NIR slit and the mean velocity as ``ESO QC`` cards (DY-2393, DY-2328).
 
-The module is pure: it reads two headers and a ``joined_spectrum`` and returns a header and a table of QC rows. It
-writes no file. ``write_fits_table_to_disk(..., phase3=JOINED_MODE, qc=keywords.qc)`` drops the ``DET``, ``INS``,
-``SEQ`` and ``QC`` cards of the arm header and adds the QC rows after.
+The module is pure: it reads two headers and a ``joined_spectrum`` and returns a header, the cards of the table
+(extension) header and a table of QC rows. It writes no file. ``write_fits_table_to_disk(..., phase3=JOINED_MODE,
+qc=keywords.qc)`` drops the ``DET``, ``INS``, ``SEQ`` and ``QC`` cards of the arm header and adds the QC rows after.
+``SPEC_VAL``, ``SPEC_BW``, ``TDMIN``, ``TDMAX``, ``SPEC_BIN`` and the one-row table belong to the projection of the
+Phase 3 table (DY-2362), not to this module.
 
-:Author:
-    David Young
+Author
+: David Young
 
-:Date Created:
-    November 30, 2026
+Date Created
+: November 30, 2026
 """
 
 from __future__ import annotations
@@ -38,13 +40,11 @@ from soxspipe.commonutils.on_target_frames import (
     PROG_ID_CARD,
     STALE_CARD_PATTERN,
     TEXPTIME_CARD,
+    KeywordLookup,
+    programme_cards,
 )
-
-if TYPE_CHECKING:
-    from astropy.io.fits import Header
-
-    from soxspipe.commonutils.join_spectra import joined_spectrum
-
+from soxspipe.commonutils.phase3_check_framework import is_number
+from soxspipe.commonutils.phase3_check_provenance import PROVENANCE_PATTERN
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN
 from soxspipe.commonutils.spectrum_columns import ERR_COLUMN, FLUX_COLUMN, WAVE_COLUMN
 from soxspipe.commonutils.wavelength_keywords import (
@@ -54,28 +54,36 @@ from soxspipe.commonutils.wavelength_keywords import (
     SPEC_ERR_CARD,
     SPEC_RES_CARD,
     SPEC_SYE_CARD,
+    slit_key,
 )
+
+if TYPE_CHECKING:
+    from astropy.io.fits import Header
+    from pandas import DataFrame
+
+    from soxspipe.commonutils.join_spectra import joined_spectrum
 
 VIS_ARM = "VIS"
 NIR_ARM = "NIR"
 
 # THE RAW-FRAME CARDS OF THE RECIPE THAT MADE A MERGED SPECTRUM: `ESO PRO REC1 RAW<i> NAME` AND `... CATG`
-RAW_FRAME_PATTERN = re.compile(r"ESO PRO REC1 RAW(\d+) (NAME|CATG)")
 RAW_FRAME_NAME_CARD = "ESO PRO REC1 RAW{index} NAME"
 RAW_FRAME_CATEGORY_CARD = "ESO PRO REC1 RAW{index} CATG"
+RAW_NAME_PATTERN = re.compile(r"ESO PRO REC1 RAW(\d+) NAME")
+RAW_CATEGORY_PATTERN = re.compile(r"ESO PRO REC1 RAW(\d+) CATG")
 OBSERVATION_BLOCK_PATTERN = re.compile(r"OBID(\d+)")
 PROGRAMME_PATTERN = re.compile(r"PROGID(\d+)")
-PROVENANCE_PATTERN = re.compile(r"PROV(\d+)")
 
-# THE SLIT NAME OF A SOXS ARM, `SLIT<width in arcsec>`, WITH THE `JH` SUFFIX A NIR SLIT NAME CAN HAVE
+# THE SLIT NAME OF A SOXS ARM, `SLIT<width in arcsec>`, ONCE THE NIR `JH` SUFFIX IS OFF
 SLIT_PATTERN = re.compile(r"SLIT(\d+(?:\.\d+)?)")
-JH_SUFFIX = "JH"
 ARCSEC_PER_DEGREE = 3600.0
 
 # THE CARDS OF THE JOINED SPECTRUM THAT HAVE A FIXED VALUE OR COME FROM THE JOINED ARRAY
 INSTRUME_CARD = "INSTRUME"
 INSTRUME_VALUE = "SOXS"
 APERTURE_CARD = "APERTURE"
+TELAPSE_CARD = "TELAPSE"
+TMID_CARD = "TMID"
 WAVELMIN_CARD = "WAVELMIN"
 WAVELMAX_CARD = "WAVELMAX"
 SNR_CARD = "SNR"
@@ -88,9 +96,11 @@ QC_COLUMNS = ["qc_name", "qc_value", "qc_comment", "to_header"]
 TIME_TOLERANCE_S = 1e-3
 SECONDS_PER_DAY = 86400.0
 
-# THE OBS, TPL AND TEL CARDS THAT TWO ARMS OF ONE OBSERVATION MUST SHARE. THE OTHER CARDS OF THOSE GROUPS (AIRMASS,
-# TIMES OF EACH ARM'S OWN EXPOSURE) DIFFER BETWEEN THE ARMS
-IDENTITY_CARDS = ("ESO OBS ID", "ESO TPL START", "ESO TEL TARG ALPHA", "ESO TEL TARG DELTA")
+# THE OBS AND TPL CARDS THAT TWO ARMS OF ONE OBSERVATION MUST SHARE, AND THE TEL CARDS THAT GIVE THE TARGET, WHICH A
+# MOVING TARGET MAY TAKE FROM EACH ARM'S OWN FRAMES. THE OTHER CARDS OF THOSE GROUPS (AIRMASS, TIMES OF EACH ARM'S OWN
+# EXPOSURE) DIFFER BETWEEN THE ARMS
+IDENTITY_CARDS = ("ESO OBS ID", "ESO TPL START")
+TARGET_CARDS = ("ESO TEL TARG ALPHA", "ESO TEL TARG DELTA")
 
 Cards = list[tuple[str, Any, str | None]]
 
@@ -101,8 +111,8 @@ class JoinedKeywordError(ValueError):
     **Key Arguments:**
 
     - ``message`` -- what is missing or does not agree
-    - ``arm`` -- the arm that lacks the card (``VIS`` or ``NIR``), or *None* when the arms disagree. A recipe treats
-      the arm as a failed arm (DY-2336) and plans the join again
+    - ``arm`` -- the arm that lacks the card (``VIS`` or ``NIR``), or *None* when the arms disagree or the joined
+      spectrum has no value to give. A recipe treats an arm as a failed arm (DY-2336) and plans the join again
     """
 
     def __init__(self, message: str, arm: str | None = None) -> None:
@@ -112,17 +122,20 @@ class JoinedKeywordError(ValueError):
 
 @dataclass(frozen=True)
 class joined_keywords:
-    """*the header and QC rows of a joined spectrum*
+    """*the header, table-header cards and QC rows of a joined spectrum*
 
     **Key Arguments:**
 
-    - ``header`` -- the header of the joined product, a copy of the UV-VIS header with the joined cards
+    - ``header`` -- the primary header of the joined product, a copy of the UV-VIS header with the joined cards
+    - ``extension`` -- the ``(keyword, value, comment)`` cards for the header of the table (``APERTURE``, ``TELAPSE``
+      and ``TMID``), which the standard keeps out of the primary header
     - ``qc`` -- the QC rows (``qc_name``, ``qc_value``, ``qc_comment``, ``to_header``) to pass to the writer as ``qc``
     - ``warnings`` -- the warnings the recipe logs, as text
     """
 
-    header: Any
-    qc: Any
+    header: Header
+    extension: tuple[tuple[str, Any, str | None], ...]
+    qc: DataFrame
     warnings: tuple[str, ...]
 
 
@@ -174,16 +187,22 @@ def _time_cards(visHeader: Header, nirHeader: Header) -> Cards:
     ]
 
 
-def _is_number(value: Any) -> bool:
-    """*True for a finite int or float, a bool never passing as a number*"""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+def _extension_cards(timeCards: Cards, apertureDeg: float) -> Cards:
+    """*the table-header cards: the UV-VIS slit width, and the elapsed time and mid time of the joined times*"""
+    values = {keyword: value for keyword, value, _ in timeCards}
+    start, end = values[MJD_OBS_CARD], values[MJD_END_CARD]
+    return [
+        (APERTURE_CARD, apertureDeg, "[deg] Width of the UV-VIS slit"),
+        (TELAPSE_CARD, (end - start) * SECONDS_PER_DAY, "[s] Elapsed time from MJD-OBS to MJD-END"),
+        (TMID_CARD, (start + end) / 2, "[d] Mid time of the observation"),
+    ]
 
 
 def _optional_pair(visHeader: Header, nirHeader: Header, keywords: tuple[str, ...], warnings: list[str]) -> bool:
     """*check that both arms have every card of an optional group, or warn once for each arm that lacks one*"""
     isComplete = True
     for arm, header in ((VIS_ARM, visHeader), (NIR_ARM, nirHeader)):
-        missing = [keyword for keyword in keywords if not _is_number(header.get(keyword))]
+        missing = [keyword for keyword in keywords if not is_number(header.get(keyword))]
         if missing:
             isComplete = False
             warnings.append(
@@ -199,6 +218,25 @@ def _pooled_rms(rms: tuple[float, float], lines: tuple[float, float]) -> tuple[f
     return math.sqrt(sum(count * value**2 for count, value in zip(lines, rms, strict=True)) / lineCount), lineCount
 
 
+def _accuracy_cards(visHeader: Header, nirHeader: Header, warnings: list[str]) -> Cards:
+    """*the* ``LAMRMS``, ``LAMNLIN`` *and* ``SPEC_ERR`` *cards, or none with a warning when a value is not there*"""
+    if not _optional_pair(visHeader, nirHeader, (LAMRMS_CARD, LAMNLIN_CARD), warnings):
+        return []
+    lines = _both(visHeader, nirHeader, LAMNLIN_CARD)
+    if sum(lines) < 1:
+        warnings.append(
+            f"The arms have {LAMNLIN_CARD} {lines[0]:g} and {lines[1]:g}, so the joined spectrum has no "
+            f"{LAMRMS_CARD}, {LAMNLIN_CARD} and {SPEC_ERR_CARD}."
+        )
+        return []
+    rms, lineCount = _pooled_rms(_both(visHeader, nirHeader, LAMRMS_CARD), lines)
+    return [
+        (LAMRMS_CARD, rms, "[nm] RMS of the wavelength solutions, pooled"),
+        (LAMNLIN_CARD, lineCount, "Number of lines in the wavelength solutions"),
+        (SPEC_ERR_CARD, rms / math.sqrt(lineCount), "[nm] Statistical error of wavelengths"),
+    ]
+
+
 def _resolution_cards(visHeader: Header, nirHeader: Header, warnings: list[str]) -> Cards:
     """*the* ``SPEC_RES``, ``LAMRMS``, ``LAMNLIN``, ``SPEC_ERR`` *and* ``SPEC_SYE`` *cards of the two arms together*
 
@@ -208,15 +246,7 @@ def _resolution_cards(visHeader: Header, nirHeader: Header, warnings: list[str])
     """
     resolutions = _both(visHeader, nirHeader, SPEC_RES_CARD)
     cards: Cards = [(SPEC_RES_CARD, float(statistics.fmean(resolutions)), "Mean nominal resolving power of the arms")]
-    if _optional_pair(visHeader, nirHeader, (LAMRMS_CARD, LAMNLIN_CARD), warnings):
-        rms, lineCount = _pooled_rms(
-            _both(visHeader, nirHeader, LAMRMS_CARD), _both(visHeader, nirHeader, LAMNLIN_CARD)
-        )
-        cards += [
-            (LAMRMS_CARD, rms, "[nm] RMS of the wavelength solutions, pooled"),
-            (LAMNLIN_CARD, lineCount, "Number of lines in the wavelength solutions"),
-            (SPEC_ERR_CARD, rms / math.sqrt(lineCount), "[nm] Statistical error of wavelengths"),
-        ]
+    cards += _accuracy_cards(visHeader, nirHeader, warnings)
     if _optional_pair(visHeader, nirHeader, (SPEC_SYE_CARD,), warnings):
         cards.append(
             (SPEC_SYE_CARD, max(_both(visHeader, nirHeader, SPEC_SYE_CARD)), "[nm] Systematic error, larger arm")
@@ -231,12 +261,7 @@ def _provenance_cards(visHeader: Header, nirHeader: Header) -> Cards:
         _indexed_values(visHeader, OBSERVATION_BLOCK_PATTERN) + _indexed_values(nirHeader, OBSERVATION_BLOCK_PATTERN)
     )
     cards += [(f"OBID{index}", obsId, "Observation block ID") for index, obsId in enumerate(blocks, start=1)]
-    programmes = _distinct(_programmes(visHeader) + _programmes(nirHeader))
-    if len(programmes) == 1:
-        cards.append((PROG_ID_CARD, programmes[0], "ESO programme ID"))
-    elif programmes:
-        cards.append((PROG_ID_CARD, MULTI_PROGRAMME, "Several ESO programmes, see PROGIDi"))
-        cards += [(f"PROGID{index}", progId, "ESO programme ID") for index, progId in enumerate(programmes, start=1)]
+    cards += programme_cards(_distinct(_programmes(visHeader) + _programmes(nirHeader)))
     frames = _indexed_values(visHeader, PROVENANCE_PATTERN) + _indexed_values(nirHeader, PROVENANCE_PATTERN)
     cards += [(f"PROV{index}", name, "Originating raw frame") for index, name in enumerate(frames, start=1)]
     return cards
@@ -247,9 +272,8 @@ def _raw_frame_cards(visHeader: Header, nirHeader: Header) -> Cards:
     cards: Cards = []
     index = 0
     for header in (visHeader, nirHeader):
-        names = _indexed_values_of(header, "NAME")
-        categories = _indexed_values_of(header, "CATG")
-        for position, name in enumerate(names):
+        categories = _indexed_values(header, RAW_CATEGORY_PATTERN)
+        for position, name in enumerate(_indexed_values(header, RAW_NAME_PATTERN)):
             index += 1
             cards.append((RAW_FRAME_NAME_CARD.format(index=index), name, None))
             if position < len(categories):
@@ -257,27 +281,32 @@ def _raw_frame_cards(visHeader: Header, nirHeader: Header) -> Cards:
     return cards
 
 
-def _indexed_values_of(header: Header, field: str) -> list[Any]:
-    """*the values of the* ``ESO PRO REC1 RAW<i> <field>`` *cards, in the order of* ``i``"""
-    matches = [
-        (int(match.group(1)), key)
-        for key in header
-        if (match := RAW_FRAME_PATTERN.fullmatch(key)) and match.group(2) == field
-    ]
-    return [header[key] for _, key in sorted(matches)]
-
-
-def _slit_width_deg(header: Header, kw: Any, arm: str) -> float:
+def _slit_width_deg(header: Header, kw: KeywordLookup, arm: str) -> float:
     """*the slit width of an arm in degrees, from its slit name, or raise a* ``JoinedKeywordError`` *for the arm*"""
     name = header.get(kw(f"SLIT_{arm}"))
-    match = SLIT_PATTERN.fullmatch(str(name).strip().removesuffix(JH_SUFFIX)) if name is not None else None
+    match = SLIT_PATTERN.fullmatch(slit_key(name))
     if match is None or float(match.group(1)) <= 0:
         raise JoinedKeywordError(f"The {arm} slit name {name!r} gives no slit width, so APERTURE cannot be set.", arm)
     return float(match.group(1)) / ARCSEC_PER_DEGREE
 
 
-def _good_snr(joined: joined_spectrum) -> float | None:
-    """*the median of* ``FLUX / ERR`` *over the bins with* ``QUAL`` *0 and a positive error, or None when none*"""
+def median_snr(joined: joined_spectrum) -> float | None:
+    """*the median of* ``FLUX / ERR`` *over the bins with* ``QUAL`` *0 and a positive error*
+
+    **Key Arguments:**
+
+    - ``joined`` -- the ``joined_spectrum``
+
+    **Return:**
+
+    - ``snr`` -- the median signal-to-noise ratio of the good bins, or *None* when no bin is good
+
+    **Usage:**
+
+    ```python
+    snr = median_snr(joined)
+    ```
+    """
     import numpy as np
 
     table = joined.table
@@ -287,21 +316,37 @@ def _good_snr(joined: joined_spectrum) -> float | None:
     return float(np.median(flux[isGood] / err[isGood])) if isGood.any() else None
 
 
-def _array_cards(joined: joined_spectrum, warnings: list[str]) -> Cards:
-    """*the* ``WAVELMIN``, ``WAVELMAX`` *and* ``SNR`` *cards of the joined array*"""
+def _array_cards(joined: joined_spectrum) -> Cards:
+    """*the* ``WAVELMIN``, ``WAVELMAX`` *and* ``SNR`` *cards of the joined array*
+
+    **Raises:**
+
+    - ``JoinedKeywordError`` -- if no bin is good, so ``SNR``, which is mandatory, has no value
+    """
     wave = joined.table[WAVE_COLUMN]
-    snr = _good_snr(joined)
+    snr = median_snr(joined)
     if snr is None:
-        warnings.append("The joined spectrum has no good bin, so SNR is 0.")
+        raise JoinedKeywordError("The joined spectrum has no good bin (QUAL 0, ERR above 0), so SNR has no value.")
     return [
         (WAVELMIN_CARD, float(wave.min()), "[nm] Minimum wavelength in air"),
         (WAVELMAX_CARD, float(wave.max()), "[nm] Maximum wavelength in air"),
-        (SNR_CARD, 0.0 if snr is None else snr, "Median signal-to-noise ratio of the good bins"),
+        (SNR_CARD, snr, "Median signal-to-noise ratio of the good bins"),
+    ]
+
+
+def _differences(visHeader: Header, nirHeader: Header, cards: tuple[str, ...]) -> list[str]:
+    """*the cards of a group that both arms have with different values*"""
+    return [
+        f"{card} is {visHeader[card]!r} for the {VIS_ARM} arm and {nirHeader[card]!r} for the {NIR_ARM} arm"
+        for card in cards
+        if card in visHeader and card in nirHeader and visHeader[card] != nirHeader[card]
     ]
 
 
 def identity_mismatches(visHeader: Header, nirHeader: Header) -> list[str]:
-    """*the identity cards that the headers of the two arms both have and that differ*
+    """*the observation cards (``ESO OBS ID`` and ``ESO TPL START``) that the two arms both have and that differ*
+
+    Arms with different values are not the arms of one observation, so they cannot be joined.
 
     **Key Arguments:**
 
@@ -320,11 +365,31 @@ def identity_mismatches(visHeader: Header, nirHeader: Header) -> list[str]:
         print(mismatch)
     ```
     """
-    return [
-        f"{card} is {visHeader[card]!r} for the {VIS_ARM} arm and {nirHeader[card]!r} for the {NIR_ARM} arm"
-        for card in IDENTITY_CARDS
-        if card in visHeader and card in nirHeader and visHeader[card] != nirHeader[card]
-    ]
+    return _differences(visHeader, nirHeader, IDENTITY_CARDS)
+
+
+def target_mismatches(visHeader: Header, nirHeader: Header) -> list[str]:
+    """*the target cards (``ESO TEL TARG ALPHA`` and ``DELTA``) that the two arms both have and that differ*
+
+    A moving target takes its position from the frames of each arm (DY-2393), so a difference is a warning and not a
+    reason to refuse the join. This is a recommendation that awaits Dave's ruling.
+
+    **Key Arguments:**
+
+    - ``visHeader`` -- the header of the UV-VIS arm
+    - ``nirHeader`` -- the header of the NIR arm
+
+    **Return:**
+
+    - ``mismatches`` -- one text for each card of ``TARGET_CARDS`` that both headers hold with different values
+
+    **Usage:**
+
+    ```python
+    warnings = target_mismatches(visHeader, nirHeader)
+    ```
+    """
+    return _differences(visHeader, nirHeader, TARGET_CARDS)
 
 
 def _check_same_observation(visHeader: Header, nirHeader: Header) -> None:
@@ -347,15 +412,15 @@ def _frame_card(visHeader: Header, nirHeader: Header) -> Cards:
     return [] if frames[0] is None else [(SPECSYS_CARD, frames[0], "Reference frame of the wavelengths")]
 
 
-def _timing_warnings(cards: Cards) -> list[str]:
-    """*a warning when the joined* ``TEXPTIME`` *is longer than the time from* ``MJD-OBS`` *to* ``MJD-END``"""
-    values = {keyword: value for keyword, value, _ in cards}
-    elapsed = (values[MJD_END_CARD] - values[MJD_OBS_CARD]) * SECONDS_PER_DAY
-    if values[TEXPTIME_CARD] <= elapsed + TIME_TOLERANCE_S:
+def _timing_warnings(timeCards: Cards, extension: Cards) -> list[str]:
+    """*a warning when the joined* ``TEXPTIME`` *is longer than the joined* ``TELAPSE``"""
+    texptime = {keyword: value for keyword, value, _ in timeCards}[TEXPTIME_CARD]
+    telapse = {keyword: value for keyword, value, _ in extension}[TELAPSE_CARD]
+    if texptime <= telapse + TIME_TOLERANCE_S:
         return []
     return [
-        f"TEXPTIME ({values[TEXPTIME_CARD]:0.3f} s) is longer than TELAPSE ({elapsed:0.3f} s), the time from MJD-OBS "
-        "to MJD-END, so the Phase 3 check fails the product."
+        f"TEXPTIME ({texptime:0.3f} s) is longer than TELAPSE ({telapse:0.3f} s), the time from MJD-OBS to MJD-END, "
+        "so the Phase 3 check fails the product."
     ]
 
 
@@ -380,24 +445,34 @@ def _qc_rows(
 def _stripped(header: Header) -> Header:
     """*a copy of the UV-VIS header without the cards that the joined spectrum replaces*"""
     stripped = copy.deepcopy(header)
-    stale = [key for key in stripped if STALE_CARD_PATTERN.fullmatch(key) or RAW_FRAME_PATTERN.fullmatch(key)]
-    stale += [SPEC_RES_CARD, SPEC_SYE_CARD, *ACCURACY_CARDS]
+    stale = [
+        key
+        for key in stripped
+        if STALE_CARD_PATTERN.fullmatch(key) or RAW_NAME_PATTERN.fullmatch(key) or RAW_CATEGORY_PATTERN.fullmatch(key)
+    ]
+    stale += [SPEC_RES_CARD, SPEC_SYE_CARD, *ACCURACY_CARDS, APERTURE_CARD]
     for keyword in stale:
         stripped.remove(keyword, ignore_missing=True, remove_all=True)
     return stripped
 
 
-def build_joined_keywords(visHeader: Header, nirHeader: Header, joined: joined_spectrum, kw: Any) -> joined_keywords:
-    """*make the header and QC rows of the joined spectrum from the headers of its two arms*
+def build_joined_keywords(
+    visHeader: Header, nirHeader: Header, joined: joined_spectrum, kw: KeywordLookup
+) -> joined_keywords:
+    """*make the header, table-header cards and QC rows of the joined spectrum from the headers of its two arms*
 
-    The header is a copy of the UV-VIS header with these cards set: ``EXPTIME`` (median of the arms), ``TEXPTIME``
-    (maximum), ``MJD-OBS`` (earliest), ``MJD-END`` (latest), ``NCOMBINE`` (sum), ``OBIDi``, ``PROG_ID``, ``PROGIDi``,
-    ``PROVi`` and ``ESO PRO REC1 RAWi`` (both arms), ``SPEC_RES`` (mean), ``LAMRMS`` (pooled), ``LAMNLIN`` (sum),
-    ``SPEC_ERR``, ``SPEC_SYE`` (maximum), ``SPECSYS``, ``WAVELMIN``, ``WAVELMAX``, ``SNR``, ``INSTRUME`` (``SOXS``) and
-    ``APERTURE`` (the UV-VIS slit, in degrees). A card of the optional group ``LAMRMS``, ``LAMNLIN``, ``SPEC_ERR`` or of
-    ``SPEC_SYE`` that either arm lacks is left out, with a warning. The QC rows are ``NIR SCALE``, ``NIR SCALE ERR``,
+    The primary header is a copy of the UV-VIS header with these cards set: ``EXPTIME`` (median of the arms),
+    ``TEXPTIME`` (maximum), ``MJD-OBS`` (earliest), ``MJD-END`` (latest), ``NCOMBINE`` (sum), ``OBIDi``, ``PROG_ID``,
+    ``PROGIDi``, ``PROVi`` and ``ESO PRO REC1 RAWi`` (both arms), ``SPEC_RES`` (mean), ``LAMRMS`` (pooled), ``LAMNLIN``
+    (sum), ``SPEC_ERR``, ``SPEC_SYE`` (maximum), ``SPECSYS``, ``WAVELMIN``, ``WAVELMAX``, ``SNR`` and ``INSTRUME``
+    (``SOXS``). The table-header cards are ``APERTURE`` (the UV-VIS slit, in degrees), ``TELAPSE`` and ``TMID``. A card
+    of the optional group ``LAMRMS``, ``LAMNLIN``, ``SPEC_ERR`` or of ``SPEC_SYE`` that either arm lacks, or a
+    ``LAMNLIN`` of 0 in both, leaves the card out with a warning. The QC rows are ``NIR SCALE``, ``NIR SCALE ERR``,
     ``NIR APERTURE`` (degrees) and the mean ``VRAD BARYCOR`` and ``VRAD HELICOR``. The writer in the joined mode drops
     the ``ESO DET``, ``INS``, ``SEQ`` and ``QC`` cards of the arm header and adds the QC rows.
+
+    A different ``ESO TEL TARG ALPHA`` or ``DELTA`` in the two arms gives a warning, because a moving target takes its
+    position from the frames of each arm. A different ``ESO OBS ID`` or ``ESO TPL START`` raises an error.
 
     **Key Arguments:**
 
@@ -412,8 +487,9 @@ def build_joined_keywords(visHeader: Header, nirHeader: Header, joined: joined_s
 
     **Raises:**
 
-    - ``JoinedKeywordError`` -- if an arm lacks a mandatory card (``arm`` names it), a slit name gives no width, or the
-      arms are not of one observation or not in one wavelength frame (``arm`` is *None*)
+    - ``JoinedKeywordError`` -- if an arm lacks a mandatory card (``arm`` names it), a slit name gives no width, the
+      arms are not of one observation or not in one wavelength frame, or the joined spectrum has no good bin for
+      ``SNR`` (``arm`` is *None*)
 
     **Usage:**
 
@@ -421,6 +497,7 @@ def build_joined_keywords(visHeader: Header, nirHeader: Header, joined: joined_s
     from soxspipe.commonutils.joined_keywords import build_joined_keywords
 
     keywords = build_joined_keywords(visHeader, nirHeader, joined, self.kw)
+    joinedTable.meta.update({keyword: value for keyword, value, _ in keywords.extension})
     write_fits_table_to_disk(
         log, settings, keywords.header, [joinedTable], filePath, qc=keywords.qc, phase3=JOINED_MODE, extname="SPECTRUM"
     )
@@ -428,24 +505,22 @@ def build_joined_keywords(visHeader: Header, nirHeader: Header, joined: joined_s
     """
     import pandas as pd
 
-    warnings: list[str] = []
     _check_same_observation(visHeader, nirHeader)
+    warnings = target_mismatches(visHeader, nirHeader)
     visApertureDeg = _slit_width_deg(visHeader, kw, VIS_ARM)
     nirApertureDeg = _slit_width_deg(nirHeader, kw, NIR_ARM)
     timeCards = _time_cards(visHeader, nirHeader)
+    extension = _extension_cards(timeCards, visApertureDeg)
     cards = timeCards + _provenance_cards(visHeader, nirHeader) + _raw_frame_cards(visHeader, nirHeader)
     cards += _resolution_cards(visHeader, nirHeader, warnings) + _frame_card(visHeader, nirHeader)
-    cards += _array_cards(joined, warnings)
-    cards += [
-        (INSTRUME_CARD, INSTRUME_VALUE, "Instrument"),
-        (APERTURE_CARD, visApertureDeg, "[deg] Width of the UV-VIS slit"),
-    ]
+    cards += _array_cards(joined) + [(INSTRUME_CARD, INSTRUME_VALUE, "Instrument")]
     header = _stripped(visHeader)
     for keyword, value, comment in cards:
         set_header_card(header, keyword, value, comment)
     rows = _qc_rows(joined, nirApertureDeg, visHeader, nirHeader, warnings)
     return joined_keywords(
         header=header,
+        extension=tuple(extension),
         qc=pd.DataFrame([(name, value, comment, True) for name, value, comment in rows], columns=QC_COLUMNS),
-        warnings=tuple(warnings + _timing_warnings(timeCards)),
+        warnings=tuple(warnings + _timing_warnings(timeCards, extension)),
     )

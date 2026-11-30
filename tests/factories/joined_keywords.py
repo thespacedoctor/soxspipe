@@ -145,17 +145,20 @@ def joined_product_file(
     The table holds one row for each bin, as the join gives it. The one-row projection is not part of this ticket, so
     the table and extension cards that it writes are not here.
     """
+    joined = joined_pair()
     keywords = build_joined_keywords(
         arm_product_header("VIS", **(visOverrides or {})),
         arm_product_header("NIR", **(nirOverrides or {})),
-        joined_pair(),
+        joined,
         keyword_lookup(log=log, settings={"instrument": "soxs"}).get,
     )
+    table = Table.from_pandas(joined.table)
+    table.meta.update({keyword: value for keyword, value, _ in keywords.extension})
     write_fits_table_to_disk(
         log=log,
         settings=pipeline_settings(destination.parent),
         header=keywords.header,
-        tables=[Table.from_pandas(joined_pair().table)],
+        tables=[table],
         filePath=destination,
         qc=keywords.qc,
         phase3=JOINED_MODE,

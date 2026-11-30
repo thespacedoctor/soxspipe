@@ -73,3 +73,19 @@ def test_the_written_joined_file_names_its_table_spectrum_and_holds_the_exposure
         # ASSERT
         assert extension.name == "SPECTRUM"
         assert "EXPOSURE" in extension.columns.names
+
+
+def test_the_written_joined_file_holds_the_extension_cards_in_the_table_header_only(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    path = joined_product_file(tmp_path / JOINED_NAME, log)
+
+    # ACT
+    primary, extension = fits.getheader(path, 0), fits.getheader(path, 1)
+
+    # ASSERT
+    assert extension["APERTURE"] == pytest.approx(1.0 / 3600.0, rel=1e-12)
+    assert extension["TELAPSE"] > 0
+    assert extension["TMID"] > 61000.0
+    assert not [card for card in ("APERTURE", "TELAPSE", "TMID") if card in primary]
