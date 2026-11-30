@@ -3296,7 +3296,8 @@ class base_recipe:
         """*record the recipe's own settings in the product header*
 
         Arm-specific settings and the QC ranges are skipped; a nested settings
-        block is flattened into one record per inner key. A list value is written as its items joined by commas.
+        block is flattened into one record per inner key, and an inner value that is still a mapping is left out with
+        a debug line. A list value is written as its items joined by commas.
 
         **Key Arguments:**
 
@@ -3308,6 +3309,8 @@ class base_recipe:
         self._stamp_recipe_parameter_records(frame)
         ```
         """
+        from collections.abc import Mapping
+
         from soxspipe.commonutils.fits_headers import set_header_card
 
         def card_value(value):
@@ -3320,7 +3323,11 @@ class base_recipe:
 
             records = v.items() if isinstance(v, dict) else [(k, v)]
             for name, value in records:
-                set_header_card(frame.header, f"ESO PRO REC1 PARAM{iterator} NAME", name[:40])
+                # A HEADER CARD HOLDS NO MAPPING, SO A BLOCK NESTED DEEPER THAN ONE LEVEL IS LEFT OUT (DY-2473)
+                if isinstance(value, Mapping):
+                    self.log.debug(f"the setting `{k}/{name}` is a nested block, so no parameter record is stamped")
+                    continue
+                set_header_card(frame.header, f"ESO PRO REC1 PARAM{iterator} NAME", str(name)[:40])
                 set_header_card(frame.header, f"ESO PRO REC1 PARAM{iterator} VALUE", card_value(value))
                 iterator += 1
         return

@@ -73,6 +73,7 @@ from soxspipe.commonutils.toolkit import (
     twoD_disp_map_image_to_dataframe,
     unpack_order_table,
 )
+from soxspipe.commonutils.wavelength_ramp import ramp_cards, read_ramp_settings
 
 os.environ["TERM"] = "vt100"
 
@@ -2371,6 +2372,9 @@ class create_dispersion_map:
         set_header_card(header, kw("SEQ_ARM").upper(), arm)
         set_header_card(header, kw("PRO_TYPE").upper(), "REDUCED")
         set_header_card(header, kw("PRO_CATG").upper(), f"DISP_TAB_{arm}".upper())
+        # THE WAVELENGTH RAMPS OF THE SPATIAL SOLUTION TRAVEL WITH THE MAP THEY WERE MEASURED ON (DY-2473)
+        for keyword, value, comment in ramp_cards(read_ramp_settings(self.recipeSettings.get("wavelength-ramps"))):
+            set_header_card(header, keyword, value, comment)
         self.dispMapHeader = header
 
         write_fits_table_to_disk(
