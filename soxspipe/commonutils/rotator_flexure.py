@@ -13,9 +13,10 @@ The shift of a science frame against its calibration is science minus calibratio
 
 import math
 from collections.abc import Iterable, Mapping, Sequence
+from itertools import accumulate
 from typing import Any, NamedTuple
 
-from soxspipe.commonutils.ug_wavelength_transfer import usable_rotator_angle
+from soxspipe.commonutils.ug_wavelength_transfer import VIS_I_ORDER, usable_rotator_angle
 
 MODEL_KEY = "rotator-flexure-model"
 # THE YAML KEY OF A CURVE THAT SERVES EVERY ORDER OF THE ARM (NIR), AND THE KEY IT GETS IN THE LOADED MODELS
@@ -30,8 +31,10 @@ RESID_QC_NAME = "SKY FLEX RESID PX"
 PRED_QC_COMMENT = "Flexure shift predicted from ABSROT"
 RESID_QC_COMMENT = "Sky-measured minus predicted shift"
 QC_DECIMALS = 3
-# A SKY-MEASURED SHIFT THIS FAR (px) FROM THE PREDICTION IS FLAGGED. THE MODEL'S LEAVE-ONE-NIGHT-OUT RMS IS 0.45 TO
-# 0.70 px, SO 2 px IS ABOUT 3 TIMES THAT AND POINTS TO A WRONG SKY-LINE LOCK, OR A FRAME OFF THE CURVE (DY-2486)
+# A SKY-MEASURED SHIFT THIS FAR (px) FROM THE PREDICTION IS FLAGGED. THE NIR CURVE'S LEAVE-ONE-NIGHT-OUT RMS IS 0.70 px.
+# THE VIS rms_px (0.45 FOR r, 0.56 FOR i) ARE THE RMS OF THE SKY SHIFT MINUS THE ARC PREDICTION ON 25 JUNE/JULY 2026
+# FRAMES, NOT LEAVE-ONE-NIGHT-OUT. 2 px IS ABOUT 3 TIMES THESE AND POINTS TO A WRONG SKY-LINE LOCK, OR A FRAME OFF THE
+# CURVE (DY-2486)
 FLEXURE_RESIDUAL_WARNING_PX = 2.0
 
 
@@ -131,7 +134,24 @@ def model_for_order(models: Mapping[int | str, flexure_coeffs] | None, order: An
 
 
 def predict_px(coeffs: flexure_coeffs, thetaDeg: float) -> float:
-    """*the flexure shift F(theta) in px at a rotator angle in degrees*"""
+    """*the flexure shift F(theta) in px at a rotator angle in degrees*
+
+    **Key Arguments:**
+
+    - ``coeffs`` -- the curve
+    - ``thetaDeg`` -- the rotator angle in degrees
+
+    **Return:**
+
+    - ``shiftPx`` -- the shift in px
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import predict_px
+    shiftPx = predict_px(coeffs, 56.5)
+    ```
+    """
     theta = math.radians(thetaDeg)
     return coeffs.c + coeffs.cos * math.cos(theta) + coeffs.sin * math.sin(theta)
 
@@ -151,16 +171,24 @@ def shift_against_calibration_px(coeffs: flexure_coeffs, scienceDeg: float, cali
     **Return:**
 
     - ``shiftPx`` -- the predicted shift in px
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import shift_against_calibration_px
+    shiftPx = shift_against_calibration_px(coeffs, 56.5, None)
+    ```
     """
     reference = 0.0 if calibrationDeg is None else predict_px(coeffs, calibrationDeg)
     return predict_px(coeffs, scienceDeg) - reference
 
 
-def science_rotator_angle(header: Mapping[str, Any], kw: Any) -> float | None:
+def rotator_angle(header: Mapping[str, Any], kw: Any) -> float | None:
     """*the frame's rotator angle in degrees, or None if it has no usable ``ABSROT``*
 
-    Every read of the angle for the model goes through this function, so a ruling on which point of the exposure to
-    use (start, middle or end) changes one place. ``ABSROT`` is the end of the exposure for now.
+    Every read of a rotator angle for the model, science or calibration, goes through this function, so a ruling on
+    which point of the exposure to use (start, middle or end) changes one place. ``ABSROT`` is the end of the exposure
+    for now.
 
     **Key Arguments:**
 
@@ -170,6 +198,13 @@ def science_rotator_angle(header: Mapping[str, Any], kw: Any) -> float | None:
     **Return:**
 
     - ``angle`` -- the angle in degrees, or *None* for a missing, non-numeric or placeholder angle
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import rotator_angle
+    angle = rotator_angle(frame.header, self.kw)
+    ```
     """
     return usable_rotator_angle(header, kw)
 
@@ -204,6 +239,13 @@ def flexure_switched_on(recipeSettings: Mapping[str, Any]) -> bool:
     **Raises:**
 
     - ``ValueError`` -- if the setting is neither ``True`` nor ``False``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import flexure_switched_on
+    switchedOn = flexure_switched_on(self.recipeSettings)
+    ```
     """
     switchedOn = recipeSettings.get(FLEXURE_SETTING, True)
     if not isinstance(switchedOn, bool):
@@ -224,19 +266,23 @@ def weighted_median_px(samples: Iterable[sky_measurement]) -> float | None:
     **Return:**
 
     - ``medianPx`` -- the weighted median in px, or *None* if no order has a line
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import sky_measurement, weighted_median_px
+    medianPx = weighted_median_px([sky_measurement(-1.5, 40), sky_measurement(-1.3, 10)])
+    ```
     """
     kept = sorted((s for s in samples if s.nLines > 0), key=lambda s: s.shiftPx)
     if not kept:
         return None
-    half = sum(s.nLines for s in kept) / 2
-    cumulative = 0
-    for index, sample in enumerate(kept):
-        cumulative += sample.nLines
-        if cumulative > half:
-            return sample.shiftPx
-        if cumulative == half:
-            return (sample.shiftPx + kept[index + 1].shiftPx) / 2
-    return None
+    cumulative = list(accumulate(s.nLines for s in kept))
+    half = cumulative[-1] / 2
+    index = next(i for i, lines in enumerate(cumulative) if lines >= half)
+    if cumulative[index] == half:
+        return (kept[index].shiftPx + kept[index + 1].shiftPx) / 2
+    return kept[index].shiftPx
 
 
 def evaluate_flexure(
@@ -266,24 +312,47 @@ def evaluate_flexure(
 
     - ``check`` -- the ``flexure_check``, or *None* if it cannot be made
     - ``reason`` -- why there is no check, or *None* when there is one
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import evaluate_flexure
+    check, reason = evaluate_flexure(models, 4, samples, scienceHeader, arcHeader, self.kw)
+    ```
     """
     coeffs = model_for_order(models, referenceOrder)
     if coeffs is None:
         return None, f"the flexure model has no curve for order {referenceOrder}"
-    scienceDeg = science_rotator_angle(scienceHeader, kw)
+    scienceDeg = rotator_angle(scienceHeader, kw)
     if scienceDeg is None:
         return None, "the science frame has no usable ABSROT"
     measuredPx = weighted_median_px(samples)
     if measuredPx is None:
         return None, "no order has a sky-measured shift"
     # NO PARK-ANGLE FALLBACK: THE CURVE IS MEASURED AGAINST A DAYTIME ARC, WHICH shift_against_calibration_px HANDLES
-    calibrationDeg = usable_rotator_angle(calibrationHeader, kw)
+    calibrationDeg = rotator_angle(calibrationHeader, kw)
     predictedPx = shift_against_calibration_px(coeffs, scienceDeg, calibrationDeg)
     return flexure_check(predictedPx, measuredPx - predictedPx), None
 
 
 def flexure_warning(check: flexure_check) -> str | None:
-    """*the warning for a check whose residual is above ``FLEXURE_RESIDUAL_WARNING_PX``, or None*"""
+    """*the warning for a check whose residual is above ``FLEXURE_RESIDUAL_WARNING_PX``, or None*
+
+    **Key Arguments:**
+
+    - ``check`` -- the ``flexure_check`` of the frame
+
+    **Return:**
+
+    - ``message`` -- the warning text, or *None* if the residual is within the limit
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import flexure_warning
+    message = flexure_warning(check)
+    ```
+    """
     if abs(check.residualPx) <= FLEXURE_RESIDUAL_WARNING_PX:
         return None
     return (
@@ -308,12 +377,17 @@ def record_flexure_qcs(qcTable: Any, recipeName: str, dateObs: str, check: flexu
     **Return:**
 
     - ``qcTable`` -- a new QC table with the two rows
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import record_flexure_qcs
+    self.qc = record_flexure_qcs(self.qc, self.recipeName, self.dateObs, check)
+    ```
     """
     from soxspipe.commonutils.toolkit import append_qc, utcnow_string
 
-    names = (PRED_QC_NAME, RESID_QC_NAME)
-    if "qc_name" in qcTable.columns:
-        qcTable = qcTable.loc[~qcTable["qc_name"].isin(names)]
+    qcTable = drop_flexure_qcs(qcTable)
     reductionDate = utcnow_string()
     rows = [
         (PRED_QC_NAME, check.predictedPx, PRED_QC_COMMENT),
@@ -332,3 +406,53 @@ def record_flexure_qcs(qcTable: Any, recipeName: str, dateObs: str, check: flexu
             toHeader=True,
         )
     return qcTable
+
+
+def drop_flexure_qcs(qcTable: Any) -> Any:
+    """*the QC table without the ``SKY FLEX PRED PX`` and ``SKY FLEX RESID PX`` rows*
+
+    A later extraction of a nod or offset recipe that cannot make a check calls this, so the table never keeps the
+    cards of an earlier extraction.
+
+    **Key Arguments:**
+
+    - ``qcTable`` -- the QC table (not changed)
+
+    **Return:**
+
+    - ``qcTable`` -- a new QC table without the two rows; the table itself if it has no ``qc_name`` column
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import drop_flexure_qcs
+    self.qc = drop_flexure_qcs(self.qc)
+    ```
+    """
+    if "qc_name" not in qcTable.columns:
+        return qcTable
+    return qcTable.loc[~qcTable["qc_name"].isin((PRED_QC_NAME, RESID_QC_NAME))]
+
+
+def flexure_reference_order(arm: str) -> int | None:
+    """*the one order whose sky shift and curve the QCs use, or None if every order counts*
+
+    The SOXS VIS arm is checked on order i, the order with the most sky lines. Any other arm has one curve for every
+    order, so every order that has a sky-measured shift counts.
+
+    **Key Arguments:**
+
+    - ``arm`` -- the arm of the instrument
+
+    **Return:**
+
+    - ``order`` -- the VIS i order (4) for VIS, else *None*
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import flexure_reference_order
+    referenceOrder = flexure_reference_order(arm)
+    ```
+    """
+    return VIS_I_ORDER if arm.upper() == "VIS" else None

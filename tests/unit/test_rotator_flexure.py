@@ -16,16 +16,18 @@ import yaml
 import soxspipe
 from soxspipe.commonutils.rotator_flexure import (
     FLEXURE_RESIDUAL_WARNING_PX,
+    drop_flexure_qcs,
     evaluate_flexure,
     flexure_check,
     flexure_coeffs,
+    flexure_reference_order,
     flexure_switched_on,
     flexure_warning,
     load_flexure_models,
     model_for_order,
     predict_px,
     record_flexure_qcs,
-    science_rotator_angle,
+    rotator_angle,
     shift_against_calibration_px,
     sky_measurement,
     weighted_median_px,
@@ -223,9 +225,9 @@ def test_block_that_is_not_a_mapping_raises_value_error() -> None:
         ({}, None),
     ],
 )
-def test_science_rotator_angle_is_the_usable_absrot_or_none(header: dict, expected: float | None) -> None:
+def test_rotator_angle_is_the_usable_absrot_or_none(header: dict, expected: float | None) -> None:
     # ACT
-    angle = science_rotator_angle(header, KEYWORDS.__getitem__)
+    angle = rotator_angle(header, KEYWORDS.__getitem__)
 
     # ASSERT
     assert angle == expected
@@ -406,3 +408,43 @@ def test_a_setting_that_is_not_true_or_false_is_rejected(value: object) -> None:
     # ACT / ASSERT
     with pytest.raises(ValueError, match="apply-flexure-model"):
         flexure_switched_on({"apply-flexure-model": value})
+
+
+def test_calibration_with_the_placeholder_angle_counts_as_a_daytime_arc() -> None:
+    # ARRANGE: THE 0/0 PLACEHOLDER OF SOME NIGHT ARCS IS NOT AN ANGLE, SO THE REFERENCE IS 0 AND NOT F(0)
+    arc = {"ESO ADA ABSROT END": 0.0, "ESO TEL PARANG START": 0.0}
+
+    # ACT
+    check, reason = evaluate_flexure(
+        _models("NIR"), 10, [sky_measurement(-1.5, 40)], {"ESO ADA ABSROT END": 90.0}, arc, _kw
+    )
+
+    # ASSERT
+    assert reason is None
+    assert check.predictedPx == pytest.approx(-1.08, abs=1e-3)
+
+
+def test_vis_is_checked_on_order_i_and_every_other_arm_on_all_orders() -> None:
+    # ACT / ASSERT
+    assert flexure_reference_order("VIS") == 4
+    assert flexure_reference_order("vis") == 4
+    assert flexure_reference_order("NIR") is None
+
+
+def test_dropping_the_flexure_rows_keeps_every_other_row() -> None:
+    # ARRANGE
+    qc = pd.DataFrame({"qc_name": ["RON", "SKY FLEX PRED PX", "SKY FLEX RESID PX"], "qc_value": [1.0, -1.0, 0.5]})
+
+    # ACT
+    kept = drop_flexure_qcs(qc)
+
+    # ASSERT
+    assert list(kept["qc_name"]) == ["RON"]
+
+
+def test_dropping_flexure_rows_from_a_table_without_names_changes_nothing() -> None:
+    # ACT
+    kept = drop_flexure_qcs(pd.DataFrame())
+
+    # ASSERT
+    assert kept.empty

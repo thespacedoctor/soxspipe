@@ -12,7 +12,13 @@ import pandas as pd
 import pytest
 from astropy.io import fits
 
-from soxspipe.commonutils.horne_extraction import horne_extraction
+from soxspipe.commonutils.horne_extraction import (
+    SHIFT_SOURCE_MEASURED,
+    SHIFT_SOURCE_MODEL,
+    SHIFT_SOURCE_NONE,
+    horne_extraction,
+    shift_source,
+)
 from soxspipe.commonutils.phase3 import add_qc_to_header
 from tests.unit._horne_nir_scene import build_extractor as build_nir_extractor
 from tests.unit._horne_nir_scene import build_orders as build_nir_orders
@@ -280,3 +286,40 @@ def test_frame_with_a_boolean_qc_table_records_no_cards(log, tmp_path) -> None:
 
     # ASSERT
     assert extractor.qc is False
+
+
+def test_later_extraction_without_a_check_drops_the_earlier_cards(log, tmp_path) -> None:
+    # ARRANGE: THE FIRST EXTRACTION OF A NOD HAS AN ANGLE AND THE SECOND HAS NONE
+    extractor = _nir_extractor(log, tmp_path)
+    extractor._tune_or_skip(build_nir_orders(), "NIR")
+    assert PRED in _names(extractor)
+    extractor.skySubtractedFrame = SimpleNamespace(header=_header(None))
+
+    # ACT
+    extractor._tune_or_skip(build_nir_orders(), "NIR")
+
+    # ASSERT
+    assert PRED not in _names(extractor)
+    assert RESID not in _names(extractor)
+    assert "SKY SHIFT O11" in _names(extractor)
+
+
+def test_only_orders_with_a_measured_source_count_towards_the_per_order_median() -> None:
+    # ARRANGE: ORDER 12 IS MODELLED AND ORDER 13 HAS NO SHIFT. ONLY ORDERS 10 AND 11 ARE SKY-MEASURED
+    sources = {
+        10: shift_source(SHIFT_SOURCE_MEASURED, ""),
+        11: shift_source(SHIFT_SOURCE_MEASURED, ""),
+        12: shift_source(SHIFT_SOURCE_MODEL, ""),
+        13: shift_source(SHIFT_SOURCE_NONE, ""),
+    }
+    shiftsNm = dict.fromkeys(sources, -0.1)
+    dispersions = dict.fromkeys(sources, -0.05)
+    orderStats = {o: {"nLines": 10 * (o - 9)} for o in sources}
+
+    # ACT
+    samples = horne_extraction._measured_flexure_samples(
+        "NIR", list(sources), shiftsNm, sources, orderStats, dispersions
+    )
+
+    # ASSERT
+    assert [sample.nLines for sample in samples] == [10, 20]

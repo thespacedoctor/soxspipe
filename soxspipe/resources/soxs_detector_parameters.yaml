@@ -118,7 +118,8 @@ VIS:
   # F(th) = c + cos * cos(th) + sin * sin(th). px ALONG THE DISPERSION AXIS, SCIENCE MINUS CALIBRATION, POSITIVE = FEATURES MOVE TO LARGER PIXELS,
   # THE SAME SIGN AS SKY SHIFT O<n> PX. ONLY r (ORDER 1) AND i (ORDER 4): u AND g ARE DOMINATED BY THE THERMAL TERM AND STAY ON ug-wavelength-transfer
   # c, cos, sin ARE THE POOLED FITS OF 61 MULTI-PINHOLE ARCS ON 17 NIGHTS (P32.14 output/dy-2486/curve_fits.csv, "VIS arc r/i pooled")
-  # rms_px IS THE RMS OF SKY SHIFT MINUS F(sci) - F(arc) ON 25 UNTUNED JUNE/JULY 2026 FRAMES (r 0.447, i 0.555 px; output/dy-2486/sky_comparison.json)
+  # rms_px IS THE RMS OF SKY SHIFT MINUS F(sci) - F(arc) ON 25 UNTUNED JUNE/JULY 2026 FRAMES (r 0.447, i 0.555 px; output/dy-2486/sky_comparison.json),
+  # NOT A LEAVE-ONE-NIGHT-OUT RMS (THE NIR VALUE BELOW IS)
   rotator-flexure-model:
     orders:
       1:
