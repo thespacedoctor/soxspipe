@@ -37,11 +37,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from soxspipe.commonutils.log_grid_merge import FLUX_KEY, OrderPixels, merge_orders_on_log_grid
-from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
+if TYPE_CHECKING:
+    from soxspipe.commonutils.log_grid_merge import OrderPixels
 
 
 @dataclass(frozen=True)
@@ -91,8 +92,8 @@ class RectifiedMerged:
     joinWavelengths: tuple[float, ...]
 
 
-def _order_sequence(orderNumbers: set[int], orderJoins: Mapping[str, float]) -> list[tuple[int, int]]:
-    """*the pairs of neighbouring orders, reddest pair first, that the 1D joins chain together*
+def _order_sequence(orderNumbers: set[int], orderJoins: Mapping[str, float]) -> tuple[list[int], list[tuple[int, int]]]:
+    """*the orders from red to blue, and the pairs of neighbouring orders, that the 1D joins chain together*
 
     **Key Arguments:**
 
@@ -101,7 +102,8 @@ def _order_sequence(orderNumbers: set[int], orderJoins: Mapping[str, float]) -> 
 
     **Return:**
 
-    - ``pairs`` -- the ``(red order, blue order)`` pairs, from the reddest to the bluest. Empty for a single order
+    - ``sequence`` -- the order numbers from the reddest to the bluest
+    - ``pairs`` -- the ``(red order, blue order)`` pairs in the same order. Empty for a single order
 
     **Raises:**
 
@@ -111,29 +113,28 @@ def _order_sequence(orderNumbers: set[int], orderJoins: Mapping[str, float]) -> 
 
     pairs = [parse_order_join_key(key) for key in orderJoins]
     if not pairs and len(orderNumbers) == 1:
-        return []
-    reds = [red for red, _ in pairs]
-    blues = [blue for _, blue in pairs]
+        return list(orderNumbers), []
     blueOf = dict(pairs)
-    starts = set(reds) - set(blues)
-    isChain = len(blueOf) == len(pairs) == len(set(blues)) and len(starts) == 1
+    blues = {blue for _, blue in pairs}
+    starts = set(blueOf) - blues
+    isChain = len(blueOf) == len(pairs) == len(blues) and len(starts) == 1
     ordered = []
     if isChain:
         red = next(iter(starts))
         while red in blueOf:
             ordered.append((red, blueOf[red]))
             red = blueOf[red]
-    chained = {order for pair in ordered for order in pair}
-    if len(ordered) != len(pairs) or chained != orderNumbers:
+    sequence = [ordered[0][0], *[blue for _, blue in ordered]] if ordered else []
+    if len(ordered) != len(pairs) or set(sequence) != orderNumbers:
         raise ValueError(
             f"The order joins {sorted(orderJoins)} do not chain the rectified orders {sorted(orderNumbers)} from red "
             "to blue. The 2D spectrum needs the joins of the 1D merge, one for each pair of neighbouring orders."
         )
-    return ordered
+    return sequence, ordered
 
 
-def _checked_images(number: int, order: RectifiedOrder) -> tuple[int, int]:
-    """*check that the images and the wavelengths of an order agree in shape*
+def _check_image_shapes(number: int, order: RectifiedOrder) -> tuple[int, int]:
+    """*check that the images and the wavelengths of an order agree in shape, and return the shape*
 
     **Key Arguments:**
 
@@ -175,6 +176,8 @@ def _pixel_scale(order: RectifiedOrder) -> np.ndarray:
 
 def _row_flags(order: RectifiedOrder, row: int) -> np.ndarray | None:
     """*the ``QUAL`` bits of the cells of one slit row of an order, or *None* when no cell carries one*"""
+    from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_STACK_REJECTED
+
     if order.badPixel is None and order.stackRejected is None:
         return None
     columns = len(np.asarray(order.wavelength))
@@ -187,13 +190,18 @@ def _row_flags(order: RectifiedOrder, row: int) -> np.ndarray | None:
 
 
 def _row_pixels(order: RectifiedOrder, pixelScale: np.ndarray, row: int) -> OrderPixels:
-    """*one slit row of an order as the pixels of the 1D merge, leaving out the cells that are not finite*"""
+    """*one slit row of an order as the pixels of the 1D merge, leaving out the cells that are lost*
+
+    A cell is lost when its flux or variance is not finite, or its variance is negative.
+    """
+    from soxspipe.commonutils.log_grid_merge import FLUX_KEY, OrderPixels
+
     flux = np.asarray(order.flux[row], dtype=float)
     variance = np.asarray(order.variance[row], dtype=float)
     return OrderPixels(
         wavelength=np.asarray(order.wavelength, dtype=float),
         pixelScale=pixelScale,
-        keep=np.isfinite(flux) & np.isfinite(variance),
+        keep=np.isfinite(flux) & np.isfinite(variance) & (variance >= 0),
         values={FLUX_KEY: flux},
         variance=variance,
         flags=_row_flags(order, row),
@@ -217,20 +225,29 @@ def merge_rectified_orders(
 
     - ``merged`` -- the ``RectifiedMerged`` array of slit rows by bins, in counts
 
+    **Usage:**
+
+    ```python
+    merged = merge_rectified_orders(rectifiedOrders, orderJoins, stepKms)
+    ```
+
     **Raises:**
 
     - ``ValueError`` -- if there is no order, the images of an order do not agree in shape, the orders have different
       numbers of slit rows, or the joins do not chain the orders from red to blue
     """
+    from soxspipe.commonutils.log_grid_merge import FLUX_KEY, merge_orders_on_log_grid
+    from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
+    from soxspipe.commonutils.toolkit import order_join_key
+
     if not orders:
         raise ValueError("There is no rectified order to merge.")
-    shapes = {number: _checked_images(number, order) for number, order in orders.items()}
+    shapes = {number: _check_image_shapes(number, order) for number, order in orders.items()}
     if len({rows for rows, _ in shapes.values()}) != 1:
         raise ValueError(f"The rectified orders need the same number of slit rows, got {shapes}.")
 
-    pairs = _order_sequence(set(orders), orderJoins)
-    sequence = [pairs[0][0], *[blue for _, blue in pairs]] if pairs else list(orders)
-    joinWavelengths = [orderJoins[f"{red}-{blue}"] for red, blue in pairs]
+    sequence, pairs = _order_sequence(set(orders), orderJoins)
+    joinWavelengths = [orderJoins[order_join_key(red, blue)] for red, blue in pairs]
     pixelScales = {number: _pixel_scale(orders[number]) for number in sequence}
 
     rowMerges = [
@@ -275,6 +292,36 @@ class RectifiedSpectrum:
     joinWavelengths: tuple[float, ...]
 
 
+def _spectrum_without_nan(
+    merged: RectifiedMerged, flux: np.ndarray, err: np.ndarray, isCalibrated: bool
+) -> RectifiedSpectrum:
+    """*the spectrum with flux 0, error 0 and ``QUAL`` bit 1 in every cell that has no data or no finite value*
+
+    **Key Arguments:**
+
+    - ``merged`` -- the merged rectified orders, which give the grid and the bits
+    - ``flux`` -- the flux of each cell
+    - ``err`` -- the error of each cell
+    - ``isCalibrated`` -- whether a response was applied
+
+    **Return:**
+
+    - ``spectrum`` -- the ``RectifiedSpectrum``, with no NaN
+    """
+    from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
+
+    isNoData = ((merged.qual & QUAL_NO_DATA) > 0) | ~np.isfinite(flux) | ~np.isfinite(err)
+    return RectifiedSpectrum(
+        firstIndex=merged.firstIndex,
+        wavelength=merged.wavelength,
+        flux=np.where(isNoData, 0.0, flux),
+        err=np.where(isNoData, 0.0, err),
+        qual=np.where(isNoData, merged.qual | QUAL_NO_DATA, merged.qual).astype(np.int32),
+        isCalibrated=isCalibrated,
+        joinWavelengths=merged.joinWavelengths,
+    )
+
+
 def counts_spectrum(merged: RectifiedMerged) -> RectifiedSpectrum:
     """*the merged 2D spectrum of a run with no response: ``FLUX`` and ``ERR`` stay in counts*
 
@@ -287,16 +334,16 @@ def counts_spectrum(merged: RectifiedMerged) -> RectifiedSpectrum:
     **Return:**
 
     - ``spectrum`` -- the ``RectifiedSpectrum`` in electrons, with ``isCalibrated`` *False*
+
+    **Usage:**
+
+    ```python
+    spectrum = counts_spectrum(merged)
+    ```
     """
-    return RectifiedSpectrum(
-        firstIndex=merged.firstIndex,
-        wavelength=merged.wavelength,
-        flux=merged.flux,
-        err=np.sqrt(merged.variance),
-        qual=merged.qual,
-        isCalibrated=False,
-        joinWavelengths=merged.joinWavelengths,
-    )
+    with np.errstate(invalid="ignore"):
+        err = np.sqrt(merged.variance)
+    return _spectrum_without_nan(merged, merged.flux, err, isCalibrated=False)
 
 
 def _column_factors(name: str, factors: np.ndarray | float, columns: int, allowScalar: bool) -> np.ndarray:
@@ -365,6 +412,12 @@ def flux_calibrate_rectified(
 
     - ``spectrum`` -- the calibrated ``RectifiedSpectrum``, with ``isCalibrated`` *True*
 
+    **Usage:**
+
+    ```python
+    spectrum = flux_calibrate_rectified(merged, responseFactors, extinctionFactors, exposureTime, binning)
+    ```
+
     **Raises:**
 
     - ``ValueError`` -- if the exposure time or binning is not valid, or the factors do not match the columns
@@ -379,13 +432,4 @@ def flux_calibrate_rectified(
     with np.errstate(invalid="ignore"):
         flux = _calculate_flux_calibration(merged.flux / binning, exposureTime, response, extinction)
         err = _calculate_flux_calibration(np.sqrt(merged.variance) / binning, exposureTime, response, extinction)
-    isNoData = ((merged.qual & QUAL_NO_DATA) > 0) | ~np.isfinite(flux) | ~np.isfinite(err)
-    return RectifiedSpectrum(
-        firstIndex=merged.firstIndex,
-        wavelength=merged.wavelength,
-        flux=np.where(isNoData, 0.0, flux),
-        err=np.where(isNoData, 0.0, err),
-        qual=np.where(isNoData, merged.qual | QUAL_NO_DATA, merged.qual).astype(np.int32),
-        isCalibrated=True,
-        joinWavelengths=merged.joinWavelengths,
-    )
+    return _spectrum_without_nan(merged, flux, err, isCalibrated=True)

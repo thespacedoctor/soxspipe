@@ -1,6 +1,6 @@
 # Release Notes
 
-* **FEATURE**: new `soxspipe/commonutils/rectified_spectrum.py` merges the full-slit rectified orders of an arm into one 2D array of slit rows by log-wavelength bins, cut at the join wavelengths of the 1D merge, and flux calibrates it column by column with the 1D response (counts when there is no response); `ERR` is the square root of the squared-weight variance, `QUAL` uses bits 1, 2 and 8 (new `QUAL_STACK_REJECTED = 8`) and no array holds NaN. No recipe calls it yet, so reduction output does not change.
+* **FEATURE**: new `rectified_spectrum` module merges the rectified full-slit orders on the log-λ grid and flux-calibrates them; no recipe uses it yet (DY-2365).
 
 ## v0.20.0 - November 30, 2026
 

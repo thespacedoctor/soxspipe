@@ -204,3 +204,25 @@ def test_factors_with_the_wrong_number_of_columns_are_refused() -> None:
         flux_calibrate_rectified(_merged(), np.full(BINS - 1, 1.0e3), 1.0, EXPOSURE_TIME)
     with pytest.raises(ValueError, match="extinction"):
         flux_calibrate_rectified(_merged(), np.full(BINS, 1.0e3), np.ones(BINS + 1), EXPOSURE_TIME)
+
+
+def test_an_uncalibrated_cell_whose_error_is_not_finite_has_flux_0_error_0_and_bit_1() -> None:
+    # ARRANGE: A NEGATIVE VARIANCE IN CELL (0, 1) AND A NAN FLUX IN CELL (1, 2), BOTH WITH BIT 2 SET
+    variance = np.full((SLIT_ROWS, BINS), 16.0)
+    variance[0, 1] = -4.0
+    flux = _merged().flux.copy()
+    flux[1, 2] = np.nan
+    qual = np.zeros((SLIT_ROWS, BINS), dtype=np.int32)
+    qual[0, 1] = qual[1, 2] = QUAL_MASKED_PIXEL
+
+    # ACT
+    spectrum = counts_spectrum(_merged(flux=flux, variance=variance, qual=qual))
+
+    # ASSERT
+    for cell in ((0, 1), (1, 2)):
+        assert spectrum.flux[cell] == 0.0
+        assert spectrum.err[cell] == 0.0
+        assert spectrum.qual[cell] == (QUAL_NO_DATA | QUAL_MASKED_PIXEL)
+    assert np.isfinite(spectrum.flux).all()
+    assert np.isfinite(spectrum.err).all()
+    assert spectrum.qual.dtype == np.int32

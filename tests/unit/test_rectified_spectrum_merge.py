@@ -7,10 +7,11 @@ same squared-weight variance. A bin with no pixel left has flux 0, variance 0 an
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from soxspipe.commonutils.log_grid_merge import OrderPixels, merge_orders_on_log_grid
-from soxspipe.commonutils.log_wavelength_grid import bin_edges, grid_wavelength
+from soxspipe.commonutils.log_wavelength_grid import bin_edges, grid_step_kms, grid_wavelength
 from soxspipe.commonutils.qual_bits import (
     QUAL_MASKED_PIXEL,
     QUAL_NO_DATA,
@@ -18,6 +19,7 @@ from soxspipe.commonutils.qual_bits import (
     QUAL_STACK_REJECTED,
 )
 from soxspipe.commonutils.rectified_spectrum import RectifiedOrder, merge_rectified_orders
+from tests.factories import soxs_merge_extractor
 
 pytestmark = pytest.mark.unit
 
@@ -378,3 +380,56 @@ def test_wavelengths_or_pixel_scales_that_do_not_match_the_columns_are_refused()
         merge_rectified_orders({1: badWavelength}, {}, STEP_KMS)
     with pytest.raises(ValueError, match="pixel scale needs one value"):
         merge_rectified_orders({1: badScale}, {}, STEP_KMS)
+
+
+def test_a_cell_with_a_negative_variance_is_lost_like_a_cell_that_is_not_finite() -> None:
+    # ARRANGE: SLIT ROW 2 HAS A NEGATIVE VARIANCE AND A BAD PIXEL AT COLUMN 100, WHICH IS ALSO OVER-FLUXED
+    badPixel = np.zeros((SLIT_ROWS, 500), dtype=bool)
+    badPixel[2, 100] = True
+    order = _order(1000.0, 500, level=10.0, badPixel=badPixel)
+    variance = order.variance.copy()
+    variance[2, 100] = -1.0
+    flux = order.flux.copy()
+    flux[2, 100] = 1.0e6
+    lost = RectifiedOrder(order.wavelength, flux, variance, order.pixelScale, badPixel)
+
+    # ACT
+    merged = merge_rectified_orders({1: lost}, {}, STEP_KMS)
+
+    # ASSERT: THE CELL ADDS NO FLUX, NO VARIANCE AND NO FLAG
+    assert not merged.qual.any()
+    np.testing.assert_allclose(merged.flux[2], 12.0)
+    assert (merged.variance >= 0).all()
+
+
+def test_the_2d_merge_cuts_at_the_joins_the_real_1d_merge_chooses_and_snaps(log: object) -> None:
+    # ARRANGE: THE 1D MERGE PICKS THE JOIN IN horne_extraction._order_joins AND SNAPS IT. THE 2D ROW HAS THE SAME PIXELS
+    red = _order(1010.0, 1000, level=100.0, pixelNm=0.05)
+    blue = _order(1000.0, 400, level=10.0, pixelNm=0.05)
+    table = pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "order": number,
+                    "wavelengthMean": order.wavelength,
+                    "pixelScaleNm": 0.05,
+                    "extractedFluxOptimal": order.flux[1],
+                    "varianceSpectrum": order.variance[1],
+                    "skyFlux": 1.5,
+                }
+            )
+            for number, order in ((2, red), (1, blue))
+        ]
+    )
+    extractor = soxs_merge_extractor(log, "NIR")
+
+    # ACT
+    oneD, orderJoins = extractor.merge_extracted_orders(table)
+    twoD = merge_rectified_orders({2: red, 1: blue}, orderJoins, grid_step_kms(extractor.detectorParams, 1))
+
+    # ASSERT: THE JOINS ARE THE 1D ONES, SNAPPED, AND THE 2D ROW IS THE 1D FLUX AT EVERY BIN
+    assert list(orderJoins) == ["2-1"]
+    assert twoD.joinWavelengths == (orderJoins["2-1"],)
+    assert 1010.0 < orderJoins["2-1"] < 1020.0
+    np.testing.assert_allclose(twoD.wavelength, oneD["WAVE"].values.value)
+    np.testing.assert_allclose(twoD.flux[1], oneD["FLUX_COUNTS"].values.value, rtol=1e-6)
