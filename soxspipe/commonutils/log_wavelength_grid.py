@@ -240,6 +240,23 @@ class OverlapWeights:
         variance = np.asarray(variance, dtype=float)
         return np.bincount(self.binIndex, weights=self.weight**2 * variance[self.pixelIndex], minlength=self.binCount)
 
+    def combine_flags(self, flags: np.ndarray) -> np.ndarray:
+        """*the flag bits of each bin: every bit that any pixel overlapping the bin with a weight above 0 carries*
+
+        **Key Arguments:**
+
+        - ``flags`` -- the integer flag bits of each pixel
+
+        **Return:**
+
+        - ``combined`` -- the bitwise OR of the flags of the pixels that overlap each bin, 0 where the bin has no data
+        """
+        flags = np.asarray(flags, dtype=np.int64)
+        combined = np.zeros(self.binCount, dtype=np.int64)
+        isWeighted = self.weight > 0
+        np.bitwise_or.at(combined, self.binIndex[isWeighted], flags[self.pixelIndex[isWeighted]])
+        return combined
+
 
 def usable_pixel_mask(pixelLower: np.ndarray, pixelUpper: np.ndarray, keep: np.ndarray | None = None) -> np.ndarray:
     """*flag the pixels that can contribute: finite edges, a positive width, and kept*

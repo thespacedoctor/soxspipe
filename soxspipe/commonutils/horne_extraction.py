@@ -21,6 +21,7 @@ from .extraction_notes import extraction_note_logger, format_extraction_notes
 from .figure_guard import closes_its_figures
 from .filenamer import filenamer
 from .on_target_frames import with_frame_accounting
+from .qual_bits import QUAL_COLUMN, QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE, SLICE_QUAL_COLUMN
 from .sky_shift_error import (
     ATTACHED_ARC_KEY,
     UNCERTAINTY_KEY,
@@ -567,6 +568,50 @@ class horne_extraction(base_util):
             toHeader=True,
         )
 
+    def _record_aperture_width_qc(self, orderRectifiedImages: "list[dict[str, np.ndarray]]") -> None:
+        """*add the ``EXTRACT APERTURE WIDTH`` QC: the rows of the rectified sky, which the flux calibration reads for
+        BGFLUX (DY-2351)*
+
+        ``SKY_COUNTS`` is the mean of the rectified sky over these rows, so the sky summed over the extraction aperture
+        is that mean times their number. Every order has the same number of rows. Only the flattened extraction of a
+        run that subtracted a sky model and carries ``SKY_COUNTS`` records it, so a nod or offset spectrum, and a stare
+        spectrum with no sky model, get no ``BGFLUX``. The row is kept out of the header.
+
+        **Key Arguments:**
+
+        - ``orderRectifiedImages`` -- the rectified images of each order, whose ``fluxSky`` has one row per aperture
+          pixel
+
+        **Raises:**
+
+        - ``ValueError`` -- if the ``fluxSky`` images of the orders differ in their number of rows
+        """
+        from soxspipe.commonutils.background_flux import APERTURE_WIDTH_QC_NAME
+        from soxspipe.commonutils.toolkit import append_qc, utcnow_string
+
+        if self.subtractedFrame is None or not self.carrySkyCounts or self.notFlattened or isinstance(self.qc, bool):
+            return
+        skyImages = [images["fluxSky"] for images in orderRectifiedImages if "fluxSky" in images]
+        if not skyImages:
+            return
+        rowCounts = sorted({int(image.shape[0]) for image in skyImages})
+        if len(rowCounts) > 1:
+            raise ValueError(
+                "The rectified sky images of the orders have different numbers of rows "
+                f"({', '.join(map(str, rowCounts))}), so there is no single aperture width to sum the sky over."
+            )
+        self.qc = append_qc(
+            self.qc,
+            recipeName=self.recipeName,
+            qcName=APERTURE_WIDTH_QC_NAME,
+            qcValue=rowCounts[0],
+            qcComment="Extraction aperture width the sky is summed over",
+            obsDateUtc=self.dateObs,
+            reductionDateUtc=utcnow_string(),
+            qcUnit="px",
+            toHeader=False,
+        )
+
     def _unpack_trace(self, productPath, unpack_order_table):
         """*read the detected object trace and drop the orders of a SOXS VIS continuum that was badly fitted*
 
@@ -678,6 +723,7 @@ class horne_extraction(base_util):
         orderSlices = transformer.get_order_slices()
         wlMinMax = transformer.get_order_wavelength_ranges()
         orderRectifiedImages = transformer.get_order_rectified()
+        self._record_aperture_width_qc(orderRectifiedImages)
 
         # IF NO SKY FRAME WAS PROVIDED, FILL THE SKY COLUMN WITH ZEROS
         if not self.subtractedFrame:
@@ -1349,12 +1395,15 @@ class horne_extraction(base_util):
         return self.tune_wavelength_calibration_to_skylines(extractedOrdersDF, arm=arm), "skylines"
 
     def _tune_nir_globally(self, extractedOrdersDF, arm):
-        """*tune the SOXS NIR orders with one fit over all their sky lines (DY-1968)*
+        """*tune the SOXS NIR orders with one fit over all their sky lines (DY-1968, DY-2477)*
 
         Each order is first measured on its own, as before, to seed the matching with the shift of the line-rich orders
         and to have a per-order fallback. The sky lines of every order are then matched with a tight tolerance and
-        fitted together (``nir_sky_refit``). A frame with too few lines, or lines that do not fit, is tuned order by
-        order and the ``SKY TUNING`` QC says so.
+        fitted together (``nir_sky_velocity``): one velocity (``Δλ/λ``) that is a polynomial in wavelength for every
+        order except those of the ``own-correction-orders`` setting, which keep their own pixel correction
+        (``nir_sky_refit``). If only the velocity fit fails, every order keeps its pixel correction, the reason is
+        logged and the ``SKY TUNING`` QC stays ``skylines-global``. If the pixel fit itself falls back, or no order
+        gives a seed, the frame is tuned order by order and the QC says ``skylines-per-order``.
 
         **Key Arguments:**
 
@@ -1368,14 +1417,14 @@ class horne_extraction(base_util):
         """
         import numpy as np
 
-        from soxspipe.commonutils import nir_sky_refit
+        from soxspipe.commonutils import nir_sky_refit, nir_sky_velocity
 
         orders = np.sort(extractedOrdersDF["order"].unique())
         dispersions = self._signed_order_dispersions(extractedOrdersDF, orders)
         shiftsNm, orderStats = self._measure_orders(extractedOrdersDF, orders, arm, False, dispersions)
         geometry, orderLines = self._nir_order_lines(extractedOrdersDF, orders, dispersions)
         lineCounts = {o: stats["nLines"] for o, stats in orderStats.items()}
-        result = nir_sky_refit.fit_with_iterated_matching(
+        result = nir_sky_velocity.fit_nir_sky_corrections(
             orderLines,
             geometry,
             nir_sky_refit.global_seed_px(shiftsNm, lineCounts, dispersions),
@@ -1389,6 +1438,11 @@ class horne_extraction(base_util):
                 extractedOrdersDF, arm, orders, shiftsNm, orderStats, dispersions, True
             )
             return tuned, SKY_TUNING_PER_ORDER_QC_VALUE
+        if result.velocityFallbackReason is not None:
+            self._print_and_note(
+                f"Velocity sky-line fit not used ({result.velocityFallbackReason}): "
+                "every order takes the pixel-shift correction"
+            )
         return self._apply_global_fit(extractedOrdersDF, orders, result), SKY_TUNING_GLOBAL_QC_VALUE
 
     def _print_and_note(self, message):
@@ -2874,6 +2928,7 @@ class horne_extraction(base_util):
         with np.errstate(divide="ignore", invalid="ignore"):
             snr = mergedOrders["FLUX_COUNTS"].values / mergedOrders[ERR_COUNTS_COLUMN].values
         mergedOrders["SNR"] = np.where(merged.hasData, snr, np.nan * snr.unit)
+        mergedOrders[QUAL_COLUMN] = np.where(merged.hasData, merged.flags, QUAL_NO_DATA).astype(np.int32)
         if self.notFlattened:
             mergedOrders["FLUX_DENSITY_COUNTS"] = merged.values[DENSITY_KEY].astype(np.float32) * u.electron / u.nm
 
@@ -2919,9 +2974,28 @@ class horne_extraction(base_util):
                     keep=keepMask[isOrder],
                     values=values,
                     variance=rows["varianceSpectrum"].to_numpy(dtype=float),
+                    flags=self._slice_flags(rows),
                 )
             )
         return orders
+
+    @staticmethod
+    def _slice_flags(rows: "pd.DataFrame") -> "np.ndarray | None":
+        """*the quality bits of the slices of one order*
+
+        **Key Arguments:**
+
+        - ``rows`` -- the slices of the order, from the extraction table
+
+        **Return:**
+
+        - ``flags`` -- the integer bits of each slice, or *None* when the table has no ``qual`` column
+        """
+        import numpy as np
+
+        if SLICE_QUAL_COLUMN not in rows.columns:
+            return None
+        return rows[SLICE_QUAL_COLUMN].to_numpy(dtype=np.int64)
 
     def merge_extracted_orders(self, extractedOrdersDF):
         """*merge the extracted order spectra in one continuous spectrum*
@@ -3669,6 +3743,10 @@ def extract_single_order(
 
     if "skyFlux" not in extractions.columns:
         extractions["skyFlux"] = np.nan
+    # THE SLIT EDGE CUT ADDS ITS BIT TO THE ONE THE MASKED PIXELS SET
+    extractions[SLICE_QUAL_COLUMN] = extractions[SLICE_QUAL_COLUMN] | np.where(
+        extractions["slitEdgeTruncated"], QUAL_SLIT_EDGE, 0
+    )
 
     return extractions[
         [
@@ -3682,6 +3760,7 @@ def extract_single_order(
             "extractedFluxBoxcarRobust",
             "skyFlux",
             "slitEdgeTruncated",
+            SLICE_QUAL_COLUMN,
         ]
     ]
 
@@ -3917,6 +3996,9 @@ def compute_extractions(
     crossDispersionSlicesDF["snr"] = crossDispersionSlicesDF["extractedFluxOptimal"] / np.power(
         crossDispersionSlicesDF["varianceSpectrum"], 0.5
     )
+    with np.errstate(invalid="ignore"):
+        isContributor = np.isfinite(orderRectifiedImages["fluxRaw"]) & (orderRectifiedImages["objectProfile"] > 0)
+    crossDispersionSlicesDF[SLICE_QUAL_COLUMN] = _masked_pixel_bits(optimalMask, isContributor)
 
     return _sort_and_clean_extractions(crossDispersionSlicesDF)
 
@@ -4008,8 +4090,26 @@ def compute_boxcar_extractions(crossDispersionSlicesDF, orderRectifiedImages):
     crossDispersionSlicesDF["snr"] = crossDispersionSlicesDF["extractedFluxOptimal"] / np.sqrt(
         crossDispersionSlicesDF["varianceSpectrum"]
     )
+    crossDispersionSlicesDF[SLICE_QUAL_COLUMN] = _masked_pixel_bits(mask, np.isfinite(orderRectifiedImages["fluxRaw"]))
 
     return _sort_and_clean_extractions(crossDispersionSlicesDF)
+
+
+def _masked_pixel_bits(isMasked: "np.ndarray", isContributor: "np.ndarray") -> "np.ndarray":
+    """*the ``QUAL_MASKED_PIXEL`` bit of each slice: set when a pixel that contributes to the slice is masked*
+
+    **Key Arguments:**
+
+    - ``isMasked`` -- boolean array (rows are slit positions, columns are slices), *True* for a masked or rejected pixel
+    - ``isContributor`` -- boolean array of the same shape, *True* for a pixel that contributes to its slice
+
+    **Return:**
+
+    - ``bits`` -- the integer bits of each slice: ``QUAL_MASKED_PIXEL`` or 0
+    """
+    import numpy as np
+
+    return np.where((isMasked & isContributor).any(axis=0), QUAL_MASKED_PIXEL, 0).astype(np.int64)
 
 
 def _sort_and_clean_extractions(crossDispersionSlicesDF):
