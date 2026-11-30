@@ -1,7 +1,8 @@
 """Contracts the two packaged SOXS NIR pinhole line tables share after DY-2484.
 
 Hg I 1692.027 nm moves to 1692.090 nm in orders 11 and 12, and the Ne I 1716.194 nm set leaves order 11. The values
-come from the ruling of 2026-11-29, not from the tables.
+come from the ruling of 2026-11-29, not from the tables. The order 11 checksum also reverts the two Hg I sets that
+DY-2495 moves in the single-pinhole table.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import numpy as np
 import pytest
 
 from tests.unit._nir_line_tables import (
+    HGI_5F_ARC_LINES,
     HGI_1692_ARC_LINES,
     MPH_TABLE,
     NEI_1716_ATOL_NM,
@@ -38,9 +40,9 @@ class TableContract(NamedTuple):
     # ROWS OF ORDER 11 ON DEVELOP 52288ba0, AND THE ROWS OF THE Ne I 1716.194 nm SET AMONG THEM
     o11RowsBefore: int
     neRows: int
-    # SHA-256 OF EVERY ORDER 11 ROW ON DEVELOP 52288ba0 BUT THAT SET, ONCE THE HgI SETS OF O11_HGI_OBSERVED_LINES AND
-    # HGI_1692_ARC_LINES ARE MOVED BACK TO RITZ: NO PINHOLE POSITION OR OTHER ORDER 11 ROW CHANGED. BEFORE DY-2470 THE
-    # FULL BLOCK HASHED TO 448f47fc... (MPH) AND 12c276d2... (SPH)
+    # SHA-256 OF EVERY ORDER 11 ROW ON DEVELOP 52288ba0 BUT THAT SET, ONCE THE HgI SETS OF O11_HGI_OBSERVED_LINES,
+    # HGI_1692_ARC_LINES AND HGI_5F_ARC_LINES ARE MOVED BACK TO RITZ: NO PINHOLE POSITION OR OTHER ORDER 11 ROW
+    # CHANGED. BEFORE DY-2470 THE FULL BLOCK HASHED TO 448f47fc... (MPH) AND 12c276d2... (SPH)
     o11Checksum: str
 
 
@@ -102,7 +104,9 @@ def test_order_11_differs_from_develop_only_by_the_moved_hgi_wavelengths_and_the
     contract: TableContract,
 ) -> None:
     # ARRANGE
-    table = with_ritz_wavelengths(read_table(contract.name), O11_HGI_OBSERVED_LINES + HGI_1692_ARC_LINES)
+    table = with_ritz_wavelengths(
+        read_table(contract.name), O11_HGI_OBSERVED_LINES + HGI_1692_ARC_LINES + HGI_5F_ARC_LINES
+    )
 
     # ACT
     checksum = untouched_rows_checksum(table, NEI_1716_ORDER, [])
