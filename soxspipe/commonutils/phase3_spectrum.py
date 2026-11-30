@@ -264,7 +264,9 @@ def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None
     **Usage:**
 
     ```python
-    from soxspipe.commonutils.phase3 import phase3_spectrum_projection, write_fits_table_to_disk
+    from soxspipe.commonutils.fits_headers import set_header_card
+    from soxspipe.commonutils.phase3 import PER_ARM_MODE, write_fits_table_to_disk
+    from soxspipe.commonutils.phase3_spectrum import phase3_spectrum_projection
 
     projection = phase3_spectrum_projection(mergedSpectrum, isCalibrated=True)
     for keyword, value, comment in projection.cards:
