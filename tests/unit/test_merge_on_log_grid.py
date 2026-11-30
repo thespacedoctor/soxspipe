@@ -303,7 +303,7 @@ def test_no_sky_column_is_made_when_the_extractor_carries_no_sky_counts(log: obj
     merged, _ = extractor.merge_extracted_orders(_order(10, 1000.0, 400, 50.0))
 
     # ASSERT
-    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SNR"]
+    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SNR", "QUAL"]
 
 
 @pytest.mark.parametrize(("notFlattened", "hasDensity"), [("", False), ("_NOTFLAT", True)])
@@ -394,6 +394,9 @@ def test_the_written_merged_spectrum_keeps_the_exact_grid_and_the_empty_gap_bins
     inGap = (wave > 1020.1) & (wave < 1031.4)
     assert (table["FLUX_COUNTS"][inGap] == 0).all()
     assert np.isnan(table["SNR"][inGap]).all()
+    assert (table["QUAL"][inGap] == 1).all()
+    assert (table["QUAL"][~inGap & (table["FLUX_COUNTS"] != 0)] == 0).all()
+    assert len(table) == len(merged)
     assert tableHeader["EXTNAME"] == "SPECTRUM"
 
 
@@ -498,7 +501,7 @@ def test_a_constant_flux_density_is_flat_across_a_join_of_orders_with_different_
     assert _column(merged, "FLUX_COUNTS").max() / _column(merged, "FLUX_COUNTS").min() > 1.4
 
 
-def test_the_no_data_bins_stay_reachable_after_the_merge_without_a_new_column(log: object) -> None:
+def test_the_no_data_bins_stay_reachable_after_the_merge_and_are_flagged_in_the_qual_column(log: object) -> None:
     # ARRANGE: THE SAME GAP AS test_the_gap_between_orders_is_left_empty_and_not_interpolated
     extractor = _extractor(log, "NIR")
     orders = pd.concat([_order(10, 1031.5, 400, 150.0), _order(11, 1000.0, 400, 0.0)], ignore_index=True)
@@ -513,4 +516,5 @@ def test_the_no_data_bins_stay_reachable_after_the_merge_without_a_new_column(lo
     assert extractor.noDataBins[inGap].all()
     assert (_column(merged, "ERR_COUNTS")[extractor.noDataBins] == 0.0).all()
     assert (_column(merged, "ERR_COUNTS")[~extractor.noDataBins] > 0.0).all()
-    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SKY_COUNTS", "SNR"]
+    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SKY_COUNTS", "SNR", "QUAL"]
+    np.testing.assert_array_equal(np.asarray(merged["QUAL"]) == 1, extractor.noDataBins)

@@ -170,6 +170,20 @@ The spectrum is extracted on each order separately. When all orders are extracte
 
 Before the merge resamples, it drops each pixel whose variance is more than 1 000 000 times the median variance of the 101 pixels around it. A pixel like this has almost no information, but resampling by linear interpolation would still carry its flux into the merged spectrum. The pixel is removed from the flux, variance, and sky columns. The extracted orders table keeps it. The merge writes the number of dropped pixels to the log. Set `merge-variance-clip-factor` in the recipe block of the settings file to change the factor. A settings file without the key uses 1 000 000, and `inf` switches the mask off. The value must be a number above 1. On the recorded VIS and NIR extractions, sky-line pixels reach 560 000 times the local median at most, so they are kept.
 
+#### The `QUAL` column
+
+The merged spectrum of a SOXS arm has a `QUAL` column of integers. 0 means a good bin. The bits add up when a bin has more than one reason.
+
+| Bit | Value | Meaning |
+|-----|-------|---------|
+| 1 | 1 | No data: no pixel overlaps the bin (for example the gap between two orders), or the variance clip left out every pixel that overlaps it. Flux and `ERR_COUNTS` are 0 and `SNR` is NaN. |
+| 2 | 2 | A pixel that contributes to the bin was masked (bad pixel) or rejected (cosmic ray) in its slice. |
+| 4 | 4 | The slit edge cuts the object in a slice that contributes to the bin. |
+
+A bin that loses only some of its pixels to the variance clip keeps the others and gets no bit 1. Bits 2 and 4 come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. The merge adds no row and drops no row. Bit 8 (stacks that rejected frames) is not set yet.
+
+The flux calibration keeps a bin with bit 1 at flux 0 and `ERR` 0, and a stack leaves such a bin out of its median and variance. A bin that has bit 1 in every frame of the stack keeps its row with bit 1.
+
 
 
 

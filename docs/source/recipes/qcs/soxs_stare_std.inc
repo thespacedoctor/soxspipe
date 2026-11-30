@@ -26,6 +26,7 @@
 | `SNR MEDIAN` | The median signal-to-noise ratio across all orders (global) |  | VIS: [50,1000], NIR: [7,200] |
 | `EFF MEDIAN O<N>` | The median efficiency in order N |  | - |
 | `SNR MEDIAN O<N>` | The median signal-to-noise ratio in order N |  | - |
+| `EXTRACT APERTURE WIDTH` | Height of the extraction aperture in rows of the rectified order image. `BGFLUX` is `SKY_COUNTS` times this width. Written to the QC table only, not to the header, when a sky model was subtracted | px | - |
 | `SLIT DRIFT` | Fitted slit position of the object trace 5% in from the red end of the reddest order, minus that 5% in from the blue end of the bluest order. Signed. Fallback orders are skipped. Not written if every order fell back | arcsec | - |
 | `SLIT ZERO WLEN` | Wavelength where a fitted order curve crosses slit position 0. A sign change between two orders does not count. Written only if such a crossing exists. If there are several, the bluest is recorded | nm | - |
 | `N ORDERS SLIT EDGE` | Number of orders where the object spills over the slit edge. Flux beyond the slit edge is lost and the extraction in these orders is unreliable. An order spills when more than 20% of its wavelength slices are cut off at the slit edge | | 0 (a spill fails the recipe when it builds the response curve; set in the recipe code, not in `qc-acceptable-ranges`) |
