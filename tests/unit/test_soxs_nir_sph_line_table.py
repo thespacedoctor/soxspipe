@@ -13,18 +13,13 @@ from tests.unit._nir_line_tables import (
     DROPPED_SETS,
     EDITED_ORDER,
     HGI_1692_ARC_LINES,
-    NEI_1716_ATOL_NM,
-    NEI_1716_NM,
-    NEI_1716_ORDER,
     NEI_NM,
     O11_HGI_OBSERVED_LINES,
     OBSERVED_WAVELENGTH_ATOL_NM,
     PINHOLES_PER_LINE,
     POSITION_ATOL_PX,
     SLIT_INDEX_AT_CENTRE,
-    SPH_NEI_1716_ROWS,
     SPH_O10_ROWS_BEFORE,
-    SPH_O11_ROWS_BEFORE_DY2484,
     SPH_TABLE,
     WAVELENGTH_ATOL_NM,
     ions,
@@ -110,11 +105,6 @@ OTHER_ORDER_CHECKSUMS = {
     23: "cfaa014f4f046a660d1a7b17820ce3d044c777a46e4c31506e148d726acc6efa",
     24: "0df973dad267f1c549cb9fda93f6a428ae15e7ace4e07a7092f3ee271b2c448c",
 }
-
-# SHA-256 OF EVERY ORDER 11 ROW ON DEVELOP 52288ba0 BUT THE NeI 1716.194 SET (DY-2484 REMOVED IT). ORDER 11 MUST MATCH
-# IT ONCE THE HgI SETS OF O11_HGI_OBSERVED_LINES AND HGI_1692_ARC_LINES ARE MOVED BACK TO RITZ, SO THEIR PINHOLE
-# POSITIONS AND EVERY OTHER ORDER 11 ROW ARE UNCHANGED. BEFORE DY-2470 THE FULL BLOCK HASHED TO 12c276d2...
-DEVELOP_O11_WITHOUT_NEI_1716_CHECKSUM = "45920b42bf7370ba5493a688366e7864ac3efb300cdc49bce74d77b401567ec6"
 
 
 @pytest.mark.parametrize("wavelength", REMOVED_ARII_NM)
@@ -256,50 +246,3 @@ def test_o11_hgi_set_carries_its_nist_observed_wavelength(order: int, ion: str, 
     # ASSERT
     assert sorted(observedRows["slit_index"]) == list(range(PINHOLES_PER_LINE))
     assert len(ritzRows) == 0
-
-
-@pytest.mark.parametrize(("order", "ion", "ritz", "arc"), HGI_1692_ARC_LINES)
-def test_hgi_1692_set_carries_the_arc_wavelength(order: int, ion: str, ritz: float, arc: float) -> None:
-    # ARRANGE
-    table = read_table(SPH_TABLE)
-
-    # ACT
-    arcRows = set_rows(table, order, ion, arc, OBSERVED_WAVELENGTH_ATOL_NM)
-    ritzRows = set_rows(table, order, ion, ritz)
-
-    # ASSERT
-    assert sorted(arcRows["slit_index"]) == list(range(PINHOLES_PER_LINE))
-    assert len(ritzRows) == 0
-
-
-def test_nei_1716_set_is_absent_from_order_11() -> None:
-    # ARRANGE
-    table = read_table(SPH_TABLE)
-
-    # ACT
-    rowCount = int(set_mask(table, NEI_1716_ORDER, "NeI", NEI_1716_NM, NEI_1716_ATOL_NM).sum())
-
-    # ASSERT
-    assert rowCount == 0
-
-
-def test_order_11_row_count_drops_by_the_nei_1716_set() -> None:
-    # ARRANGE
-    table = read_table(SPH_TABLE)
-
-    # ACT
-    rowCount = int(np.sum(np.asarray(table["order"]) == NEI_1716_ORDER))
-
-    # ASSERT
-    assert rowCount == SPH_O11_ROWS_BEFORE_DY2484 - SPH_NEI_1716_ROWS
-
-
-def test_order_11_differs_from_develop_only_by_the_moved_hgi_wavelengths_and_the_removed_nei_set() -> None:
-    # ARRANGE
-    table = with_ritz_wavelengths(read_table(SPH_TABLE), O11_HGI_OBSERVED_LINES + HGI_1692_ARC_LINES)
-
-    # ACT
-    checksum = untouched_rows_checksum(table, NEI_1716_ORDER, [])
-
-    # ASSERT
-    assert checksum == DEVELOP_O11_WITHOUT_NEI_1716_CHECKSUM

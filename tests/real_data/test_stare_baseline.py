@@ -93,14 +93,22 @@ now 11.01 e- from the NDSAMPLES table, not the master dark's `QC RAW RON`, and t
 own table noise. Develop run 44829384479 gave 23.94, so the move is DY-2341's. The other NIR values moved by 0.4% or
 less, and the VIS values did not move. They were left as they are.
 
-The NIR sky model p90 was re-recorded on 2026-11-30 for the order 11 and 12 Hg I 1692.090 nm wavelength and the removed
-order 11 Ne I 1716.194 nm set in both NIR pinhole line tables (DY-2484). It rose 5.41% in one local A/B (develop
-52288ba0 against the branch, same data and settings; 89.56 to 94.40), so the new centre is the old one scaled by that
-ratio. It is provisional: six CI runs of the branch must confirm it. The other NIR values moved inside their bands and
-were left as they are: the sky counts median -0.87%, the sky model median +0.69%, the fluxcal median +0.50% and the SNR
-median +0.32%. The same local run of develop reads the NIR row count at 21369 and the fluxcal median at 4.67e-15,
-which this change does not move (DY-2348, DY-2350) and which are not re-recorded here. The VIS stare was not run,
-because a NIR line table cannot move it.
+The 5 NIR values below were re-recorded on 2026-11-30 for the order 11 and 12 Hg I 1692.090 nm wavelength and the
+removed order 11 Ne I 1716.194 nm set in both NIR pinhole line tables (DY-2484). All of them use one method: new
+centre = old centre x (branch value / develop value), the two values from one local run of develop 52288ba0 and one of
+the branch on the CI raw data (two runs of each side agreed on every value). The ratio takes out the offset between a
+Mac and CI and leaves each earlier drift of develop in place, so a value that already failed on develop still fails. A
+value the change did not move was left as it is. The centres are provisional: six CI runs of the branch must confirm
+them. The old centre, the ratio and the new centre of each:
+
+- snr median: 23.70 x 1.003207 = 23.78
+- fluxcal median: 2.816848748728904e-15 x 1.005010 = 2.83096e-15
+- sky counts median: 18.00847053527832 x 0.991275 = 17.8513
+- sky model median: 20.919416427612305 x 1.006897 = 21.0637
+- sky model p90: 91.07568664550783 x 1.054062 = 95.9994
+
+The NIR row count, the SNR median and the fluxcal median already fail on develop (DY-2348, DY-2350) and still fail
+here; they stay with DY-2376. The VIS stare was not run: a NIR line table cannot move it.
 """
 
 from __future__ import annotations
@@ -182,12 +190,11 @@ BASELINES = [
             waveMinAbs=0.12,
             waveMax=2030.88,
             waveStep=0.06,
-            snrMedian=23.70,
-            fluxcalMedian=2.816848748728904e-15,
-            skyCountsMedian=18.00847053527832,
-            skyModelMedian=20.919416427612305,
-            # 91.07568664550783 UNTIL 2026-11-30 (DY-2484)
-            skyModelP90=96.0001,
+            snrMedian=23.78,
+            fluxcalMedian=2.83096e-15,
+            skyCountsMedian=17.8513,
+            skyModelMedian=21.0637,
+            skyModelP90=95.9994,
             detectedFraction=0.937,
             objtraceStem="20260111T080347_NIR_3_STARE_OBJ_SLIT5_0_30_0S_SOXS_CD-325613",
         ),

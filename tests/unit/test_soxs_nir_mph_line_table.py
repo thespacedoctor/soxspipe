@@ -19,13 +19,8 @@ from tests.unit._nir_line_tables import (
     EDITED_ORDER,
     HGI_1692_ARC_LINES,
     MPH_HGI_NM,
-    MPH_NEI_1716_ROWS,
     MPH_O10_ROWS_BEFORE,
-    MPH_O11_ROWS_BEFORE_DY2484,
     MPH_TABLE,
-    NEI_1716_ATOL_NM,
-    NEI_1716_NM,
-    NEI_1716_ORDER,
     NEI_NM,
     O11_HGI_OBSERVED_LINES,
     OBSERVED_WAVELENGTH_ATOL_NM,
@@ -311,7 +306,7 @@ TOUCHED_SETS = [(ion, wavelength) for ion, wavelength, _ in O10_ADDED_OR_RESTORE
 # REGENERATE WITH untouched_rows_checksum(read_table(MPH_TABLE), EDITED_ORDER, TOUCHED_SETS);
 # A LATER LEGITIMATE EDIT TO ORDER 10 MUST RE-RECORD IT
 UNTOUCHED_O10_CHECKSUM = "d45813e7c8681c928001a6c97b436547ab43ab38561116ef4cf60b0cc742d462"
-# SHA-256 OF EVERY ROW OF EACH ORDER OTHER THAN 10 AND 11 (ORDER 11: DEVELOP_O11_WITHOUT_NEI_1716_CHECKSUM), IN FILE
+# SHA-256 OF EVERY ROW OF EACH ORDER OTHER THAN 10 AND 11 (ORDER 11: test_soxs_nir_line_tables_dy2484.py), IN FILE
 # ORDER, RE-RECORDED IN DY-2173 (ORDER 9 HELD ONLY THE BARE 'Ar' 2073.36 SET, SO IT IS GONE).
 # REGENERATE WITH order_checksums(read_table(MPH_TABLE));
 # A LATER LEGITIMATE EDIT TO ANY OF THESE ORDERS MUST RE-RECORD IT
@@ -330,12 +325,6 @@ UNEDITED_ORDER_CHECKSUMS = {
     23: "ed364e57809d2596408af2ea1d7afd1f31ad6ac19f1996b963a2d90273d3edeb",
     24: "866fe14d5f2bf67fcc0bcee0c37a8d3f408c55170d4524996bccb1dde572a2fb",
 }
-
-
-# SHA-256 OF EVERY ORDER 11 ROW ON DEVELOP 52288ba0 BUT THE NeI 1716.194 SET (DY-2484 REMOVED IT). ORDER 11 MUST MATCH
-# IT ONCE THE HgI SETS OF O11_HGI_OBSERVED_LINES AND HGI_1692_ARC_LINES ARE MOVED BACK TO RITZ, SO THEIR PINHOLE
-# POSITIONS AND EVERY OTHER ORDER 11 ROW ARE UNCHANGED. BEFORE DY-2470 THE FULL BLOCK HASHED TO 448f47fc...
-DEVELOP_O11_WITHOUT_NEI_1716_CHECKSUM = "1d60a315aa17eec3a157cf13b389d64c577e26dd2ddaf7e26f9bb2638a441158"
 
 
 def _uncurated_rows(name: str) -> Table:
@@ -617,53 +606,6 @@ def test_o11_hgi_set_carries_its_nist_observed_wavelength(order: int, ion: str, 
     # ASSERT
     assert sorted(observedRows["slit_index"]) == list(range(PINHOLES_PER_LINE))
     assert len(ritzRows) == 0
-
-
-@pytest.mark.parametrize(("order", "ion", "ritz", "arc"), HGI_1692_ARC_LINES)
-def test_hgi_1692_set_carries_the_arc_wavelength(order: int, ion: str, ritz: float, arc: float) -> None:
-    # ARRANGE
-    table = read_table(MPH_TABLE)
-
-    # ACT
-    arcRows = set_rows(table, order, ion, arc, OBSERVED_WAVELENGTH_ATOL_NM)
-    ritzRows = set_rows(table, order, ion, ritz)
-
-    # ASSERT
-    assert sorted(arcRows["slit_index"]) == list(range(PINHOLES_PER_LINE))
-    assert len(ritzRows) == 0
-
-
-def test_nei_1716_set_is_absent_from_order_11() -> None:
-    # ARRANGE
-    table = read_table(MPH_TABLE)
-
-    # ACT
-    rowCount = int(set_mask(table, NEI_1716_ORDER, "NeI", NEI_1716_NM, NEI_1716_ATOL_NM).sum())
-
-    # ASSERT
-    assert rowCount == 0
-
-
-def test_order_11_row_count_drops_by_the_nei_1716_set() -> None:
-    # ARRANGE
-    table = read_table(MPH_TABLE)
-
-    # ACT
-    rowCount = int(np.sum(np.asarray(table["order"]) == NEI_1716_ORDER))
-
-    # ASSERT
-    assert rowCount == MPH_O11_ROWS_BEFORE_DY2484 - MPH_NEI_1716_ROWS
-
-
-def test_order_11_differs_from_develop_only_by_the_moved_hgi_wavelengths_and_the_removed_nei_set() -> None:
-    # ARRANGE
-    table = with_ritz_wavelengths(read_table(MPH_TABLE), O11_HGI_OBSERVED_LINES + HGI_1692_ARC_LINES)
-
-    # ACT
-    checksum = untouched_rows_checksum(table, NEI_1716_ORDER, [])
-
-    # ASSERT
-    assert checksum == DEVELOP_O11_WITHOUT_NEI_1716_CHECKSUM
 
 
 @pytest.mark.parametrize("wavelength", O10_REMOVED_ARII_NM)
