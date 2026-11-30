@@ -1,5 +1,6 @@
 # Release Notes
 
+* **FEATURE**: the rectified 2D module writes the `FLUX`, `ERR` and `QUAL` file with an `AWAV-LOG` by `SLIT` WCS, and `rectified_2d_file_name` names it; no recipe uses it yet (DY-2366).
 * **FEATURE**: new join module scales the NIR spectrum to the UV-VIS, cuts at 822 nm and adds an `EXPOSURE` column, with a `soxs-join` settings block; no recipe uses it yet (DY-2368).
 * **FEATURE**: new `rectified_spectrum` module merges the rectified full-slit orders on the log-λ grid and flux-calibrates them; no recipe uses it yet (DY-2365).
 * **FEATURE**: a stack sets `QUAL` bit 8 on each bin where a stacked spectrum has a row but cannot contribute (DY-2353).
