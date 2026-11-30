@@ -22,10 +22,11 @@ from soxspipe.commonutils.wavelength_ramp import (
 pytestmark = pytest.mark.unit
 
 REPORT_RAMPS = {13: order_end_ramp(1549.097, 0.040), 14: order_end_ramp(1436.499, 0.016)}
-REPORT_SETTINGS = {
+REPORT_ORDERS = {
     13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040},
     14: {"joint-nm": 1436.499, "slope-angstrom-per-nm": 0.016},
 }
+REPORT_SETTINGS = {"apply": True, "orders": REPORT_ORDERS}
 
 
 def test_order_13_reads_0_64_angstrom_higher_at_its_red_end() -> None:
@@ -137,24 +138,47 @@ def test_a_missing_ramp_block_gives_no_ramps() -> None:
     assert read_ramp_settings({}) == {}
 
 
+def test_apply_false_switches_the_ramps_off_whatever_the_orders_hold() -> None:
+    # ACT
+    ramps = read_ramp_settings({"apply": False, "orders": REPORT_ORDERS})
+
+    # ASSERT
+    assert ramps == {}
+
+
+def test_a_block_without_apply_applies_its_orders() -> None:
+    # ACT
+    ramps = read_ramp_settings({"orders": REPORT_ORDERS})
+
+    # ASSERT
+    assert ramps == REPORT_RAMPS
+
+
 def test_an_order_number_written_as_text_is_read_as_a_whole_number() -> None:
     # ACT
-    ramps = read_ramp_settings({"13": REPORT_SETTINGS[13]})
+    ramps = read_ramp_settings({"apply": True, "orders": {"13": REPORT_ORDERS[13]}})
 
     # ASSERT
     assert ramps == {13: REPORT_RAMPS[13]}
+
+
+def _on(orders: object) -> dict:
+    return {"apply": True, "orders": orders}
 
 
 @pytest.mark.parametrize(
     ("block", "message"),
     [
         ([13], "mapping"),
-        ({"thirteen": REPORT_SETTINGS[13]}, "order"),
-        ({13: {"joint-nm": 1549.097}}, "slope-angstrom-per-nm"),
-        ({13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.04, "extra": 1}}, "extra"),
-        ({13: {"joint-nm": float("nan"), "slope-angstrom-per-nm": 0.04}}, "joint-nm"),
-        ({13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": "steep"}}, "slope-angstrom-per-nm"),
-        ({13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 25.0}}, "slope-angstrom-per-nm"),
+        ({"apply": "yes", "orders": REPORT_ORDERS}, "apply"),
+        ({"apply": True, "orders": REPORT_ORDERS, "extra": 1}, "extra"),
+        (_on([13]), "orders"),
+        (_on({"thirteen": REPORT_ORDERS[13]}), "order"),
+        (_on({13: {"joint-nm": 1549.097}}), "slope-angstrom-per-nm"),
+        (_on({13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.04, "extra": 1}}), "extra"),
+        (_on({13: {"joint-nm": float("nan"), "slope-angstrom-per-nm": 0.04}}), "joint-nm"),
+        (_on({13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": "steep"}}), "slope-angstrom-per-nm"),
+        (_on({13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 25.0}}), "slope-angstrom-per-nm"),
     ],
 )
 def test_a_ramp_setting_that_cannot_be_applied_raises(block: object, message: str) -> None:

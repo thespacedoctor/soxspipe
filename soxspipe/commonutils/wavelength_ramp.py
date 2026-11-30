@@ -15,7 +15,6 @@ they travel with it. A map with no ramp cards is unchanged.
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
@@ -23,9 +22,12 @@ from typing import Any, NamedTuple
 import numpy as np
 
 ANGSTROM_PER_NM = 10.0
-# A SLOPE OF 1 Å/nm WOULD ALREADY BE 25 TIMES THE FITTED ONES, AND IT KEEPS THE RAMP INVERTIBLE (1 + slope / 10 > 0)
+# A SLOPE OF 1 Å/NM WOULD ALREADY BE 25 TIMES THE FITTED ONES, AND IT KEEPS THE RAMP INVERTIBLE (1 + SLOPE / 10 > 0)
 MAX_ABS_SLOPE_ANGSTROM_PER_NM = 1.0
 
+APPLY_SETTING = "apply"
+ORDERS_SETTING = "orders"
+BLOCK_KEYS = (APPLY_SETTING, ORDERS_SETTING)
 JOINT_SETTING = "joint-nm"
 SLOPE_SETTING = "slope-angstrom-per-nm"
 RAMP_SETTING_KEYS = (JOINT_SETTING, SLOPE_SETTING)
@@ -37,7 +39,21 @@ _CARD_PATTERN = re.compile(rf"{CARD_PREFIX}(\d+) ({JOINT_CARD}|{SLOPE_CARD})")
 
 
 class order_end_ramp(NamedTuple):
-    """The ramp of one order: it starts at ``jointNm`` (nm) and grows by ``slopeAngstromPerNm`` (Å per nm)."""
+    """*the ramp of one order: it starts at a joint and grows linearly beyond it*
+
+    **Key Arguments:**
+
+    - ``jointNm`` -- the wavelength (nm) where the ramp starts, the last arc line the spatial solution keeps
+    - ``slopeAngstromPerNm`` -- how fast the correction grows beyond the joint (Å per nm)
+
+    **Return:**
+
+    - ``ramp`` -- a named tuple of the two values
+
+    **Usage:**
+
+        ramp = order_end_ramp(jointNm=1549.097, slopeAngstromPerNm=0.040)
+    """
 
     jointNm: float
     slopeAngstromPerNm: float
@@ -45,6 +61,8 @@ class order_end_ramp(NamedTuple):
 
 def _is_finite_number(value: Any) -> bool:
     """*whether the value is a finite int or float (a bool is not a number here)*"""
+    import math
+
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
@@ -83,19 +101,23 @@ def _read_one_ramp(order: int, entry: Any) -> order_end_ramp:
 def read_ramp_settings(block: Any) -> dict[int, order_end_ramp]:
     """*read the ``wavelength-ramps`` settings block of the spatial solution*
 
+    The block is ``{apply: bool, orders: {<order>: {joint-nm, slope-angstrom-per-nm}}}``. ``apply: false`` is the off
+    switch. It is a key of its own, so the settings migration, which adds a key the settings lack, cannot switch the
+    ramps back on by re-adding the orders.
+
     **Key Arguments:**
 
-    - ``block`` -- the ``wavelength-ramps`` mapping of order number to ``joint-nm`` and ``slope-angstrom-per-nm``, or
-      *None* or empty when the arm has none
+    - ``block`` -- the ``wavelength-ramps`` mapping, or *None* or empty when the arm has none. A block without
+      ``apply`` applies its orders
 
     **Return:**
 
-    - ``ramps`` -- ``{order: order_end_ramp}``
+    - ``ramps`` -- ``{order: order_end_ramp}``, empty when ``apply`` is false
 
     **Raises:**
 
-    - ``ValueError`` -- on a key that is no order number, an unknown or missing entry key, or a value that cannot be
-      applied
+    - ``ValueError`` -- on a block that is no mapping, an unknown key, an ``apply`` that is no bool, a key of
+      ``orders`` that is no order number, an unknown or missing entry key, or a value that cannot be applied
 
     **Usage:**
 
@@ -104,8 +126,25 @@ def read_ramp_settings(block: Any) -> dict[int, order_end_ramp]:
     if block is None:
         return {}
     if not isinstance(block, Mapping):
-        raise ValueError(f"the wavelength-ramps setting must be a mapping of order numbers to ramps, got {block!r}")
-    return {_order_number(key): _read_one_ramp(_order_number(key), entry) for key, entry in block.items()}
+        raise ValueError(f"the wavelength-ramps setting must be a mapping with apply and orders, got {block!r}")
+    unknown = sorted(set(block) - set(BLOCK_KEYS), key=str)
+    if unknown:
+        raise ValueError(f"the wavelength-ramps setting has no key {unknown[0]!r} (known keys: {BLOCK_KEYS})")
+    isApplied = block.get(APPLY_SETTING, True)
+    if not isinstance(isApplied, bool):
+        raise ValueError(f"the wavelength-ramps {APPLY_SETTING} must be True or False, got {isApplied!r}")
+    if not isApplied:
+        return {}
+    orders = block.get(ORDERS_SETTING, {})
+    if not isinstance(orders, Mapping):
+        raise ValueError(
+            f"the wavelength-ramps {ORDERS_SETTING} must be a mapping of order numbers to ramps, got {orders!r}"
+        )
+    ramps = {}
+    for key, entry in orders.items():
+        order = _order_number(key)
+        ramps[order] = _read_one_ramp(order, entry)
+    return ramps
 
 
 def ramp_cards(ramps: Mapping[int, order_end_ramp]) -> list[tuple[str, Any, str]]:

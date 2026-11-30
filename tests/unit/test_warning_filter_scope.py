@@ -310,7 +310,9 @@ def test_the_dispersion_map_header_raises_no_hierarch_notice(
     )
     mapper.productDir = str(tmp_path)
     mapper.settings = settings
-    mapper.recipeSettings = {"wavelength-ramps": {13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040}}}
+    mapper.recipeSettings = {
+        "wavelength-ramps": {"apply": True, "orders": {13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040}}}
+    }
     mapper.qc = pd.DataFrame(columns=["qc_name", "qc_value", "qc_unit", "qc_comment"])
     written: dict[str, Any] = {}
     phase3Module = importlib.import_module("soxspipe.commonutils.phase3")

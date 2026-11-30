@@ -409,7 +409,7 @@ def test_write_map_to_file_carries_the_wavelength_ramps_of_the_recipe_settings_i
         13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040},
         14: {"joint-nm": 1436.499, "slope-angstrom-per-nm": 0.016},
     }
-    mapper, captured = _map_writer(log, monkeypatch, {"wavelength-ramps": ramps})
+    mapper, captured = _map_writer(log, monkeypatch, {"wavelength-ramps": {"apply": True, "orders": ramps}})
 
     mapper.write_map_to_file(xcoeff=[1.0], ycoeff=[2.0], orderDeg=0, wavelengthDeg=0, slitDeg=0)
 
@@ -426,6 +426,19 @@ def test_write_map_to_file_writes_no_ramp_card_when_the_recipe_settings_have_no_
 ) -> None:
     """A dispersion solution, or a spatial solution of an older workspace, writes a map with no ramp."""
     mapper, captured = _map_writer(log, monkeypatch, {})
+
+    mapper.write_map_to_file(xcoeff=[1.0], ycoeff=[2.0], orderDeg=0, wavelengthDeg=0, slitDeg=0)
+
+    assert [key for key in captured["header"] if "WLRAMP" in key] == []
+
+
+def test_write_map_to_file_writes_no_ramp_card_when_the_ramps_are_switched_off(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``apply: false`` keeps the orders in the settings but writes no ramp (DY-2473)."""
+    orders = {13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040}}
+    mapper, captured = _map_writer(log, monkeypatch, {"wavelength-ramps": {"apply": False, "orders": orders}})
 
     mapper.write_map_to_file(xcoeff=[1.0], ycoeff=[2.0], orderDeg=0, wavelengthDeg=0, slitDeg=0)
 
