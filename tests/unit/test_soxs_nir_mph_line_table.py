@@ -1,6 +1,6 @@
 """Contracts for the packaged SOXS NIR multi-pinhole predicted-line table.
 
-DY-1989, DY-2084, DY-1970, DY-2173, DY-2171, DY-2424 and DY-2470.
+DY-1989, DY-2084, DY-1970, DY-2173, DY-2171, DY-2424, DY-2470 and DY-2484.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from tests.unit._nir_line_tables import (
     DROPPED_SET_ATOL_NM,
     DROPPED_SETS,
     EDITED_ORDER,
+    HGI_1692_ARC_LINES,
     MPH_HGI_NM,
     MPH_O10_ROWS_BEFORE,
     MPH_TABLE,
@@ -66,7 +67,6 @@ RITZ_LINES = [
     (16, "XeI", 1227.289, 1227.1902),
     (16, "HgI", 1215.9, 1216.008),
     (14, "HgI", 1342.658, 1342.635),
-    (11, "HgI", 1692.017, 1692.027),
 ]
 # DY-2173: (ORDER, ION, nm) SETS REMOVED BECAUSE NO NIST Ar I OR Ar II LINE MATCHES THEM. EACH WAS EITHER MEASURED ON
 # BOTH NIR ARCS WITH NO NIST LINE WITHIN 0.25 A OF ITS ARC POSITION, OR MEASURED ON NEITHER ARC WITH NO NIST LINE NEAR
@@ -306,8 +306,8 @@ TOUCHED_SETS = [(ion, wavelength) for ion, wavelength, _ in O10_ADDED_OR_RESTORE
 # REGENERATE WITH untouched_rows_checksum(read_table(MPH_TABLE), EDITED_ORDER, TOUCHED_SETS);
 # A LATER LEGITIMATE EDIT TO ORDER 10 MUST RE-RECORD IT
 UNTOUCHED_O10_CHECKSUM = "d45813e7c8681c928001a6c97b436547ab43ab38561116ef4cf60b0cc742d462"
-# SHA-256 OF EVERY ROW OF EACH ORDER OTHER THAN 10 AND 11 (ORDER 11: DEVELOP_O11_CHECKSUM), IN FILE ORDER, RE-RECORDED
-# IN DY-2173 (ORDER 9 HELD ONLY THE BARE 'Ar' 2073.36 SET, SO IT IS GONE).
+# SHA-256 OF EVERY ROW OF EACH ORDER OTHER THAN 10 AND 11 (ORDER 11: test_soxs_nir_line_tables_dy2484.py), IN FILE
+# ORDER, RE-RECORDED IN DY-2173 (ORDER 9 HELD ONLY THE BARE 'Ar' 2073.36 SET, SO IT IS GONE).
 # REGENERATE WITH order_checksums(read_table(MPH_TABLE));
 # A LATER LEGITIMATE EDIT TO ANY OF THESE ORDERS MUST RE-RECORD IT
 UNEDITED_ORDER_CHECKSUMS = {
@@ -325,11 +325,6 @@ UNEDITED_ORDER_CHECKSUMS = {
     23: "ed364e57809d2596408af2ea1d7afd1f31ad6ac19f1996b963a2d90273d3edeb",
     24: "866fe14d5f2bf67fcc0bcee0c37a8d3f408c55170d4524996bccb1dde572a2fb",
 }
-
-
-# SHA-256 OF EVERY ORDER 11 ROW ON DEVELOP 17286ad6, BEFORE DY-2470. ORDER 11 MUST MATCH IT ONCE THE TWO HgI SETS OF
-# O11_HGI_OBSERVED_LINES ARE MOVED BACK TO RITZ, SO THEIR PINHOLE POSITIONS AND EVERY OTHER ORDER 11 ROW ARE UNCHANGED
-DEVELOP_O11_CHECKSUM = "448f47fce8b45d467d500d9633311fcedcf7394191cd594b565b71bd1ecd5eca"
 
 
 def _uncurated_rows(name: str) -> Table:
@@ -613,17 +608,6 @@ def test_o11_hgi_set_carries_its_nist_observed_wavelength(order: int, ion: str, 
     assert len(ritzRows) == 0
 
 
-def test_order_11_differs_from_develop_only_by_the_observed_hgi_wavelengths() -> None:
-    # ARRANGE
-    table = with_ritz_wavelengths(read_table(MPH_TABLE), O11_HGI_OBSERVED_LINES)
-
-    # ACT
-    checksums = order_checksums(table)
-
-    # ASSERT
-    assert checksums[11] == DEVELOP_O11_CHECKSUM
-
-
 @pytest.mark.parametrize("wavelength", O10_REMOVED_ARII_NM)
 def test_mislabelled_arii_set_is_absent_from_order_10(wavelength: float) -> None:
     # ARRANGE
@@ -703,7 +687,7 @@ def test_order_10_rows_the_edit_did_not_touch_match_the_recorded_checksum() -> N
 @pytest.mark.parametrize("order", sorted(UNEDITED_ORDER_CHECKSUMS))
 def test_orders_other_than_10_and_11_match_develop_row_for_row(order: int) -> None:
     # ARRANGE
-    table = read_table(MPH_TABLE)
+    table = with_ritz_wavelengths(read_table(MPH_TABLE), HGI_1692_ARC_LINES)
 
     # ACT
     checksums = order_checksums(table)

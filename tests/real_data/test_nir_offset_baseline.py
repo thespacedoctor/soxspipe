@@ -30,6 +30,21 @@ multi-pinhole lines and the higher NIR x fit degrees (DY-1989) moved the red end
 flux-calibrated median rose 0.13%. The SNR median and the detected fraction moved inside
 their bands and were left as they are. Since the `_SPECTRUM` rename (DY-2346) the recipe log is
 `<stem>_SPECTRUM.log`, as for stare (DY-2441).
+
+The 3 values below were re-recorded on 2026-11-30 for the order 11 and 12 Hg I 1692.090 nm wavelength and the removed
+order 11 Ne I 1716.194 nm set in both NIR pinhole line tables (DY-2484). All of them use one method: new centre = old
+centre x (branch value / develop value), the two values from one local run of develop 52288ba0 and one of the branch
+on the CI raw data (two runs of each side agreed on every value). The ratio takes out the offset between a Mac and CI
+and leaves each earlier drift of develop in place, so a value that already failed on develop still fails. A value the
+change did not move was left as it is. The centres are provisional: six CI runs of the branch must confirm them. The
+old centre, the ratio and the new centre of each:
+
+- snr median: 149.8 x 1.001966 = 150.1
+- fluxcal median: 8.26761842371472e-15 x 1.000616 = 8.27272e-15
+- samples det frac: 0.984 x 1.001021 = 0.985
+
+The row count, both wavelength ends and the wave step did not move. The row count, the wave step, the SNR median and
+the fluxcal median already fail on develop (DY-2348, DY-2350) and still fail here; they stay with DY-2376.
 """
 
 from __future__ import annotations
@@ -123,11 +138,11 @@ def test_nir_offset_reduction_matches_approved_baseline(reduced_workspace: Path)
     assert waveMin == pytest.approx(795.3, abs=0.12)
     assert waveMax == pytest.approx(2030.76, abs=1.0)
     assert waveStep == pytest.approx(0.06, abs=1e-6)
-    assert snrMedian == pytest.approx(149.8, abs=2.0)
+    assert snrMedian == pytest.approx(150.1, abs=2.0)
     assert fluxcalRows == pytest.approx(20_592, abs=25)
     assert fluxcalRows == mergedRows
     # abs=0: WITH rel ALONE pytest.approx KEEPS AN ABSOLUTE TOLERANCE OF 1e-12, WHICH PASSES ANY FLUX NEAR 1e-15
-    assert fluxcalMedian == pytest.approx(8.26761842371472e-15, rel=0.05, abs=0)
+    assert fluxcalMedian == pytest.approx(8.27272e-15, rel=0.05, abs=0)
     # EVERY ORDER MUST BE PRESENT: A MISSING ORDER IS A FAILURE, NOT DRIFT
     assert nOrders == 15
-    assert detectedFraction == pytest.approx(0.984, abs=0.02)
+    assert detectedFraction == pytest.approx(0.985, abs=0.02)
