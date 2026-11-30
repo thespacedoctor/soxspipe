@@ -13,6 +13,7 @@ import pytest
 
 from tests.unit._nir_line_tables import (
     HGI_1692_ARC_LINES,
+    HGI_5F_ARC_LINES,
     MPH_TABLE,
     NEI_1716_ATOL_NM,
     NEI_1716_NM,
@@ -102,7 +103,8 @@ def test_order_11_differs_from_develop_only_by_the_moved_hgi_wavelengths_and_the
     contract: TableContract,
 ) -> None:
     # ARRANGE
-    table = with_ritz_wavelengths(read_table(contract.name), O11_HGI_OBSERVED_LINES + HGI_1692_ARC_LINES)
+    hgi5fLines = [line[:4] for line in HGI_5F_ARC_LINES]
+    table = with_ritz_wavelengths(read_table(contract.name), O11_HGI_OBSERVED_LINES + HGI_1692_ARC_LINES + hgi5fLines)
 
     # ACT
     checksum = untouched_rows_checksum(table, NEI_1716_ORDER, [])
