@@ -1,5 +1,7 @@
 # Release Notes
 
+* **FEATURE**: a stack of SOXS spectra (nod and offset cycles, and the nod positions of a stare-mode nodding SOF) sets `QUAL` bit 8 on each bin that fewer spectra contribute to than were stacked (a spectrum with no data, no row or a NaN flux there), and keeps the bits 1, 2 and 4 of the contributing spectra by bitwise OR; a bin that no spectrum contributes to keeps bit 1 alone. The median and its error do not change.
+
 ## v0.20.0 - November 30, 2026
 
 * **FEATURE**: stare, nod and offset write the `SKY FLEX PRED PX` and `SKY FLEX RESID PX` QCs (px): the shift that a rotator-flexure model (`rotator-flexure-model` in `soxs_detector_parameters.yaml`: VIS r and i, one NIR curve) predicts from `ESO ADA ABSROT`, and the sky-measured shift minus it. A residual above 2 px logs a warning. No QC range, no wavelength changes, X-Shooter unchanged; the new recipe setting `apply-flexure-model` (default `True`) switches it off.

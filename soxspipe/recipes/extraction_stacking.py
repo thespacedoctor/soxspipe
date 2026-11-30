@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.log_wavelength_grid import grid_index, grid_step_kms, grid_wavelength
 from soxspipe.commonutils.on_target_frames import without_pointing
-from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, no_data_mask
+from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, QUAL_STACK_REJECTED, no_data_mask
 from soxspipe.commonutils.response_basis import dispersion_binning
 from soxspipe.commonutils.spectrum_columns import (
     error_counts,
@@ -213,7 +213,7 @@ class extraction_stacking:
         binning = dispersion_binning(self.masterHeaderFrame.header, self.arm, kw)
         return grid_step_kms(self.detectorParams, binning)
 
-    def _median_by_bin(self, mergedDataframe: pd.DataFrame) -> pd.DataFrame:
+    def _median_by_bin(self, mergedDataframe: pd.DataFrame, spectrumCount: int) -> pd.DataFrame:
         """*the median of each column of the concatenated spectra in each bin, with the variance of that median*
 
         A SOXS bin is the integer index on the log-wavelength grid of the arm, and its ``WAVE`` is the grid wavelength
@@ -223,6 +223,8 @@ class extraction_stacking:
 
         - ``mergedDataframe`` -- the concatenated spectra (dataframe) with ``WAVE`` as plain floats in nm, and a
           ``ERR_COUNTS`` (``VARIANCE`` for X-Shooter)
+        - ``spectrumCount`` -- the number of spectra that were concatenated into ``mergedDataframe``. A bin that fewer
+          spectra contribute to gets ``QUAL_STACK_REJECTED``
 
         **Return:**
 
@@ -265,7 +267,7 @@ class extraction_stacking:
             medians.insert(
                 list(mergedDataframe.columns).index(QUAL_COLUMN),
                 QUAL_COLUMN,
-                self._combined_qual(mergedDataframe, groupKeys, binKeys, isNoData, hasNoContributor),
+                self._combined_qual(mergedDataframe, groupKeys, binKeys, isNoData, hasNoContributor, spectrumCount),
             )
         medians = medians.reset_index(drop=True)
         medians["WAVE"] = binKeys if stepKms is None else grid_wavelength(binKeys, stepKms)
@@ -287,11 +289,14 @@ class extraction_stacking:
         binKeys: np.ndarray,
         isNoData: np.ndarray,
         hasNoContributor: np.ndarray,
+        spectrumCount: int,
     ) -> np.ndarray:
         """*the ``QUAL`` bits of each bin of a stack*
 
         A bin takes every bit that a contributing spectrum carries. A spectrum with no data in the bin does not
-        contribute. A bin with no contributing spectrum has ``QUAL_NO_DATA``.
+        contribute, and nor does one with no row in the bin or a NaN flux. A bin that fewer spectra contribute to than
+        were stacked, but that at least one does, also has ``QUAL_STACK_REJECTED``. A bin with no contributing spectrum
+        has ``QUAL_NO_DATA`` alone: its spectra were empty before the stack.
 
         **Key Arguments:**
 
@@ -300,6 +305,7 @@ class extraction_stacking:
         - ``binKeys`` -- the sorted distinct bin keys
         - ``isNoData`` -- *True* for each row with no data
         - ``hasNoContributor`` -- *True* for each bin of ``binKeys`` that no spectrum contributes to
+        - ``spectrumCount`` -- the number of spectra that were stacked
 
         **Return:**
 
@@ -309,8 +315,11 @@ class extraction_stacking:
 
         qual = np.asarray(mergedDataframe[QUAL_COLUMN], dtype=np.int64)
         binPosition = np.searchsorted(binKeys, groupKeys)
+        isContributing = ~isNoData & ~np.isnan(np.asarray(mergedDataframe["FLUX_COUNTS"].to_numpy(), dtype=np.float64))
         combined = np.zeros(len(binKeys), dtype=np.int64)
         np.bitwise_or.at(combined, binPosition[~isNoData], qual[~isNoData])
+        contributorCount = np.bincount(binPosition[isContributing], minlength=len(binKeys))
+        combined[contributorCount < spectrumCount] |= QUAL_STACK_REJECTED
         combined[hasNoContributor] = QUAL_NO_DATA
         return combined.astype(np.int32)
 
@@ -378,7 +387,9 @@ class extraction_stacking:
         # PLAIN FLOATS IN NM. COPYING THE FRAME WOULD CONSOLIDATE ITS ASTROPY QUANTITY COLUMNS, WHICH FAILS ON THEIR
         # MIXED UNITS, SO THE CONCATENATED FRAME ITSELF TAKES THE FLOAT WAVELENGTHS
         merged_dataframe["WAVE"] = [float(x.value) for x in merged_dataframe["WAVE"]]
-        groupedDataframe = self._median_by_bin(merged_dataframe)
+        groupedDataframe = self._median_by_bin(
+            merged_dataframe, sum(spectrum is not None for spectrum in dataFrameList)
+        )
 
         self.filenameTemplate = self.productStem + ".fits"
 
