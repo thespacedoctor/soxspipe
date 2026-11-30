@@ -559,3 +559,31 @@ def test_arms_with_no_lines_leave_the_pooled_accuracy_cards_out_with_a_warning(k
     # ASSERT
     assert not [card for card in ("LAMRMS", "LAMNLIN", "SPEC_ERR") if card in keywords.header]
     assert any("LAMNLIN" in warning for warning in keywords.warnings)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_an_arm_card_that_is_not_finite_makes_the_arm_a_failed_arm(kw: Any, joined: Any, value: float) -> None:
+    # ARRANGE: ASTROPY REFUSES A NON-FINITE VALUE ON WRITE, SO THE CARD IS SET BEHIND ITS BACK, AS A BAD READ COULD
+    nirHeader = arm_product_header("NIR")
+    nirHeader.cards["MJD-OBS"]._value = value
+
+    # ACT
+    with pytest.raises(JoinedKeywordError) as error:
+        build_joined_keywords(arm_product_header("VIS"), nirHeader, joined, kw)
+
+    # ASSERT
+    assert error.value.arm == "NIR"
+    assert "MJD-OBS" in str(error.value)
+
+
+def test_telapse_is_rounded_to_a_millisecond(kw: Any, joined: Any) -> None:
+    # ARRANGE: TIMES IN DAYS THAT GIVE AN ELAPSED TIME WITH NOISE BELOW THE MILLISECOND
+    visOverrides = {"MJD-OBS": 61000.1, "MJD-END": 61000.121}
+    nirOverrides = {"MJD-OBS": 61000.1005, "MJD-END": 61000.12}
+
+    # ACT
+    telapse = _extension(_build(kw, joined, visOverrides, nirOverrides))["TELAPSE"]
+
+    # ASSERT
+    assert telapse == round(telapse, 3)
+    assert telapse == pytest.approx((61000.121 - 61000.1) * SECONDS_PER_DAY, abs=1e-3)

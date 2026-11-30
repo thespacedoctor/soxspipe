@@ -38,13 +38,13 @@ from soxspipe.commonutils.on_target_frames import (
     MULTI_PROGRAMME,
     NCOMBINE_CARD,
     PROG_ID_CARD,
+    PROVENANCE_PATTERN,
     STALE_CARD_PATTERN,
     TEXPTIME_CARD,
     KeywordLookup,
     programme_cards,
 )
 from soxspipe.commonutils.phase3_check_framework import is_number
-from soxspipe.commonutils.phase3_check_provenance import PROVENANCE_PATTERN
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN
 from soxspipe.commonutils.spectrum_columns import ERR_COLUMN, FLUX_COLUMN, WAVE_COLUMN
 from soxspipe.commonutils.wavelength_keywords import (
@@ -96,6 +96,9 @@ QC_COLUMNS = ["qc_name", "qc_value", "qc_comment", "to_header"]
 TIME_TOLERANCE_S = 1e-3
 SECONDS_PER_DAY = 86400.0
 
+# TELAPSE IS WRITTEN TO THIS MANY DECIMALS OF A SECOND, THE PRECISION OF THE TIMES IT IS MADE FROM
+TELAPSE_DECIMALS = 3
+
 # THE OBS AND TPL CARDS THAT TWO ARMS OF ONE OBSERVATION MUST SHARE, AND THE TEL CARDS THAT GIVE THE TARGET, WHICH A
 # MOVING TARGET MAY TAKE FROM EACH ARM'S OWN FRAMES. THE OTHER CARDS OF THOSE GROUPS (AIRMASS, TIMES OF EACH ARM'S OWN
 # EXPOSURE) DIFFER BETWEEN THE ARMS
@@ -142,8 +145,8 @@ class joined_keywords:
 def _required_number(header: Header, keyword: str, arm: str) -> float:
     """*read a number that the arm must have, or raise a* ``JoinedKeywordError`` *that names the arm*"""
     value = header.get(keyword)
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise JoinedKeywordError(f"The {arm} spectrum has no number in {keyword} (found {value!r}).", arm)
+    if not is_number(value):
+        raise JoinedKeywordError(f"The {arm} spectrum has no finite number in {keyword} (found {value!r}).", arm)
     return value
 
 
@@ -152,8 +155,24 @@ def _both(visHeader: Header, nirHeader: Header, keyword: str) -> tuple[float, fl
     return _required_number(visHeader, keyword, VIS_ARM), _required_number(nirHeader, keyword, NIR_ARM)
 
 
-def _indexed_values(header: Header, pattern: re.Pattern[str]) -> list[Any]:
-    """*the values of the numbered cards that match a pattern, in the order of their numbers*"""
+def indexed_values(header: Header, pattern: re.Pattern[str]) -> list[Any]:
+    """*the values of the numbered cards that match a pattern, in the order of their numbers*
+
+    **Key Arguments:**
+
+    - ``header`` -- the header to read
+    - ``pattern`` -- a pattern whose first group is the number, for example ``PROVENANCE_PATTERN``
+
+    **Return:**
+
+    - ``values`` -- the values of the matching cards, ordered by number
+
+    **Usage:**
+
+    ```python
+    frames = indexed_values(header, PROVENANCE_PATTERN)
+    ```
+    """
     matches = [(int(match.group(1)), key) for key in header if (match := pattern.fullmatch(key))]
     return [header[key] for _, key in sorted(matches)]
 
@@ -163,11 +182,26 @@ def _distinct(values: list[Any]) -> list[Any]:
     return list(dict.fromkeys(values))
 
 
-def _programmes(header: Header) -> list[str]:
-    """*the programme IDs of an arm: its* ``PROGIDi`` *cards when it has several, otherwise its* ``PROG_ID``"""
+def programmes(header: Header) -> list[str]:
+    """*the programme IDs of an arm: its* ``PROGIDi`` *cards when it has several, otherwise its* ``PROG_ID``
+
+    **Key Arguments:**
+
+    - ``header`` -- the header of the arm
+
+    **Return:**
+
+    - ``programmes`` -- the programme IDs, empty when the header has no ``PROG_ID``
+
+    **Usage:**
+
+    ```python
+    ids = programmes(visHeader) + programmes(nirHeader)
+    ```
+    """
     programme = header.get(PROG_ID_CARD)
     if programme == MULTI_PROGRAMME:
-        return _indexed_values(header, PROGRAMME_PATTERN)
+        return indexed_values(header, PROGRAMME_PATTERN)
     return [programme] if programme else []
 
 
@@ -193,7 +227,11 @@ def _extension_cards(timeCards: Cards, apertureDeg: float) -> Cards:
     start, end = values[MJD_OBS_CARD], values[MJD_END_CARD]
     return [
         (APERTURE_CARD, apertureDeg, "[deg] Width of the UV-VIS slit"),
-        (TELAPSE_CARD, (end - start) * SECONDS_PER_DAY, "[s] Elapsed time from MJD-OBS to MJD-END"),
+        (
+            TELAPSE_CARD,
+            round((end - start) * SECONDS_PER_DAY, TELAPSE_DECIMALS),
+            "[s] Elapsed time from MJD-OBS to MJD-END",
+        ),
         (TMID_CARD, (start + end) / 2, "[d] Mid time of the observation"),
     ]
 
@@ -258,11 +296,11 @@ def _provenance_cards(visHeader: Header, nirHeader: Header) -> Cards:
     """*the* ``OBIDi``, ``PROG_ID``, ``PROGIDi`` *and* ``PROVi`` *cards of the two arms together*"""
     cards: Cards = []
     blocks = _distinct(
-        _indexed_values(visHeader, OBSERVATION_BLOCK_PATTERN) + _indexed_values(nirHeader, OBSERVATION_BLOCK_PATTERN)
+        indexed_values(visHeader, OBSERVATION_BLOCK_PATTERN) + indexed_values(nirHeader, OBSERVATION_BLOCK_PATTERN)
     )
     cards += [(f"OBID{index}", obsId, "Observation block ID") for index, obsId in enumerate(blocks, start=1)]
-    cards += programme_cards(_distinct(_programmes(visHeader) + _programmes(nirHeader)))
-    frames = _indexed_values(visHeader, PROVENANCE_PATTERN) + _indexed_values(nirHeader, PROVENANCE_PATTERN)
+    cards += programme_cards(_distinct(programmes(visHeader) + programmes(nirHeader)))
+    frames = indexed_values(visHeader, PROVENANCE_PATTERN) + indexed_values(nirHeader, PROVENANCE_PATTERN)
     cards += [(f"PROV{index}", name, "Originating raw frame") for index, name in enumerate(frames, start=1)]
     return cards
 
@@ -272,8 +310,8 @@ def _raw_frame_cards(visHeader: Header, nirHeader: Header) -> Cards:
     cards: Cards = []
     index = 0
     for header in (visHeader, nirHeader):
-        categories = _indexed_values(header, RAW_CATEGORY_PATTERN)
-        for position, name in enumerate(_indexed_values(header, RAW_NAME_PATTERN)):
+        categories = indexed_values(header, RAW_CATEGORY_PATTERN)
+        for position, name in enumerate(indexed_values(header, RAW_NAME_PATTERN)):
             index += 1
             cards.append((RAW_FRAME_NAME_CARD.format(index=index), name, None))
             if position < len(categories):

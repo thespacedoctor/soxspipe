@@ -52,6 +52,8 @@ from soxspipe.commonutils.joined_keywords import (
     WAVELMAX_CARD,
     WAVELMIN_CARD,
     identity_mismatches,
+    indexed_values,
+    programmes,
     target_mismatches,
 )
 from soxspipe.commonutils.on_target_frames import (
@@ -61,6 +63,7 @@ from soxspipe.commonutils.on_target_frames import (
     MULTI_PROGRAMME,
     NCOMBINE_CARD,
     PROG_ID_CARD,
+    PROVENANCE_PATTERN,
     TEXPTIME_CARD,
 )
 from soxspipe.commonutils.phase3 import JOINED_DROPPED_PREFIXES
@@ -75,10 +78,10 @@ from soxspipe.commonutils.phase3_check_framework import (
     table_columns,
     warn,
 )
-from soxspipe.commonutils.phase3_check_provenance import PROVENANCE_PATTERN
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN
 from soxspipe.commonutils.spectrum_columns import ERR_COLUMN, EXPOSURE_COLUMN, FLUX_COLUMN, WAVE_COLUMN
 from soxspipe.commonutils.wavelength_keywords import (
+    ACCURACY_CARDS,
     LAMNLIN_CARD,
     LAMRMS_CARD,
     SPEC_ERR_CARD,
@@ -87,8 +90,6 @@ from soxspipe.commonutils.wavelength_keywords import (
 )
 
 if TYPE_CHECKING:
-    import re
-
     from astropy.io.fits import Header
 
 JOINED_RULE = "house rule, DY-2369"
@@ -110,6 +111,9 @@ MAX_LISTED = 3
 
 EXPOSURE_TOLERANCE_S = 1e-3
 VALUE_TOLERANCE = 1e-9
+
+# TELAPSE IS WRITTEN TO A MILLISECOND
+TELAPSE_TOLERANCE_S = 1e-3
 
 
 def _has_exposure_column(product: Phase3Product) -> bool:
@@ -331,14 +335,16 @@ def _header_or_none(path: str | Path, index: int = 0) -> tuple[Header | None, st
         return None, str(error)
 
 
-def _compare(joined: Header, keyword: str, expected: float | None, rule: str) -> list[Finding]:
+def _compare(
+    joined: Header, keyword: str, expected: float | None, rule: str, absTolerance: float = VALUE_TOLERANCE
+) -> list[Finding]:
     """*a failure when the joined card is not the expected value, or is missing while the arms give one*"""
     if expected is None:
         return []
     value = joined.get(keyword)
     if value is None:
         return [fail(f"{keyword} is missing, the arms give {expected:.10g} ({rule})")]
-    if is_number(value) and math.isclose(value, expected, rel_tol=VALUE_TOLERANCE, abs_tol=VALUE_TOLERANCE):
+    if is_number(value) and math.isclose(value, expected, rel_tol=VALUE_TOLERANCE, abs_tol=absTolerance):
         return []
     return [fail(f"{keyword} is {value!r}, the {rule} of the arms is {expected:.10g}")]
 
@@ -385,7 +391,13 @@ def _rule_findings(joined: Header, vis: Header, nir: Header) -> list[Finding]:
         (BARYCOR_CARD, _combined(vis, nir, BARYCOR_CARD, statistics.fmean), "mean"),
         (HELICOR_CARD, _combined(vis, nir, HELICOR_CARD, statistics.fmean), "mean"),
     )
-    return [finding for keyword, expected, rule in rules for finding in _compare(joined, keyword, expected, rule)]
+    findings = [finding for keyword, expected, rule in rules for finding in _compare(joined, keyword, expected, rule)]
+    findings += [
+        fail(f"{keyword} is {joined[keyword]!r}, but the arms lack the cards that give it")
+        for keyword, expected, _ in rules
+        if keyword in ACCURACY_CARDS and expected is None and keyword in joined
+    ]
+    return findings
 
 
 def _extension_time_findings(joinedExtension: Header | None, vis: Header, nir: Header) -> list[Finding]:
@@ -394,42 +406,32 @@ def _extension_time_findings(joinedExtension: Header | None, vis: Header, nir: H
     if joinedExtension is None or starts is None or ends is None:
         return []
     start, end = min(starts), max(ends)
-    return _compare(joinedExtension, TELAPSE_CARD, (end - start) * SECONDS_PER_DAY, "elapsed time") + _compare(
-        joinedExtension, TMID_CARD, (start + end) / 2, "mid time"
-    )
-
-
-def _numbered(header: Header, pattern: re.Pattern[str]) -> list[object]:
-    """*the values of the numbered cards that match a pattern, in order of their numbers*"""
-    numbered = [(int(match.group(1)), key) for key in header if (match := pattern.fullmatch(key))]
-    return [header[key] for _, key in sorted(numbered)]
-
-
-def _programmes(header: Header) -> list[object]:
-    """*the programme IDs of a header: its* ``PROGIDi`` *cards when it has several, else its* ``PROG_ID``"""
-    programme = header.get(PROG_ID_CARD)
-    if programme == MULTI_PROGRAMME:
-        return _numbered(header, PROGRAMME_PATTERN)
-    return [] if programme is None else [programme]
+    return _compare(
+        joinedExtension, TELAPSE_CARD, (end - start) * SECONDS_PER_DAY, "elapsed time", TELAPSE_TOLERANCE_S
+    ) + _compare(joinedExtension, TMID_CARD, (start + end) / 2, "mid time")
 
 
 def _list_findings(joined: Header, vis: Header, nir: Header) -> list[Finding]:
     """*the findings for the frames, observation blocks and programmes of the joined product*"""
     findings = []
-    frames = _numbered(vis, PROVENANCE_PATTERN) + _numbered(nir, PROVENANCE_PATTERN)
-    if _numbered(joined, PROVENANCE_PATTERN) != frames:
-        findings.append(fail(f"the PROVi cards are {_numbered(joined, PROVENANCE_PATTERN)}, the frames are {frames}"))
-    blocks = list(dict.fromkeys(_numbered(vis, OBSERVATION_BLOCK_PATTERN) + _numbered(nir, OBSERVATION_BLOCK_PATTERN)))
-    if _numbered(joined, OBSERVATION_BLOCK_PATTERN) != blocks:
-        found = _numbered(joined, OBSERVATION_BLOCK_PATTERN)
+    frames = indexed_values(vis, PROVENANCE_PATTERN) + indexed_values(nir, PROVENANCE_PATTERN)
+    if indexed_values(joined, PROVENANCE_PATTERN) != frames:
+        findings.append(
+            fail(f"the PROVi cards are {indexed_values(joined, PROVENANCE_PATTERN)}, the frames are {frames}")
+        )
+    blocks = list(
+        dict.fromkeys(indexed_values(vis, OBSERVATION_BLOCK_PATTERN) + indexed_values(nir, OBSERVATION_BLOCK_PATTERN))
+    )
+    if indexed_values(joined, OBSERVATION_BLOCK_PATTERN) != blocks:
+        found = indexed_values(joined, OBSERVATION_BLOCK_PATTERN)
         findings.append(fail(f"the OBIDi cards are {found}, the distinct IDs of the arms are {blocks}"))
-    programmes = list(dict.fromkeys(_programmes(vis) + _programmes(nir)))
-    expectedId = programmes[0] if len(programmes) == 1 else MULTI_PROGRAMME
-    if programmes and joined.get(PROG_ID_CARD) != expectedId:
+    distinct = list(dict.fromkeys(programmes(vis) + programmes(nir)))
+    expectedId = distinct[0] if len(distinct) == 1 else MULTI_PROGRAMME
+    if distinct and joined.get(PROG_ID_CARD) != expectedId:
         findings.append(fail(f"{PROG_ID_CARD} is {joined.get(PROG_ID_CARD)!r}, the arms give {expectedId!r}"))
-    expectedList = programmes if len(programmes) > 1 else []
-    if _numbered(joined, PROGRAMME_PATTERN) != expectedList:
-        found = _numbered(joined, PROGRAMME_PATTERN)
+    expectedList = distinct if len(distinct) > 1 else []
+    if indexed_values(joined, PROGRAMME_PATTERN) != expectedList:
+        found = indexed_values(joined, PROGRAMME_PATTERN)
         findings.append(fail(f"the PROGIDi cards are {found}, the programmes of the arms are {expectedList}"))
     return findings
 

@@ -419,6 +419,22 @@ def test_a_telapse_or_tmid_that_does_not_follow_from_the_times_fails_the_cross_c
     assert _mentioning(messages, card)
 
 
+@pytest.mark.parametrize("card", ["LAMRMS", "LAMNLIN", "SPEC_ERR"])
+def test_a_joined_accuracy_card_that_the_arms_cannot_give_fails_the_cross_check(
+    tmp_path: Path, log: object, card: str
+) -> None:
+    # ARRANGE: THE ARMS HAVE NO LINE STATISTICS, YET THE JOINED PRODUCT STILL CARRIES THEM
+    overrides = {"LAMRMS": None, "LAMNLIN": None, "SPEC_ERR": None}
+    visPath, nirPath = _arms(tmp_path, overrides, overrides)
+    joinedPath = joined_product_file(tmp_path / JOINED_NAME, log)
+
+    # ACT
+    messages = [finding.message for finding in check_joined_against_arms(joinedPath, visPath, nirPath)]
+
+    # ASSERT
+    assert _mentioning(messages, f"{card} is")
+
+
 def test_the_cross_check_skips_a_card_that_neither_arm_nor_the_product_has(tmp_path: Path, log: object) -> None:
     # ARRANGE: NO ARM HAS LINE STATISTICS, SO THE JOINED PRODUCT HAS NONE
     overrides = {"LAMRMS": None, "LAMNLIN": None, "SPEC_ERR": None}
