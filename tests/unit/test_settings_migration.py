@@ -24,6 +24,10 @@ pytestmark = pytest.mark.unit
 
 PACKAGE_DIR = Path(soxspipe.__file__).parent
 SPECTRAL_DEG_PATH = "soxs-spat-solution/nir/order-deg"
+OWN_CORRECTION_PATHS = [
+    f"{recipe}/nir/sky-tuning/own-correction-orders"
+    for recipe in ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+]
 
 
 def _shipped_defaults(instrument: str) -> dict[str, Any]:
@@ -283,6 +287,15 @@ def test_the_soxs_registry_holds_the_p3215_values() -> None:
     assert registry["soxs-stare-std/vis/sky-subtraction/min_points_per_knot"] == (155, 77)
 
 
+@pytest.mark.parametrize("path", OWN_CORRECTION_PATHS)
+def test_the_soxs_registry_supersedes_the_own_correction_orders_default_of_orders_10_and_11(path: str) -> None:
+    # ACT
+    registry = {item.path: (item.old, item.new, item.ticket) for item in superseded_defaults("soxs")}
+
+    # ASSERT
+    assert registry[path] == ([10, 11], [10, 11, 12], "DY-2498")
+
+
 def test_the_xsh_registry_may_be_empty() -> None:
     # ACT
     registry = superseded_defaults("xsh")
@@ -377,6 +390,24 @@ def test_a_user_value_and_a_per_workspace_value_are_not_changed(log: Any, tmp_pa
     migrated = yaml.safe_load(yamlPath.read_text())
     assert _value_at(migrated, SPECTRAL_DEG_PATH) == [7, 7]
     assert _value_at(migrated, "logging settings/handlers/file/filename") == "/work/space/soxspipe.log"
+
+
+def test_an_old_own_correction_orders_default_is_migrated_to_orders_10_to_12_and_a_user_list_stays(
+    log: Any, tmp_path: Path
+) -> None:
+    # ARRANGE: THE STARE BLOCK HOLDS THE OLD DEFAULT, THE NOD BLOCK A LIST THE USER CHOSE
+    settings = _shipped_defaults("soxs")
+    _set_at(settings, "soxs-stare/nir/sky-tuning/own-correction-orders", [10, 11])
+    _set_at(settings, "soxs-nod/nir/sky-tuning/own-correction-orders", [10])
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, "soxs", log)
+
+    # ASSERT
+    migrated = yaml.safe_load(yamlPath.read_text())
+    assert _value_at(migrated, "soxs-stare/nir/sky-tuning/own-correction-orders") == [10, 11, 12]
+    assert _value_at(migrated, "soxs-nod/nir/sky-tuning/own-correction-orders") == [10]
 
 
 def test_a_key_the_defaults_no_longer_have_stays_in_the_file(log: Any, tmp_path: Path) -> None:
