@@ -20,11 +20,21 @@ from soxspipe.commonutils.log_wavelength_grid import (
     grid_wavelength,
     overlap_weights,
     snap_to_edge_index,
+    velocity_fraction,
 )
 
 pytestmark = pytest.mark.unit
 
 STEP_KMS = 20.0
+
+
+def test_the_velocity_fraction_is_the_step_over_the_speed_of_light_and_sets_the_grid_ratio() -> None:
+    # ACT
+    fraction = velocity_fraction(STEP_KMS)
+
+    # ASSERT
+    assert fraction == STEP_KMS / SPEED_OF_LIGHT_KMS
+    assert grid_wavelength(1, STEP_KMS) / grid_wavelength(0, STEP_KMS) == pytest.approx(np.exp(fraction), rel=1e-15)
 
 
 def test_grid_wavelength_is_the_origin_at_index_zero_and_grows_by_the_velocity_step() -> None:

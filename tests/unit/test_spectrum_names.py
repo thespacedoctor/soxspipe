@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
+from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX, rectified_2d_file_name
 
 pytestmark = pytest.mark.unit
 
@@ -27,3 +27,27 @@ def test_the_suffix_is_the_one_the_sof_map_predicts() -> None:
 
     assert len(predictedSuffixes) > 0
     assert predictedSuffixes == {f"{SPECTRUM_SUFFIX}.fits"}
+
+
+def test_the_2d_file_name_adds_the_kind_tag_to_the_phase_3_stem() -> None:
+    # ARRANGE
+    stem = "SOXS_20260112T012345_STARE_ph3"
+
+    # ACT
+    skySubtracted = rectified_2d_file_name(stem, isSkySubtracted=True)
+    skyNotSubtracted = rectified_2d_file_name(stem, isSkySubtracted=False)
+
+    # ASSERT
+    assert skySubtracted == "SOXS_20260112T012345_STARE_ph3_2D.fits"
+    assert skyNotSubtracted == "SOXS_20260112T012345_STARE_ph3_2D_NOSKYSUB.fits"
+
+
+def test_the_2d_file_name_of_a_single_arm_product_keeps_the_arm_field() -> None:
+    # ARRANGE
+    stem = "SOXS_VIS_20260112T012345_NOD_ph3"
+
+    # ACT
+    name = rectified_2d_file_name(stem)
+
+    # ASSERT
+    assert name == "SOXS_VIS_20260112T012345_NOD_ph3_2D.fits"

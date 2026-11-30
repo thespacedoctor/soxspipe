@@ -4,7 +4,8 @@ The sky-line fit of ``nir_sky_refit`` models the offset of a frame as a detector
 nm with its own pixel scale. Two orders that overlap in wavelength have different pixel scales there, so the same
 wavelength got a different correction in each. A frame offset is a velocity (Dave, 2026-11-27): the correction of a
 row is ``wavelength * v(wavelength)``, and ``v`` is one smooth polynomial in wavelength for all the orders that take
-part. The orders named by the ``own-correction-orders`` setting are the exception and keep the pixel model.
+part. The orders named by the ``own-correction-orders`` setting (default 10, 11 and 12) are the exception and keep the
+pixel model.
 """
 
 from __future__ import annotations

@@ -80,6 +80,11 @@ FLUXERR_ABSOLUTE = -2.0
 FLUXERR_UNCALIBRATED = -1.0
 
 
+def fluxcal_value(isCalibrated: bool) -> str:
+    """*the* ``FLUXCAL`` *value of a product: ``ABSOLUTE`` when a response was applied, else ``UNCALIBRATED``*"""
+    return FLUXCAL_ABSOLUTE if isCalibrated else FLUXCAL_UNCALIBRATED
+
+
 def flux_calibration_cards(isCalibrated: bool) -> list[tuple[str, Any, str]]:
     """*the* ``FLUXCAL``, ``TOT_FLUX`` *and* ``FLUXERR`` *cards of a merged spectrum*
 
@@ -99,7 +104,7 @@ def flux_calibration_cards(isCalibrated: bool) -> list[tuple[str, Any, str]]:
         set_header_card(header, keyword, value, comment)
     ```
     """
-    fluxCal = FLUXCAL_ABSOLUTE if isCalibrated else FLUXCAL_UNCALIBRATED
+    fluxCal = fluxcal_value(isCalibrated)
     fluxErr = FLUXERR_ABSOLUTE if isCalibrated else FLUXERR_UNCALIBRATED
     return [
         ("FLUXCAL", fluxCal, "Flux calibration status"),

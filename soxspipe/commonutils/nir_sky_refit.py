@@ -14,10 +14,11 @@ offset that is statistically significant. ``s_o`` is a per-order slope, fitted o
 span enough of it, and shrunk towards zero by its line count, so that an order with a shape error in its arc solution
 (order 10) is corrected where the data support it.
 
-This pixel model is the correction of the orders named by the ``own-correction-orders`` setting (orders 10 and 11,
-whose arc solution sits several px from the others). Every other order takes one velocity (``Δλ/λ``) that is a
-polynomial in wavelength, so that an overlap of two orders gets the same correction in both, whatever their pixel
-scales (DY-2477). That fit, and the entry point that joins the two, live in ``nir_sky_velocity``.
+This pixel model is the correction of the orders named by the ``own-correction-orders`` setting (orders 10, 11 and 12:
+orders 10 and 11 have an arc solution that sits several px from the others, and order 12 keeps its own pixel tilt,
+DY-2498). Every other order takes one velocity (``Δλ/λ``) that is a polynomial in wavelength, so that an overlap of two
+orders gets the same correction in both, whatever their pixel scales (DY-2477). That fit, and the entry point that
+joins the two, live in ``nir_sky_velocity``.
 
 Every function here is pure: it reads arrays and returns new objects, and holds no recipe state. The wiring that
 detects and matches the sky lines lives in ``horne_extraction``.
@@ -52,7 +53,7 @@ DEFAULT_SETTINGS = {
     "along-order-deg": 1,
     "slope-min-lines": 8,
     "clip-sigma": 3.0,
-    "own-correction-orders": [10, 11],
+    "own-correction-orders": [10, 11, 12],
     "velocity-deg": 1,
 }
 MAX_POLY_DEGREE = 3
@@ -110,7 +111,8 @@ class sky_tuning_settings:
     - ``slopeMinLines`` -- the fewest lines an order needs for its own slope
     - ``clipSigma`` -- the robust sigma clipping limit
     - ``ownCorrectionOrders`` -- the orders left out of the velocity fit. They keep the pixel model with their own
-      offset and slope (``nir_sky_velocity``). Default the arc-solution outliers, orders 10 and 11
+      offset and slope (``nir_sky_velocity``). Default orders 10, 11 and 12: the two arc-solution outliers and order 12,
+      which has its own pixel tilt
     - ``velocityDeg`` -- degree of the polynomial in wavelength that gives the velocity (``Δλ/λ``) of the other
       orders
     """
@@ -120,7 +122,7 @@ class sky_tuning_settings:
     alongOrderDeg: int = 1
     slopeMinLines: int = 8
     clipSigma: float = 3.0
-    ownCorrectionOrders: tuple[int, ...] = (10, 11)
+    ownCorrectionOrders: tuple[int, ...] = (10, 11, 12)
     velocityDeg: int = 1
 
 

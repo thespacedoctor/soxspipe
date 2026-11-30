@@ -16,3 +16,31 @@ SPECTRUM_SUFFIX = "_SPECTRUM"
 # THE PRODUCT LABELS OF THE MERGED SPECTRUM TABLE AND OF ITS ASCII VERSION
 SPECTRUM_TABLE_LABEL = "SPECTRUM_TABLE"
 SPECTRUM_ASCII_LABEL = "SPECTRUM_ASCII"
+
+# THE KIND TAGS OF THE RECTIFIED 2D SPECTRUM, ADDED TO THE `_ph3` STEM OF ITS PRODUCT (DY-2366)
+RECTIFIED_2D_SUFFIX = "_2D"
+RECTIFIED_2D_NOSKYSUB_SUFFIX = "_2D_NOSKYSUB"
+
+
+def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True) -> str:
+    """*the file name of the rectified 2D spectrum that goes with a Phase 3 product*
+
+    **Key Arguments:**
+
+    - ``ph3Stem`` -- the file name of the Phase 3 product without ``.fits``, ending in ``_ph3``
+    - ``isSkySubtracted`` -- *True* for the sky-subtracted spectrum, *False* for the stare spectrum before sky
+      subtraction. Default *True*
+
+    **Return:**
+
+    - ``fileName`` -- ``<ph3Stem>_2D.fits`` or ``<ph3Stem>_2D_NOSKYSUB.fits``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import rectified_2d_file_name
+    fileName = rectified_2d_file_name("SOXS_20260112T012345_STARE_ph3", isSkySubtracted=False)
+    ```
+    """
+    suffix = RECTIFIED_2D_SUFFIX if isSkySubtracted else RECTIFIED_2D_NOSKYSUB_SUFFIX
+    return f"{ph3Stem}{suffix}.fits"
