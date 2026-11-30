@@ -353,6 +353,39 @@ def _fit_velocity_with_iterated_matching(
     return replace(result, corrections=corrections)
 
 
+def velocity_fit_rms_px(result: sky_refit_result) -> float | None:
+    """*the rms (px) of the kept sky lines of the velocity orders about the velocity (DY-2360)*
+
+    ``result.rmsPx`` of a joined result pools these lines with those of the own-correction orders, which the pixel model
+    fitted. The uncertainty of a velocity order's shift is the scatter about the velocity that set it, so it is taken
+    from the lines of the velocity orders alone, on each line's own pixel scale as ``rmsPx`` is.
+
+    **Key Arguments:**
+
+    - ``result`` -- the ``sky_refit_result`` of ``fit_nir_sky_corrections``
+
+    **Return:**
+
+    - ``rmsPx`` -- the rms (px), or *None* when no order took the velocity or none of its lines was kept
+
+    **Usage:**
+
+    ```python
+    rmsPx = velocity_fit_rms_px(result)
+    ```
+    """
+    velocityOrders = [o for o, correction in result.corrections.items() if correction.velocity is not None]
+    lines = result.lines
+    if not velocityOrders or not {"residualPx", "modelPx", "clipped"} <= set(lines.columns):
+        return None
+    kept = lines.loc[lines["order"].isin(velocityOrders) & ~lines["clipped"].to_numpy(dtype=bool)]
+    if kept.empty:
+        return None
+    scatterPx = (kept["residualPx"] - kept["modelPx"]).to_numpy(dtype=float)
+    rmsPx = float(np.sqrt(np.mean(scatterPx**2)))
+    return rmsPx if math.isfinite(rmsPx) else None
+
+
 def _joined_result(velocity: sky_refit_result, pixel: sky_refit_result, ownOrders: set[int]) -> sky_refit_result:
     """*the velocity result with the pixel corrections of ``ownOrders`` added, counting the lines of both fits*
 

@@ -2442,17 +2442,26 @@ class horne_extraction(base_util):
     def _record_global_fit_errors(self, orders: Sequence[int], result: "sky_refit_result") -> None:
         """*write the ``SKY SHIFT O<n> ERR`` QC of every order of a NIR global fit (DY-2360, DY-2307)*
 
-        The formula is ``nir_shift_error_for``: the standard error of the offset of an ``own-offset`` order,
-        ``SKY FIT RMS PX`` times the dispersion for every other order with a correction (``global``, and ``own-seed``,
-        whose own measured shift is not given a standard error of its median), and the ``untuned`` value for an order
-        with no correction.
+        The formula is ``nir_shift_error_for``: the standard error of the offset of an ``own-offset`` order, and for
+        every other order with a correction the rms of the fit that set its shift times the dispersion (``global``,
+        and ``own-seed``, whose own measured shift is not given a standard error of its median). A velocity order
+        (DY-2477) takes the scatter about the velocity alone (``velocity_fit_rms_px``), or ``SKY FIT RMS PX`` when that
+        is not available. The other orders, and every order after a velocity-only fallback, take ``SKY FIT RMS PX``. An
+        order with no correction has the ``untuned`` value.
 
         **Key Arguments:**
 
         - ``orders`` -- the orders, in the order the QCs are recorded
         - ``result`` -- the ``sky_refit_result`` of a fit that did not fall back
         """
-        found = {o: self._nir_correction_error(result.corrections.get(int(o)), result.rmsPx) for o in orders}
+        from soxspipe.commonutils.nir_sky_velocity import velocity_fit_rms_px
+
+        velocityRmsPx = velocity_fit_rms_px(result)
+        found = {}
+        for o in orders:
+            correction = result.corrections.get(int(o))
+            isVelocityOrder = correction is not None and correction.velocity is not None and velocityRmsPx is not None
+            found[o] = self._nir_correction_error(correction, velocityRmsPx if isVelocityOrder else result.rmsPx)
         for o, error in self._keep_found_errors(found, orders).items():
             self._record_order_error_qc(o, error)
 
@@ -2465,7 +2474,8 @@ class horne_extraction(base_util):
         **Key Arguments:**
 
         - ``correction`` -- the order's ``order_sky_correction``, or *None* if no shift was applied
-        - ``fitRmsPx`` -- ``SKY FIT RMS PX`` of the global fit that gave the correction
+        - ``fitRmsPx`` -- the rms (px) of the fit that set the correction: the velocity fit's for a velocity order, else
+          ``SKY FIT RMS PX``
 
         **Return:**
 

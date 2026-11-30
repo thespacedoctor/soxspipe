@@ -20,11 +20,12 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from astropy.io import fits
 
-from soxspipe.commonutils import nir_sky_refit
+from soxspipe.commonutils import nir_sky_refit, nir_sky_velocity
 from soxspipe.commonutils.horne_extraction import horne_extraction
 from soxspipe.commonutils.phase3 import fit_card_comment
 from soxspipe.commonutils.wavelength_keywords import spec_sye_cards
@@ -41,6 +42,8 @@ ERROR_DECIMALS = 5
 ABSOLUTE_DISPERSION = abs(DISPERSION)
 OFFSET_ORDER = 12
 GENUINE_OFFSETS = {OFFSET_ORDER: 8.0}
+# THE ORDERS OF THE own-correction-orders SETTING KEEP THE PIXEL MODEL, THE REST TAKE ONE VELOCITY (DY-2477)
+OWN_ORDER = 11
 
 
 def _errors(extractor: horne_extraction) -> dict[int, float]:
@@ -59,30 +62,40 @@ def _tune(extractor: horne_extraction, scene: pd.DataFrame) -> pd.DataFrame:
 
 def _spy_fit_results(monkeypatch: pytest.MonkeyPatch) -> list:
     results: list = []
-    original = nir_sky_refit.fit_with_iterated_matching
+    original = nir_sky_velocity.fit_nir_sky_corrections
 
     def spy(*args, **kwargs):
         result = original(*args, **kwargs)
         results.append(result)
         return result
 
-    monkeypatch.setattr(nir_sky_refit, "fit_with_iterated_matching", spy)
+    monkeypatch.setattr(nir_sky_velocity, "fit_nir_sky_corrections", spy)
     return results
+
+
+def _velocity_rms_px(result) -> float:
+    """The rms (px) of the kept lines of the velocity orders about the velocity, worked out from the lines."""
+    velocityOrders = [o for o, c in result.corrections.items() if c.velocity is not None]
+    lines = result.lines
+    kept = lines.loc[lines["order"].isin(velocityOrders) & ~lines["clipped"]]
+    return float(np.sqrt(np.mean((kept["residualPx"] - kept["modelPx"]) ** 2)))
 
 
 # THE GLOBAL FIT
 
 
-def test_a_global_fit_order_with_its_own_offset_has_the_standard_error_of_that_offset(
-    log: object, tmp_path: Path
+def test_a_pixel_fit_order_with_its_own_offset_has_the_standard_error_of_that_offset(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
     extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
 
     # ACT
     _tune(extractor, build_orders(offsets=GENUINE_OFFSETS))
 
-    # ASSERT
+    # ASSERT: THE 8 px OFFSET MAKES THE VELOCITY FIT FALL BACK, SO EVERY ORDER TAKES THE PIXEL CORRECTION
+    assert results[0].velocityFallbackReason is not None
     correction = extractor.skyCorrections[OFFSET_ORDER]
     assert correction.source == "own-offset"
     expected = correction.offsetErrorPx * ABSOLUTE_DISPERSION
@@ -91,7 +104,7 @@ def test_a_global_fit_order_with_its_own_offset_has_the_standard_error_of_that_o
     assert qc_by_name(extractor, f"SKY SHIFT O{OFFSET_ORDER} SRC")["qc_value"] == "model"
 
 
-def test_a_global_fit_order_without_its_own_offset_has_the_fit_rms_times_the_dispersion(
+def test_after_a_velocity_only_fallback_an_order_without_its_own_offset_has_the_pixel_fit_rms_times_the_dispersion(
     log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
@@ -102,6 +115,8 @@ def test_a_global_fit_order_without_its_own_offset_has_the_fit_rms_times_the_dis
     _tune(extractor, build_orders(offsets=GENUINE_OFFSETS))
 
     # ASSERT: WITH NO ROOT OF n, WHATEVER THE LINE COUNT OF THE ORDER
+    assert results[0].velocity is None
+    assert results[0].velocityFallbackReason is not None
     globalOrders = [o for o, c in extractor.skyCorrections.items() if c.source == "global"]
     assert globalOrders
     expected = results[0].rmsPx * ABSOLUTE_DISPERSION
@@ -110,10 +125,31 @@ def test_a_global_fit_order_without_its_own_offset_has_the_fit_rms_times_the_dis
         assert _errors(extractor)[order] == pytest.approx(expected, abs=10**-ERROR_DECIMALS)
 
 
-def test_a_global_fit_order_with_no_lines_of_its_own_has_the_fit_rms_times_the_dispersion(
+def test_a_velocity_order_has_the_velocity_fit_rms_times_the_dispersion(
     log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE: THE LAST ORDER HAS A FLAT SKY, SO IT TAKES THE MODEL'S SHIFT
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT: EVERY ORDER BUT THE own-correction ORDER TAKES THE VELOCITY, AND ITS ERROR IS THE SCATTER ABOUT IT
+    assert results[0].velocity is not None
+    velocityOrders = [o for o in ORDERS if o != OWN_ORDER]
+    assert all(extractor.skyCorrections[o].velocity is not None for o in velocityOrders)
+    expected = _velocity_rms_px(results[0]) * ABSOLUTE_DISPERSION
+    assert expected > 0
+    for order in velocityOrders:
+        assert _errors(extractor)[order] == pytest.approx(expected, abs=10**-ERROR_DECIMALS)
+        assert qc_by_name(extractor, f"SKY SHIFT O{order} SRC")["qc_value"] == "model"
+
+
+def test_a_velocity_order_with_no_lines_of_its_own_has_the_velocity_fit_rms_times_the_dispersion(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE LAST ORDER HAS A FLAT SKY, SO IT TAKES THE VELOCITY AT ITS WAVELENGTHS
     quiet = ORDERS[-1]
     extractor = build_extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
@@ -123,25 +159,89 @@ def test_a_global_fit_order_with_no_lines_of_its_own_has_the_fit_rms_times_the_d
 
     # ASSERT
     assert extractor.skyCorrections[quiet].nLines == 0
-    assert _errors(extractor)[quiet] == pytest.approx(results[0].rmsPx * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS)
+    assert extractor.skyCorrections[quiet].velocity is not None
+    assert _errors(extractor)[quiet] == pytest.approx(
+        _velocity_rms_px(results[0]) * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS
+    )
+
+
+def test_a_velocity_order_has_the_pixel_fit_rms_when_the_velocity_fit_has_no_rms_of_its_own(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE VELOCITY FIT'S OWN RMS CANNOT BE FOUND
+    monkeypatch.setattr(nir_sky_velocity, "velocity_fit_rms_px", lambda result: None)
+    extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT: THE RMS THE SKY FIT RMS PX QC REPORTS
+    assert results[0].velocity is not None
+    for order in (o for o in ORDERS if o != OWN_ORDER):
+        assert _errors(extractor)[order] == pytest.approx(
+            results[0].rmsPx * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS
+        )
+
+
+def test_an_own_correction_order_without_an_offset_of_its_own_has_the_pixel_fit_rms_times_the_dispersion(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    correction = extractor.skyCorrections[OWN_ORDER]
+    assert correction.velocity is None
+    assert correction.source == "global"
+    assert _errors(extractor)[OWN_ORDER] == pytest.approx(
+        results[0].rmsPx * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS
+    )
+
+
+def test_an_own_correction_order_with_an_offset_has_that_offsets_standard_error_while_the_rest_take_the_velocity(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: A 1 px OFFSET OF ORDER 11 DOES NOT STOP THE VELOCITY FIT OF THE OTHERS
+    extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders(offsets={OWN_ORDER: 1.0}))
+
+    # ASSERT
+    assert results[0].velocity is not None
+    correction = extractor.skyCorrections[OWN_ORDER]
+    assert correction.source == "own-offset"
+    assert _errors(extractor)[OWN_ORDER] == pytest.approx(
+        correction.offsetErrorPx * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS
+    )
+    for order in (o for o in ORDERS if o != OWN_ORDER):
+        assert _errors(extractor)[order] == pytest.approx(
+            _velocity_rms_px(results[0]) * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS
+        )
 
 
 def test_an_order_that_keeps_its_own_measured_shift_has_the_fit_rms_times_the_dispersion(
     log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE: LIKE THE REAL O10: 3 SKY LINES, 8 px FROM THE DETECTOR SHIFT
+    # ARRANGE: LIKE THE REAL O10: AN own-correction ORDER WITH 3 SKY LINES, 8 px FROM THE DETECTOR SHIFT
     extractor = build_extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
-    _tune(extractor, build_orders(offsets=GENUINE_OFFSETS, lineCounts={OFFSET_ORDER: 3}))
+    _tune(extractor, build_orders(offsets={OWN_ORDER: 8.0}, lineCounts={OWN_ORDER: 3}))
 
     # ASSERT: NOT THE STANDARD ERROR OF ITS MEDIAN
-    assert extractor.skyCorrections[OFFSET_ORDER].source == "own-seed"
-    assert _errors(extractor)[OFFSET_ORDER] == pytest.approx(
+    assert extractor.skyCorrections[OWN_ORDER].source == "own-seed"
+    assert _errors(extractor)[OWN_ORDER] == pytest.approx(
         results[0].rmsPx * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS
     )
-    assert qc_by_name(extractor, f"SKY SHIFT O{OFFSET_ORDER} SRC")["qc_value"] == "measured"
+    assert qc_by_name(extractor, f"SKY SHIFT O{OWN_ORDER} SRC")["qc_value"] == "measured"
 
 
 def test_a_global_fit_order_with_no_correction_has_the_untuned_value(log: object, tmp_path: Path) -> None:
@@ -235,6 +335,7 @@ def test_a_global_fit_rejected_for_its_rms_leaves_every_order_the_untuned_value_
 ) -> None:
     # ARRANGE: THE LIMIT IS BELOW THE RMS OF EVEN THIS SMOOTH SCENE, SO THE FIT IS REJECTED WITH AN RMS IN HAND
     monkeypatch.setattr(nir_sky_refit, "MAX_GLOBAL_RMS_PX", 1e-9)
+    monkeypatch.setattr(nir_sky_velocity, "MAX_GLOBAL_RMS_PX", 1e-9)
     extractor = build_extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
@@ -248,6 +349,24 @@ def test_a_global_fit_rejected_for_its_rms_leaves_every_order_the_untuned_value_
     assert qc_by_name(extractor, "SKY TUNING")["qc_value"] == "skylines-per-order"
     assert "SKY FIT RMS PX" not in set(extractor.qc["qc_name"])
     assert _errors(extractor) == dict.fromkeys(ORDERS, UNTUNED_NM)
+
+
+def test_a_velocity_fit_rejected_for_its_rms_gives_every_order_the_pixel_rule(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: ONLY THE VELOCITY FIT IS REJECTED, SO EVERY ORDER KEEPS ITS PIXEL CORRECTION
+    monkeypatch.setattr(nir_sky_velocity, "MAX_GLOBAL_RMS_PX", 1e-9)
+    extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert "fit rms" in results[0].velocityFallbackReason
+    assert all(c.velocity is None for c in extractor.skyCorrections.values())
+    expected = results[0].rmsPx * ABSOLUTE_DISPERSION
+    assert _errors(extractor) == {o: pytest.approx(expected, abs=10**-ERROR_DECIMALS) for o in ORDERS}
 
 
 def test_the_per_order_tuning_of_the_generic_path_writes_the_same_cards(log: object, tmp_path: Path) -> None:
