@@ -66,7 +66,7 @@ def grid_step_kms(detectorParams: Mapping[str, Any], binning: int) -> float:
     return float(step) * binning
 
 
-def _velocity_fraction(stepKms: float) -> float:
+def velocity_fraction(stepKms: float) -> float:
     """*the step as a fraction of the speed of light*
 
     **Key Arguments:**
@@ -92,7 +92,7 @@ def grid_wavelength(index: Any, stepKms: float) -> np.ndarray:
 
     - ``wavelength`` -- ``1000 * exp(index * step / c)`` in nm
     """
-    return LOG_GRID_ORIGIN_NM * np.exp(np.asarray(index, dtype=float) * _velocity_fraction(stepKms))
+    return LOG_GRID_ORIGIN_NM * np.exp(np.asarray(index, dtype=float) * velocity_fraction(stepKms))
 
 
 def bin_edges(firstIndex: int, lastIndex: int, stepKms: float) -> np.ndarray:
@@ -123,7 +123,7 @@ def _edge_position(wavelength: Any, stepKms: float) -> np.ndarray:
 
     - ``position`` -- the fractional edge index
     """
-    return np.log(np.asarray(wavelength, dtype=float) / LOG_GRID_ORIGIN_NM) / _velocity_fraction(stepKms) + 0.5
+    return np.log(np.asarray(wavelength, dtype=float) / LOG_GRID_ORIGIN_NM) / velocity_fraction(stepKms) + 0.5
 
 
 def grid_index(wavelength: Any, stepKms: float) -> np.ndarray:

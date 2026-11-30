@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 """
-*Merge the rectified orders of a SOXS arm into one 2D spectrum on its log-wavelength grid, and flux calibrate it*
+*Merge the rectified orders of a SOXS arm into one 2D spectrum on its log grid and flux calibrate it*
 
 The full-slit rectified orders (see ``image_transformer``) hold one image per order: slit rows by wavelength columns, a
 rectified column having a single wavelength. This module joins the orders into one array of slit rows by log-wavelength
-bins, for ``FLUX``, ``ERR`` and ``QUAL`` image extensions (the file is written elsewhere).
+bins, for ``FLUX``, ``ERR`` and ``QUAL`` image extensions (``rectified_spectrum_file`` writes the file).
 
 The merge is the 1D merge, row by row. Each slit row goes through ``log_grid_merge.merge_orders_on_log_grid`` with the
 join wavelengths the 1D spectrum used (the ``orderJoins`` that ``horne_extraction`` returns from its merge), so every

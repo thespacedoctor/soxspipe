@@ -95,8 +95,9 @@ def test_global_tuning_keeps_the_corrections_for_the_not_flattened_pass(log, tmp
 
 
 def test_the_orders_of_the_setting_keep_a_pixel_correction_and_every_other_order_takes_the_velocity(log, tmp_path):
-    # ARRANGE: THE SHIPPED SETTING NAMES ORDERS 10 AND 11, AND THE SCENE HOLDS ORDERS 11 TO 18
-    extractor = build_extractor(log, tmp_path)
+    # ARRANGE: THE SETTING NAMES ORDERS 10 AND 11 (THE DEFAULT BEFORE DY-2498), AND THE SCENE HOLDS ORDERS 11 TO 18, SO
+    # ORDER 12 TAKES THE VELOCITY
+    extractor = build_extractor(log, tmp_path, sky_tuning={"own-correction-orders": [10, 11]})
 
     # ACT
     _tune(extractor, build_orders())
@@ -106,6 +107,22 @@ def test_the_orders_of_the_setting_keep_a_pixel_correction_and_every_other_order
     assert corrections[11].velocity is None
     assert {corrections[o].velocity for o in ORDERS if o != 11} == {corrections[12].velocity}
     assert corrections[12].velocity is not None
+
+
+def test_by_default_orders_11_and_12_keep_a_pixel_correction_and_every_other_order_takes_the_velocity(log, tmp_path):
+    # ARRANGE: THE DEFAULT NAMES ORDERS 10, 11 AND 12 (DY-2498), AND THE SCENE HOLDS ORDERS 11 TO 18
+    extractor = build_extractor(log, tmp_path)
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    corrections = extractor.skyCorrections
+    pixelOrders = [11, 12]
+    velocityOrders = [o for o in ORDERS if o not in pixelOrders]
+    assert [o for o in ORDERS if corrections[o].velocity is None] == pixelOrders
+    assert {corrections[o].velocity for o in velocityOrders} == {corrections[13].velocity}
+    assert corrections[13].velocity is not None
 
 
 def test_the_orders_that_keep_a_pixel_correction_are_named_in_the_settings(log, tmp_path):

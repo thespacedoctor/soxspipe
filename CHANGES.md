@@ -1,9 +1,11 @@
 # Release Notes
 
 * **FEATURE**: one-row `SPECTRUM v2.0` projection for the Phase 3 product, with the DY-2293 column descriptors, and checker rules for its table and range keywords (DY-2362).
+* **FEATURE**: the rectified 2D module writes the `FLUX`, `ERR` and `QUAL` file with an `AWAV-LOG` by `SLIT` WCS, and `rectified_2d_file_name` names it; no recipe uses it yet (DY-2366).
 * **FEATURE**: new join module scales the NIR spectrum to the UV-VIS, cuts at 822 nm and adds an `EXPOSURE` column, with a `soxs-join` settings block; no recipe uses it yet (DY-2368).
 * **FEATURE**: new `rectified_spectrum` module merges the rectified full-slit orders on the log-λ grid and flux-calibrates them; no recipe uses it yet (DY-2365).
 * **FEATURE**: a stack sets `QUAL` bit 8 on each bin where a stacked spectrum has a row but cannot contribute (DY-2353).
+* **FIXED**: the NIR sky tuning keeps order 12 on its own pixel correction: `own-correction-orders` defaults to `[10, 11, 12]`, which restores the order 12 sky-line rms about the catalogue from 0.222 to 0.174 Å on 9 sky spectra (DY-2477 had raised it). `soxspipe prep` rewrites the old default `[10, 11]` in a workspace `soxspipe.yaml` to `[10, 11, 12]` and leaves any other list as it is (DY-2498).
 
 ## v0.20.0 - November 30, 2026
 
