@@ -6,17 +6,21 @@ like the joined spectrum of ``join_spectra`` (``EXPOSURE`` added, no ``SNR``).
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 from astropy.io import fits
 
-from soxspipe.commonutils.phase3 import (
-    FLUXCAL_ABSOLUTE,
-    FLUXCAL_UNCALIBRATED,
+from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE, FLUXCAL_UNCALIBRATED
+from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
+from soxspipe.commonutils.phase3_spectrum import (
+    CALIBRATED_FLUX_UNIT,
+    COUNTS_UNIT,
+    phase3_spectrum,
     phase3_spectrum_projection,
 )
-from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE
 from tests.factories.phase3_products import PRODUCT_NAME, phase3_file_from_projection
 
@@ -51,7 +55,7 @@ def _calibrated_spectrum(hasBackground: bool = True, hasExposure: bool = False) 
     return pd.DataFrame(columns)
 
 
-def _row(projection, name: str) -> np.ndarray:
+def _row(projection: phase3_spectrum, name: str) -> np.ndarray:
     """The array in the single row of a column."""
     return np.asarray(projection.table[name][0])
 
@@ -92,12 +96,12 @@ def test_a_joined_spectrum_keeps_its_exposure_column_last() -> None:
     assert np.all(_row(projection, "EXPOSURE") == 1800.0)
 
 
-def _header(projection) -> fits.Header:
+def _header(projection: phase3_spectrum) -> fits.Header:
     """The binary table header astropy writes for the projection, where the column cards are."""
     return fits.table_to_hdu(projection.table).header
 
 
-def _column_cards(projection) -> dict[str, tuple[str, str, str, str]]:
+def _column_cards(projection: phase3_spectrum) -> dict[str, tuple[str, str, str, str]]:
     """The ``(TFORM letter, TUNIT, TUCD, TUTYP)`` of each column, as the table header holds them."""
     header = _header(projection)
     cards = {}
@@ -200,7 +204,7 @@ def test_qual_is_a_32_bit_integer_column() -> None:
     assert _row(projection, "QUAL").tolist() == [6] * 5 + [0] * 5
 
 
-def _with_bins(spectrum: pd.DataFrame, indexes, **values: float) -> pd.DataFrame:
+def _with_bins(spectrum: pd.DataFrame, indexes: list[int], **values: float) -> pd.DataFrame:
     """A copy of the spectrum with the given columns set to a value at the given bins."""
     changed = spectrum.copy()
     for name, value in values.items():
@@ -398,7 +402,7 @@ def test_uncalibrated_spectrum_with_no_sky_column_has_no_background() -> None:
     assert "BGFLUX" not in projection.table.colnames
 
 
-def _cards(projection) -> dict[str, object]:
+def _cards(projection: phase3_spectrum) -> dict[str, object]:
     return {keyword: value for keyword, value, _ in projection.cards}
 
 
@@ -608,7 +612,7 @@ def test_a_joined_spectrum_from_join_spectra_projects_with_its_exposure_and_no_s
     assert _cards(projection)["SPEC_BIN"] == pytest.approx(float(np.median(np.diff(joined.table["WAVE"]))))
 
 
-def test_the_projection_round_trips_through_the_real_writer_and_passes_the_checker(tmp_path, log) -> None:
+def test_the_projection_round_trips_through_the_real_writer_and_passes_the_checker(tmp_path: Path, log: object) -> None:
     # ARRANGE
     spectrum = _with_bins(_calibrated_spectrum(), [4], FLUX=np.nan, ERR=np.nan)
     spectrum.loc[[0, 9], "FLUX"] = np.nan
@@ -632,3 +636,9 @@ def test_the_projection_round_trips_through_the_real_writer_and_passes_the_check
         assert "BUNIT" not in hdus[0].header
         assert hdus[0].header["SNR"] == pytest.approx(20.0, rel=1e-6)
         assert hdus[0].header["WAVELMIN"] == 700.5
+
+
+def test_the_unit_strings_are_public_constants_with_the_values_of_dy_2293() -> None:
+    # ARRANGE, ACT, ASSERT
+    assert CALIBRATED_FLUX_UNIT == FLUX_UNIT
+    assert COUNTS_UNIT == "count"

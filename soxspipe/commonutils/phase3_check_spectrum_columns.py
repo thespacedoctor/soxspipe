@@ -6,13 +6,15 @@ The standard fixes ``WAVE``, ``FLUX`` and ``ERR`` and leaves the other columns t
 the layout that DY-2293 settled: ``QUAL``, ``BGFLUX`` (stare), ``FLUX_COUNTS``, ``ERR_COUNTS`` and ``EXPOSURE``
 (joined), each with a unit, a UCD, a UType and a format, and a flux in physical units or, with ``FLUXCAL`` set to
 ``UNCALIBRATED``, in counts. The expected values below are written out here and not read from the writer, so a wrong
-writer cannot pass its own check. The checks of the range keywords compare each with the table it describes.
+writer cannot pass its own check. The enum values of the standard that the package already names, such as
+``FLUXCAL_ABSOLUTE`` and ``FLUXCAL_UNCALIBRATED``, are the exception: they are imported. The checks of the range
+keywords compare each with the table it describes.
 
 Author
 : David Young
 
 Date Created
-: December 1, 2026
+: November 30, 2026
 """
 
 from __future__ import annotations
@@ -30,20 +32,23 @@ from soxspipe.commonutils.phase3_check_framework import (
     table_columns,
     warn,
 )
+from soxspipe.commonutils.phase3_check_table import MAIN_UCD_TAG, column_indexes
 from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
 
 if TYPE_CHECKING:
     import numpy as np
+    from astropy.io.fits import Header
 
 LAYOUT_RULE = "house rule, DY-2293"
 CALIBRATED_FLUX_UNIT = "erg.cm**(-2).s**(-1).angstrom**(-1)"
 COUNT_UNIT = "count"
-MAIN_TAG = "meta.main"
+AIR_WAVE_UCD = "em.wl;obs.atmos"
+AIR_RULE = "house rule, DY-2256"
 
 # THE TOKENS THE UCD OF THE MAIN FLUX AND ERROR MUST HOLD, BY FLUXCAL. THE ERROR ALSO HOLDS stat.error
 MAIN_FLUX_TOKENS = {
-    FLUXCAL_ABSOLUTE: ("phot.flux.density", "em.wl", "src.net", MAIN_TAG),
-    FLUXCAL_UNCALIBRATED: ("phot.count", "src.net", MAIN_TAG),
+    FLUXCAL_ABSOLUTE: ("phot.flux.density", "em.wl", "src.net", MAIN_UCD_TAG),
+    FLUXCAL_UNCALIBRATED: ("phot.count", "src.net", MAIN_UCD_TAG),
 }
 ERROR_TOKEN = "stat.error"  # noqa: S105
 
@@ -71,13 +76,10 @@ COLUMN_FORMATS = {
 
 # THE COLUMNS THAT HOLD A VALUE OF THE MAIN FLUX, WHICH A BIN WITH NO DATA SETS TO 0
 ZEROED_AT_NO_DATA = ("FLUX", "ERR", "BGFLUX", "FLUX_COUNTS", "ERR_COUNTS")
-# THE KEYWORDS THAT THE WRITER COMPUTES FROM THE ARRAYS ARE MATCHED TO THIS PRECISION
+# THE KEYWORDS THAT THE WRITER COMPUTES FROM THE ARRAYS ARE MATCHED TO THIS PRECISION. THE ABSOLUTE PART ONLY MATTERS
+# FOR A SNR NEAR 0
 RELATIVE_TOLERANCE = 1e-6
-
-
-def _indexes(header: object) -> dict[str, int]:
-    """*return the 1-based index of each column name in a table header*"""
-    return {name: index for index, name, _ in reversed(table_columns(header))}
+ABSOLUTE_TOLERANCE = 1e-12
 
 
 def _is_unit(unit: str, expected: str) -> bool:
@@ -87,7 +89,7 @@ def _is_unit(unit: str, expected: str) -> bool:
     return u.Unit(unit, parse_strict="silent") == u.Unit(expected)
 
 
-def _flux_findings(header: object, name: str, index: int, fluxCal: str) -> list[Finding]:
+def _flux_findings(header: Header, name: str, index: int, fluxCal: str) -> list[Finding]:
     """*return the findings for the unit and the UCD of the main flux or error, by what ``FLUXCAL`` says it holds*"""
     expectedUnit = CALIBRATED_FLUX_UNIT if fluxCal == FLUXCAL_ABSOLUTE else COUNT_UNIT
     findings = []
@@ -103,7 +105,7 @@ def _flux_findings(header: object, name: str, index: int, fluxCal: str) -> list[
     return findings
 
 
-def _fixed_findings(header: object, name: str, index: int) -> list[Finding]:
+def _fixed_findings(header: Header, name: str, index: int) -> list[Finding]:
     """*return the findings for the unit, UCD and UType of a column that does not depend on ``FLUXCAL``*"""
     findings = []
     for prefix, expected in zip(("TUNIT", "TUCD", "TUTYP"), FIXED_DESCRIPTORS[name], strict=True):
@@ -139,7 +141,7 @@ def check_spectrum_column_descriptors(product: Phase3Product) -> list[Finding]:
     if not is_phase3_product(product):
         return []
     header = product.extension
-    indexes = _indexes(header)
+    indexes = column_indexes(header)
     fluxCal = product.primary.get("FLUXCAL")
     findings = []
     for name, index in indexes.items():
@@ -152,6 +154,38 @@ def check_spectrum_column_descriptors(product: Phase3Product) -> list[Finding]:
         if expected is not None and tform.lstrip("0123456789") != expected:
             findings.append(fail(f"TFORM{index} of {name} is {tform!r}, its type must be '{expected}' ({LAYOUT_RULE})"))
     return findings
+
+
+@register_check(needsTableHeader=True)
+def check_wave_is_in_air(product: Phase3Product) -> list[Finding]:
+    """*report a ``WAVE`` column of a ``_ph3`` product whose UCD does not say the wavelengths are in air*
+
+    soxspipe wavelengths are in air (DY-2256), so ``TUCD`` of ``WAVE`` is ``em.wl;obs.atmos``. The standard also allows
+    ``em.wl`` for vacuum, which another product could use, so a file that is not named as a ``_ph3`` product is skipped.
+
+    **Key Arguments:**
+
+    - ``product`` -- the ``Phase3Product`` to check
+
+    **Return:**
+
+    - ``findings`` -- a list of ``Finding`` records, empty when the product is fine
+
+    **Usage:**
+
+    ```python
+    findings = check_wave_is_in_air(product)
+    ```
+    """
+    if not is_phase3_product(product):
+        return []
+    index = column_indexes(product.extension).get("WAVE")
+    ucd = product.extension.get(f"TUCD{index}") if index else None
+    if ucd is None or ucd == AIR_WAVE_UCD:
+        return []
+    return [
+        fail(f"TUCD{index} of WAVE is {ucd!r}, the wavelengths are in air, so it must be {AIR_WAVE_UCD!r} ({AIR_RULE})")
+    ]
 
 
 @register_check(needsTableHeader=True)
@@ -178,7 +212,7 @@ def check_spectrum_column_set(product: Phase3Product) -> list[Finding]:
     """
     if not is_phase3_product(product):
         return []
-    names = set(_indexes(product.extension))
+    names = set(column_indexes(product.extension))
     fluxCal = product.primary.get("FLUXCAL")
     counts = {"FLUX_COUNTS", "ERR_COUNTS"}
     findings = []
@@ -240,10 +274,31 @@ def check_no_data_bins_are_zero(product: Phase3Product) -> list[Finding]:
             findings.append(
                 fail(f"{name} is not 0 in a bin where QUAL has bit {QUAL_NO_DATA} (no data) ({LAYOUT_RULE})")
             )
-    exposure = _row(product, "EXPOSURE")
-    if exposure is not None and not (exposure > 0).all():
-        findings.append(fail("EXPOSURE holds a value that is not above 0"))
     return findings
+
+
+@register_check(needsTable=True)
+def check_exposure_is_positive(product: Phase3Product) -> list[Finding]:
+    """*report an ``EXPOSURE`` column that holds a value that is not above 0*
+
+    **Key Arguments:**
+
+    - ``product`` -- the ``Phase3Product`` to check
+
+    **Return:**
+
+    - ``findings`` -- a list of ``Finding`` records, empty when the product is fine
+
+    **Usage:**
+
+    ```python
+    findings = check_exposure_is_positive(product)
+    ```
+    """
+    exposure = _row(product, "EXPOSURE") if len(product.table) else None
+    if exposure is not None and not (exposure > 0).all():
+        return [fail("EXPOSURE holds a value that is not above 0")]
+    return []
 
 
 def _is_number(value: object) -> bool:
@@ -295,6 +350,6 @@ def check_range_keywords_match_the_table(product: Phase3Product) -> list[Finding
     isGood = (qual == 0) & (err > 0)
     if isGood.any():
         expected = float(np.median(flux[isGood].astype(np.float64) / err[isGood]))
-        if not math.isclose(snr, expected, rel_tol=RELATIVE_TOLERANCE, abs_tol=1e-12):
+        if not math.isclose(snr, expected, rel_tol=RELATIVE_TOLERANCE, abs_tol=ABSOLUTE_TOLERANCE):
             findings.append(fail(f"SNR is {snr}, the median of FLUX / ERR over the bins with QUAL 0 is {expected}"))
     return findings

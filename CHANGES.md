@@ -1,6 +1,6 @@
 # Release Notes
 
-* **FEATURE**: new `phase3_spectrum_projection` turns a merged or joined spectrum into the one-row `SPECTRUM v2.0` table (`WAVE`, `FLUX`, `ERR`, `QUAL`, `BGFLUX`, `FLUX_COUNTS`, `ERR_COUNTS`, `EXPOSURE`, with `TUNIT`, `TUCD`, `TUTYP` and `TFORM`) trimmed to the response range, with no NaN (a bin with a non-finite value gets 0 and `QUAL` bit 1), counts in `FLUX` and `ERR` when uncalibrated, and the `FLUXCAL`, `WAVELMIN`, `WAVELMAX`, `SPEC_BIN` and `SNR` cards; `check-phase3` checks the column set, units, UCDs, UTypes, formats, no-data bins and those keywords; no recipe uses it yet (DY-2362).
+* **FEATURE**: one-row `SPECTRUM v2.0` projection for the Phase 3 product, with the DY-2293 column descriptors, and checker rules for its table and range keywords (DY-2362).
 * **FEATURE**: new join module scales the NIR spectrum to the UV-VIS, cuts at 822 nm and adds an `EXPOSURE` column, with a `soxs-join` settings block; no recipe uses it yet (DY-2368).
 * **FEATURE**: new `rectified_spectrum` module merges the rectified full-slit orders on the log-λ grid and flux-calibrates them; no recipe uses it yet (DY-2365).
 * **FEATURE**: a stack sets `QUAL` bit 8 on each bin where a stacked spectrum has a row but cannot contribute (DY-2353).

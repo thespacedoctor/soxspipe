@@ -1,0 +1,280 @@
+#!/usr/bin/env python
+"""
+*project a merged spectrum onto the one-row* ``SPECTRUM v2.0`` *table of an ESO Phase 3 product*
+
+The columns, their units, UCDs, UTypes and formats are the ones DY-2293 settled. The unit strings are public constants
+here, so every writer of a Phase 3 table (the 1D projection, the 2D spectrum) uses the same ones. The checker
+(``phase3_check_spectrum_columns``) writes its expected values out on its own, so a wrong writer cannot pass its check.
+
+Author
+: David Young
+
+Date Created
+: November 30, 2026
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from soxspipe.commonutils.phase3 import flux_calibration_cards
+from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, no_data_mask
+from soxspipe.commonutils.spectrum_columns import (
+    BACKGROUND_COLUMN,
+    ERR_COLUMN,
+    ERR_COUNTS_COLUMN,
+    EXPOSURE_COLUMN,
+    FLUX_COLUMN,
+    FLUX_COUNTS_COLUMN,
+    WAVE_COLUMN,
+    require_error_column,
+)
+
+if TYPE_CHECKING:
+    from astropy.table import Table
+
+# THE TABLE OF A SPECTRUM PRODUCT: THE DATA MODEL, AND THE UNITS, UCDS AND UTYPES OF ITS COLUMNS (DY-2293)
+SPECTRUM_VOCLASS = "SPECTRUM v2.0"
+WAVE_UNIT = "nm"
+CALIBRATED_FLUX_UNIT = "erg.cm**(-2).s**(-1).angstrom**(-1)"
+COUNTS_UNIT = "count"
+EXPOSURE_UNIT = "s"
+# THE FLUX AND ERROR COLUMNS KEEP THEIR UCDS WHETHER THEY HOLD A PHYSICAL FLUX OR COUNTS, ONLY THE QUANTITY CHANGES
+CALIBRATED_QUANTITY = "phot.flux.density;em.wl"
+UNCALIBRATED_QUANTITY = "phot.count"
+# THE PIXEL TYPES OF THE COLUMNS: DOUBLE FOR THE EXACT WAVELENGTH GRID, A 32-BIT INTEGER FOR QUAL, SINGLE FOR THE REST
+SPECTRUM_DTYPES = {WAVE_COLUMN: "float64", QUAL_COLUMN: "int32"}
+SINGLE_PRECISION = "float32"
+# THE COLUMNS THAT HOLD THE MAIN FLUX AND ITS ERROR. A BIN WHERE ONE OF THEM IS NOT FINITE HAS NO DATA
+MAIN_VALUE_COLUMNS = (FLUX_COLUMN, ERR_COLUMN, FLUX_COUNTS_COLUMN, ERR_COUNTS_COLUMN)
+
+
+@dataclass(frozen=True)
+class phase3_spectrum:
+    """*a merged spectrum as the one-row ``SPECTRUM v2.0`` table, with the primary header cards that go with it*
+
+    **Key Arguments:**
+
+    - ``table`` -- an astropy table of one row, one array in each cell, with the unit of each column and the ``TUCD``,
+      ``TUTYP``, ``TCOMM``, ``TDMIN`` and ``TDMAX`` cards, ``VOCLASS`` and ``NELEM`` in its ``meta``
+    - ``cards`` -- the ``(keyword, value, comment)`` cards for the primary header: ``FLUXCAL``, ``TOT_FLUX``,
+      ``FLUXERR``, ``WAVELMIN``, ``WAVELMAX``, ``SPEC_BIN`` and ``SNR``
+    """
+
+    table: Table
+    cards: tuple[tuple[str, Any, str], ...]
+
+
+def _column_descriptors(isCalibrated: bool) -> dict[str, tuple[str, str, str, str]]:
+    """*the ``(unit, TUCD, TUTYP, TCOMM)`` of each column of the table, by name*
+
+    The main flux and error carry ``meta.main``. ``BGFLUX`` has the unit and the UCD of ``FLUX`` without it (Req-7 of
+    the standard). ``EXPOSURE`` has an empty UType (Req-10).
+    """
+    quantity = CALIBRATED_QUANTITY if isCalibrated else UNCALIBRATED_QUANTITY
+    fluxUnit = CALIBRATED_FLUX_UNIT if isCalibrated else COUNTS_UNIT
+    return {
+        WAVE_COLUMN: (WAVE_UNIT, "em.wl;obs.atmos", "spec:Data.SpectralAxis.Value", "Wavelength in air"),
+        FLUX_COLUMN: (
+            fluxUnit,
+            f"{quantity};src.net;meta.main",
+            "spec:Data.FluxAxis.Value",
+            "Sky-subtracted flux" if isCalibrated else "Sky-subtracted counts",
+        ),
+        ERR_COLUMN: (
+            fluxUnit,
+            f"stat.error;{quantity};src.net;meta.main",
+            "spec:Data.FluxAxis.Accuracy.StatError",
+            "1-sigma statistical error of FLUX",
+        ),
+        QUAL_COLUMN: ("", "meta.code.qual", "spec:Data.FluxAxis.Accuracy.QualityStatus", "Quality bits, 0 is good"),
+        BACKGROUND_COLUMN: (
+            fluxUnit,
+            f"{quantity};src.net",
+            "spec:Data.BackgroundModel.Value",
+            "Sky summed over the extraction aperture",
+        ),
+        FLUX_COUNTS_COLUMN: (COUNTS_UNIT, "phot.count;src.net", "eso:Data.FluxAxis.Value", "Extracted counts"),
+        ERR_COUNTS_COLUMN: (
+            COUNTS_UNIT,
+            "stat.error;phot.count;src.net",
+            "eso:Data.FluxAxis.Accuracy.StatError",
+            "1-sigma error of FLUX_COUNTS",
+        ),
+        EXPOSURE_COLUMN: (EXPOSURE_UNIT, "time.duration;obs.exposure", "", "Exposure time behind each bin"),
+    }
+
+
+def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any]:
+    """*the arrays of the table from a merged spectrum, before they are cleaned, in the order of the table*
+
+    A spectrum in counts has its counts copied into ``FLUX`` and ``ERR``, and no count columns of its own. A stare
+    spectrum in counts has ``BGFLUX`` in counts too, from ``SKY_COUNTS`` and the aperture width of ``qc``, so the
+    columns share a unit. A calibrated spectrum has the ``BGFLUX`` column that the flux calibration wrote, or none.
+    """
+    import numpy as np
+
+    from soxspipe.commonutils.background_flux import background_counts
+
+    require_error_column(spectrum.columns, isSoxs=True)
+    needed = [WAVE_COLUMN, FLUX_COUNTS_COLUMN] + ([FLUX_COLUMN, ERR_COLUMN] if isCalibrated else [])
+    missing = [name for name in needed if name not in spectrum.columns]
+    if missing:
+        raise ValueError(f"The spectrum lacks the column(s) {', '.join(missing)}, so it cannot be written.")
+
+    def values(name: str) -> Any:
+        return np.asarray(spectrum[name], dtype=np.float64)
+
+    columns = {
+        WAVE_COLUMN: values(WAVE_COLUMN),
+        FLUX_COLUMN: values(FLUX_COLUMN if isCalibrated else FLUX_COUNTS_COLUMN),
+        ERR_COLUMN: values(ERR_COLUMN if isCalibrated else ERR_COUNTS_COLUMN),
+        QUAL_COLUMN: (
+            np.asarray(spectrum[QUAL_COLUMN], dtype=np.int64)
+            if QUAL_COLUMN in spectrum.columns
+            else np.zeros(len(spectrum), dtype=np.int64)
+        ),
+    }
+    if BACKGROUND_COLUMN in spectrum.columns:
+        columns[BACKGROUND_COLUMN] = values(BACKGROUND_COLUMN)
+    elif not isCalibrated and (background := background_counts(spectrum, qc)) is not None:
+        columns[BACKGROUND_COLUMN] = background
+    if isCalibrated:
+        columns[FLUX_COUNTS_COLUMN] = values(FLUX_COUNTS_COLUMN)
+        columns[ERR_COUNTS_COLUMN] = values(ERR_COUNTS_COLUMN)
+    if EXPOSURE_COLUMN in spectrum.columns:
+        columns[EXPOSURE_COLUMN] = values(EXPOSURE_COLUMN)
+    return columns
+
+
+def _clean_columns(columns: dict[str, Any], isNoData: Any) -> dict[str, Any]:
+    """*trim the arrays to the bins that hold data, and zero every bin in them that does not*
+
+    A bin is usable when its flux, error and counts are finite and ``isNoData`` (from ``QUAL``) is false. The arrays
+    start at the first usable bin and end at the last: a response covers a range, and ``FLUX`` is NaN outside it. Every
+    other bin is kept and gets all its values set to 0 and ``QUAL_NO_DATA`` added, so the table holds no NaN and no
+    infinity. A non-finite ``BGFLUX`` alone is set to 0, with no flag, because ``QUAL`` describes the main flux.
+    """
+    import numpy as np
+
+    isUsable = ~isNoData
+    for name in MAIN_VALUE_COLUMNS:
+        if name in columns:
+            isUsable &= np.isfinite(columns[name])
+    if not isUsable.any():
+        raise ValueError("The spectrum has no bin with data, so there is no spectrum to write.")
+    usable = np.flatnonzero(isUsable)
+    kept = slice(usable[0], usable[-1] + 1)
+    isBad = ~isUsable[kept]
+    cleaned = {name: values[kept].copy() for name, values in columns.items()}
+    for name in (*MAIN_VALUE_COLUMNS, BACKGROUND_COLUMN):
+        if name in cleaned:
+            cleaned[name][isBad | ~np.isfinite(cleaned[name])] = 0.0
+    cleaned[QUAL_COLUMN][isBad] |= QUAL_NO_DATA
+    return cleaned
+
+
+def _check_axes(columns: dict[str, Any]) -> None:
+    """*raise when ``WAVE`` is not finite and strictly rising, or ``EXPOSURE`` is not finite and above 0*"""
+    import numpy as np
+
+    wave = columns[WAVE_COLUMN]
+    if not (np.isfinite(wave).all() and (np.diff(wave) > 0).all()):
+        raise ValueError("The wavelength of the spectrum needs to be finite and strictly rising.")
+    exposure = columns.get(EXPOSURE_COLUMN)
+    if exposure is not None and not (np.isfinite(exposure).all() and (exposure > 0).all()):
+        raise ValueError("The exposure time of every bin needs to be finite and above 0 s.")
+
+
+def _spectrum_table(columns: dict[str, Any], isCalibrated: bool) -> Table:
+    """*build the one-row table from the cleaned arrays, with the column cards in its ``meta``*"""
+    import numpy as np
+    from astropy import units as u
+    from astropy.table import Column, Table
+
+    descriptors = _column_descriptors(isCalibrated)
+    table = Table()
+    for index, (name, values) in enumerate(columns.items(), start=1):
+        unit, ucd, utype, comment = descriptors[name]
+        dtype = SPECTRUM_DTYPES.get(name, SINGLE_PRECISION)
+        # AN UNRECOGNISED UNIT IS WRITTEN AS GIVEN, SO THE TUNIT STRINGS ARE THE ONES THE STANDARD AND DY-2293 USE
+        table[name] = Column([np.asarray(values, dtype=dtype)], unit=u.UnrecognizedUnit(unit) if unit else "")
+        table.meta.update({f"TUCD{index}": ucd, f"TUTYP{index}": utype, f"TCOMM{index}": comment})
+    wave = columns[WAVE_COLUMN]
+    table.meta.update({"TDMIN1": float(wave.min()), "TDMAX1": float(wave.max())})
+    table.meta.update({"VOCLASS": SPECTRUM_VOCLASS, "NELEM": int(wave.size)})
+    return table
+
+
+def _range_cards(table: Table) -> list[tuple[str, Any, str]]:
+    """*the ``WAVELMIN``, ``WAVELMAX``, ``SPEC_BIN`` and ``SNR`` cards of the values in the table*
+
+    They are computed from the arrays as the table holds them, single precision included, so the file and its cards
+    agree. ``SNR`` is the median of ``FLUX / ERR`` over the bins with ``QUAL`` 0, as the standard defines it.
+    """
+    import numpy as np
+
+    wave = np.asarray(table[WAVE_COLUMN][0], dtype=np.float64)
+    if wave.size < 2:
+        raise ValueError("The spectrum needs at least 2 bins to give a wavelength range and a bin size.")
+    flux = np.asarray(table[FLUX_COLUMN][0], dtype=np.float64)
+    err = np.asarray(table[ERR_COLUMN][0], dtype=np.float64)
+    isGood = (np.asarray(table[QUAL_COLUMN][0]) == 0) & (err > 0)
+    if not isGood.any():
+        raise ValueError("Every bin of the spectrum has a quality flag or no error, so its SNR cannot be measured.")
+    return [
+        ("WAVELMIN", float(wave[0]), "[nm] Minimum wavelength, air"),
+        ("WAVELMAX", float(wave[-1]), "[nm] Maximum wavelength, air"),
+        ("SPEC_BIN", float(np.median(np.diff(wave))), "[nm] Median wavelength step"),
+        ("SNR", float(np.median(flux[isGood] / err[isGood])), "Median signal-to-noise per bin"),
+    ]
+
+
+def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None) -> phase3_spectrum:
+    """*project a merged spectrum onto the one-row ``SPECTRUM v2.0`` table that ESO expects*
+
+    The columns are ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (a stare spectrum only), ``FLUX_COUNTS``,
+    ``ERR_COUNTS`` and ``EXPOSURE`` (a joined spectrum only), each with its unit, UCD and UType (DY-2293). The arrays
+    are trimmed to the range the response covers, the leading and trailing bins that have no usable value, and hold
+    no NaN or infinity: a bin with a non-finite value gets 0 and ``QUAL_NO_DATA``. A spectrum in counts has the counts
+    copied into ``FLUX`` and ``ERR`` and no count columns. ``WAVE`` is in air and keeps full precision, and the other
+    columns are written in single precision, with no rounding. The spectrum is not changed.
+
+    **Key Arguments:**
+
+    - ``spectrum`` -- the merged spectrum (data frame or table) of a SOXS arm, or the ``table`` of a joined spectrum.
+      It needs ``WAVE``, ``FLUX_COUNTS`` and ``ERR_COUNTS``, and, when calibrated, ``FLUX`` and ``ERR``. It may have
+      ``QUAL``, ``BGFLUX``, ``SKY_COUNTS`` and ``EXPOSURE``. Any other column, ``SNR`` included, is left out
+    - ``isCalibrated`` -- *True* when a response was applied, *False* for a spectrum in counts
+    - ``qc`` -- the QC table that holds the ``EXTRACT APERTURE WIDTH`` row. It gives a spectrum in counts its
+      ``BGFLUX``. Default *None*
+
+    **Return:**
+
+    - ``projection`` -- the ``phase3_spectrum``: the table, and the ``FLUXCAL``, ``TOT_FLUX``, ``FLUXERR``,
+      ``WAVELMIN``, ``WAVELMAX``, ``SPEC_BIN`` and ``SNR`` cards for the primary header
+
+    **Raises:**
+
+    - ``ValueError`` -- if the spectrum lacks a column, holds the pre-DY-2350 ``VARIANCE`` column, has a ``WAVE`` that
+      is not finite and strictly rising, has no bin with data, has fewer than 2 bins, has no bin with ``QUAL`` 0 to
+      measure the SNR from, or has an ``EXPOSURE`` that is not finite and above 0
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.phase3 import phase3_spectrum_projection, write_fits_table_to_disk
+
+    projection = phase3_spectrum_projection(mergedSpectrum, isCalibrated=True)
+    for keyword, value, comment in projection.cards:
+        set_header_card(header, keyword, value, comment)
+    write_fits_table_to_disk(
+        log, settings, header, [projection.table], filePath, phase3=PER_ARM_MODE, extname="SPECTRUM", strict=True
+    )
+    ```
+    """
+    columns = _source_columns(spectrum, isCalibrated, qc)
+    _check_axes(columns)
+    table = _spectrum_table(_clean_columns(columns, no_data_mask(spectrum)), isCalibrated)
+    return phase3_spectrum(table=table, cards=(*flux_calibration_cards(isCalibrated), *_range_cards(table)))

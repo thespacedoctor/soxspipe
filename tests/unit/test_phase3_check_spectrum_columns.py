@@ -362,3 +362,25 @@ def test_the_layout_rules_skip_a_merged_spectrum_that_is_not_a_ph3_product(tmp_p
     # ASSERT
     assert [message for message in finding_messages(findings, FAILURE) if "DY-2293" in message] == []
     assert [message for message in finding_messages(findings, WARNING) if "DY-2293" in message] == []
+
+
+VACUUM_WAVE_CARDS = ("nm", "em.wl", "spec:Data.SpectralAxis.Value")
+
+
+def test_a_vacuum_wave_ucd_on_a_ph3_product_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE, ACT
+    failures = failure_messages(tmp_path, log, columnCards={"WAVE": VACUUM_WAVE_CARDS})
+
+    # ASSERT
+    assert any("TUCD1" in message and "em.wl;obs.atmos" in message and "air" in message for message in failures)
+
+
+def test_a_vacuum_wave_ucd_is_not_a_failure_on_a_file_that_is_not_a_ph3_product(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    product = phase3_spectrum_file(tmp_path / "SOF_STEM_SPECTRUM.fits", log, columnCards={"WAVE": VACUUM_WAVE_CARDS})
+
+    # ACT
+    failures = finding_messages(check_phase3(product), FAILURE)
+
+    # ASSERT
+    assert not any("air" in message for message in failures)

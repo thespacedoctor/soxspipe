@@ -11,6 +11,7 @@ from astropy.table import Column, Table
 
 from soxspipe.commonutils.phase3 import PER_ARM_MODE, write_fits_table_to_disk
 from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
+from soxspipe.commonutils.phase3_spectrum import phase3_spectrum
 
 from .settings import pipeline_settings
 
@@ -221,7 +222,7 @@ def add_cards(
 def phase3_file_from_projection(
     destination: Path,
     log: object,
-    projection: object,
+    projection: phase3_spectrum,
     *,
     primary: Mapping[str, object] | None = None,
     extension: Mapping[str, object] | None = None,
