@@ -409,6 +409,8 @@ class soxs_nod(extraction_stacking, base_recipe):
                 responseFunctionPath, stackedSpectrum, allFrameA, allFrameB
             )
 
+        # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
+        self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
 
@@ -481,15 +483,6 @@ class soxs_nod(extraction_stacking, base_recipe):
                 )
             return True
         return isEnabled and not isOverridden
-
-    def _is_standard_star(self):
-        """*check whether the SOF is a standard star, whose SOF gives one response curve*
-
-        **Return:**
-
-        - ``isStandard`` -- True for a standard star
-        """
-        return bool(self.generateReponseCurve or "-std" in self.recipeName)
 
     def _copy_frames_for_cycle_pass(self, allFrameA, allFrameB, allFrameANames, allFrameBNames, shouldStack):
         """*keep the frames the per-cycle inspection pass of a stacked standard star will need*

@@ -570,7 +570,7 @@ def test_the_stacked_positions_reach_the_stare_tail_without_a_second_detrend(
     monkeypatch.setattr(recipe, "_read_reduction_inputs", lambda kw, arm: _inputs(scene))
     monkeypatch.setattr(recipe, "_stack_nod_positions", lambda *args: ("STACK A", "STACK B"))
     monkeypatch.setattr(
-        recipe, "_reduce_nod_positions", lambda *args: tailCalls.append(args) or ("product.fits", False)
+        recipe, "_reduce_nod_positions", lambda *args, **kwargs: tailCalls.append(args) or ("product.fits", False)
     )
     frames = _frames(scene)
 
@@ -592,7 +592,7 @@ def test_a_single_frame_is_reduced_without_the_nod_stack(
     monkeypatch.setattr(recipe, "_stack_nod_positions", lambda *args: pytest.fail("a single frame needs no alignment"))
     monkeypatch.setattr(recipe, "clip_and_stack", lambda **kwargs: stackCalls.append(kwargs) or "STACK")
     monkeypatch.setattr(
-        recipe, "_reduce_stacked_object", lambda *args: tailCalls.append(args) or ("product.fits", False)
+        recipe, "_reduce_stacked_object", lambda *args, **kwargs: tailCalls.append(args) or ("product.fits", False)
     )
     frame = _frames(scene)[0]
 
@@ -615,7 +615,7 @@ def test_a_stare_recipe_outside_nod_mode_stacks_its_frames_as_before(
     monkeypatch.setattr(recipe, "_stack_nod_positions", lambda *args: pytest.fail("not in nod mode"))
     monkeypatch.setattr(recipe, "clip_and_stack", lambda **kwargs: stackCalls.append(kwargs) or "STACK")
     monkeypatch.setattr(
-        recipe, "_reduce_stacked_object", lambda *args: tailCalls.append(args) or ("product.fits", False)
+        recipe, "_reduce_stacked_object", lambda *args, **kwargs: tailCalls.append(args) or ("product.fits", False)
     )
     frames = _frames(scene)
 

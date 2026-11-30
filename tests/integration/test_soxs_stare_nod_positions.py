@@ -242,7 +242,7 @@ def test_a_slit_edge_spill_in_either_position_is_reported_for_the_combined_spect
     spilled: list[bool] = []
     monkeypatch.setattr(recipe, "stack_extractions", lambda *_, **__: (Table({"WAVE": [500.0]}), "combined.fits"))
     monkeypatch.setattr(
-        recipe, "_finish_extraction", lambda extraction, *_: spilled.append(extraction.slitEdgeSpill) or False
+        recipe, "_finish_extraction", lambda extraction, *_, **__: spilled.append(extraction.slitEdgeSpill) or False
     )
     realExtract = recipe._extract_position
 
@@ -570,7 +570,7 @@ def test_a_slit_edge_spill_in_a_position_left_out_does_not_count(
     spilled: list[bool] = []
     monkeypatch.setattr(recipe, "stack_extractions", lambda *_, **__: (Table({"WAVE": [500.0]}), "combined.fits"))
     monkeypatch.setattr(
-        recipe, "_finish_extraction", lambda extraction, *_: spilled.append(extraction.slitEdgeSpill) or False
+        recipe, "_finish_extraction", lambda extraction, *_, **__: spilled.append(extraction.slitEdgeSpill) or False
     )
     realExtract = recipe._extract_position
 

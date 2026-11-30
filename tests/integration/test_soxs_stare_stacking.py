@@ -262,7 +262,7 @@ def test_a_sky_fallback_on_one_frame_does_not_carry_to_the_next(log: Any, tmp_pa
     recipe.recipeSettings["sky-subtraction"]["subtract_sky"] = True
     seen = []
 
-    def reduce_and_fall_back(frames, rawFrames=False):
+    def reduce_and_fall_back(frames, rawFrames=False, **_):
         seen.append((recipe.subtractSky, recipe.recipeSettings["sky-subtraction"]["subtract_sky"]))
         recipe.subtractSky = False
         recipe.recipeSettings["sky-subtraction"]["subtract_sky"] = False
@@ -433,7 +433,7 @@ def test_with_no_stack_each_pass_of_a_flux_standard_starts_from_the_settings_the
     recipe.recipeSettings["sky-subtraction"]["subtract_sky"] = True
     seen = []
 
-    def reduce_and_fall_back(frames, rawFrames=False):
+    def reduce_and_fall_back(frames, rawFrames=False, **_):
         seen.append((recipe.subtractSky, recipe.recipeSettings["sky-subtraction"]["subtract_sky"]))
         recipe.subtractSky = False
         recipe.recipeSettings["sky-subtraction"]["subtract_sky"] = False
@@ -502,7 +502,7 @@ def test_with_no_stack_a_stacked_pass_that_raises_leaves_the_settings_restored(
     recipe.recipeSettings["sky-subtraction"]["subtract_sky"] = True
     recipe.subtractSky = True
 
-    def edit_then_fail(frames, rawFrames=False):
+    def edit_then_fail(frames, rawFrames=False, **_):
         recipe.subtractSky = False
         recipe.recipeSettings["sky-subtraction"]["subtract_sky"] = False
         raise RuntimeError("stacked pass failed")
@@ -560,7 +560,7 @@ def test_the_settings_of_the_run_are_unchanged_after_a_sky_fallback(
     recipe.settings[recipe.recipeName] = recipe.recipeSettings
     original = recipe.recipeSettings
 
-    def reduce_and_fall_back(frames, rawFrames=False):
+    def reduce_and_fall_back(frames, rawFrames=False, **_):
         recipe.subtractSky = False
         recipe.recipeSettings["sky-subtraction"]["subtract_sky"] = False
         return "product.fits", False

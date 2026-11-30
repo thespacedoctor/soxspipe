@@ -235,6 +235,8 @@ class soxs_offset(soxs_nod):
         if responseFunctionPath:
             filePathFluxcal = self._flux_calibrate_stack(responseFunctionPath, stackedSpectrum, allFrameON)
 
+        # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
+        self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
         self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
         if filePathFluxcal:
