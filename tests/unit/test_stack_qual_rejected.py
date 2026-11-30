@@ -166,3 +166,29 @@ def test_the_written_stack_holds_bit_8(nod: soxs_nod) -> None:
 
     # ASSERT
     assert list(Table.read(filePath)["QUAL"]) == [0, QUAL_STACK_REJECTED]
+
+
+def test_a_nan_flux_row_passes_none_of_its_bits_to_the_bin(nod: soxs_nod) -> None:
+    # ARRANGE: SPECTRUM A HAS A NAN FLUX AND BIT 2 IN BIN 0, SO IT DOES NOT CONTRIBUTE THERE
+    first = _flagged_spectrum(FIRST_BIN, [np.nan, 10.0], [QUAL_MASKED_PIXEL, 0])
+    second = _flagged_spectrum(FIRST_BIN, [20.0, 20.0], [0, 0])
+
+    # ACT
+    stacked, _ = nod.stack_extractions([first, second])
+
+    # ASSERT
+    assert list(stacked["QUAL"]) == [QUAL_STACK_REJECTED, 0]
+
+
+def test_a_bin_with_a_nan_flux_in_every_spectrum_has_bit_1_alone_and_holds_zero(nod: soxs_nod) -> None:
+    # ARRANGE
+    first = _flagged_spectrum(FIRST_BIN, [10.0, np.nan], [0, 0])
+    second = _flagged_spectrum(FIRST_BIN, [20.0, np.nan], [0, 0])
+
+    # ACT
+    stacked, _ = nod.stack_extractions([first, second])
+
+    # ASSERT
+    assert list(stacked["QUAL"]) == [0, QUAL_NO_DATA]
+    assert stacked["FLUX_COUNTS"][1] == 0.0
+    assert stacked["ERR_COUNTS"][1] == 0.0

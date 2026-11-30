@@ -1103,8 +1103,8 @@ class soxs_nod(extraction_stacking, base_recipe):
         """
         from soxspipe.commonutils.toolkit import quicklook_image
 
-        allSpectrumA = []
-        allSpectrumB = []
+        cycleSpectraA = []
+        cycleSpectraB = []
         orderJoins = None
         sequenceCount = 1
         cycleRons = ()
@@ -1175,18 +1175,16 @@ class soxs_nod(extraction_stacking, base_recipe):
                 ([frameAName], [frameBName]),
                 (f"A frame of cycle {sequenceCount}", f"B frame of cycle {sequenceCount}"),
             )
-            if sequenceCount == 1:
-                allSpectrumA = mergedSpectrumDF_A
-                allSpectrumB = mergedSpectrumDF_B
-            else:
-                allSpectrumA = self._append_spectrum(allSpectrumA, mergedSpectrumDF_A)
-                allSpectrumB = self._append_spectrum(allSpectrumB, mergedSpectrumDF_B)
+            cycleSpectraA.append(mergedSpectrumDF_A)
+            cycleSpectraB.append(mergedSpectrumDF_B)
 
             sequenceCount += 1
         self._record_host_contamination(allFrameA[0])
         # THE STACKED SPECTRUM IS BUILT FROM ALL THE CYCLES, SO IT CARRIES THEIR ROOT MEAN SQUARE READ NOISE
         self._record_cycle_read_noise(cycleRons)
-        stackedSpectrum, extractionPath = self.stack_extractions([allSpectrumA, allSpectrumB], orderJoins=orderJoins)
+        stackedSpectrum, extractionPath = self.stack_extractions(
+            [*cycleSpectraA, *cycleSpectraB], orderJoins=orderJoins
+        )
 
         return stackedSpectrum, orderJoins
 
@@ -1206,24 +1204,6 @@ class soxs_nod(extraction_stacking, base_recipe):
         """
         order = sorted(range(len(frames)), key=lambda index: frames[index].header["MJD-OBS"])
         return [frames[index] for index in order], [names[index] for index in order]
-
-    @staticmethod
-    def _append_spectrum(spectra, newSpectrum):
-        """*append a cycle's spectrum to the spectra gathered so far, skipping cycles that found no object trace*
-
-        **Key Arguments:**
-
-        - ``spectra`` -- the spectra gathered so far (dataframe), or None when no cycle found a trace yet
-        - ``newSpectrum`` -- the cycle's spectrum (dataframe), or None when it found no trace
-
-        **Return:**
-
-        - ``spectra`` -- the combined spectra, or None when neither input holds a spectrum
-        """
-        import pandas as pd
-
-        found = [spectrum for spectrum in (spectra, newSpectrum) if spectrum is not None]
-        return pd.concat(found) if found else None
 
     def _reduce_stacked_ab_pair(
         self,

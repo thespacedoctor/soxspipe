@@ -1,6 +1,6 @@
 # Release Notes
 
-* **FEATURE**: a stack of SOXS spectra (nod and offset cycles, and the nod positions of a stare-mode nodding SOF) sets `QUAL` bit 8 on each bin that fewer spectra contribute to than were stacked (a spectrum with no data, no row or a NaN flux there), and keeps the bits 1, 2 and 4 of the contributing spectra by bitwise OR; a bin that no spectrum contributes to keeps bit 1 alone. The median and its error do not change.
+* **FEATURE**: a stack sets `QUAL` bit 8 on each bin that fewer spectra contribute to than were stacked (DY-2353).
 
 ## v0.20.0 - November 30, 2026
 

@@ -302,9 +302,9 @@ def test_the_per_cycle_path_still_extracts_the_ab_and_ba_differences_of_each_cyc
     # ACT
     recipe.produce_product()
 
-    # ASSERT: TWO CYCLES, EACH WITH AN A-B AND A B-A EXTRACTION, STACKED AS TWO SPECTRA
+    # ASSERT: TWO CYCLES, EACH WITH AN A-B AND A B-A EXTRACTION, STACKED AS FOUR SPECTRA, ONE PER CYCLE AND POSITION
     assert len(constructions) == 4
-    assert [len(call["args"][0]) for call in captured["stack_extractions"]] == [2]
+    assert [len(call["args"][0]) for call in captured["stack_extractions"]] == [4]
     assert not captured["align"]
     assert not list(Path(tmp_path).glob("*COMBINED*"))
 
