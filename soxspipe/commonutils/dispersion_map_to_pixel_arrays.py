@@ -12,11 +12,16 @@ Date Created
 import os
 from functools import lru_cache
 from os.path import expanduser
+from types import MappingProxyType
+from typing import NamedTuple
 
 from soxspipe.commonutils.polynomials import chebyshev_order_wavelength_polynomials
 from soxspipe.commonutils.wavelength_ramp import polynomial_wavelengths_nm, ramps_from_header
 
 os.environ["TERM"] = "vt100"
+
+# THE (RESOLVED PATH, MTIME) OF EACH SOXS NIR SPATIAL SOLUTION WHOSE MISSING WAVELENGTH RAMPS WERE LOGGED (DY-2473)
+_ABSENT_RAMPS_LOGGED = set()
 
 
 @lru_cache(maxsize=32)
@@ -74,8 +79,20 @@ def read_dispersion_map_axes(dispersionMapPath):
 
     A missing or non-FITS file raises ``OSError`` and a file holding no table raises ``ValueError``.
     """
+    return _read_dispersion_map_axes(*_resolved_path_and_mtime(dispersionMapPath))
+
+
+def _resolved_path_and_mtime(dispersionMapPath):
+    """*the cache key of a dispersion map: its resolved path (``~`` expanded) and modification time*"""
     resolvedPath = os.path.realpath(expanduser(dispersionMapPath))
-    return _read_dispersion_map_axes(resolvedPath, os.path.getmtime(resolvedPath))
+    return resolvedPath, os.path.getmtime(resolvedPath)
+
+
+class _map_ramps(NamedTuple):
+    """The wavelength ramps of a dispersion map, and whether it is a map that should carry them."""
+
+    ramps: MappingProxyType
+    isSoxsNirSpatialSolution: bool
 
 
 @lru_cache(maxsize=32)
@@ -89,17 +106,24 @@ def _read_wavelength_ramps(resolvedPath, mtime):
 
     **Return:**
 
-    - ``ramps`` -- ``{order: order_end_ramp}``, empty for a map that carries none (DY-2473)
+    - ``mapRamps`` -- the read-only ``{order: order_end_ramp}`` mapping, empty for a map that carries none, and
+      whether the header says the map is a SOXS NIR spatial solution (DY-2473)
 
     **Usage:**
 
     ```python
-    ramps = _read_wavelength_ramps(resolvedPath, mtime)
+    mapRamps = _read_wavelength_ramps(resolvedPath, mtime)
     ```
     """
     from astropy.io import fits
 
-    return ramps_from_header(fits.getheader(resolvedPath, 0))
+    header = fits.getheader(resolvedPath, 0)
+    isSoxsNirSpatialSolution = (
+        str(header.get("INSTRUME", "")).upper() == "SOXS"
+        and str(header.get("ESO SEQ ARM", "")).upper() == "NIR"
+        and "MULTI-PINHOLE" in str(header.get("ESO PRO TECH", "")).upper()
+    )
+    return _map_ramps(MappingProxyType(ramps_from_header(header)), isSoxsNirSpatialSolution)
 
 
 def read_wavelength_ramps(dispersionMapPath):
@@ -111,7 +135,7 @@ def read_wavelength_ramps(dispersionMapPath):
 
     **Return:**
 
-    - ``ramps`` -- ``{order: order_end_ramp}``, empty for a map that carries none
+    - ``ramps`` -- the read-only ``{order: order_end_ramp}`` mapping, empty for a map that carries none
 
     **Usage:**
 
@@ -119,8 +143,36 @@ def read_wavelength_ramps(dispersionMapPath):
     ramps = read_wavelength_ramps(dispersionMapPath)
     ```
     """
-    resolvedPath = os.path.realpath(expanduser(dispersionMapPath))
-    return _read_wavelength_ramps(resolvedPath, os.path.getmtime(resolvedPath))
+    return _read_wavelength_ramps(*_resolved_path_and_mtime(dispersionMapPath)).ramps
+
+
+def _ramps_of_map(log, dispersionMapPath):
+    """*the wavelength ramps of a map, logging once per map when a SOXS NIR spatial solution has none*
+
+    **Key Arguments:**
+
+    - ``log`` -- logger
+    - ``dispersionMapPath`` -- path to the dispersion-map FITS file
+
+    **Return:**
+
+    - ``ramps`` -- the read-only ``{order: order_end_ramp}`` mapping
+
+    **Usage:**
+
+    ```python
+    ramps = _ramps_of_map(log, dispersionMapPath)
+    ```
+    """
+    key = _resolved_path_and_mtime(dispersionMapPath)
+    mapRamps = _read_wavelength_ramps(*key)
+    if not mapRamps.ramps and mapRamps.isSoxsNirSpatialSolution and key not in _ABSENT_RAMPS_LOGGED:
+        _ABSENT_RAMPS_LOGGED.add(key)
+        log.info(
+            f"the NIR spatial solution `{key[0]}` has no order-end wavelength ramps: it was built before DY-2473 "
+            "or with the ramps switched off, so the red ends of orders 13 and 14 keep the polynomial wavelengths"
+        )
+    return mapRamps.ramps
 
 
 def dispersion_map_to_pixel_arrays(
@@ -174,7 +226,7 @@ def dispersion_map_to_pixel_arrays(
     # AGAINST THE SAME MAP SKIP DISK I/O AND RE-PARSING)
     axesData = read_dispersion_map_axes(dispersionMapPath)
     coeff, poly = _load_axis_polynomials(log, axesData)
-    polynomialInput = _with_ramp_removed(orderPixelTable, read_wavelength_ramps(dispersionMapPath))
+    polynomialInput = _with_ramp_removed(orderPixelTable, _ramps_of_map(log, dispersionMapPath))
 
     # CONVERT THE ORDER-SORTED WAVELENGTH ARRAYS INTO ARRAYS OF PIXEL TUPLES
     orderPixelTable["fit_x"] = poly["x"](polynomialInput, *coeff["x"])
