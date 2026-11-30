@@ -130,6 +130,31 @@ def decode_packed_dec(value: Any) -> float | None:
     return -size if number < 0 and size else size
 
 
+def first_target_position(entries: Sequence[Any]) -> tuple[float, float] | None:
+    """*the target position of an on-target list: the position of the earliest frame that has both coordinates*
+
+    **Key Arguments:**
+
+    - ``entries`` -- the on-target list, earliest frame first. Each entry has ``targetRa`` and ``targetDec`` in degrees,
+      or None
+
+    **Return:**
+
+    - ``position`` -- ``(ra, dec)`` in degrees (J2000), or *None* when no frame has both coordinates
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.target_position import first_target_position
+    position = first_target_position(self.onTargetFrames)
+    ```
+    """
+    for entry in entries:
+        if entry.targetRa is not None and entry.targetDec is not None:
+            return entry.targetRa, entry.targetDec
+    return None
+
+
 def target_position_cards(entries: Sequence[Any], log: Any) -> list[tuple[str, Any, str]]:
     """*the target position cards of an on-target list: the position of the earliest frame that has one*
 
@@ -151,14 +176,15 @@ def target_position_cards(entries: Sequence[Any], log: Any) -> list[tuple[str, A
         set_header_card(header, keyword, value, comment)
     ```
     """
-    for entry in entries:
-        if entry.targetRa is not None and entry.targetDec is not None:
-            return [
-                (RA_CARD, entry.targetRa, POSITION_COMMENT),
-                (DEC_CARD, entry.targetDec, POSITION_COMMENT),
-                (RADESYS_CARD, TARGET_FRAME, "Reference frame of RA and DEC"),
-                (EQUINOX_CARD, TARGET_EQUINOX, "[yr] Equinox of RA and DEC"),
-            ]
+    position = first_target_position(entries)
+    if position is not None:
+        ra, dec = position
+        return [
+            (RA_CARD, ra, POSITION_COMMENT),
+            (DEC_CARD, dec, POSITION_COMMENT),
+            (RADESYS_CARD, TARGET_FRAME, "Reference frame of RA and DEC"),
+            (EQUINOX_CARD, TARGET_EQUINOX, "[yr] Equinox of RA and DEC"),
+        ]
     log.warning(
         "No on-target frame has both ESO TEL TARG ALPHA and ESO TEL TARG DELTA, so the spectrum has no RA and DEC "
         "and the arm fails."

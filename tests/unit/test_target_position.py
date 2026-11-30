@@ -15,6 +15,7 @@ from soxspipe.commonutils.on_target_frames import on_target_frame
 from soxspipe.commonutils.target_position import (
     decode_packed_dec,
     decode_packed_ra,
+    first_target_position,
     target_position_cards,
 )
 
@@ -144,3 +145,20 @@ def test_no_frame_with_a_target_position_gives_no_cards_and_one_warning(log: Any
     warnings = _warnings(log)
     assert len(warnings) == 1
     assert "ESO TEL TARG ALPHA" in warnings[0] and "DELTA" in warnings[0] and "arm fails" in warnings[0]
+
+
+# THE POSITION OF THE EARLIEST FRAME THAT HAS ONE
+
+
+def test_the_first_target_position_is_that_of_the_earliest_frame_with_both_coordinates() -> None:
+    # ARRANGE: THE FIRST FRAME HAS ONLY A RIGHT ASCENSION
+    frames = [_frame("a.fits", 10.0, None), _frame("b.fits", 20.0, -30.0), _frame("c.fits", 40.0, -50.0)]
+
+    # ACT / ASSERT
+    assert first_target_position(frames) == (20.0, -30.0)
+
+
+def test_the_first_target_position_is_none_when_no_frame_has_one() -> None:
+    # ACT / ASSERT
+    assert first_target_position([_frame("a.fits", None, None)]) is None
+    assert first_target_position([]) is None

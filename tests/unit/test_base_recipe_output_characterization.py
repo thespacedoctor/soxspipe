@@ -309,6 +309,52 @@ def test_a_list_inside_a_settings_block_is_stamped_as_one_comma_separated_record
     assert header["ESO PRO REC1 PARAM2 VALUE"] == "10, 11"
 
 
+def test_a_record_that_is_still_a_mapping_after_the_flatten_is_skipped_with_a_debug_line(
+    tmp_path: Path, log: Any
+) -> None:
+    """A header card holds no mapping, so a block nested two levels deep keeps its scalar records only (DY-2473)."""
+    # ARRANGE
+    calibrationPath = tmp_path / "master_bias.fits"
+    calibrationPath.write_bytes(b"synthetic calibration payload")
+    recipe = _keyword_recipe(tmp_path, log, _raw_frame_table(tmp_path, calibrationPath))
+    recipe.recipeSettings = {
+        "first": 7,
+        "block": {"scalar": True, "keyed-by-number": {13: {"a": 1.5}}, "listed": [1, 2]},
+    }
+    frame = CCDData(np.zeros((2, 2)), unit=u.electron, meta=instrument_header())
+
+    # ACT
+    recipe.update_fits_keywords(frame)
+
+    # ASSERT
+    header = frame.header
+    stamped = {
+        header[f"ESO PRO REC1 PARAM{n} NAME"]: header[f"ESO PRO REC1 PARAM{n} VALUE"]
+        for n in range(1, 10)
+        if f"ESO PRO REC1 PARAM{n} NAME" in header
+    }
+    assert stamped == {"first": 7, "scalar": True, "listed": "1, 2"}
+    skipped = [text for level, text in log.messages if level == "debug" and "keyed-by-number" in text]
+    assert len(skipped) == 1
+
+
+def test_a_parameter_record_named_by_a_number_is_stamped_under_its_text(tmp_path: Path, log: Any) -> None:
+    """A one-level block keyed by order number stamps ``13`` as a name, not a crash (DY-2473)."""
+    # ARRANGE
+    calibrationPath = tmp_path / "master_bias.fits"
+    calibrationPath.write_bytes(b"synthetic calibration payload")
+    recipe = _keyword_recipe(tmp_path, log, _raw_frame_table(tmp_path, calibrationPath))
+    recipe.recipeSettings = {"by-order": {13: 0.04}}
+    frame = CCDData(np.zeros((2, 2)), unit=u.electron, meta=instrument_header())
+
+    # ACT
+    recipe.update_fits_keywords(frame)
+
+    # ASSERT
+    assert frame.header["ESO PRO REC1 PARAM1 NAME"] == "13"
+    assert frame.header["ESO PRO REC1 PARAM1 VALUE"] == 0.04
+
+
 def test_update_fits_keywords_stamps_raw_calibration_and_parameter_records(
     tmp_path: Path,
     log: Any,

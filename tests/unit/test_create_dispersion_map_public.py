@@ -337,11 +337,12 @@ def test_measure_line_position_selects_nearest_or_brightest_source_and_handles_i
     assert np.isnan(result[0]["fwhm_pin_px"])
 
 
-def test_write_map_to_file_serializes_per_axis_coefficients_and_metadata(
+def _map_writer(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Serialize asymmetric axis degrees without writing a real FITS product."""
+    recipeSettings: dict[str, object],
+) -> tuple[create_dispersion_map, dict[str, object]]:
+    """Return a mapper that writes its dispersion map into ``captured`` instead of to disk."""
     mapper = object.__new__(create_dispersion_map)
     mapper.log = log
     mapper.arm = "VIS"
@@ -350,10 +351,11 @@ def test_write_map_to_file_serializes_per_axis_coefficients_and_metadata(
     mapper.pinholeFrame = type(
         "Frame",
         (),
-        {"header": {"DPR_TECH": "ARC", "DPR_CATG": "CALIB", "DPR_TYPE": "LAMP"}},
+        {"header": fits.Header({"DPR_TECH": "ARC", "DPR_CATG": "CALIB", "DPR_TYPE": "LAMP"})},
     )()
     mapper.productDir = "/products"
     mapper.settings = {}
+    mapper.recipeSettings = recipeSettings
     mapper.qc = pd.DataFrame(columns=["qc_name", "qc_value", "qc_unit", "qc_comment"])
     phase3Module = importlib.import_module("soxspipe.commonutils.phase3")
     captured: dict[str, object] = {}
@@ -362,6 +364,15 @@ def test_write_map_to_file_serializes_per_axis_coefficients_and_metadata(
         "write_fits_table_to_disk",
         lambda **kwargs: captured.update(kwargs),
     )
+    return mapper, captured
+
+
+def test_write_map_to_file_serializes_per_axis_coefficients_and_metadata(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Serialize asymmetric axis degrees without writing a real FITS product."""
+    mapper, captured = _map_writer(log, monkeypatch, {})
 
     result = mapper.write_map_to_file(
         xcoeff=[1.0, 2.0],
@@ -387,6 +398,51 @@ def test_write_map_to_file_serializes_per_axis_coefficients_and_metadata(
     assert captured["header"]["SEQ_ARM"] == "VIS"
     assert captured["header"]["PRO_TYPE"] == "REDUCED"
     assert captured["header"]["PRO_CATG"] == "DISP_TAB_VIS"
+
+
+def test_write_map_to_file_carries_the_wavelength_ramps_of_the_recipe_settings_in_the_header(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The spatial solution's ramps travel with its dispersion map (DY-2473)."""
+    ramps = {
+        13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040},
+        14: {"joint-nm": 1436.499, "slope-angstrom-per-nm": 0.016},
+    }
+    mapper, captured = _map_writer(log, monkeypatch, {"wavelength-ramps": {"apply": True, "orders": ramps}})
+
+    mapper.write_map_to_file(xcoeff=[1.0], ycoeff=[2.0], orderDeg=0, wavelengthDeg=0, slitDeg=0)
+
+    header = captured["header"]
+    assert header["ESO PRO WLRAMP13 JOINT"] == pytest.approx(1549.097)
+    assert header["ESO PRO WLRAMP13 SLOPE"] == pytest.approx(0.040)
+    assert header["ESO PRO WLRAMP14 JOINT"] == pytest.approx(1436.499)
+    assert header["ESO PRO WLRAMP14 SLOPE"] == pytest.approx(0.016)
+
+
+def test_write_map_to_file_writes_no_ramp_card_when_the_recipe_settings_have_no_ramps(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dispersion solution, or a spatial solution of an older workspace, writes a map with no ramp."""
+    mapper, captured = _map_writer(log, monkeypatch, {})
+
+    mapper.write_map_to_file(xcoeff=[1.0], ycoeff=[2.0], orderDeg=0, wavelengthDeg=0, slitDeg=0)
+
+    assert [key for key in captured["header"] if "WLRAMP" in key] == []
+
+
+def test_write_map_to_file_writes_no_ramp_card_when_the_ramps_are_switched_off(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``apply: false`` keeps the orders in the settings but writes no ramp (DY-2473)."""
+    orders = {13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040}}
+    mapper, captured = _map_writer(log, monkeypatch, {"wavelength-ramps": {"apply": False, "orders": orders}})
+
+    mapper.write_map_to_file(xcoeff=[1.0], ycoeff=[2.0], orderDeg=0, wavelengthDeg=0, slitDeg=0)
+
+    assert [key for key in captured["header"] if "WLRAMP" in key] == []
 
 
 def _fitting_mapper(log: object) -> create_dispersion_map:

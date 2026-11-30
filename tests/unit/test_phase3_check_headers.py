@@ -268,7 +268,6 @@ def test_a_value_the_standard_does_not_allow_is_a_failure(
         {"TIMESYS": "TAI"},
         {"TIMESYS": "UTC"},
         {"FLUXCAL": "UNCALIBRATED", "FLUXERR": -1.0},
-        {"SPECSYS": "TOPOCENT"},
     ],
 )
 def test_a_value_the_standard_allows_is_not_a_finding(tmp_path: Path, log: object, primary: dict) -> None:

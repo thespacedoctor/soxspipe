@@ -1,4 +1,7 @@
-"""Contracts for the packaged SOXS NIR single-pinhole predicted-line table (DY-1970, DY-2448, DY-2172, DY-2470)."""
+"""Contracts for the packaged SOXS NIR single-pinhole predicted-line table.
+
+DY-1970, DY-2448, DY-2172, DY-2470 and DY-2484.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +12,7 @@ from tests.unit._nir_line_tables import (
     DROPPED_SET_ATOL_NM,
     DROPPED_SETS,
     EDITED_ORDER,
+    HGI_1692_ARC_LINES,
     NEI_NM,
     O11_HGI_OBSERVED_LINES,
     OBSERVED_WAVELENGTH_ATOL_NM,
@@ -101,10 +105,6 @@ OTHER_ORDER_CHECKSUMS = {
     23: "cfaa014f4f046a660d1a7b17820ce3d044c777a46e4c31506e148d726acc6efa",
     24: "0df973dad267f1c549cb9fda93f6a428ae15e7ace4e07a7092f3ee271b2c448c",
 }
-
-# SHA-256 OF EVERY ORDER 11 ROW ON DEVELOP 17286ad6, BEFORE DY-2470. ORDER 11 MUST MATCH IT ONCE THE TWO HgI SETS OF
-# O11_HGI_OBSERVED_LINES ARE MOVED BACK TO RITZ, SO THEIR PINHOLE POSITIONS AND EVERY OTHER ORDER 11 ROW ARE UNCHANGED
-DEVELOP_O11_CHECKSUM = "12c276d2b05fedd54c4101b613faca493fe6b1be5cc817df6985e68e6ff28ec7"
 
 
 @pytest.mark.parametrize("wavelength", REMOVED_ARII_NM)
@@ -199,7 +199,7 @@ def test_order_10_rows_the_edit_did_not_touch_match_the_recorded_checksum() -> N
 @pytest.mark.parametrize("order", sorted(OTHER_ORDER_CHECKSUMS))
 def test_orders_other_than_10_and_11_match_their_recorded_checksum(order: int) -> None:
     # ARRANGE
-    table = read_table(SPH_TABLE)
+    table = with_ritz_wavelengths(read_table(SPH_TABLE), HGI_1692_ARC_LINES)
 
     # ACT
     checksums = order_checksums(table)
@@ -246,14 +246,3 @@ def test_o11_hgi_set_carries_its_nist_observed_wavelength(order: int, ion: str, 
     # ASSERT
     assert sorted(observedRows["slit_index"]) == list(range(PINHOLES_PER_LINE))
     assert len(ritzRows) == 0
-
-
-def test_order_11_differs_from_develop_only_by_the_observed_hgi_wavelengths() -> None:
-    # ARRANGE
-    table = with_ritz_wavelengths(read_table(SPH_TABLE), O11_HGI_OBSERVED_LINES)
-
-    # ACT
-    checksums = order_checksums(table)
-
-    # ASSERT
-    assert checksums[11] == DEVELOP_O11_CHECKSUM

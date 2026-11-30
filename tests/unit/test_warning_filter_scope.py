@@ -310,6 +310,9 @@ def test_the_dispersion_map_header_raises_no_hierarch_notice(
     )
     mapper.productDir = str(tmp_path)
     mapper.settings = settings
+    mapper.recipeSettings = {
+        "wavelength-ramps": {"apply": True, "orders": {13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040}}}
+    }
     mapper.qc = pd.DataFrame(columns=["qc_name", "qc_value", "qc_unit", "qc_comment"])
     written: dict[str, Any] = {}
     phase3Module = importlib.import_module("soxspipe.commonutils.phase3")
@@ -322,6 +325,7 @@ def test_the_dispersion_map_header_raises_no_hierarch_notice(
 
     # ASSERT
     assert _of_category(raised, VerifyWarning) == []
+    assert written["header"]["ESO PRO WLRAMP13 JOINT"] == pytest.approx(1549.097)
     assert written["header"][kw("PRO_CATG")] == "DISP_TAB_VIS"
     assert written["header"][kw("PRO_TECH")] == "ECHELLE,PINHOLE"
 

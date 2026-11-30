@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .barycentric_correction import with_soxs_velocity_cards
 from .base_util import base_util
 from .extraction_notes import extraction_note_logger, format_extraction_notes
 from .figure_guard import closes_its_figures
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 
     from .log_grid_merge import OrderPixels
     from .nir_sky_refit import order_sky_correction, sky_refit_result
+    from .rotator_flexure import sky_measurement
 
 os.environ["TERM"] = "vt100"
 
@@ -952,8 +954,9 @@ class horne_extraction(base_util):
         """*the header of the merged spectrum: the frame header with the on-target list and wavelength solution cards*
 
         The not-flattened spectrum feeds the response only, so it gets no wavelength-calibration, resolution or
-        ``SPEC_SYE`` cards (DY-2358, DY-2359). ``SPEC_SYE`` is the largest ``SKY SHIFT O<n> ERR`` in the QC table. The
-        cards go on a copy.
+        ``SPEC_SYE`` cards (DY-2358, DY-2359). It still gets ``SPECSYS`` and the velocity cards, as every merged
+        spectrum does (rule DY-2303, code DY-2361). ``SPEC_SYE`` is the largest ``SKY SHIFT O<n> ERR`` in the QC table.
+        The cards go on a copy.
 
         **Key Arguments:**
 
@@ -964,7 +967,8 @@ class horne_extraction(base_util):
         - ``stamped`` -- a stamped copy of ``header``
         """
         if self.notFlattened:
-            return with_frame_accounting(header, self.onTargetFrames, self.log)
+            stamped = with_frame_accounting(header, self.onTargetFrames, self.log)
+            return with_soxs_velocity_cards(stamped, self.onTargetFrames, self.settings, self.log)
         return with_merged_spectrum_cards(
             header, self.onTargetFrames, self.dispersionMap, self.arm, self.kw, self.settings, self.log, self.qc
         )
@@ -1569,6 +1573,7 @@ class horne_extraction(base_util):
         - ``tuned`` -- a new data-frame with the corrected wavelengths
         """
         from soxspipe.commonutils.nir_sky_refit import MAX_TIGHT_TOLERANCE_NM, apply_sky_corrections
+        from soxspipe.commonutils.rotator_flexure import sky_measurement
         from soxspipe.commonutils.toolkit import order_label
 
         corrections = result.corrections
@@ -1608,9 +1613,89 @@ class horne_extraction(base_util):
         self.skyShiftSources = {o: source.value for o, source in sources.items()}
         self._record_global_fit_errors(orders, result)
         self._record_global_fit_qcs(result)
+        self._record_flexure_qcs(self.arm, [sky_measurement(c.shiftPx, c.nLines) for c in corrections.values()])
         if self.debug:
             self._plot_nir_sky_fit(result)
         return apply_sky_corrections(extractedOrdersDF, corrections)
+
+    @staticmethod
+    def _measured_flexure_samples(
+        arm: str,
+        uniqueOrders: Sequence[Any],
+        shiftsNm: Mapping[Any, float],
+        sources: Mapping[Any, shift_source],
+        orderStats: Mapping[Any, dict[str, Any]],
+        dispersions: Mapping[Any, float],
+    ) -> list["sky_measurement"]:
+        """*the sky-measured shift (px) and line count of each order that the flexure QCs compare with the model*
+
+        VIS uses order i only (``flexure_reference_order``). Any other arm uses every order. An order counts only if its
+        ``SKY SHIFT O<n> SRC`` is ``measured``, so a modelled order or one with no shift never counts.
+
+        **Key Arguments:**
+
+        - ``arm`` -- the arm of the instrument
+        - ``uniqueOrders`` -- the orders that got a shift
+        - ``shiftsNm`` -- ``{order: applied wavelength shift (nm)}``
+        - ``sources`` -- ``{order: shift_source}``
+        - ``orderStats`` -- per measured order, its sky-line statistics
+        - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
+
+        **Return:**
+
+        - ``samples`` -- a list of ``sky_measurement``
+        """
+        from soxspipe.commonutils.rotator_flexure import flexure_reference_order, sky_measurement
+        from soxspipe.commonutils.ug_wavelength_transfer import nm_shift_to_detector_px
+
+        referenceOrder = flexure_reference_order(arm)
+        orders = uniqueOrders if referenceOrder is None else [o for o in uniqueOrders if o == referenceOrder]
+        return [
+            sky_measurement(nm_shift_to_detector_px(shiftsNm[o], dispersions[o]), orderStats[o]["nLines"])
+            for o in orders
+            if sources[o].value == SHIFT_SOURCE_MEASURED and o in dispersions and o in orderStats
+        ]
+
+    def _record_flexure_qcs(self, arm: str, samples: Sequence["sky_measurement"]) -> None:
+        """*record the ``SKY FLEX PRED PX`` and ``SKY FLEX RESID PX`` QCs, and warn on a large residual (DY-2486)*
+
+        The cards compare the sky-measured shift with the rotator-flexure model. They change no wavelength and have no
+        acceptable range, so they never fail a recipe. An arm with no model, a recipe with ``apply-flexure-model`` set
+        to ``False`` and a run with no QC table record nothing. A frame without a usable ``ABSROT``, or with no
+        sky-measured shift, records nothing, logs one info line and drops the cards of an earlier extraction.
+
+        **Key Arguments:**
+
+        - ``arm`` -- the arm of the instrument
+        - ``samples`` -- the ``sky_measurement`` of each sky-measured order
+
+        **Raises:**
+
+        - ``ValueError`` -- if ``apply-flexure-model`` is neither ``True`` nor ``False``
+        """
+        from soxspipe.commonutils import rotator_flexure
+
+        if not rotator_flexure.flexure_switched_on(self.recipeSettings) or isinstance(self.qc, bool):
+            return
+        models = rotator_flexure.load_flexure_models(self.detectorParams)
+        if models is None:
+            return
+        check, reason = rotator_flexure.evaluate_flexure(
+            models,
+            rotator_flexure.flexure_reference_order(arm),
+            samples,
+            self.skySubtractedFrame.header,
+            self._dispersion_map_header() or {},
+            self.kw,
+        )
+        if check is None:
+            self.log.info(f"No rotator-flexure QCs: {reason}")
+            self.qc = rotator_flexure.drop_flexure_qcs(self.qc)
+            return
+        self.qc = rotator_flexure.record_flexure_qcs(self.qc, self.recipeName, self.dateObs, check)
+        warning = rotator_flexure.flexure_warning(check)
+        if warning is not None:
+            self.log.warning(warning)
 
     def _record_global_fit_qcs(self, result):
         """Append the ``SKY FIT RMS PX`` and ``SKY FIT NLINES`` QCs of the NIR global sky-line fit (DY-1968)."""
@@ -2636,6 +2721,8 @@ class horne_extraction(base_util):
             lineSnr = orderStats.get(o, {}).get("lineSnr")
             if lineSnr is not None:
                 self._record_line_snr_qc(o, lineSnr)
+        measured = self._measured_flexure_samples(arm, uniqueOrders, shiftsNm, sources, orderStats, dispersions)
+        self._record_flexure_qcs(arm, measured)
         return [shiftsNm[o] for o in uniqueOrders], sources
 
     def _apply_ug_transfer(self, shiftsNm, orderStats, dispersions):

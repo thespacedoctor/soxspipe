@@ -70,6 +70,7 @@ CHECK_MODULES = (
     "soxspipe.commonutils.phase3_check_provenance",
     "soxspipe.commonutils.phase3_check_target_flux",
     "soxspipe.commonutils.phase3_check_wavelength",
+    "soxspipe.commonutils.phase3_check_barycentric",
     "soxspipe.commonutils.phase3_check_file",
     "soxspipe.commonutils.phase3_check_table",
 )
