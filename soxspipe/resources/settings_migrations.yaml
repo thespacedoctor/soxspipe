@@ -63,5 +63,29 @@ soxs:
     old: 155
     new: 77
     ticket: DY-1977
+  - path: soxs-stare/nir/sky-tuning/own-correction-orders
+    old: [10, 11]
+    new: [10, 11, 12]
+    ticket: DY-2498
+  - path: soxs-stare-std/nir/sky-tuning/own-correction-orders
+    old: [10, 11]
+    new: [10, 11, 12]
+    ticket: DY-2498
+  - path: soxs-nod/nir/sky-tuning/own-correction-orders
+    old: [10, 11]
+    new: [10, 11, 12]
+    ticket: DY-2498
+  - path: soxs-nod-std/nir/sky-tuning/own-correction-orders
+    old: [10, 11]
+    new: [10, 11, 12]
+    ticket: DY-2498
+  - path: soxs-offset/nir/sky-tuning/own-correction-orders
+    old: [10, 11]
+    new: [10, 11, 12]
+    ticket: DY-2498
+  - path: soxs-offset-std/nir/sky-tuning/own-correction-orders
+    old: [10, 11]
+    new: [10, 11, 12]
+    ticket: DY-2498
 
 xsh: []

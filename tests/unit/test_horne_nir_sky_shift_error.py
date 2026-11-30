@@ -44,6 +44,14 @@ OFFSET_ORDER = 12
 GENUINE_OFFSETS = {OFFSET_ORDER: 8.0}
 # THE ORDERS OF THE own-correction-orders SETTING KEEP THE PIXEL MODEL, THE REST TAKE ONE VELOCITY (DY-2477)
 OWN_ORDER = 11
+# THESE TESTS TAKE ORDER 12 AS A VELOCITY ORDER (ORDER 12 HAS AN 8 px OFFSET IN SOME, SO ITS OFFSET IS WHAT MAKES THE
+# VELOCITY FIT FALL BACK), WHICH WAS THE own-correction-orders DEFAULT [10, 11] UNTIL DY-2498 ADDED ORDER 12
+VELOCITY_ORDER_12_TUNING = {"own-correction-orders": [10, 11]}
+
+
+def _extractor(log: object, tmp_path: Path, sky_tuning: dict | None = None, **kwargs) -> horne_extraction:
+    """An extractor with order 12 in the velocity fit, unless ``sky_tuning`` sets ``own-correction-orders``."""
+    return build_extractor(log, tmp_path, sky_tuning={**VELOCITY_ORDER_12_TUNING, **(sky_tuning or {})}, **kwargs)
 
 
 def _errors(extractor: horne_extraction) -> dict[int, float]:
@@ -95,7 +103,7 @@ def test_a_pixel_fit_order_with_its_own_offset_has_the_standard_error_of_that_of
     log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -115,7 +123,7 @@ def test_after_a_velocity_only_fallback_an_order_without_its_own_offset_has_the_
     log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -136,7 +144,7 @@ def test_a_velocity_order_has_the_velocity_fit_rms_times_the_dispersion(
     log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -162,7 +170,7 @@ def test_a_velocity_order_with_no_lines_of_its_own_has_the_velocity_fit_rms_time
 ) -> None:
     # ARRANGE: THE LAST ORDER HAS A FLAT SKY, SO IT TAKES THE VELOCITY AT ITS WAVELENGTHS
     quiet = ORDERS[-1]
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -181,7 +189,7 @@ def test_a_velocity_order_has_the_pixel_fit_rms_when_the_velocity_fit_has_no_rms
 ) -> None:
     # ARRANGE: THE VELOCITY FIT'S OWN RMS CANNOT BE FOUND
     monkeypatch.setattr(nir_sky_velocity, "velocity_fit_rms_px", lambda result: None)
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -199,7 +207,7 @@ def test_an_own_correction_order_without_an_offset_of_its_own_has_the_pixel_fit_
     log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -218,7 +226,7 @@ def test_an_own_correction_order_with_an_offset_has_that_offsets_standard_error_
     log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE: A 1 px OFFSET OF ORDER 11 DOES NOT STOP THE VELOCITY FIT OF THE OTHERS
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -241,7 +249,7 @@ def test_an_order_that_keeps_its_own_measured_shift_has_the_fit_rms_times_the_di
     log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE: LIKE THE REAL O10: AN own-correction ORDER WITH 3 SKY LINES, 8 px FROM THE DETECTOR SHIFT
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -258,7 +266,7 @@ def test_an_order_that_keeps_its_own_measured_shift_has_the_fit_rms_times_the_di
 def test_a_global_fit_order_with_no_correction_has_the_untuned_value(log: object, tmp_path: Path) -> None:
     # ARRANGE: THE LAST ORDER HAS NO DISPERSION, SO NO SHIFT IS APPLIED TO IT
     unsigned = ORDERS[-1]
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     realDispersions = extractor._signed_order_dispersions
     extractor._signed_order_dispersions = lambda df, orders: {
         o: d for o, d in realDispersions(df, orders).items() if o != unsigned
@@ -274,7 +282,7 @@ def test_a_global_fit_order_with_no_correction_has_the_untuned_value(log: object
 
 def test_every_nir_order_with_a_shift_card_has_an_error_card(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
 
     # ACT
     _tune(extractor, build_orders(offsets=GENUINE_OFFSETS))
@@ -289,7 +297,7 @@ def test_an_error_card_is_a_per_order_header_qc_in_nm_with_a_comment_that_fits_i
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
 
     # ACT
     _tune(extractor, build_orders(offsets={OFFSET_ORDER: 8.0, 13: 8.0}, lineCounts={13: 3}))
@@ -310,7 +318,7 @@ def test_an_own_offset_order_with_no_offset_error_takes_the_fit_rms_and_logs_it_
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE: AN OFFSET WITH NO ERROR CANNOT COME FROM THE FIT, SO THIS IS THE DEFENSIVE PATH
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     _tune(extractor, build_orders(offsets=GENUINE_OFFSETS))
     correction = replace(extractor.skyCorrections[OFFSET_ORDER], offsetErrorPx=None)
 
@@ -329,7 +337,7 @@ def test_every_order_of_a_per_order_fallback_has_the_untuned_value_as_there_is_n
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE: ONE ORDER HAS LINES, TOO FEW FOR THE GLOBAL FIT, SO NO SKY FIT RMS PX EXISTS
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
 
     # ACT
     _tune(extractor, build_orders(linesOnly=ORDERS[:1]))
@@ -347,7 +355,7 @@ def test_a_global_fit_rejected_for_its_rms_leaves_every_order_the_untuned_value_
     # ARRANGE: THE LIMIT IS BELOW THE RMS OF EVEN THIS SMOOTH SCENE, SO THE FIT IS REJECTED WITH AN RMS IN HAND
     monkeypatch.setattr(nir_sky_refit, "MAX_GLOBAL_RMS_PX", 1e-9)
     monkeypatch.setattr(nir_sky_velocity, "MAX_GLOBAL_RMS_PX", 1e-9)
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -367,7 +375,7 @@ def test_a_velocity_fit_rejected_for_its_rms_gives_every_order_the_pixel_rule(
 ) -> None:
     # ARRANGE: ONLY THE VELOCITY FIT IS REJECTED, SO EVERY ORDER KEEPS ITS PIXEL CORRECTION
     monkeypatch.setattr(nir_sky_velocity, "MAX_GLOBAL_RMS_PX", 1e-9)
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     results = _spy_fit_results(monkeypatch)
 
     # ACT
@@ -382,7 +390,7 @@ def test_a_velocity_fit_rejected_for_its_rms_gives_every_order_the_pixel_rule(
 
 def test_the_per_order_tuning_of_the_generic_path_writes_the_same_cards(log: object, tmp_path: Path) -> None:
     # ARRANGE: THE GLOBAL FIT IS SWITCHED OFF IN THE SETTINGS
-    extractor = build_extractor(log, tmp_path, sky_tuning={"global-fit": False})
+    extractor = _extractor(log, tmp_path, sky_tuning={"global-fit": False})
 
     # ACT
     _tune(extractor, build_orders())
@@ -397,7 +405,7 @@ def test_the_per_order_tuning_of_the_generic_path_writes_the_same_cards(log: obj
 
 def test_every_nir_order_has_the_untuned_value_when_tuning_is_switched_off(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
 
     # ACT
@@ -413,7 +421,7 @@ def test_a_nir_frame_with_an_attached_arc_has_the_untuned_value_for_every_order_
 ) -> None:
     # ARRANGE: THE NIR YAML HAS NO attached-arc VALUE, AS IT WAS NOT MEASURED (DY-2378)
     assert "attached-arc" not in nir_parameters()["sky-shift-uncertainty-nm"]
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     extractor._arc_attachment = lambda: (1.0, 1.0)
 
     # ACT
@@ -429,7 +437,7 @@ def test_a_nir_frame_with_an_attached_arc_has_the_untuned_value_for_every_order_
 
 def test_a_nir_frame_with_an_attached_arc_has_spec_sye_equal_to_the_untuned_value(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     extractor._arc_attachment = lambda: (1.0, 1.0)
     _tune(extractor, build_orders())
 
@@ -444,7 +452,7 @@ def test_a_nir_frame_with_an_attached_arc_and_no_untuned_value_has_no_error_card
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     extractor.detectorParams = {k: v for k, v in nir_parameters().items() if k != "sky-shift-uncertainty-nm"}
     extractor._arc_attachment = lambda: (1.0, 1.0)
 
@@ -462,7 +470,7 @@ def test_a_nir_arm_without_the_untuned_value_has_no_card_for_the_orders_that_nee
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     extractor.detectorParams = {k: v for k, v in nir_parameters().items() if k != "sky-shift-uncertainty-nm"}
     unsigned = ORDERS[-1]
     realDispersions = extractor._signed_order_dispersions
@@ -485,7 +493,7 @@ def test_a_nir_arm_without_the_untuned_value_has_no_card_for_the_orders_that_nee
 
 def test_a_second_nir_extraction_keeps_the_larger_error_of_each_order_in_one_row(log: object, tmp_path: Path) -> None:
     # ARRANGE: THE FIRST EXTRACTION IS TUNED (SMALL ERRORS), THE SECOND IS NOT (THE UNTUNED VALUE)
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     _tune(extractor, build_orders())
     extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
 
@@ -499,7 +507,7 @@ def test_a_second_nir_extraction_keeps_the_larger_error_of_each_order_in_one_row
 
 def test_a_second_nir_extraction_with_a_smaller_error_does_not_lower_it(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
     _tune(extractor, build_orders())
     extractor.recipeSettings = {}
@@ -516,7 +524,7 @@ def test_a_second_nir_extraction_with_a_smaller_error_does_not_lower_it(log: obj
 
 def test_x_shooter_nir_writes_no_error_cards(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, inst="XSH", sky_tuning={"global-fit": False})
+    extractor = _extractor(log, tmp_path, inst="XSH", sky_tuning={"global-fit": False})
 
     # ACT
     _tune(extractor, build_orders())
@@ -533,7 +541,7 @@ def test_a_nir_merged_spectrum_header_has_spec_sye_equal_to_the_largest_order_er
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     extractor.kw = {**KEYWORDS, "SLIT_NIR": "ESO INS OPTI5 NAME"}.__getitem__
     extractor.notFlattened = False
     extractor.onTargetFrames = None
@@ -555,7 +563,7 @@ def test_spec_sye_of_a_nir_arm_with_the_untuned_value_for_every_order_is_that_va
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = _extractor(log, tmp_path)
     extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
     _tune(extractor, build_orders())
 
@@ -564,3 +572,23 @@ def test_spec_sye_of_a_nir_arm_with_the_untuned_value_for_every_order_is_that_va
 
     # ASSERT
     assert [(keyword, value) for keyword, value, _ in cards] == [("SPEC_SYE", UNTUNED_NM)]
+
+
+def test_an_order_12_offset_keeps_order_12_out_of_the_velocity_fit_by_default(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE DEFAULT own-correction-orders (DY-2498) NAMES ORDER 12, SO ITS 8 px OFFSET IS ITS OWN
+    extractor = build_extractor(log, tmp_path)
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders(offsets=GENUINE_OFFSETS))
+
+    # ASSERT: THE VELOCITY FIT DOES NOT FALL BACK, AND ORDER 12 HAS THE STANDARD ERROR OF ITS OFFSET
+    assert results[0].velocityFallbackReason is None
+    correction = extractor.skyCorrections[OFFSET_ORDER]
+    assert correction.velocity is None
+    assert correction.source == "own-offset"
+    assert _errors(extractor)[OFFSET_ORDER] == pytest.approx(
+        correction.offsetErrorPx * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS
+    )

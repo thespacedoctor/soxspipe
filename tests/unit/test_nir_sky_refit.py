@@ -98,7 +98,7 @@ def test_settings_default_to_the_shipped_values_when_the_block_is_missing():
         alongOrderDeg=1,
         slopeMinLines=8,
         clipSigma=3.0,
-        ownCorrectionOrders=(10, 11),
+        ownCorrectionOrders=(10, 11, 12),
         velocityDeg=1,
     )
 
