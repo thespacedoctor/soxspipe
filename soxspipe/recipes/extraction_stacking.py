@@ -257,7 +257,7 @@ class extraction_stacking:
         # MASK GIVES THE QUAL BITS, THE CONTRIBUTOR COUNT AND THE BINS THAT NO SPECTRUM CONTRIBUTES TO
         isContributing = ~isNoData
         if hasQual:
-            isContributing &= ~np.isnan(np.asarray(mergedDataframe["FLUX_COUNTS"].to_numpy(), dtype=np.float64))
+            isContributing &= np.isfinite(np.asarray(mergedDataframe["FLUX_COUNTS"].to_numpy(), dtype=np.float64))
         # A ROW WITH NO DATA HOLDS 0, WHICH WOULD PULL THE MEDIAN DOWN. IT STAYS OUT OF THE MEDIAN AND THE VARIANCE
         contributors = mergedDataframe.loc[~isNoData].drop(columns=[QUAL_COLUMN] if hasQual else [])
         contributorKeys = groupKeys[~isNoData]
