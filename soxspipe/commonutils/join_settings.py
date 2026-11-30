@@ -15,6 +15,7 @@ them and returns them as a ``join_settings``. See ``join_spectra`` for the join.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -107,10 +108,12 @@ def _range(value: Any, key: str) -> tuple[float, float]:
     - ``range`` -- the ``(lower, upper)`` pair, with ``0 < lower < upper``
     """
     isPair = isinstance(value, Sequence) and not isinstance(value, str) and len(value) == 2
-    isNumbers = isPair and all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value)
+    isNumbers = isPair and all(
+        isinstance(item, (int, float)) and not isinstance(item, bool) and math.isfinite(item) for item in value
+    )
     if not (isNumbers and 0 < value[0] < value[1]):
         raise ValueError(
-            f"'{SETTINGS_BLOCK}: {key}' needs a [lower, upper] range with 0 < lower < upper, found {value!r}."
+            f"'{SETTINGS_BLOCK}: {key}' needs a finite [lower, upper] range with 0 < lower < upper, found {value!r}."
         )
     return float(value[0]), float(value[1])
 

@@ -159,3 +159,15 @@ def test_a_range_list_with_a_malformed_range_raises_an_error_that_names_its_key(
     # ACT / ASSERT
     with pytest.raises(ValueError, match=key):
         read_join_settings(settings)
+
+
+@pytest.mark.parametrize("key", ["scale-windows-nm", "telluric-regions-nm", "scale-acceptable-range"])
+@pytest.mark.parametrize("value", [[795, float("inf")], [float("nan"), 810]])
+def test_a_range_with_a_bound_that_is_not_finite_raises_an_error_that_names_its_key(key: str, value: list) -> None:
+    # ARRANGE
+    settings = _shipped()
+    settings["soxs-join"][key] = value if key == "scale-acceptable-range" else [value]
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match=key):
+        read_join_settings(settings)

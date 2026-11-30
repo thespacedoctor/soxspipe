@@ -354,3 +354,18 @@ def test_an_exposure_that_is_not_positive_fails_the_join(joinSettings, exposure:
     # ARRANGE / ACT / ASSERT
     with pytest.raises(JoinError, match="exposure"):
         join_spectra(_vis_arm(exposure=exposure), _nir_arm(), joinSettings)
+
+
+def test_an_arm_name_other_than_vis_or_nir_is_refused_when_the_arm_is_made() -> None:
+    # ARRANGE / ACT / ASSERT
+    with pytest.raises(JoinError, match="UVIS"):
+        arm_spectrum(calibrated_arm_spectrum(700.0, 900.0, VIS_STEP_KMS), "UVIS", VIS_STEP_KMS, VIS_EXPOSURE_S)
+
+
+def test_the_arms_given_the_wrong_way_round_fail_the_join(joinSettings) -> None:
+    # ARRANGE
+    vis, nir = _vis_arm(), _nir_arm()
+
+    # ACT / ASSERT
+    with pytest.raises(JoinError, match="VIS"):
+        join_spectra(nir, vis, joinSettings)

@@ -128,6 +128,19 @@ def test_the_clip_removes_a_large_fraction_of_outliers_that_would_move_the_media
     assert scale.value == pytest.approx(2.0, abs=0.006)
 
 
+def test_flux_with_no_spread_keeps_every_bin_instead_of_clipping_to_the_median(joinSettings) -> None:
+    # ARRANGE: MORE THAN HALF THE UV-VIS BINS IN THE WINDOWS READ 100, SO THE MAD IS 0, AND THE REST READ 120
+    vis, nir = _vis(100.0), _nir(50.0)
+    inWindows = np.flatnonzero(_in_windows(vis, joinSettings.scaleWindowsNm))
+    vis.loc[inWindows[int(0.55 * inWindows.size) :], "FLUX"] = 120.0
+
+    # ACT
+    scale = _scale(vis, nir, joinSettings)
+
+    # ASSERT
+    assert scale.visBinCount == inWindows.size
+
+
 def test_zero_clip_iterations_leave_the_flux_unclipped(joinSettings) -> None:
     # ARRANGE: THE SAME OUTLIERS AS THE CLIP TEST, WITH THE CLIP SWITCHED OFF
     vis, nir = _vis(100.0), _nir(50.0)
@@ -141,6 +154,16 @@ def test_zero_clip_iterations_leave_the_flux_unclipped(joinSettings) -> None:
 
     # ASSERT
     assert scale.value == pytest.approx(unclipped)
+
+
+def test_the_scale_refuses_arms_that_are_not_a_vis_arm_then_a_nir_arm(joinSettings) -> None:
+    # ARRANGE: THE ARMS ARE GIVEN THE WRONG WAY ROUND
+    visArm = arm_spectrum(_vis(), "NIR", VIS_STEP_KMS, 1800.0)
+    nirArm = arm_spectrum(_nir(), "VIS", NIR_STEP_KMS, 900.0)
+
+    # ACT / ASSERT
+    with pytest.raises(JoinError, match="VIS"):
+        measure_nir_scale(visArm, nirArm, joinSettings)
 
 
 def test_the_scale_error_is_zero_for_flat_arms(joinSettings) -> None:

@@ -83,7 +83,7 @@ class arm_spectrum:
 
     - ``spectrum`` -- the flux-calibrated merged spectrum (data frame or table) with the columns ``WAVE``, ``FLUX``,
       ``ERR``, ``QUAL``, ``FLUX_COUNTS`` and ``ERR_COUNTS``, and ``BGFLUX`` for a stare spectrum
-    - ``arm`` -- the name of the arm, ``VIS`` or ``NIR``
+    - ``arm`` -- the name of the arm, ``VIS`` or ``NIR``. Any other name raises a ``JoinError``
     - ``stepKms`` -- the step of the log-wavelength grid of the arm (km/s)
     - ``exposureS`` -- the on-target exposure time behind the arm's spectrum (s): the ``EXPTIME`` of the arm
     - ``fluxCal`` -- the ``FLUXCAL`` value of the arm, ``ABSOLUTE`` or ``UNCALIBRATED``
@@ -94,6 +94,11 @@ class arm_spectrum:
     stepKms: float
     exposureS: float
     fluxCal: str = FLUXCAL_ABSOLUTE
+
+    def __post_init__(self) -> None:
+        """*refuse an arm name that is not* ``VIS`` *or* ``NIR``"""
+        if self.arm not in (VIS_ARM, NIR_ARM):
+            raise JoinError(f"The arm of a spectrum needs to be '{VIS_ARM}' or '{NIR_ARM}', found {self.arm!r}.")
 
 
 def _in_ranges(wavelength: np.ndarray, ranges: Sequence[tuple[float, float]]) -> np.ndarray:
@@ -116,6 +121,23 @@ def _in_ranges(wavelength: np.ndarray, ranges: Sequence[tuple[float, float]]) ->
     return isInside
 
 
+def _check_roles(visArm: arm_spectrum, nirArm: arm_spectrum) -> None:
+    """*check that the first arm is the VIS arm and the second the NIR arm*
+
+    **Key Arguments:**
+
+    - ``visArm`` -- the arm given as the UV-VIS arm
+    - ``nirArm`` -- the arm given as the NIR arm
+
+    **Raises:**
+
+    - ``JoinError`` -- if the arms are not ``VIS`` then ``NIR``
+    """
+    for arm, role in ((visArm, VIS_ARM), (nirArm, NIR_ARM)):
+        if arm.arm != role:
+            raise JoinError(f"The {role} argument needs a '{role}' arm spectrum, found a '{arm.arm}' arm spectrum.")
+
+
 def _window_flux(arm: arm_spectrum, settings: join_settings) -> np.ndarray:
     """*the clipped flux of the good bins of an arm in the scale windows*
 
@@ -136,7 +158,7 @@ def _window_flux(arm: arm_spectrum, settings: join_settings) -> np.ndarray:
     - ``JoinError`` -- if the arm has fewer bins than ``minBins`` in the windows
     """
     import numpy as np
-    from astropy.stats import sigma_clip
+    from astropy.stats import mad_std, sigma_clip
 
     wave = np.asarray(arm.spectrum[WAVE_COLUMN], dtype=np.float64)
     flux = np.asarray(arm.spectrum[FLUX_COLUMN], dtype=np.float64)
@@ -148,8 +170,9 @@ def _window_flux(arm: arm_spectrum, settings: join_settings) -> np.ndarray:
             f"The {arm.arm} arm has {int(isGood.sum())} good bins in the scale windows, and the join needs "
             f"{settings.minBins}, so the NIR scale factor cannot be measured."
         )
-    # ASTROPY CLIPS ONCE EVEN FOR maxiters=0, SO NO CLIP IS ASKED FOR EXPLICITLY
-    if settings.clipIterations == 0:
+    # ASTROPY CLIPS ONCE EVEN FOR maxiters=0, AND KEEPS ONLY THE MEDIAN VALUE WHEN THE MAD IS 0. IN BOTH CASES NO CLIP
+    # IS THE WANTED RESULT, SO IT IS ASKED FOR EXPLICITLY
+    if settings.clipIterations == 0 or mad_std(flux[isGood]) == 0:
         return flux[isGood]
     clipped = sigma_clip(
         flux[isGood],
@@ -204,7 +227,8 @@ def measure_nir_scale(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join
 
     **Raises:**
 
-    - ``JoinError`` -- if an arm has too few good bins in the windows, or a median flux that is not positive
+    - ``JoinError`` -- if the arms are not a ``VIS`` arm then a ``NIR`` arm, an arm has too few good bins in the
+      windows, or a median flux is not positive
 
     **Usage:**
 
@@ -219,6 +243,7 @@ def measure_nir_scale(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join
     """
     import numpy as np
 
+    _check_roles(visArm, nirArm)
     visFlux = _window_flux(visArm, settings)
     nirFlux = _window_flux(nirArm, settings)
     visMedian, visError = _median_with_error(visFlux, visArm.arm)
@@ -388,8 +413,9 @@ def join_spectra(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join_sett
 
     **Raises:**
 
-    - ``JoinError`` -- if an arm is not ``ABSOLUTE``, lacks a column or an exposure time, has a wavelength that does not
-      rise, or has no bin on its side of the cut, or if the scale factor cannot be measured
+    - ``JoinError`` -- if the arms are not a ``VIS`` arm then a ``NIR`` arm, an arm is not ``ABSOLUTE``, lacks a column
+      or an exposure time, has a wavelength that does not rise, or has no bin on its side of the cut, or if the scale
+      factor cannot be measured
 
     **Usage:**
 
@@ -405,6 +431,7 @@ def join_spectra(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join_sett
     """
     import pandas as pd
 
+    _check_roles(visArm, nirArm)
     _check_arm(visArm)
     _check_arm(nirArm)
     scale = measure_nir_scale(visArm, nirArm, settings)
