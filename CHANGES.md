@@ -1,5 +1,6 @@
 # Release Notes
 
+* **FEATURE**: the rectified 2D module writes a spectrum as an empty primary HDU and `FLUX`, `ERR` and `QUAL` image extensions in the ESO `HDUCLASS` scheme, with an `AWAV-LOG` (air wavelength, nm) by `SLIT` (arcsec) WCS that reproduces the log-λ grid and scales `CRVAL1` and `CDELT1` by `1 + v/c` for a barycentric science spectrum, `BUNIT` on `FLUX` and `ERR`, and `spectrum_names.rectified_2d_file_name` for the `_2D` and `_2D_NOSKYSUB` names; no recipe uses it yet (DY-2366).
 * **FEATURE**: new join module scales the NIR spectrum to the UV-VIS, cuts at 822 nm and adds an `EXPOSURE` column, with a `soxs-join` settings block; no recipe uses it yet (DY-2368).
 * **FEATURE**: new `rectified_spectrum` module merges the rectified full-slit orders on the log-λ grid and flux-calibrates them; no recipe uses it yet (DY-2365).
 * **FEATURE**: a stack sets `QUAL` bit 8 on each bin where a stacked spectrum has a row but cannot contribute (DY-2353).
