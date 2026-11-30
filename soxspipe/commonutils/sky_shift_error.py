@@ -45,9 +45,11 @@ SOURCE_OWN_SEED = "own-seed"
 SKY_SHIFT_ERROR_QC_PATTERN = re.compile(r"SKY SHIFT O\d+ ERR")
 
 UNCERTAINTY_KEY = "sky-shift-uncertainty-nm"
-# WHAT A NIR ORDER'S ERROR IS BASED ON (nir_shift_error_for): ITS OWN OFFSET, THE FIT RMS, OR THE UNTUNED VALUE
+# WHAT A NIR ORDER'S ERROR IS BASED ON (nir_shift_error_for): ITS OWN OFFSET, THE FIT RMS (POOLED, OR THE VELOCITY FIT'S
+# ALONE), OR THE UNTUNED VALUE
 NIR_OFFSET_BASIS = "offset"
 NIR_FIT_BASIS = "fit"
+NIR_VELOCITY_BASIS = "velocity"
 NIR_UNTUNED_BASIS = "untuned"
 
 # THE TWO WAYS A SOLUTION CAN BE LEFT UNTUNED: TUNING SWITCHED OFF OR AN ORDER THAT FAILED (untuned), AND TUNING
@@ -148,6 +150,7 @@ def nir_shift_error_for(
     dispersionNmPerPx: float | None,
     fitRmsPx: float | None,
     untunedNm: float | None,
+    isVelocityRms: bool = False,
 ) -> nir_shift_error | None:
     """*the uncertainty of a NIR order's sky shift, by where the shift came from (DY-2307, DY-2360)*
 
@@ -163,6 +166,8 @@ def nir_shift_error_for(
     - ``dispersionNmPerPx`` -- the signed dispersion (nm/px) of the order, or *None* if it has none
     - ``fitRmsPx`` -- ``SKY FIT RMS PX``, the rms (px) of the global fit, or *None* if no fit was used
     - ``untunedNm`` -- the arm's ``untuned`` value (nm), or *None* if it has none
+    - ``isVelocityRms`` -- whether ``fitRmsPx`` is the scatter about the velocity fit alone (DY-2477), which gives the
+      error ``NIR_VELOCITY_BASIS`` in place of ``NIR_FIT_BASIS``. The value is the same formula. Default *False*
 
     **Return:**
 
@@ -182,5 +187,5 @@ def nir_shift_error_for(
         if source == SOURCE_OWN_OFFSET and offsetErrorPx is not None:
             return nir_shift_error(offsetErrorPx * scaleNm, NIR_OFFSET_BASIS)
         if fitRmsPx is not None and math.isfinite(fitRmsPx):
-            return nir_shift_error(fitRmsPx * scaleNm, NIR_FIT_BASIS)
+            return nir_shift_error(fitRmsPx * scaleNm, NIR_VELOCITY_BASIS if isVelocityRms else NIR_FIT_BASIS)
     return None if untunedNm is None else nir_shift_error(untunedNm, NIR_UNTUNED_BASIS)

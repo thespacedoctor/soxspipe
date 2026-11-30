@@ -74,11 +74,18 @@ def _spy_fit_results(monkeypatch: pytest.MonkeyPatch) -> list:
 
 
 def _velocity_rms_px(result) -> float:
-    """The rms (px) of the kept lines of the velocity orders about the velocity, worked out from the lines."""
+    """The rms (px) of the kept lines of the velocity orders about the velocity, worked out from the raw line columns.
+
+    It does not read ``residualPx`` or ``modelPx``: each line's offset from the velocity is ``catalogueNm - observedNm -
+    observedNm * v(observedNm)``, in px on the line's own ``pixelScaleNm``.
+    """
+    velocity = next(c.velocity for c in result.corrections.values() if c.velocity is not None)
     velocityOrders = [o for o, c in result.corrections.items() if c.velocity is not None]
     lines = result.lines
     kept = lines.loc[lines["order"].isin(velocityOrders) & ~lines["clipped"]]
-    return float(np.sqrt(np.mean((kept["residualPx"] - kept["modelPx"]) ** 2)))
+    observedNm = kept["observedNm"].to_numpy(dtype=float)
+    offsetNm = kept["catalogueNm"].to_numpy(dtype=float) - observedNm - observedNm * velocity.fraction_at(observedNm)
+    return float(np.sqrt(np.mean((offsetNm / kept["pixelScaleNm"].to_numpy(dtype=float)) ** 2)))
 
 
 # THE GLOBAL FIT
@@ -141,9 +148,13 @@ def test_a_velocity_order_has_the_velocity_fit_rms_times_the_dispersion(
     assert all(extractor.skyCorrections[o].velocity is not None for o in velocityOrders)
     expected = _velocity_rms_px(results[0]) * ABSOLUTE_DISPERSION
     assert expected > 0
+    # NOT THE POOLED RMS OF SKY FIT RMS PX, WHICH ALSO COUNTS THE LINES OF THE PIXEL ORDER
+    assert _velocity_rms_px(results[0]) != pytest.approx(results[0].rmsPx, rel=0.01)
     for order in velocityOrders:
         assert _errors(extractor)[order] == pytest.approx(expected, abs=10**-ERROR_DECIMALS)
         assert qc_by_name(extractor, f"SKY SHIFT O{order} SRC")["qc_value"] == "model"
+        assert qc_by_name(extractor, f"SKY SHIFT O{order} ERR")["qc_comment"] == "velocity-fit rms"
+    assert qc_by_name(extractor, f"SKY SHIFT O{OWN_ORDER} ERR")["qc_comment"] == "global-fit rms"
 
 
 def test_a_velocity_order_with_no_lines_of_its_own_has_the_velocity_fit_rms_times_the_dispersion(

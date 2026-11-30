@@ -25,6 +25,7 @@ from .sky_shift_error import (
     NIR_FIT_BASIS,
     NIR_OFFSET_BASIS,
     NIR_UNTUNED_BASIS,
+    NIR_VELOCITY_BASIS,
     SOURCE_GLOBAL,
     SOURCE_OWN_OFFSET,
     SOURCE_OWN_SEED,
@@ -117,6 +118,7 @@ UNTUNED_ERROR_COMMENTS = {UNTUNED_KEY: ERROR_UNTUNED_COMMENT, ATTACHED_ARC_KEY: 
 NIR_ERROR_COMMENTS = {
     NIR_OFFSET_BASIS: "SE of own offset",
     NIR_FIT_BASIS: "global-fit rms",
+    NIR_VELOCITY_BASIS: "velocity-fit rms",
     NIR_UNTUNED_BASIS: ERROR_UNTUNED_COMMENT,
 }
 
@@ -2457,15 +2459,22 @@ class horne_extraction(base_util):
         from soxspipe.commonutils.nir_sky_velocity import velocity_fit_rms_px
 
         velocityRmsPx = velocity_fit_rms_px(result)
-        found = {}
-        for o in orders:
-            correction = result.corrections.get(int(o))
-            isVelocityOrder = correction is not None and correction.velocity is not None and velocityRmsPx is not None
-            found[o] = self._nir_correction_error(correction, velocityRmsPx if isVelocityOrder else result.rmsPx)
+        corrections = {o: result.corrections.get(int(o)) for o in orders}
+        usesVelocityRms = {
+            o: c is not None and c.velocity is not None and velocityRmsPx is not None for o, c in corrections.items()
+        }
+        found = {
+            o: self._nir_correction_error(
+                corrections[o], velocityRmsPx if usesVelocityRms[o] else result.rmsPx, usesVelocityRms[o]
+            )
+            for o in orders
+        }
         for o, error in self._keep_found_errors(found, orders).items():
             self._record_order_error_qc(o, error)
 
-    def _nir_correction_error(self, correction: "order_sky_correction | None", fitRmsPx: float) -> shift_error | None:
+    def _nir_correction_error(
+        self, correction: "order_sky_correction | None", fitRmsPx: float, isVelocityRms: bool = False
+    ) -> shift_error | None:
         """*the ``shift_error`` of one NIR order, from its correction and the rms of the fit that gave it*
 
         An ``own-offset`` order with no offset error, which the fit never gives, takes the fit rms like a ``global``
@@ -2476,6 +2485,7 @@ class horne_extraction(base_util):
         - ``correction`` -- the order's ``order_sky_correction``, or *None* if no shift was applied
         - ``fitRmsPx`` -- the rms (px) of the fit that set the correction: the velocity fit's for a velocity order, else
           ``SKY FIT RMS PX``
+        - ``isVelocityRms`` -- whether ``fitRmsPx`` is the velocity fit's own scatter. Default *False*
 
         **Return:**
 
@@ -2493,6 +2503,7 @@ class horne_extraction(base_util):
                 correction.geometry.dispersionNmPerPx,
                 fitRmsPx,
                 untunedNm,
+                isVelocityRms,
             )
         return None if error is None else shift_error(error.valueNm, NIR_ERROR_COMMENTS[error.basis])
 

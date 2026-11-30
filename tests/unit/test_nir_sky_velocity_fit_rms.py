@@ -6,6 +6,8 @@ orders. The error of a velocity order is the scatter about the velocity alone.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -21,7 +23,9 @@ VELOCITY_ORDER = 12
 OWN_ORDER = 11
 
 
-def _result(rows: list[tuple[int, float, float, bool]], velocityOrders=(VELOCITY_ORDER,)) -> sky_refit_result:
+def _result(
+    rows: list[tuple[int, float, float, bool]], velocityOrders: tuple[int, ...] = (VELOCITY_ORDER,)
+) -> sky_refit_result:
     """A result with the given lines ``(order, residualPx, modelPx, clipped)`` and a velocity on ``velocityOrders``."""
     corrections = {o: velocity_correction(o, VELOCITY, GEOMETRY, nLines=4) for o in velocityOrders}
     corrections[OWN_ORDER] = order_sky_correction(OWN_ORDER, 0.0, (0.0,), 0.0, 4, GEOMETRY)
@@ -69,3 +73,20 @@ def test_the_rms_is_none_for_a_result_with_no_fitted_lines() -> None:
 
     # ACT / ASSERT
     assert velocity_fit_rms_px(result) is None
+
+
+def test_the_rms_is_none_when_a_kept_velocity_line_has_no_finite_scatter() -> None:
+    # ARRANGE
+    result = _result([(VELOCITY_ORDER, float("nan"), 0.0, False), (OWN_ORDER, 2.0, 0.0, False)])
+
+    # ACT / ASSERT
+    assert velocity_fit_rms_px(result) is None
+
+
+def test_the_rms_is_none_when_the_lines_lack_the_columns_of_a_fit() -> None:
+    # ARRANGE: A VELOCITY ORDER, BUT LINES THAT WERE NEVER FITTED
+    result = _result([(VELOCITY_ORDER, 0.3, 0.0, False)])
+    unfitted = replace(result, lines=result.lines[["order", "residualPx"]])
+
+    # ACT / ASSERT
+    assert velocity_fit_rms_px(unfitted) is None
