@@ -720,7 +720,7 @@ def test_offset_two_cycles_extract_each_pair_before_final_stack(
     ]
     assert [entry["locationSetIndex"] for entry in captured["extract_cycle"]] == [1, 2]
     assert len(captured["stack_extractions"][0]["args"]) == 1
-    assert len(captured["stack_extractions"][0]["args"][0][0]) == 2
+    assert [len(spectrum) for spectrum in captured["stack_extractions"][0]["args"][0]] == [1, 1]
     assert captured["clean_up"] == [{"forceFail": False}]
 
 

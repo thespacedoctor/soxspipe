@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 from astropy.table import Table
 
-from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE
+from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE, QUAL_STACK_REJECTED
 from soxspipe.recipes import soxs_nod
 from tests.unit.test_stack_by_bin_index import FIRST_BIN, _grid, _recipe, _spectrum
 
@@ -50,7 +50,7 @@ def test_a_bin_with_bit_1_in_one_spectrum_takes_the_value_of_the_other_not_the_m
     # ASSERT: THE MEDIAN OF ONE SPECTRUM IS ITS OWN VALUE, AND SO IS ITS VARIANCE
     assert list(stacked["FLUX_COUNTS"]) == pytest.approx([10.0, 20.0, 10.0])
     assert float(stacked["ERR_COUNTS"][1]) ** 2 == pytest.approx(16.0)
-    assert list(stacked["QUAL"]) == [0, 0, 0]
+    assert list(stacked["QUAL"]) == [0, QUAL_STACK_REJECTED, 0]
 
 
 def test_a_bin_with_bit_1_in_every_spectrum_keeps_its_row_with_zero_flux_error_and_bit_1(nod: soxs_nod) -> None:
@@ -70,7 +70,7 @@ def test_a_bin_with_bit_1_in_every_spectrum_keeps_its_row_with_zero_flux_error_a
     assert np.isnan(Table.read(filePath, mask_invalid=False)["SNR"][1])
 
 
-def test_a_bin_that_only_some_spectra_cover_is_not_flagged_when_one_covers_it(nod: soxs_nod) -> None:
+def test_a_bin_that_only_some_spectra_cover_takes_the_value_of_those_that_do(nod: soxs_nod) -> None:
     # ARRANGE: SPECTRUM A COVERS BINS 0 TO 1, SPECTRUM B COVERS BINS 1 TO 2, SO BIN 0 AND BIN 2 HAVE ONE SPECTRUM
     first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [0, 0])
     second = _flagged_spectrum(FIRST_BIN + 1, [30.0, 30.0], [0, 0])
@@ -78,7 +78,7 @@ def test_a_bin_that_only_some_spectra_cover_is_not_flagged_when_one_covers_it(no
     # ACT
     stacked, _ = nod.stack_extractions([first, second])
 
-    # ASSERT
+    # ASSERT: A SPECTRUM WITH NO ROW IN A BIN IS NOT REJECTED THERE, SO THE END BINS HAVE NO BIT 8
     assert list(stacked["FLUX_COUNTS"]) == pytest.approx([10.0, 20.0, 30.0])
     assert list(stacked["QUAL"]) == [0, 0, 0]
 
@@ -103,8 +103,8 @@ def test_the_bits_of_a_bin_that_a_spectrum_has_no_data_in_do_not_reach_the_stack
     # ACT
     stacked, _ = nod.stack_extractions([first, second])
 
-    # ASSERT
-    assert list(stacked["QUAL"]) == [0, 0]
+    # ASSERT: THE BIN LOST ONE SPECTRUM, SO IT HAS BIT 8 AND NOT THE BITS OF THE SPECTRUM WITH NO DATA
+    assert list(stacked["QUAL"]) == [0, QUAL_STACK_REJECTED]
     assert list(stacked["FLUX_COUNTS"]) == pytest.approx([10.0, 20.0])
 
 
@@ -226,4 +226,6 @@ def test_merged_spectra_with_a_gap_stack_leaving_the_gap_out_of_the_median(log: 
     np.testing.assert_allclose(np.asarray(stacked["FLUX_COUNTS"])[inGap], 200.0, rtol=1e-6)
     overlap = ~inGap & (waves > 601.7) & (waves < 608.6)
     np.testing.assert_allclose(np.asarray(stacked["FLUX_COUNTS"])[overlap], 150.0, rtol=1e-6)
-    assert not np.asarray(stacked["QUAL"]).any()
+    qual = np.asarray(stacked["QUAL"])
+    assert (qual[inGap] == QUAL_STACK_REJECTED).all()
+    assert not qual[overlap].any()

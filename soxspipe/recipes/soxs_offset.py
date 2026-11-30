@@ -469,7 +469,7 @@ class soxs_offset(soxs_nod):
         """
         from soxspipe.commonutils.toolkit import quicklook_image
 
-        allSpectrumA = []
+        cycleSpectraA = []
         orderJoins = None
         sequenceCount = 1
         cycleRons = ()
@@ -533,17 +533,13 @@ class soxs_offset(soxs_nod):
             self._leave_untraced_frames_out(
                 (mergedSpectrumDF_A,), ([frameONName],), (f"ON frame of cycle {sequenceCount}",)
             )
-            allSpectrumA = (
-                mergedSpectrumDF_A if sequenceCount == 1 else self._append_spectrum(allSpectrumA, mergedSpectrumDF_A)
-            )
+            cycleSpectraA.append(mergedSpectrumDF_A)
 
             sequenceCount += 1
         # THE STACKED SPECTRUM IS BUILT FROM ALL THE CYCLES, SO IT CARRIES THEIR ROOT MEAN SQUARE READ NOISE
         self._record_cycle_read_noise(cycleRons)
         stackedSpectrum, extractionPath = self.stack_extractions(
-            [
-                allSpectrumA,
-            ],
+            cycleSpectraA,
             orderJoins=orderJoins,
         )
         productPath = extractionPath

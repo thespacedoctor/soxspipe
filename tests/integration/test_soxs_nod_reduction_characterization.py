@@ -270,7 +270,7 @@ def test_the_per_cycle_spectra_are_concatenated_in_cycle_order_for_the_final_sta
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each cycle's A and B spectra are appended to their own frame, and the last cycle's joins win."""
+    """The stack gets each cycle's A spectrum and then each cycle's B spectrum, and the last cycle's joins win."""
     # ARRANGE
     recipe, _ = _nod_recipe(log, tmp_path, TWO_LOCATIONS)
     _extract_each_cycle(recipe)
@@ -293,9 +293,12 @@ def test_the_per_cycle_spectra_are_concatenated_in_cycle_order_for_the_final_sta
 
     # ASSERT
     stackArguments = captured["stack_extractions"][0]
-    spectrumA, spectrumB = stackArguments["args"][0]
-    assert spectrumA["WAVE"].tolist() == [501.0, 502.0]
-    assert spectrumB["WAVE"].tolist() == [601.0, 602.0]
+    assert [spectrum["WAVE"].tolist() for spectrum in stackArguments["args"][0]] == [
+        [501.0],
+        [502.0],
+        [601.0],
+        [602.0],
+    ]
     assert stackArguments["orderJoins"] == {"10-11": 2}
 
 

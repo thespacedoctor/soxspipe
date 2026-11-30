@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.log_wavelength_grid import grid_index, grid_step_kms, grid_wavelength
 from soxspipe.commonutils.on_target_frames import without_pointing
-from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, no_data_mask
+from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, QUAL_STACK_REJECTED, no_data_mask
 from soxspipe.commonutils.response_basis import dispersion_binning
 from soxspipe.commonutils.spectrum_columns import (
     error_counts,
@@ -228,7 +228,7 @@ class extraction_stacking:
 
         - ``medians`` -- one row per bin, sorted by wavelength, with ``WAVE`` and the median of every other column,
           except the error column, which is the error (SOXS) or variance (X-Shooter) of the median (see
-          ``median_stack_variance``)
+          ``median_stack_variance``). A bin that no row contributes to holds 0 in every column but ``SNR``
 
         **Raises:**
 
@@ -251,6 +251,11 @@ class extraction_stacking:
                 )
         isNoData = no_data_mask(mergedDataframe)
         hasQual = QUAL_COLUMN in mergedDataframe.columns
+        # A ROW CONTRIBUTES TO ITS BIN WHEN IT HAS DATA AND, FOR A SPECTRUM WITH A QUAL COLUMN, A FINITE FLUX. THIS ONE
+        # MASK GIVES THE QUAL BITS, THE CONTRIBUTOR COUNT AND THE BINS THAT NO SPECTRUM CONTRIBUTES TO
+        isContributing = ~isNoData
+        if hasQual:
+            isContributing &= np.isfinite(np.asarray(mergedDataframe["FLUX_COUNTS"].to_numpy(), dtype=np.float64))
         # A ROW WITH NO DATA HOLDS 0, WHICH WOULD PULL THE MEDIAN DOWN. IT STAYS OUT OF THE MEDIAN AND THE VARIANCE
         contributors = mergedDataframe.loc[~isNoData].drop(columns=[QUAL_COLUMN] if hasQual else [])
         contributorKeys = groupKeys[~isNoData]
@@ -258,14 +263,16 @@ class extraction_stacking:
         # EVERY BIN OF THE INPUT KEEPS ITS ROW. A BIN WITH NO CONTRIBUTOR HAS NO DATA IN ANY SPECTRUM
         binKeys = np.unique(groupKeys)
         medians = medians.reindex(binKeys)
-        hasNoContributor = ~np.isin(binKeys, contributorKeys)
+        binPosition = np.searchsorted(binKeys, groupKeys)
+        contributorCount = np.bincount(binPosition[isContributing], minlength=len(binKeys))
+        hasNoContributor = contributorCount == 0
         zeroColumns = [name for name in medians.columns if name != "SNR"]
         medians.loc[hasNoContributor, zeroColumns] = 0.0
         if hasQual:
             medians.insert(
                 list(mergedDataframe.columns).index(QUAL_COLUMN),
                 QUAL_COLUMN,
-                self._combined_qual(mergedDataframe, groupKeys, binKeys, isNoData, hasNoContributor),
+                self._combined_qual(mergedDataframe, binPosition, isContributing, contributorCount),
             )
         medians = medians.reset_index(drop=True)
         medians["WAVE"] = binKeys if stepKms is None else grid_wavelength(binKeys, stepKms)
@@ -283,35 +290,38 @@ class extraction_stacking:
     @staticmethod
     def _combined_qual(
         mergedDataframe: pd.DataFrame,
-        groupKeys: np.ndarray,
-        binKeys: np.ndarray,
-        isNoData: np.ndarray,
-        hasNoContributor: np.ndarray,
+        binPosition: np.ndarray,
+        isContributing: np.ndarray,
+        contributorCount: np.ndarray,
     ) -> np.ndarray:
         """*the ``QUAL`` bits of each bin of a stack*
 
-        A bin takes every bit that a contributing spectrum carries. A spectrum with no data in the bin does not
-        contribute. A bin with no contributing spectrum has ``QUAL_NO_DATA``.
+        A bin takes every bit that a contributing row carries. A row contributes when it has data (no ``QUAL_NO_DATA``)
+        and a finite flux, so a row with no data or a flux that is not finite passes none of its bits on. A bin that at
+        least one row contributes to, but not every row, also has ``QUAL_STACK_REJECTED``: a stacked spectrum had a row
+        there and left it out. A spectrum with no row in the bin is not rejected there, because each stacked spectrum
+        has at most one row per bin (the merge writes one row per grid bin). A bin that no row contributes to has
+        ``QUAL_NO_DATA`` alone.
 
         **Key Arguments:**
 
         - ``mergedDataframe`` -- the concatenated spectra, with a ``QUAL`` column
-        - ``groupKeys`` -- the bin key of each row
-        - ``binKeys`` -- the sorted distinct bin keys
-        - ``isNoData`` -- *True* for each row with no data
-        - ``hasNoContributor`` -- *True* for each bin of ``binKeys`` that no spectrum contributes to
+        - ``binPosition`` -- the position of the bin of each row in the sorted distinct bins
+        - ``isContributing`` -- *True* for each row that contributes to its bin
+        - ``contributorCount`` -- the number of contributing rows in each bin
 
         **Return:**
 
-        - ``qual`` -- the integer bits of each bin of ``binKeys``
+        - ``qual`` -- the integer bits of each bin
         """
         import numpy as np
 
         qual = np.asarray(mergedDataframe[QUAL_COLUMN], dtype=np.int64)
-        binPosition = np.searchsorted(binKeys, groupKeys)
-        combined = np.zeros(len(binKeys), dtype=np.int64)
-        np.bitwise_or.at(combined, binPosition[~isNoData], qual[~isNoData])
-        combined[hasNoContributor] = QUAL_NO_DATA
+        combined = np.zeros(len(contributorCount), dtype=np.int64)
+        np.bitwise_or.at(combined, binPosition[isContributing], qual[isContributing])
+        rowCount = np.bincount(binPosition, minlength=len(contributorCount))
+        combined[contributorCount < rowCount] |= QUAL_STACK_REJECTED
+        combined[contributorCount == 0] = QUAL_NO_DATA
         return combined.astype(np.int32)
 
     def stack_extractions(self, dataFrameList, notFlattened=False, orderJoins=None):
