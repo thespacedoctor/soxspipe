@@ -1,8 +1,9 @@
-"""A stack sets QUAL bit 8 on a bin that lost at least one frame, and carries the other bits (DY-2353).
+"""A stack sets QUAL bit 8 on a bin where a frame has a row but cannot contribute, and carries the other bits (DY-2353).
 
-A frame is rejected from a bin when its spectrum has no data there (bit 1), has no row there, or holds a NaN flux.
-A bin that no frame contributes to has bit 1 alone: its frames were empty before the stack, and the stack left no
-frame out. Bits 1, 2 and 4 of the contributing spectra reach the stack by bitwise OR.
+A frame is rejected from a bin when its spectrum has a row there but no data (bit 1) or a flux that is not finite. A
+spectrum with no row in the bin is not rejected there. A bin that no frame contributes to has bit 1 alone: its frames
+were empty before the stack, and the stack left no frame out. Bits 1, 2 and 4 of the contributing spectra reach the
+stack by bitwise OR.
 """
 
 from __future__ import annotations
@@ -56,7 +57,7 @@ def test_bit_8_is_set_on_a_bin_where_one_spectrum_has_no_data(nod: soxs_nod) -> 
     assert list(stacked["QUAL"]) == [0, QUAL_STACK_REJECTED, 0]
 
 
-def test_bit_8_is_set_on_a_bin_that_a_spectrum_has_no_row_for(nod: soxs_nod) -> None:
+def test_a_bin_that_a_spectrum_has_no_row_for_has_no_bit_8(nod: soxs_nod) -> None:
     # ARRANGE: SPECTRUM A COVERS BINS 0 TO 1, SPECTRUM B COVERS BINS 1 TO 2
     first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [0, 0])
     second = _flagged_spectrum(FIRST_BIN + 1, [30.0, 30.0], [0, 0])
@@ -65,7 +66,7 @@ def test_bit_8_is_set_on_a_bin_that_a_spectrum_has_no_row_for(nod: soxs_nod) -> 
     stacked, _ = nod.stack_extractions([first, second])
 
     # ASSERT
-    assert list(stacked["QUAL"]) == [QUAL_STACK_REJECTED, 0, QUAL_STACK_REJECTED]
+    assert list(stacked["QUAL"]) == [0, 0, 0]
 
 
 def test_bit_8_is_set_on_a_bin_where_a_spectrum_has_a_nan_flux(nod: soxs_nod) -> None:

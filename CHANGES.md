@@ -1,6 +1,6 @@
 # Release Notes
 
-* **FEATURE**: a stack sets `QUAL` bit 8 on each bin that fewer spectra contribute to than were stacked (DY-2353).
+* **FEATURE**: a stack sets `QUAL` bit 8 on each bin where a stacked spectrum has a row but cannot contribute (DY-2353).
 
 ## v0.20.0 - November 30, 2026
 

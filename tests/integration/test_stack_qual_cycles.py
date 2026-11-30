@@ -1,8 +1,8 @@
-"""A nod or offset stack sets QUAL bit 8 on a bin that lost one cycle's spectrum (DY-2353).
+"""A nod or offset stack sets QUAL bit 8 on a bin where one cycle's spectrum has a row but no data (DY-2353).
 
-The nod and offset recipes extract each cycle on its own and stack the cycle spectra, so the number of spectra a bin
-should have is the number of cycle spectra that were stacked, not the number of lists the recipe hands over. These
-tests run the real per-cycle loops of `soxs_nod` and `soxs_offset` with stubbed extractions.
+The nod and offset recipes extract each cycle on its own and stack the cycle spectra, so a bin that one of N cycles
+cannot contribute to has bit 8 whatever N is. These tests run the real per-cycle loops of `soxs_nod` and
+`soxs_offset` with stubbed extractions.
 """
 
 from __future__ import annotations

@@ -207,7 +207,7 @@ def test_the_instrument_name_is_matched_without_regard_to_case(
     frame = pd.DataFrame({"WAVE": [below, above], "FLUX_COUNTS": [10.0, 20.0], "ERR_COUNTS": [2.0, 2.0]})
 
     # ACT
-    medians = recipe._median_by_bin(frame, spectrumCount=2)
+    medians = recipe._median_by_bin(frame)
 
     # ASSERT: ONE BIN ON THE GRID, AS FOR "soxs"
     assert list(medians["WAVE"]) == [float(grid_wavelength(FIRST_BIN, STEP_KMS))]
@@ -289,7 +289,7 @@ def test_the_bin_median_leaves_the_frame_it_was_given_unchanged(nod: soxs_nod) -
     wavesBefore = frame["WAVE"].to_numpy().copy()
 
     # ACT
-    medians = nod._median_by_bin(frame, spectrumCount=1)
+    medians = nod._median_by_bin(frame)
 
     # ASSERT: THE RESULT HOLDS THE GRID WAVELENGTHS, BUT THE INPUT FRAME KEEPS ITS OWN
     assert list(medians["WAVE"]) == list(grid_wavelength(np.arange(FIRST_BIN, FIRST_BIN + 3), STEP_KMS))

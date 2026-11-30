@@ -78,8 +78,9 @@ def test_a_bin_that_only_some_spectra_cover_takes_the_value_of_those_that_do(nod
     # ACT
     stacked, _ = nod.stack_extractions([first, second])
 
-    # ASSERT: BIT 8 FOR THE BINS WITH ONE SPECTRUM IS TESTED IN test_stack_qual_rejected.py
+    # ASSERT: A SPECTRUM WITH NO ROW IN A BIN IS NOT REJECTED THERE, SO THE END BINS HAVE NO BIT 8
     assert list(stacked["FLUX_COUNTS"]) == pytest.approx([10.0, 20.0, 30.0])
+    assert list(stacked["QUAL"]) == [0, 0, 0]
 
 
 def test_bits_2_and_4_of_every_contributing_spectrum_reach_the_bin(nod: soxs_nod) -> None:
@@ -133,14 +134,7 @@ def test_the_stack_has_one_row_for_every_bin_of_the_union_of_the_spectra(nod: so
 
     # ASSERT
     assert len(stacked) == 6
-    assert list(stacked["QUAL"]) == [
-        QUAL_STACK_REJECTED,
-        QUAL_NO_DATA,
-        QUAL_NO_DATA,
-        0,
-        QUAL_STACK_REJECTED,
-        QUAL_STACK_REJECTED,
-    ]
+    assert list(stacked["QUAL"]) == [0, QUAL_NO_DATA, QUAL_NO_DATA, 0, 0, 0]
 
 
 def test_the_qual_column_keeps_its_place_and_is_written_as_integers(nod: soxs_nod) -> None:
@@ -183,7 +177,7 @@ def test_the_bin_median_leaves_the_concatenated_frame_unchanged_when_it_has_flag
     before = frame.copy(deep=True)
 
     # ACT
-    nod._median_by_bin(frame, spectrumCount=2)
+    nod._median_by_bin(frame)
 
     # ASSERT
     pd.testing.assert_frame_equal(frame, before)

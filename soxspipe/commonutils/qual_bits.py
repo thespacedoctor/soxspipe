@@ -4,9 +4,9 @@
 
 ``QUAL`` is 0 for a good bin. Each bit gives one reason a bin is bad or dubious, and bits add up when a bin has more
 than one reason. The extraction sets ``QUAL_MASKED_PIXEL`` and ``QUAL_SLIT_EDGE`` on each slice, and the order merge
-sets ``QUAL_NO_DATA`` on each bin that has no pixel left. A stack sets ``QUAL_STACK_REJECTED`` on each bin that loses
-a spectrum. A bin with ``QUAL_NO_DATA`` holds flux 0 and error 0: nothing that weights by the inverse variance may
-read it.
+sets ``QUAL_NO_DATA`` on each bin that has no pixel left. A stack sets ``QUAL_STACK_REJECTED`` on each bin where a
+stacked spectrum has a row but cannot contribute. A bin with ``QUAL_NO_DATA`` holds flux 0 and error 0: nothing that
+weights by the inverse variance may read it.
 
 Author
 : David Young
