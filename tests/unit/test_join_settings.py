@@ -123,3 +123,39 @@ def test_a_session_yaml_from_before_the_block_gets_it_at_its_defaults_from_the_m
 
     # ASSERT
     assert read_join_settings(migrated) == read_join_settings(defaults)
+
+
+@pytest.mark.parametrize("key", ["scale-clip-iterations", "scale-min-bins"])
+@pytest.mark.parametrize("value", [2.5, "5", True])
+def test_a_count_that_is_not_a_whole_number_raises_an_error_that_names_its_key(key: str, value: object) -> None:
+    # ARRANGE
+    settings = _shipped()
+    settings["soxs-join"][key] = value
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match=key):
+        read_join_settings(settings)
+
+
+def test_a_whole_number_written_as_a_float_is_accepted_as_a_count() -> None:
+    # ARRANGE
+    settings = _shipped()
+    settings["soxs-join"]["scale-min-bins"] = 12.0
+
+    # ACT
+    join = read_join_settings(settings)
+
+    # ASSERT
+    assert join.minBins == 12
+
+
+@pytest.mark.parametrize("key", ["scale-windows-nm", "telluric-regions-nm"])
+@pytest.mark.parametrize("value", [[["a", "b"]], [[795, 810, 820]], [795, 810], "795-810"])
+def test_a_range_list_with_a_malformed_range_raises_an_error_that_names_its_key(key: str, value: object) -> None:
+    # ARRANGE
+    settings = _shipped()
+    settings["soxs-join"][key] = value
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match=key):
+        read_join_settings(settings)

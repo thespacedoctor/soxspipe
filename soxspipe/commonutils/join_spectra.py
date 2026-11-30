@@ -22,32 +22,27 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
-
-import numpy as np
-import pandas as pd
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.join_settings import join_settings
-from soxspipe.commonutils.log_wavelength_grid import SPEED_OF_LIGHT_KMS, grid_wavelength, snap_to_edge_index
+from soxspipe.commonutils.log_wavelength_grid import bin_edges, covered_bin_range, grid_index, snap_to_edge_index
 from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN
 from soxspipe.commonutils.spectrum_columns import (
     BACKGROUND_COLUMN,
     ERR_COLUMN,
     ERR_COUNTS_COLUMN,
+    EXPOSURE_COLUMN,
     FLUX_COLUMN,
+    FLUX_COUNTS_COLUMN,
+    WAVE_COLUMN,
 )
 
-WAVE_COLUMN = "WAVE"
-FLUX_COUNTS_COLUMN = "FLUX_COUNTS"
-EXPOSURE_COLUMN = "EXPOSURE"
+if TYPE_CHECKING:
+    import numpy as np
+
 # THE COLUMNS EACH ARM NEEDS TO BE JOINED
 REQUIRED_COLUMNS = (WAVE_COLUMN, FLUX_COLUMN, ERR_COLUMN, QUAL_COLUMN, FLUX_COUNTS_COLUMN, ERR_COUNTS_COLUMN)
-# THE RELATIVE ROUNDING NOISE TOLERATED WHEN A BIN EDGE IS COMPARED WITH THE CUT, WHICH IS ITSELF A BIN EDGE
-EDGE_TOLERANCE = 1.0e-12
-# THE FACTOR THAT TURNS A MEDIAN ABSOLUTE DEVIATION INTO A STANDARD DEVIATION OF NORMAL DATA
-MAD_TO_SIGMA = 1.4826
-
 
 # THE NAMES OF THE ARMS AND THE KINDS OF PRODUCT A JOIN PLAN CAN GIVE
 VIS_ARM = "VIS"
@@ -80,6 +75,27 @@ class nir_scale:
     nirBinCount: int
 
 
+@dataclass(frozen=True)
+class arm_spectrum:
+    """*the merged spectrum of one arm, with what the join needs to know about it*
+
+    **Key Arguments:**
+
+    - ``spectrum`` -- the flux-calibrated merged spectrum (data frame or table) with the columns ``WAVE``, ``FLUX``,
+      ``ERR``, ``QUAL``, ``FLUX_COUNTS`` and ``ERR_COUNTS``, and ``BGFLUX`` for a stare spectrum
+    - ``arm`` -- the name of the arm, ``VIS`` or ``NIR``
+    - ``stepKms`` -- the step of the log-wavelength grid of the arm (km/s)
+    - ``exposureS`` -- the on-target exposure time behind the arm's spectrum (s): the ``EXPTIME`` of the arm
+    - ``fluxCal`` -- the ``FLUXCAL`` value of the arm, ``ABSOLUTE`` or ``UNCALIBRATED``
+    """
+
+    spectrum: Any
+    arm: str
+    stepKms: float
+    exposureS: float
+    fluxCal: str = FLUXCAL_ABSOLUTE
+
+
 def _in_ranges(wavelength: np.ndarray, ranges: Sequence[tuple[float, float]]) -> np.ndarray:
     """*flag the wavelengths that lie inside any of the ranges, limits included*
 
@@ -92,76 +108,66 @@ def _in_ranges(wavelength: np.ndarray, ranges: Sequence[tuple[float, float]]) ->
 
     - ``isInside`` -- boolean array, *True* where a wavelength is inside a range
     """
+    import numpy as np
+
     isInside = np.zeros(wavelength.shape, dtype=bool)
     for lower, upper in ranges:
         isInside |= (wavelength >= lower) & (wavelength <= upper)
     return isInside
 
 
-def _clip(values: np.ndarray, sigma: float, iterations: int) -> np.ndarray:
-    """*sigma-clip values about their median, using the median absolute deviation as the spread*
-
-    **Key Arguments:**
-
-    - ``values`` -- the values to clip
-    - ``sigma`` -- the limit in robust standard deviations
-    - ``iterations`` -- the largest number of passes
-
-    **Return:**
-
-    - ``kept`` -- the values that the clip kept
-    """
-    kept = values
-    for _ in range(iterations):
-        centre = np.median(kept)
-        spread = MAD_TO_SIGMA * np.median(np.abs(kept - centre))
-        isKept = np.abs(kept - centre) <= sigma * spread
-        if spread == 0 or isKept.all():
-            break
-        kept = kept[isKept]
-    return kept
-
-
-def _window_flux(spectrum: Any, arm: str, settings: join_settings) -> np.ndarray:
+def _window_flux(arm: arm_spectrum, settings: join_settings) -> np.ndarray:
     """*the clipped flux of the good bins of an arm in the scale windows*
 
     A bin is good when its ``QUAL`` is 0 (this leaves out the bins with bit 1, which hold flux 0), its flux is finite,
-    and it lies in no telluric region.
+    and it lies in no telluric region. The flux is sigma-clipped about its median with the MAD-based standard deviation.
 
     **Key Arguments:**
 
-    - ``spectrum`` -- the flux-calibrated merged spectrum of the arm
-    - ``arm`` -- the name of the arm, for the error message
+    - ``arm`` -- the ``arm_spectrum``
     - ``settings`` -- the ``join_settings``
 
     **Return:**
 
-    - ``flux`` -- the flux of the bins that the clip kept
+    - ``flux`` -- the flux of the bins that the clip kept, in float64
 
     **Raises:**
 
     - ``JoinError`` -- if the arm has fewer bins than ``minBins`` in the windows
     """
-    wave = np.asarray(spectrum[WAVE_COLUMN], dtype=float)
-    flux = np.asarray(spectrum[FLUX_COLUMN], dtype=float)
-    qual = np.asarray(spectrum[QUAL_COLUMN], dtype=np.int64)
+    import numpy as np
+    from astropy.stats import sigma_clip
+
+    wave = np.asarray(arm.spectrum[WAVE_COLUMN], dtype=np.float64)
+    flux = np.asarray(arm.spectrum[FLUX_COLUMN], dtype=np.float64)
+    qual = np.asarray(arm.spectrum[QUAL_COLUMN], dtype=np.int64)
     isGood = _in_ranges(wave, settings.scaleWindowsNm) & ~_in_ranges(wave, settings.telluricRegionsNm)
     isGood &= (qual == 0) & np.isfinite(flux)
     if isGood.sum() < settings.minBins:
         raise JoinError(
-            f"The {arm} arm has {int(isGood.sum())} good bins in the scale windows, and the join needs "
+            f"The {arm.arm} arm has {int(isGood.sum())} good bins in the scale windows, and the join needs "
             f"{settings.minBins}, so the NIR scale factor cannot be measured."
         )
-    return _clip(flux[isGood], settings.clipSigma, settings.clipIterations)
+    # ASTROPY CLIPS ONCE EVEN FOR maxiters=0, SO NO CLIP IS ASKED FOR EXPLICITLY
+    if settings.clipIterations == 0:
+        return flux[isGood]
+    clipped = sigma_clip(
+        flux[isGood],
+        sigma=settings.clipSigma,
+        maxiters=settings.clipIterations,
+        cenfunc="median",
+        stdfunc="mad_std",
+    )
+    return np.asarray(clipped.compressed(), dtype=np.float64)
 
 
-def _median_with_error(values: np.ndarray, arm: str) -> tuple[float, float]:
+def _median_with_error(values: np.ndarray, armName: str) -> tuple[float, float]:
     """*the median of clipped flux and its MAD-based standard error*
 
     **Key Arguments:**
 
     - ``values`` -- the clipped flux
-    - ``arm`` -- the name of the arm, for the error message
+    - ``armName`` -- the name of the arm, for the error message
 
     **Return:**
 
@@ -171,13 +177,16 @@ def _median_with_error(values: np.ndarray, arm: str) -> tuple[float, float]:
 
     - ``JoinError`` -- if the median is not positive
     """
+    import numpy as np
+    from astropy.stats import mad_std
+
     median = float(np.median(values))
     if not median > 0:
-        raise JoinError(f"The {arm} median flux in the scale windows is {median:0.4g}. It needs to be positive.")
-    return median, MAD_TO_SIGMA * float(np.median(np.abs(values - median))) / np.sqrt(values.size)
+        raise JoinError(f"The {armName} median flux in the scale windows is {median:0.4g}. It needs to be positive.")
+    return median, float(mad_std(values)) / np.sqrt(values.size)
 
 
-def measure_nir_scale(visSpectrum: Any, nirSpectrum: Any, settings: join_settings) -> nir_scale:
+def measure_nir_scale(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join_settings) -> nir_scale:
     """*measure the factor that scales the NIR flux to the UV-VIS flux*
 
     The factor is the ratio of the two clipped medians of ``FLUX`` over the scale windows. The arms sit on their own
@@ -185,8 +194,8 @@ def measure_nir_scale(visSpectrum: Any, nirSpectrum: Any, settings: join_setting
 
     **Key Arguments:**
 
-    - ``visSpectrum`` -- the flux-calibrated UV-VIS merged spectrum, with ``WAVE``, ``FLUX`` and ``QUAL``
-    - ``nirSpectrum`` -- the flux-calibrated NIR merged spectrum
+    - ``visArm`` -- the UV-VIS ``arm_spectrum``, flux calibrated, with ``WAVE``, ``FLUX`` and ``QUAL``
+    - ``nirArm`` -- the NIR ``arm_spectrum``
     - ``settings`` -- the ``join_settings``
 
     **Return:**
@@ -196,33 +205,27 @@ def measure_nir_scale(visSpectrum: Any, nirSpectrum: Any, settings: join_setting
     **Raises:**
 
     - ``JoinError`` -- if an arm has too few good bins in the windows, or a median flux that is not positive
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.join_spectra import arm_spectrum, measure_nir_scale
+
+    scale = measure_nir_scale(
+        arm_spectrum(visSpectrum, "VIS", 17.83, 1800.0), arm_spectrum(nirSpectrum, "NIR", 13.16, 900.0), joinSettings
+    )
+    print(scale.value, scale.error)
+    ```
     """
-    visFlux = _window_flux(visSpectrum, "UV-VIS", settings)
-    nirFlux = _window_flux(nirSpectrum, "NIR", settings)
-    visMedian, visError = _median_with_error(visFlux, "UV-VIS")
-    nirMedian, nirError = _median_with_error(nirFlux, "NIR")
+    import numpy as np
+
+    visFlux = _window_flux(visArm, settings)
+    nirFlux = _window_flux(nirArm, settings)
+    visMedian, visError = _median_with_error(visFlux, visArm.arm)
+    nirMedian, nirError = _median_with_error(nirFlux, nirArm.arm)
     value = visMedian / nirMedian
     error = value * float(np.hypot(visError / visMedian, nirError / nirMedian))
     return nir_scale(value=value, error=error, visBinCount=visFlux.size, nirBinCount=nirFlux.size)
-
-
-@dataclass(frozen=True)
-class arm_spectrum:
-    """*the merged spectrum of one arm, with what the join needs to know about it*
-
-    **Key Arguments:**
-
-    - ``spectrum`` -- the flux-calibrated merged spectrum (data frame or table) with the columns ``WAVE``, ``FLUX``,
-      ``ERR``, ``QUAL``, ``FLUX_COUNTS`` and ``ERR_COUNTS``, and ``BGFLUX`` for a stare spectrum
-    - ``stepKms`` -- the step of the log-wavelength grid of the arm (km/s)
-    - ``exposureS`` -- the on-target exposure time behind the arm's spectrum (s): the ``EXPTIME`` of the arm
-    - ``fluxCal`` -- the ``FLUXCAL`` value of the arm, ``ABSOLUTE`` or ``UNCALIBRATED``
-    """
-
-    spectrum: Any
-    stepKms: float
-    exposureS: float
-    fluxCal: str = FLUXCAL_ABSOLUTE
 
 
 @dataclass(frozen=True)
@@ -245,42 +248,42 @@ class joined_spectrum:
     warnings: tuple[str, ...]
 
 
-def _check_arm(arm: arm_spectrum, name: str) -> None:
+def _check_arm(arm: arm_spectrum) -> None:
     """*check that an arm can be joined*
 
     **Key Arguments:**
 
     - ``arm`` -- the ``arm_spectrum``
-    - ``name`` -- the name of the arm, for the error message
 
     **Raises:**
 
     - ``JoinError`` -- if the arm is not ``ABSOLUTE``, has no positive finite exposure time, lacks a column, or has a
-      ``WAVE`` that is not finite and strictly rising
+      ``WAVE`` that is not finite, positive and strictly rising
     """
+    import numpy as np
+
     if arm.fluxCal != FLUXCAL_ABSOLUTE:
-        raise JoinError(f"The {name} arm is {arm.fluxCal}, and only ABSOLUTE arms are joined.")
+        raise JoinError(f"The {arm.arm} arm is {arm.fluxCal}, and only ABSOLUTE arms are joined.")
     if not (np.isfinite(arm.exposureS) and arm.exposureS > 0):
-        raise JoinError(f"The {name} arm needs a positive exposure time, found {arm.exposureS!r} s.")
+        raise JoinError(f"The {arm.arm} arm needs a positive exposure time, found {arm.exposureS!r} s.")
     missing = [column for column in REQUIRED_COLUMNS if column not in arm.spectrum.columns]
     if missing:
-        raise JoinError(f"The {name} spectrum lacks the column(s) {', '.join(missing)}.")
-    wave = np.asarray(arm.spectrum[WAVE_COLUMN], dtype=float)
-    if not (np.isfinite(wave).all() and (np.diff(wave) > 0).all()):
-        raise JoinError(f"The wavelength of the {name} spectrum needs to be finite and strictly rising.")
+        raise JoinError(f"The {arm.arm} spectrum lacks the column(s) {', '.join(missing)}.")
+    wave = np.asarray(arm.spectrum[WAVE_COLUMN], dtype=np.float64)
+    if not (np.isfinite(wave).all() and (wave > 0).all() and (np.diff(wave) > 0).all()):
+        raise JoinError(f"The wavelength of the {arm.arm} spectrum needs to be finite, positive and strictly rising.")
 
 
-def _bin_range(arm: arm_spectrum, cutNm: float, isNir: bool, name: str) -> np.ndarray:
+def _bin_range(arm: arm_spectrum, cutNm: float) -> np.ndarray:
     """*flag the bins of an arm that lie on its side of the cut*
 
-    A UV-VIS bin is kept when its upper edge is at or below the cut, a NIR bin when its lower edge is at or above it.
+    A UV-VIS bin is kept when it lies wholly below the cut, a NIR bin when it lies wholly above it. The edge indices
+    come from ``covered_bin_range``.
 
     **Key Arguments:**
 
     - ``arm`` -- the ``arm_spectrum``
     - ``cutNm`` -- the wavelength of the cut (nm)
-    - ``isNir`` -- *True* for the NIR arm
-    - ``name`` -- the name of the arm, for the error message
 
     **Return:**
 
@@ -290,14 +293,21 @@ def _bin_range(arm: arm_spectrum, cutNm: float, isNir: bool, name: str) -> np.nd
 
     - ``JoinError`` -- if no bin is on the arm's side of the cut
     """
-    wave = np.asarray(arm.spectrum[WAVE_COLUMN], dtype=float)
-    halfStep = np.exp(0.5 * arm.stepKms / SPEED_OF_LIGHT_KMS)
+    import numpy as np
+
+    wave = np.asarray(arm.spectrum[WAVE_COLUMN], dtype=np.float64)
+    index = grid_index(wave, arm.stepKms)
+    isNir = arm.arm == NIR_ARM
     if isNir:
-        isKept = wave / halfStep >= cutNm * (1 - EDGE_TOLERANCE)
+        firstIndex, _ = covered_bin_range(cutNm, max(cutNm, wave.max()), arm.stepKms)
+        isKept = index >= firstIndex
     else:
-        isKept = wave * halfStep <= cutNm * (1 + EDGE_TOLERANCE)
+        _, lastIndex = covered_bin_range(min(cutNm, wave.min()), cutNm, arm.stepKms)
+        isKept = index <= lastIndex
     if not isKept.any():
-        raise JoinError(f"The {name} spectrum has no bin {'above' if isNir else 'below'} the cut at {cutNm:0.2f} nm.")
+        raise JoinError(
+            f"The {arm.arm} spectrum has no bin {'above' if isNir else 'below'} the cut at {cutNm:0.2f} nm."
+        )
     return isKept
 
 
@@ -318,6 +328,8 @@ def _joined_columns(
 
     - ``columns`` -- the columns by name, in the order of the joined table
     """
+    import numpy as np
+
     hasBackground = BACKGROUND_COLUMN in vis.spectrum.columns and BACKGROUND_COLUMN in nir.spectrum.columns
     scaled = {FLUX_COLUMN, ERR_COLUMN, BACKGROUND_COLUMN}
     names = [WAVE_COLUMN, FLUX_COLUMN, ERR_COLUMN, QUAL_COLUMN]
@@ -378,19 +390,32 @@ def join_spectra(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join_sett
 
     - ``JoinError`` -- if an arm is not ``ABSOLUTE``, lacks a column or an exposure time, has a wavelength that does not
       rise, or has no bin on its side of the cut, or if the scale factor cannot be measured
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.join_spectra import arm_spectrum, join_spectra
+
+    joined = join_spectra(
+        arm_spectrum(visSpectrum, "VIS", 17.83, 1800.0), arm_spectrum(nirSpectrum, "NIR", 13.16, 900.0), joinSettings
+    )
+    for warning in joined.warnings:
+        log.warning(warning)
+    ```
     """
-    _check_arm(visArm, "UV-VIS")
-    _check_arm(nirArm, "NIR")
-    scale = measure_nir_scale(visArm.spectrum, nirArm.spectrum, settings)
+    import pandas as pd
+
+    _check_arm(visArm)
+    _check_arm(nirArm)
+    scale = measure_nir_scale(visArm, nirArm, settings)
     edgeIndex = snap_to_edge_index(settings.joinWavelengthNm, nirArm.stepKms)
-    cutNm = float(grid_wavelength(edgeIndex - 0.5, nirArm.stepKms))
-    isVisKept = _bin_range(visArm, cutNm, False, "UV-VIS")
-    isNirKept = _bin_range(nirArm, cutNm, True, "NIR")
+    cutNm = float(bin_edges(edgeIndex, edgeIndex, nirArm.stepKms)[0])
+    isVisKept = _bin_range(visArm, cutNm)
+    isNirKept = _bin_range(nirArm, cutNm)
     columns = _joined_columns(visArm, nirArm, isVisKept, isNirKept, scale.value)
-    table = pd.DataFrame()
-    for name, values in columns.items():
-        table[name] = values
-    return joined_spectrum(table=table, scale=scale, cutWavelengthNm=cutNm, warnings=_scale_warnings(scale, settings))
+    return joined_spectrum(
+        table=pd.DataFrame(columns), scale=scale, cutWavelengthNm=cutNm, warnings=_scale_warnings(scale, settings)
+    )
 
 
 @dataclass(frozen=True)
@@ -426,6 +451,16 @@ def plan_join(visArm: arm_spectrum | None, nirArm: arm_spectrum | None) -> join_
     **Return:**
 
     - ``plan`` -- the ``join_plan``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.join_spectra import JOINED, plan_join
+
+    plan = plan_join(visArm, nirArm)
+    if plan.kind == JOINED:
+        joined = join_spectra(visArm, nirArm, joinSettings)
+    ```
     """
     arms = {name: arm for name, arm in ((VIS_ARM, visArm), (NIR_ARM, nirArm)) if arm is not None}
     isAbsolute = {name: arm.fluxCal == FLUXCAL_ABSOLUTE for name, arm in arms.items()}

@@ -75,6 +75,46 @@ def _number(block: Mapping[str, Any], key: str, allowZero: bool = False) -> floa
     return float(value)
 
 
+def _count(block: Mapping[str, Any], key: str, allowZero: bool = False) -> int:
+    """*read a whole number from the block, or raise an error that names the key*
+
+    **Key Arguments:**
+
+    - ``block`` -- the ``soxs-join`` block
+    - ``key`` -- the key to read
+    - ``allowZero`` -- *True* when 0 is a valid value, otherwise the value has to be 1 or more
+
+    **Return:**
+
+    - ``count`` -- the value as an int. A float with no fraction (``5.0``) is accepted
+    """
+    value = _number(block, key, allowZero)
+    if not value.is_integer():
+        raise ValueError(f"'{SETTINGS_BLOCK}: {key}' needs a whole number, found {block[key]!r}.")
+    return int(value)
+
+
+def _range(value: Any, key: str) -> tuple[float, float]:
+    """*read one* ``[lower, upper]`` *range, or raise an error that names the key*
+
+    **Key Arguments:**
+
+    - ``value`` -- the pair from the settings
+    - ``key`` -- the key it was read from, for the error message
+
+    **Return:**
+
+    - ``range`` -- the ``(lower, upper)`` pair, with ``0 < lower < upper``
+    """
+    isPair = isinstance(value, Sequence) and not isinstance(value, str) and len(value) == 2
+    isNumbers = isPair and all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value)
+    if not (isNumbers and 0 < value[0] < value[1]):
+        raise ValueError(
+            f"'{SETTINGS_BLOCK}: {key}' needs a [lower, upper] range with 0 < lower < upper, found {value!r}."
+        )
+    return float(value[0]), float(value[1])
+
+
 def _ranges(block: Mapping[str, Any], key: str, isRequired: bool) -> tuple[tuple[float, float], ...]:
     """*read a list of* ``[lower, upper]`` *wavelength ranges from the block, or raise an error that names the key*
 
@@ -89,11 +129,9 @@ def _ranges(block: Mapping[str, Any], key: str, isRequired: bool) -> tuple[tuple
     - ``ranges`` -- the ``(lower, upper)`` pairs, each with ``0 < lower < upper``
     """
     value = block[key]
-    pairs = [tuple(pair) for pair in value] if isinstance(value, Sequence) and not isinstance(value, str) else []
-    isValid = all(len(pair) == 2 and 0 < pair[0] < pair[1] for pair in pairs) and len(pairs) == len(value)
-    if not isValid or (isRequired and not pairs):
+    if not isinstance(value, Sequence) or isinstance(value, str) or (isRequired and not value):
         raise ValueError(f"'{SETTINGS_BLOCK}: {key}' needs a list of [lower, upper] ranges in nm, found {value!r}.")
-    return tuple((float(lower), float(upper)) for lower, upper in pairs)
+    return tuple(_range(pair, key) for pair in value)
 
 
 def read_join_settings(settings: Mapping[str, Any]) -> join_settings:
@@ -110,7 +148,17 @@ def read_join_settings(settings: Mapping[str, Any]) -> join_settings:
     **Raises:**
 
     - ``ValueError`` -- if the block or a key is missing, or a value cannot work (a window with its lower edge at or
-      above its upper edge, a scale range that does not rise, or a limit that is not positive)
+      above its upper edge, a scale range that does not rise, a limit that is not positive, or a count that is not a
+      whole number)
+
+    **Usage:**
+
+    ```python
+    import yaml
+    from soxspipe.commonutils.join_settings import read_join_settings
+
+    joinSettings = read_join_settings(yaml.safe_load(open("soxspipe.yaml")))
+    ```
     """
     if SETTINGS_BLOCK not in settings:
         raise ValueError(
@@ -132,13 +180,12 @@ def read_join_settings(settings: Mapping[str, Any]) -> join_settings:
     ]
     if missing:
         raise ValueError(f"The '{SETTINGS_BLOCK}' settings lack the key(s) {', '.join(missing)}.")
-    (scaleRange,) = _ranges({ACCEPTABLE_RANGE_KEY: [block[ACCEPTABLE_RANGE_KEY]]}, ACCEPTABLE_RANGE_KEY, True)
     return join_settings(
         joinWavelengthNm=_number(block, JOIN_WAVELENGTH_KEY),
         scaleWindowsNm=_ranges(block, SCALE_WINDOWS_KEY, True),
         telluricRegionsNm=_ranges(block, TELLURIC_REGIONS_KEY, False),
         clipSigma=_number(block, CLIP_SIGMA_KEY),
-        clipIterations=int(_number(block, CLIP_ITERATIONS_KEY, allowZero=True)),
-        minBins=int(_number(block, MIN_BINS_KEY)),
-        acceptableScaleRange=scaleRange,
+        clipIterations=_count(block, CLIP_ITERATIONS_KEY, allowZero=True),
+        minBins=_count(block, MIN_BINS_KEY),
+        acceptableScaleRange=_range(block[ACCEPTABLE_RANGE_KEY], ACCEPTABLE_RANGE_KEY),
     )

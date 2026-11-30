@@ -1,6 +1,6 @@
 # Release Notes
 
-* **FEATURE**: new `join_spectra` module joins a UV-VIS and a NIR merged spectrum: the NIR `FLUX`, `ERR` and `BGFLUX` take the UV-VIS/NIR clipped median ratio over 795 to 810 and 835 to 850 nm (no `QUAL` or telluric bin, nothing added to `ERR`, a warning outside 0.7 to 1.3), the arms are cut at 822 nm snapped to a NIR bin edge, each on its own grid, and an `EXPOSURE` column holds the exposure time of each bin's arm; an `UNCALIBRATED` arm next to an `ABSOLUTE` arm counts as failed. The new `soxs-join` block of the SOXS default settings holds the cut, windows, telluric regions, clip and limits. No recipe calls it yet, so reduction output is unchanged.
+* **FEATURE**: new join module scales the NIR spectrum to the UV-VIS, cuts at 822 nm and adds an `EXPOSURE` column, with a `soxs-join` settings block; no recipe uses it yet (DY-2368).
 
 ## v0.20.0 - November 30, 2026
 

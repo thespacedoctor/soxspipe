@@ -33,14 +33,18 @@ def _join_settings():
     return shipped_join_settings()
 
 
-def _vis_arm(visFlux=100.0, hasBackground=False, exposure=VIS_EXPOSURE_S, **kwargs):
+def _vis_arm(
+    visFlux: float = 100.0, hasBackground: bool = False, exposure: float = VIS_EXPOSURE_S, **kwargs: str
+) -> arm_spectrum:
     spectrum = calibrated_arm_spectrum(700.0, 900.0, VIS_STEP_KMS, visFlux, hasBackground=hasBackground)
-    return arm_spectrum(spectrum, VIS_STEP_KMS, exposure, **kwargs)
+    return arm_spectrum(spectrum, "VIS", VIS_STEP_KMS, exposure, **kwargs)
 
 
-def _nir_arm(nirFlux=50.0, hasBackground=False, exposure=NIR_EXPOSURE_S, **kwargs):
+def _nir_arm(
+    nirFlux: float = 50.0, hasBackground: bool = False, exposure: float = NIR_EXPOSURE_S, **kwargs: str
+) -> arm_spectrum:
     spectrum = calibrated_arm_spectrum(780.0, 1000.0, NIR_STEP_KMS, nirFlux, hasBackground=hasBackground)
-    return arm_spectrum(spectrum, NIR_STEP_KMS, exposure, **kwargs)
+    return arm_spectrum(spectrum, "NIR", NIR_STEP_KMS, exposure, **kwargs)
 
 
 def test_the_cut_sits_on_a_nir_bin_edge_within_half_a_bin_of_the_setting(joinSettings) -> None:
@@ -319,7 +323,7 @@ def test_an_arm_that_lacks_a_needed_column_fails_the_join_and_names_the_column(j
     # ARRANGE
     vis = _vis_arm()
     nir = _nir_arm()
-    nir = arm_spectrum(nir.spectrum.drop(columns=[missing]), NIR_STEP_KMS, NIR_EXPOSURE_S)
+    nir = arm_spectrum(nir.spectrum.drop(columns=[missing]), "NIR", NIR_STEP_KMS, NIR_EXPOSURE_S)
 
     # ACT / ASSERT
     with pytest.raises(JoinError, match=missing):
@@ -332,16 +336,16 @@ def test_an_arm_whose_wavelength_does_not_increase_fails_the_join(joinSettings) 
     vis.spectrum.loc[vis.spectrum.index[5], "WAVE"] = vis.spectrum["WAVE"].iloc[4]
 
     # ACT / ASSERT
-    with pytest.raises(JoinError, match="UV-VIS"):
+    with pytest.raises(JoinError, match="VIS"):
         join_spectra(vis, _nir_arm(), joinSettings)
 
 
 def test_a_cut_that_leaves_an_arm_with_no_bin_fails_the_join(joinSettings) -> None:
     # ARRANGE: THE UV-VIS ARM STARTS ABOVE THE CUT
-    vis = arm_spectrum(calibrated_arm_spectrum(830.0, 900.0, VIS_STEP_KMS), VIS_STEP_KMS, VIS_EXPOSURE_S)
+    vis = arm_spectrum(calibrated_arm_spectrum(830.0, 900.0, VIS_STEP_KMS), "VIS", VIS_STEP_KMS, VIS_EXPOSURE_S)
 
     # ACT / ASSERT
-    with pytest.raises(JoinError, match="UV-VIS"):
+    with pytest.raises(JoinError, match="VIS"):
         join_spectra(vis, _nir_arm(), joinSettings)
 
 

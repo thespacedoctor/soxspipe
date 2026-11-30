@@ -53,7 +53,4 @@ def calibrated_arm_spectrum(
     columns["ERR_COUNTS"] = errValues / 2.0
     columns["SNR"] = np.full(wave.shape, 1.0 / errorFraction)
     columns["QUAL"] = np.zeros(wave.shape, dtype=np.int32)
-    spectrum = pd.DataFrame()
-    for name, values in columns.items():
-        spectrum[name] = values
-    return spectrum
+    return pd.DataFrame(columns)

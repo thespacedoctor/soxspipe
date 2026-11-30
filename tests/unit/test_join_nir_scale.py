@@ -9,9 +9,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 import numpy as np
+import pandas as pd
 import pytest
 
-from soxspipe.commonutils.join_spectra import JoinError, measure_nir_scale
+from soxspipe.commonutils.join_settings import join_settings
+from soxspipe.commonutils.join_spectra import JoinError, arm_spectrum, measure_nir_scale, nir_scale
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE
 from tests.factories.join_spectra import (
     NIR_STEP_KMS,
@@ -28,6 +30,12 @@ STACK_REJECTED = 8
 @pytest.fixture(name="joinSettings")
 def _join_settings():
     return shipped_join_settings()
+
+
+def _scale(vis: pd.DataFrame, nir: pd.DataFrame, settings: join_settings) -> nir_scale:
+    visArm = arm_spectrum(vis, "VIS", VIS_STEP_KMS, 1800.0)
+    nirArm = arm_spectrum(nir, "NIR", NIR_STEP_KMS, 900.0)
+    return measure_nir_scale(visArm, nirArm, settings)
 
 
 def _vis(flux=100.0):
@@ -48,7 +56,7 @@ def test_the_scale_is_the_vis_median_over_the_nir_median_when_the_arms_are_flat(
     vis, nir = _vis(100.0), _nir(50.0)
 
     # ACT
-    scale = measure_nir_scale(vis, nir, joinSettings)
+    scale = _scale(vis, nir, joinSettings)
 
     # ASSERT
     assert scale.value == pytest.approx(2.0)
@@ -60,7 +68,7 @@ def test_flux_outside_the_windows_does_not_change_the_scale(joinSettings) -> Non
     nir = _nir(lambda wave: np.where(wave > 860, 1.0, 50.0))
 
     # ACT
-    scale = measure_nir_scale(vis, nir, joinSettings)
+    scale = _scale(vis, nir, joinSettings)
 
     # ASSERT
     assert scale.value == pytest.approx(2.0)
@@ -75,7 +83,7 @@ def test_a_bin_with_any_qual_bit_is_left_out_of_the_scale(joinSettings, bit: int
     vis.loc[flagged, "FLUX"] = 0.0 if bit == QUAL_NO_DATA else 1000.0
 
     # ACT
-    scale = measure_nir_scale(vis, nir, joinSettings)
+    scale = _scale(vis, nir, joinSettings)
 
     # ASSERT
     assert scale.value == pytest.approx(2.0)
@@ -88,7 +96,7 @@ def test_a_bin_in_a_telluric_region_is_left_out_of_both_arms(joinSettings) -> No
     nir = _nir(lambda wave: np.where((wave >= 800) & (wave <= 845), 1000.0, 50.0))
 
     # ACT
-    scale = measure_nir_scale(vis, nir, wideSettings)
+    scale = _scale(vis, nir, wideSettings)
 
     # ASSERT
     assert scale.value == pytest.approx(2.0)
@@ -100,7 +108,7 @@ def test_a_bin_with_no_finite_flux_is_left_out_of_the_scale(joinSettings) -> Non
     nir.loc[np.flatnonzero(_in_windows(nir, joinSettings.scaleWindowsNm))[::2], "FLUX"] = np.nan
 
     # ACT
-    scale = measure_nir_scale(vis, nir, joinSettings)
+    scale = _scale(vis, nir, joinSettings)
 
     # ASSERT
     assert scale.value == pytest.approx(2.0)
@@ -114,15 +122,30 @@ def test_the_clip_removes_a_large_fraction_of_outliers_that_would_move_the_media
     vis.loc[inWindows[: int(0.4 * inWindows.size)], "FLUX"] = 200.0
 
     # ACT
-    scale = measure_nir_scale(vis, nir, joinSettings)
+    scale = _scale(vis, nir, joinSettings)
 
     # ASSERT
     assert scale.value == pytest.approx(2.0, abs=0.006)
 
 
+def test_zero_clip_iterations_leave_the_flux_unclipped(joinSettings) -> None:
+    # ARRANGE: THE SAME OUTLIERS AS THE CLIP TEST, WITH THE CLIP SWITCHED OFF
+    vis, nir = _vis(100.0), _nir(50.0)
+    inWindows = np.flatnonzero(_in_windows(vis, joinSettings.scaleWindowsNm))
+    vis.loc[inWindows, "FLUX"] = 100.0 + ((np.arange(inWindows.size) % 7) - 3) / 3.0
+    vis.loc[inWindows[: int(0.4 * inWindows.size)], "FLUX"] = 200.0
+    unclipped = np.median(vis["FLUX"].to_numpy()[inWindows]) / 50.0
+
+    # ACT
+    scale = _scale(vis, nir, replace(joinSettings, clipIterations=0))
+
+    # ASSERT
+    assert scale.value == pytest.approx(unclipped)
+
+
 def test_the_scale_error_is_zero_for_flat_arms(joinSettings) -> None:
     # ARRANGE / ACT
-    scale = measure_nir_scale(_vis(100.0), _nir(50.0), joinSettings)
+    scale = _scale(_vis(100.0), _nir(50.0), joinSettings)
 
     # ASSERT
     assert scale.error == 0.0
@@ -138,7 +161,7 @@ def test_the_scale_error_propagates_the_mad_standard_error_of_each_median(joinSe
     standardError = 1.4826 * np.median(np.abs(values - median)) / np.sqrt(values.size)
 
     # ACT
-    scale = measure_nir_scale(vis, nir, joinSettings)
+    scale = _scale(vis, nir, joinSettings)
 
     # ASSERT
     assert scale.value == pytest.approx(median / 50.0)
@@ -150,7 +173,7 @@ def test_the_scale_reports_how_many_bins_each_arm_gave(joinSettings) -> None:
     vis, nir = _vis(), _nir()
 
     # ACT
-    scale = measure_nir_scale(vis, nir, joinSettings)
+    scale = _scale(vis, nir, joinSettings)
 
     # ASSERT
     assert scale.visBinCount == int(_in_windows(vis, joinSettings.scaleWindowsNm).sum())
@@ -165,7 +188,7 @@ def test_an_arm_with_too_few_bins_in_the_windows_fails_the_join(joinSettings) ->
 
     # ACT / ASSERT
     with pytest.raises(JoinError, match="NIR"):
-        measure_nir_scale(vis, nir, strict)
+        _scale(vis, nir, strict)
 
 
 def test_a_median_flux_that_is_not_positive_fails_the_join(joinSettings) -> None:
@@ -174,7 +197,7 @@ def test_a_median_flux_that_is_not_positive_fails_the_join(joinSettings) -> None
 
     # ACT / ASSERT
     with pytest.raises(JoinError, match="positive"):
-        measure_nir_scale(_vis(), nir, joinSettings)
+        _scale(_vis(), nir, joinSettings)
 
 
 def test_the_scale_does_not_change_the_input_spectra(joinSettings) -> None:
@@ -183,7 +206,7 @@ def test_the_scale_does_not_change_the_input_spectra(joinSettings) -> None:
     visBefore, nirBefore = vis.copy(), nir.copy()
 
     # ACT
-    measure_nir_scale(vis, nir, joinSettings)
+    _scale(vis, nir, joinSettings)
 
     # ASSERT
     assert vis.equals(visBefore)

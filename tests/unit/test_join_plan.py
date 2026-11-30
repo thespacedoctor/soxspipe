@@ -23,7 +23,7 @@ pytestmark = pytest.mark.unit
 
 def _arm(arm: str, fluxCal: str) -> arm_spectrum:
     step = VIS_STEP_KMS if arm == "VIS" else NIR_STEP_KMS
-    return arm_spectrum(calibrated_arm_spectrum(800.0, 801.0, step), step, 900.0, fluxCal)
+    return arm_spectrum(calibrated_arm_spectrum(800.0, 801.0, step), arm, step, 900.0, fluxCal)
 
 
 def test_two_absolute_arms_give_one_joined_product() -> None:
