@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .barycentric_correction import with_soxs_velocity_cards
 from .base_util import base_util
 from .extraction_notes import extraction_note_logger, format_extraction_notes
 from .figure_guard import closes_its_figures
@@ -30,7 +31,7 @@ from .sky_shift_error import (
 )
 from .spectrum_columns import ERR_COUNTS_COLUMN, is_soxs_instrument
 from .spectrum_names import SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
-from .wavelength_keywords import with_merged_spectrum_cards, with_soxs_velocity_cards
+from .wavelength_keywords import with_merged_spectrum_cards
 
 if TYPE_CHECKING:
     import numpy as np
@@ -886,8 +887,8 @@ class horne_extraction(base_util):
 
         The not-flattened spectrum feeds the response only, so it gets no wavelength-calibration, resolution or
         ``SPEC_SYE`` cards (DY-2358, DY-2359). It still gets ``SPECSYS`` and the velocity cards, as every merged
-        spectrum does (DY-2361). ``SPEC_SYE`` is the largest ``SKY SHIFT O<n> ERR`` in the QC table. The cards go on a
-        copy.
+        spectrum does (rule DY-2303, code DY-2361). ``SPEC_SYE`` is the largest ``SKY SHIFT O<n> ERR`` in the QC table.
+        The cards go on a copy.
 
         **Key Arguments:**
 

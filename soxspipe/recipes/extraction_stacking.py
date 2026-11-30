@@ -25,7 +25,8 @@ from soxspipe.commonutils.spectrum_columns import (
 )
 from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL, SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
 from soxspipe.commonutils.toolkit import utcnow_string
-from soxspipe.commonutils.wavelength_keywords import with_merged_spectrum_cards, with_soxs_velocity_cards
+from soxspipe.commonutils.barycentric_correction import with_soxs_velocity_cards
+from soxspipe.commonutils.wavelength_keywords import with_merged_spectrum_cards
 
 if TYPE_CHECKING:
     import numpy as np
@@ -335,7 +336,7 @@ class extraction_stacking:
         self.update_fits_keywords(frame=self.masterHeaderFrame)
         # THE NOT-FLATTENED SPECTRUM FEEDS THE RESPONSE ONLY, SO IT CARRIES NO FRAME ACCOUNTING
         # ITS HEADER IS THE MASTER HEADER WITHOUT THE POINTING RA AND DEC (DY-2357), BUT IT STILL HAS SPECSYS AND THE
-        # VELOCITY CARDS, AS EVERY MERGED SPECTRUM DOES (DY-2361)
+        # VELOCITY CARDS, AS EVERY MERGED SPECTRUM DOES (RULE DY-2303, CODE DY-2361)
         if notFlattened:
             header = with_soxs_velocity_cards(
                 without_pointing(self.masterHeaderFrame.header), self.onTargetFrames, self.settings, self.log

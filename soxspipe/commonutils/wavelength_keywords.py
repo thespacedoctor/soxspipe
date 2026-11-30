@@ -31,17 +31,11 @@ Date Created
 from __future__ import annotations
 
 import copy
-import logging
 import math
-from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from typing import Any
 
 from soxspipe.commonutils.sky_shift_error import SKY_SHIFT_ERROR_QC_PATTERN
-
-if TYPE_CHECKING:
-    from astropy.io.fits import Header
-
-    from soxspipe.commonutils.on_target_frames import on_target_frame
 
 SOXS_INSTRUMENT = "soxs"
 
@@ -259,51 +253,22 @@ def with_wavelength_keywords(
     return stamped
 
 
-def with_soxs_velocity_cards(
-    header: Header,
-    entries: Sequence[on_target_frame] | None,
-    settings: Mapping[str, Any],
-    log: logging.Logger | None = None,
-) -> Header:
-    """*give a SOXS merged spectrum header the topocentric frame and the velocity of its frames, on a copy*
-
-    Every merged spectrum writes ``SPECSYS``, the not-flattened spectrum of a standard star too (DY-2303). An
-    X-Shooter header gets an unchanged copy, because its code paths do not change. See ``with_velocity_cards``.
-
-    **Key Arguments:**
-
-    - ``header`` -- the header to stamp. It is not changed
-    - ``entries`` -- the on-target list of the spectrum, or None
-    - ``settings`` -- the settings dictionary
-    - ``log`` -- logger. Default *None*
-
-    **Return:**
-
-    - ``stamped`` -- a stamped copy of ``header``
-
-    **Usage:**
-
-    ```python
-    from soxspipe.commonutils.wavelength_keywords import with_soxs_velocity_cards
-    header = with_soxs_velocity_cards(header, self.onTargetFrames, self.settings, self.log)
-    ```
-    """
-    from soxspipe.commonutils.barycentric_correction import with_velocity_cards
-
-    if not _is_soxs(settings):
-        return copy.deepcopy(header)
-    return with_velocity_cards(header, entries, log)
-
-
 def with_merged_spectrum_cards(
-    header: Any, entries: Any, dispMapPath: Any, arm: str, kw: Any, settings: Any, log: Any, qc: Any = None
+    header: Any,
+    entries: Any,
+    dispMapPath: Any,
+    arm: str,
+    kw: Any,
+    settings: Mapping[str, Any],
+    log: Any,
+    qc: Any = None,
 ) -> Any:
     """*give a header every card a merged spectrum takes from its recipe, on a copy*
 
     The frame-accounting and target position cards of the on-target list, then the wavelength-calibration and
-    resolution cards, then (SOXS only) the topocentric frame and the velocity of the on-target frames (DY-2361). The
-    three places that write a merged spectrum header use this one composition. The final science spectrum is shifted
-    to the barycentric frame later, after flux calibration.
+    resolution cards, then (SOXS only) the topocentric frame and the velocity of the on-target frames (rule DY-2303,
+    code DY-2361). The three places that write a merged spectrum header use this one composition. The final science
+    spectrum is shifted to the barycentric frame later, after flux calibration.
 
     **Key Arguments:**
 
@@ -329,6 +294,7 @@ def with_merged_spectrum_cards(
     )
     ```
     """
+    from soxspipe.commonutils.barycentric_correction import with_soxs_velocity_cards
     from soxspipe.commonutils.on_target_frames import with_frame_accounting
 
     stamped = with_frame_accounting(header, entries, log)

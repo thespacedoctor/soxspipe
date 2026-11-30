@@ -32,6 +32,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from typing import Any
+
     from astropy.io.fits import Header
 
     from soxspipe.commonutils.on_target_frames import on_target_frame
@@ -299,6 +302,43 @@ def with_velocity_cards(
         for keyword, value, comment in velocity_cards(correction):
             set_header_card(stamped, keyword, value, comment)
     return stamped
+
+
+def with_soxs_velocity_cards(
+    header: Header,
+    entries: Sequence[on_target_frame] | None,
+    settings: Mapping[str, Any],
+    log: logging.Logger | None = None,
+) -> Header:
+    """*give a SOXS merged spectrum header the topocentric frame and the velocity of its frames, on a copy*
+
+    Every merged spectrum has ``SPECSYS`` and the velocity cards, the not-flattened spectrum of a standard star too
+    (rule DY-2303, code DY-2361). An X-Shooter header gets an unchanged copy, because its code paths do not change. See
+    ``with_velocity_cards``.
+
+    **Key Arguments:**
+
+    - ``header`` -- the header to stamp. It is not changed
+    - ``entries`` -- the on-target list of the spectrum, or None
+    - ``settings`` -- the settings dictionary
+    - ``log`` -- logger. Default *None*
+
+    **Return:**
+
+    - ``stamped`` -- a stamped copy of ``header``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.barycentric_correction import with_soxs_velocity_cards
+    header = with_soxs_velocity_cards(header, self.onTargetFrames, self.settings, self.log)
+    ```
+    """
+    from soxspipe.commonutils.spectrum_columns import is_soxs_instrument
+
+    if not is_soxs_instrument(settings.get("instrument", "soxs")):
+        return copy.deepcopy(header)
+    return with_velocity_cards(header, entries, log)
 
 
 def apply_barycentric_correction(

@@ -19,7 +19,7 @@ from astropy.table import Table
 
 from soxspipe.commonutils.barycentric_correction import SPEED_OF_LIGHT_KMS
 from soxspipe.commonutils.phase3_check_barycentric import MAX_VELOCITY_KMS
-from soxspipe.recipes import soxs_nod, soxs_offset
+from soxspipe.recipes import soxs_nod, soxs_offset, soxs_stare
 from tests.factories import pipeline_settings, response_product_fits
 from tests.integration.test_merged_spectrum_header import (
     NOD_NAMES,
@@ -41,16 +41,20 @@ pytestmark = pytest.mark.integration
 
 NOD_ON_NAMES = ["nod-A1.fits", "nod-A2.fits"]
 OFFSET_ON_NAMES = ["off-ON1.fits", "off-ON2.fits"]
+RECIPE_NAMES = {soxs_nod: "soxs-nod", soxs_offset: "soxs-offset", soxs_stare: "soxs-stare"}
 RECIPES = [
     pytest.param(soxs_nod, NOD_NAMES, NOD_ON_NAMES, id="nod"),
     pytest.param(soxs_offset, OFFSET_NAMES, OFFSET_ON_NAMES, id="offset"),
 ]
+# THE STARE RECIPE STACKS THE EXTRACTIONS OF ITS NOD POSITIONS WITH THE SAME MIXIN
+ALL_RECIPES = [*RECIPES, pytest.param(soxs_stare, NOD_NAMES, NOD_ON_NAMES, id="stare")]
 
 
 def _science_recipe(
     recipeClass: type, tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, names: list[str], onNames: list[str]
 ) -> Any:
     recipe = _with_target_list(_recipe(recipeClass, tmp_path, log, monkeypatch, names), log, onNames)
+    recipe.recipeName = RECIPE_NAMES[recipeClass]
     recipe.generateReponseCurve = False
     return recipe
 
@@ -423,11 +427,12 @@ def test_the_stare_recipe_leaves_the_spectrum_of_a_standard_star_topocentric(
     assert recipe.barycentricCorrection is None
 
 
-def test_a_spectrum_that_is_not_final_is_never_shifted_whatever_the_recipe(
-    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("recipeClass", "names", "onNames"), ALL_RECIPES)
+def test_a_spectrum_that_is_not_final_stays_topocentric_in_nod_offset_and_stare(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, recipeClass: type, names: list[str], onNames: list[str]
 ) -> None:
     # ARRANGE
-    recipe = _science_recipe(soxs_nod, tmp_path, log, monkeypatch, NOD_NAMES, NOD_ON_NAMES)
+    recipe = _science_recipe(recipeClass, tmp_path, log, monkeypatch, names, onNames)
     _, filePath = recipe.stack_extractions([_spectrum()])
     topocentric = _wave(filePath)
 
@@ -459,10 +464,27 @@ def test_the_not_flattened_spectrum_of_a_standard_is_topocentric_and_has_the_vel
     assert "ESO QC VRAD HELICOR" in header
 
 
-def test_the_standard_star_check_is_one_method_for_every_recipe_that_stacks_extractions() -> None:
-    # ASSERT: THE MIXIN HOLDS IT, SO NOD, OFFSET AND STARE ALL ANSWER THE SAME WAY
-    from soxspipe.recipes import soxs_stare
-    from soxspipe.recipes.extraction_stacking import extraction_stacking
+@pytest.mark.parametrize(("recipeClass", "names", "onNames"), ALL_RECIPES)
+def test_nod_offset_and_stare_shift_a_science_spectrum_and_leave_a_standard_topocentric(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, recipeClass: type, names: list[str], onNames: list[str]
+) -> None:
+    # ARRANGE: ONE SCIENCE SPECTRUM AND ONE STANDARD-STAR SPECTRUM, WRITTEN BY THE SAME RECIPE CLASS
+    for folder in ("science", "standard"):
+        (tmp_path / folder).mkdir()
+    science = _science_recipe(recipeClass, tmp_path / "science", log, monkeypatch, names, onNames)
+    standard = _science_recipe(recipeClass, tmp_path / "standard", log, monkeypatch, names, onNames)
+    standard.generateReponseCurve = True
+    paths = {}
+    for label, recipe in (("science", science), ("standard", standard)):
+        _, paths[label] = recipe.stack_extractions([_spectrum()])
+    unshifted = {label: _wave(path) for label, path in paths.items()}
 
-    for recipeClass in (soxs_nod, soxs_offset, soxs_stare):
-        assert recipeClass._is_standard_star is extraction_stacking._is_standard_star
+    # ACT
+    science._barycentre_science_spectrum()
+    standard._barycentre_science_spectrum()
+
+    # ASSERT
+    assert fits.getheader(paths["science"])["SPECSYS"] == "BARYCENT"
+    assert not np.array_equal(_wave(paths["science"]), unshifted["science"])
+    assert fits.getheader(paths["standard"])["SPECSYS"] == "TOPOCENT"
+    np.testing.assert_array_equal(_wave(paths["standard"]), unshifted["standard"])
