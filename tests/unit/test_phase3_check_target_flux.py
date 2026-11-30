@@ -34,7 +34,8 @@ def test_a_good_target_and_flux_product_has_no_failure(tmp_path: Path, log: obje
     extension = {keyword: value for keyword, value in primary.items() if keyword in ("RA", "DEC")}
 
     # ACT / ASSERT
-    assert failure_messages(tmp_path, log, primary=primary, extension=extension) == []
+    isUncalibrated = primary.get("FLUXCAL") == "UNCALIBRATED"
+    assert failure_messages(tmp_path, log, primary=primary, extension=extension, uncalibrated=isUncalibrated) == []
 
 
 def test_an_absolute_spectrum_must_have_a_flux_error_of_minus_two(tmp_path: Path, log: object) -> None:

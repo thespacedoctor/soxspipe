@@ -211,7 +211,7 @@ def test_a_good_exposure_column_is_accepted(tmp_path: Path, log: object) -> None
     failures = failure_messages(
         tmp_path,
         log,
-        columns={"EXPOSURE": np.full(SPECTRUM_LENGTH, 600.0)},
+        columns={"EXPOSURE": np.full(SPECTRUM_LENGTH, 600.0, dtype=np.float32)},
         columnCards={"EXPOSURE": ("s", "time.duration;obs.exposure", "")},
     )
 

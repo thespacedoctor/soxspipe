@@ -73,6 +73,7 @@ CHECK_MODULES = (
     "soxspipe.commonutils.phase3_check_barycentric",
     "soxspipe.commonutils.phase3_check_file",
     "soxspipe.commonutils.phase3_check_table",
+    "soxspipe.commonutils.phase3_check_spectrum_columns",
 )
 
 # SAID ONCE FOR A FILE THAT IS NOT NAMED AS A PHASE 3 PRODUCT, SO ITS OUTPUT DOES NOT READ AS A BROKEN FILE

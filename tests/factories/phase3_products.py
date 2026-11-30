@@ -18,17 +18,19 @@ PRODUCT_NAME = "SOXS_20260102T030405_STARE_ph3.fits"
 SPECTRUM_LENGTH = 6
 WAVE_START_NM = 600.0
 WAVE_STEP_NM = 0.5
-FLUX_UNIT = "erg / (s cm2 Angstrom)"
+FLUX_UNIT = "erg.cm**(-2).s**(-1).angstrom**(-1)"
+COUNT_UNIT = "count"
 AIR_WAVELENGTH_UCD = "em.wl;obs.atmos"
 SPEC_UTYPE = "spec:Data.SpectralAxis.Value"
 FLUX_UTYPE = "spec:Data.FluxAxis.Value"
 ERR_UTYPE = "spec:Data.FluxAxis.Accuracy.StatError"
+QUAL_UTYPE = "spec:Data.FluxAxis.Accuracy.QualityStatus"
 ESO_FLUX_UTYPE = "eso:Data.FluxAxis.Value"
 ESO_ERR_UTYPE = "eso:Data.FluxAxis.Accuracy.StatError"
-MAIN_FLUX_UCD = "phot.flux.density;em.wl;meta.main"
-MAIN_ERR_UCD = "stat.error;phot.flux.density;em.ql;meta.main"
-OTHER_FLUX_UCD = "phot.flux.density;em.wl"
-OTHER_ERR_UCD = "stat.error;phot.flux.density;em.ql"
+MAIN_FLUX_UCD = "phot.flux.density;em.wl;src.net;meta.main"
+MAIN_ERR_UCD = "stat.error;phot.flux.density;em.wl;src.net;meta.main"
+OTHER_FLUX_UCD = "phot.count;src.net"
+OTHER_ERR_UCD = "stat.error;phot.count;src.net"
 
 # KEYWORDS OF THE PRIMARY HEADER, WITH A VALUE FOR EVERY ONE THE PHASE 3 STANDARD LISTS FOR A SPECTRUM
 PRIMARY_CARDS: dict[str, object] = {
@@ -60,7 +62,7 @@ PRIMARY_CARDS: dict[str, object] = {
     "WAVELMIN": WAVE_START_NM,
     "WAVELMAX": WAVE_START_NM + WAVE_STEP_NM * (SPECTRUM_LENGTH - 1),
     "SPEC_BIN": WAVE_STEP_NM,
-    "SNR": 12.5,
+    "SNR": 10.0,
     "SPEC_RES": 5500.0,
     # LAMRMS / sqrt(LAMNLIN), AS THE STANDARD DEFINES SPEC_ERR
     "SPEC_ERR": 0.004 / 120**0.5,
@@ -87,14 +89,19 @@ EXTENSION_CARDS: dict[str, object] = {
     "SPEC_BW": WAVE_STEP_NM * (SPECTRUM_LENGTH - 1),
 }
 
+# THE FLUX AND ERROR OF AN UNCALIBRATED PRODUCT HOLD THE COUNTS: UNIT, TUCD, TUTYP
+COUNT_FLUX_CARDS = (COUNT_UNIT, "phot.count;src.net;meta.main", FLUX_UTYPE)
+COUNT_ERR_CARDS = (COUNT_UNIT, "stat.error;phot.count;src.net;meta.main", ERR_UTYPE)
+UNCALIBRATED_PRIMARY: dict[str, object] = {"FLUXCAL": "UNCALIBRATED", "FLUXERR": -1.0}
+
 # THE COLUMNS IN ORDER: NAME, UNIT, TUCD, TUTYP
 COLUMN_LAYOUT = (
     ("WAVE", "nm", AIR_WAVELENGTH_UCD, SPEC_UTYPE),
     ("FLUX", FLUX_UNIT, MAIN_FLUX_UCD, FLUX_UTYPE),
     ("ERR", FLUX_UNIT, MAIN_ERR_UCD, ERR_UTYPE),
-    ("QUAL", "", "meta.code.qual", "eso:Data.FluxAxis.Quality"),
-    ("FLUX_COUNTS", "adu", OTHER_FLUX_UCD, ESO_FLUX_UTYPE),
-    ("ERR_COUNTS", "adu", OTHER_ERR_UCD, ESO_ERR_UTYPE),
+    ("QUAL", "", "meta.code.qual", QUAL_UTYPE),
+    ("FLUX_COUNTS", COUNT_UNIT, OTHER_FLUX_UCD, ESO_FLUX_UTYPE),
+    ("ERR_COUNTS", COUNT_UNIT, OTHER_ERR_UCD, ESO_ERR_UTYPE),
 )
 
 
@@ -102,11 +109,11 @@ def _default_arrays() -> dict[str, np.ndarray]:
     wave = WAVE_START_NM + WAVE_STEP_NM * np.arange(SPECTRUM_LENGTH)
     return {
         "WAVE": wave,
-        "FLUX": np.full(SPECTRUM_LENGTH, 1.0e-16),
-        "ERR": np.full(SPECTRUM_LENGTH, 1.0e-17),
+        "FLUX": np.full(SPECTRUM_LENGTH, 1.0e-16, dtype=np.float32),
+        "ERR": np.full(SPECTRUM_LENGTH, 1.0e-17, dtype=np.float32),
         "QUAL": np.zeros(SPECTRUM_LENGTH, dtype=np.int32),
-        "FLUX_COUNTS": np.full(SPECTRUM_LENGTH, 100.0),
-        "ERR_COUNTS": np.full(SPECTRUM_LENGTH, 10.0),
+        "FLUX_COUNTS": np.full(SPECTRUM_LENGTH, 100.0, dtype=np.float32),
+        "ERR_COUNTS": np.full(SPECTRUM_LENGTH, 10.0, dtype=np.float32),
     }
 
 
@@ -150,13 +157,19 @@ def phase3_spectrum_file(
     dropColumns: tuple[str, ...] = (),
     columnCards: Mapping[str, tuple[str, str, str]] | None = None,
     mode: str = PER_ARM_MODE,
+    uncalibrated: bool = False,
 ) -> Path:
     """Write a good one-row `SCIENCE.SPECTRUM` product with the real Phase 3 table writer.
 
     ``primary`` and ``extension`` change header cards, and an override of ``None`` removes the card.
     ``columns`` replaces or adds column arrays, ``dropColumns`` leaves columns out, and ``columnCards`` replaces the
-    ``(unit, TUCD, TUTYP)`` of a column.
+    ``(unit, TUCD, TUTYP)`` of a column. ``uncalibrated`` makes the product one in counts: ``FLUXCAL`` is
+    ``UNCALIBRATED``, ``FLUX`` and ``ERR`` are in counts, and there are no count columns.
     """
+    if uncalibrated:
+        primary = {**UNCALIBRATED_PRIMARY, **(primary or {})}
+        dropColumns = (*dropColumns, "FLUX_COUNTS", "ERR_COUNTS")
+        columnCards = {"FLUX": COUNT_FLUX_CARDS, "ERR": COUNT_ERR_CARDS, **(columnCards or {})}
     header = fits.Header(_apply_overrides(PRIMARY_CARDS, primary))
     table = _spectrum_table(columns, dropColumns, columnCards)
     tableCards = _apply_overrides({**EXTENSION_CARDS, **table.meta}, extension)
@@ -203,3 +216,42 @@ def add_cards(
         hdus[1].header.update(extension or {})
 
     return rewrite_product(path, add)
+
+
+def phase3_file_from_projection(
+    destination: Path,
+    log: object,
+    projection: object,
+    *,
+    primary: Mapping[str, object] | None = None,
+    extension: Mapping[str, object] | None = None,
+    strict: bool = True,
+) -> Path:
+    """Write a `phase3_spectrum` projection with the real Phase 3 table writer, under the cards a recipe adds.
+
+    The primary header is the good one of ``phase3_spectrum_file`` with the projection's cards on top. The extension
+    keeps the cards of the projection's table and gets the remaining ones of a good product, with ``SPEC_VAL`` and
+    ``SPEC_BW`` from the projection's wavelength range.
+    """
+    cards = {keyword: value for keyword, value, _ in projection.cards}
+    header = fits.Header(_apply_overrides({**PRIMARY_CARDS, **cards}, primary))
+    table = projection.table.copy()
+    wavelmin, wavelmax = cards["WAVELMIN"], cards["WAVELMAX"]
+    recipeCards = {
+        **EXTENSION_CARDS,
+        "SPEC_VAL": (wavelmin + wavelmax) / 2,
+        "SPEC_BW": wavelmax - wavelmin,
+    }
+    recipeCards = {keyword: value for keyword, value in recipeCards.items() if keyword not in table.meta}
+    table.meta.update(_apply_overrides(recipeCards, extension))
+    write_fits_table_to_disk(
+        log=log,
+        settings=pipeline_settings(destination.parent),
+        header=header,
+        tables=[table],
+        filePath=destination,
+        phase3=PER_ARM_MODE,
+        extname="SPECTRUM",
+        strict=strict,
+    )
+    return destination
