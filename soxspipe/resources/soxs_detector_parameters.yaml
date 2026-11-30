@@ -114,6 +114,28 @@ VIS:
   sky-shift-uncertainty-nm:
     untuned: 0.0754
     attached-arc: 0.0051
+  # THE ROTATOR FLEXURE (DY-2486): THE SHIFT OF AN ORDER'S LINES AGAINST A DAYTIME ARC (ROTATOR PARKED AT 0 deg) AS A FUNCTION OF ESO ADA ABSROT,
+  # F(th) = c + cos * cos(th) + sin * sin(th). px ALONG THE DISPERSION AXIS, SCIENCE MINUS CALIBRATION, POSITIVE = FEATURES MOVE TO LARGER PIXELS,
+  # THE SAME SIGN AS SKY SHIFT O<n> PX. ONLY r (ORDER 1) AND i (ORDER 4): u AND g ARE DOMINATED BY THE THERMAL TERM AND STAY ON ug-wavelength-transfer
+  # c, cos, sin ARE THE POOLED FITS OF 61 MULTI-PINHOLE ARCS ON 17 NIGHTS (P32.14 output/dy-2486/curve_fits.csv, "VIS arc r/i pooled")
+  # rms_px IS THE RMS OF SKY SHIFT MINUS F(sci) - F(arc) ON 25 UNTUNED JUNE/JULY 2026 FRAMES (r 0.447, i 0.555 px; output/dy-2486/sky_comparison.json),
+  # NOT A LEAVE-ONE-NIGHT-OUT RMS (THE NIR VALUE BELOW IS)
+  rotator-flexure-model:
+    orders:
+      1:
+        c: 0.213
+        cos: -0.796
+        sin: -1.485
+        rms_px: 0.45
+      4:
+        c: 0.55
+        cos: -1.115
+        sin: -1.446
+        rms_px: 0.56
+    fit_date: "2026-11-27"
+    n_arcs: 61
+    n_nights: 17
+    source: "P32.14 output/dy-2486/fit_curves.py (61 VIS multi-pinhole arcs, pooled fit, DY-2486 ruling 2026-11-29)"
 
 NIR:
   # AMOUNT RAW-FRAMES NEED ROTATED BEFORE REDUCTION
@@ -159,6 +181,7 @@ NIR:
     single:
       #1x1: SOXS_SPH_TAB_NIR_Xe.fits
       # DY-2470: O11 HgI 1719.867 AND 1732.941 TAKE THEIR NIST OBSERVED VALUES, AS IN THE MULTI-PINHOLE TABLE
+      # DY-2484: O11 AND O12 HgI 1692.090 (WAS 1692.027, POSITIONS UNCHANGED); THE O11 NeI 1716.194 SET IS REMOVED
       1x1: ArHgNeXe_clean_within_2.0pixel.fits
     multi:
       # 1x1: SOXS_MPH_TAB_NIR_Xe.fits
@@ -172,6 +195,8 @@ NIR:
       # DY-2424: O10 ArI 1863.2289 AND 1874.5005 (REMOVED IN DY-2173) RESTORED AT THEIR NIST Ar I LEVEL-RITZ VALUES
       # DY-2470: O11 HgI 1719.828 AND 1732.896 (RITZ) MOVED TO THEIR NIST OBSERVED VALUES 1719.867 AND 1732.941, WHERE THE
       # ARC PUTS THEM (THE RITZ VALUES READ 0.4 A OFF); POSITIONS UNCHANGED
+      # DY-2484: O11 AND O12 HgI 1692.027 (RITZ) MOVED TO 1692.090, WHERE THE ARC PUTS IT (IT READ 0.8 A OFF IN BOTH ORDERS),
+      # POSITIONS UNCHANGED; THE O11 NeI 1716.194 SET (+0.3 A OFF ON EVERY NIGHT, CAUSE NOT PROVEN) IS REMOVED
       1x1: SOXS_MPH_TAB_NIR_ArHgNeXe.fits
   mid_slit_index: 4
   spectral format table: SOXS_SPECTRAL_FORMAT_TAB_NIR.fits
@@ -225,3 +250,20 @@ NIR:
   # COMMISSIONING ARCHIVE HOLDS NO NON-STANDARD NIR NIGHT WITH ONE
   sky-shift-uncertainty-nm:
     untuned: 0.2191
+  # THE ROTATOR FLEXURE (DY-2486): THE SHIFT OF THE SKY LINES AGAINST A DAYTIME ARC (ROTATOR PARKED AT 0 deg) AS A FUNCTION OF ESO ADA ABSROT,
+  # F(th) = c + cos * cos(th) + sin * sin(th). px ALONG THE DISPERSION AXIS, SCIENCE MINUS CALIBRATION, POSITIVE = FEATURES MOVE TO LARGER PIXELS,
+  # THE SAME SIGN AS SKY SHIFT O<n> PX. ONE CURVE FOR THE WHOLE ARM (THE AMPLITUDE RISES FROM 2.7 px AT O10 TO 3.3 px AT O23, WITHIN THE SCATTER)
+  # c, cos, sin ARE THE JOINT FIT OF 5 NIGHT MULTI-PINHOLE ARCS (2026-01-24/25) AND 29 SKY-TUNED SCIENCE FRAMES OF THE DY-2458 SET (AMPLITUDE 3.37 px, PHASE 38 deg);
+  # THE 5 ARCS ALONE GIVE 1.30 px RMS AND A -0.5 px BIAS. rms_px IS THE LEAVE-ONE-NIGHT-OUT RMS (0.696 px). NO FRAME COVERS -180 TO -100 deg:
+  # THE CURVE PREDICTS -5.7 TO -6.5 px THERE (EXTRAPOLATED; THE ARC AT -181.7 deg MEASURED -4.73 px)
+  rotator-flexure-model:
+    orders:
+      all-orders:
+        c: -3.17
+        cos: 2.64
+        sin: 2.09
+        rms_px: 0.70
+    fit_date: "2026-11-27"
+    n_arcs: 5
+    n_sky_frames: 29
+    source: "P32.14 output/dy-2486/nir_sky_vs_arc.py (joint fit of 5 night arcs and 29 DY-2458 sky frames, leave-one-night-out rms 0.696 px, DY-2486 ruling 2026-11-29)"

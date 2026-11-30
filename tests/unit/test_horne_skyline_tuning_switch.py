@@ -1,4 +1,5 @@
-"""Contracts for the ``tune-wavelength-to-skylines`` recipe setting of the Horne extraction (DY-1154)."""
+"""Contracts for the ``tune-wavelength-to-skylines`` recipe setting of the Horne extraction (DY-1154), and the
+``apply-flexure-model`` default beside it in the six SOXS observing recipes (DY-2486)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ pytestmark = pytest.mark.unit
 
 PACKAGE_DIR = Path(soxspipe.__file__).parent
 SETTING = "tune-wavelength-to-skylines"
+FLEXURE_SETTING = "apply-flexure-model"
 TUNING_QC = "SKY TUNING"
 SWITCHED_OFF_QC = "skipped: switched off"
 DEFAULT_SETTINGS_FILES = ["soxs_default_settings.yaml", "xsh_default_settings.yaml"]
@@ -126,3 +128,15 @@ def test_each_extraction_recipe_block_tunes_to_skylines_by_default(fileName: str
 
     # ASSERT
     assert settings[recipe][SETTING] is True
+
+
+@pytest.mark.parametrize(("fileName", "recipe"), _extraction_blocks())
+def test_only_the_soxs_recipe_blocks_apply_the_flexure_model_by_default(fileName: str, recipe: str) -> None:
+    # ACT
+    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+
+    # ASSERT: X-SHOOTER HAS NO FLEXURE MODEL, SO ITS BLOCKS CARRY NO KEY
+    if fileName.startswith("soxs"):
+        assert settings[recipe][FLEXURE_SETTING] is True
+    else:
+        assert FLEXURE_SETTING not in settings[recipe]
