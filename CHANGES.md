@@ -3,6 +3,7 @@
 * **FEATURE**: new join module scales the NIR spectrum to the UV-VIS, cuts at 822 nm and adds an `EXPOSURE` column, with a `soxs-join` settings block; no recipe uses it yet (DY-2368).
 * **FEATURE**: new `rectified_spectrum` module merges the rectified full-slit orders on the log-λ grid and flux-calibrates them; no recipe uses it yet (DY-2365).
 * **FEATURE**: a stack sets `QUAL` bit 8 on each bin where a stacked spectrum has a row but cannot contribute (DY-2353).
+* **FIXED**: the NIR sky tuning keeps order 12 on its own pixel correction: `own-correction-orders` defaults to `[10, 11, 12]` in the six NIR `sky-tuning` blocks and in the code default. In the velocity fit of DY-2477 order 12 lost its own pixel tilt, and its sky-line rms about the catalogue rose from 0.174 to 0.222 Å (mean -0.080 to -0.134 Å); the default restores 0.174 Å, and the wavelengths of order 12 move by up to 0.16 Å and those of orders 13 to 19 by a median of 0.008 Å. An existing workspace keeps `[10, 11]` in its `soxspipe.yaml`, because `soxspipe prep` adds only missing keys (DY-2475); edit the list to `[10, 11, 12]` to get the new behaviour (DY-2498).
 
 ## v0.20.0 - November 30, 2026
 

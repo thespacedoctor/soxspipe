@@ -8,11 +8,12 @@ import pytest
 import yaml
 
 import soxspipe
-from soxspipe.commonutils.nir_sky_refit import DEFAULT_SETTINGS, read_sky_tuning_settings
+from soxspipe.commonutils.nir_sky_refit import DEFAULT_SETTINGS, read_sky_tuning_settings, sky_tuning_settings
 
 pytestmark = pytest.mark.unit
 
 PACKAGE_DIR = Path(soxspipe.__file__).parent
+OWN_CORRECTION_ORDERS = [10, 11, 12]
 EXTRACTION_RECIPES = ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
 
 
@@ -41,6 +42,28 @@ def test_every_soxs_nir_extraction_recipe_ships_the_default_sky_tuning_block(rec
     # ASSERT
     assert block == DEFAULT_SETTINGS
     assert read_sky_tuning_settings(block).globalFit is True
+
+
+@pytest.mark.parametrize("recipe", EXTRACTION_RECIPES)
+def test_every_soxs_nir_extraction_recipe_keeps_orders_10_to_12_on_their_own_pixel_correction(recipe):
+    # ARRANGE
+    block = _settings("soxs_default_settings.yaml")[recipe]["nir"]["sky-tuning"]
+
+    # ACT
+    ownCorrectionOrders = block["own-correction-orders"]
+
+    # ASSERT
+    assert ownCorrectionOrders == OWN_CORRECTION_ORDERS
+
+
+def test_the_code_default_keeps_orders_10_to_12_on_their_own_pixel_correction():
+    # ACT
+    settings = read_sky_tuning_settings(None)
+
+    # ASSERT
+    assert DEFAULT_SETTINGS["own-correction-orders"] == OWN_CORRECTION_ORDERS
+    assert settings.ownCorrectionOrders == tuple(OWN_CORRECTION_ORDERS)
+    assert sky_tuning_settings().ownCorrectionOrders == tuple(OWN_CORRECTION_ORDERS)
 
 
 @pytest.mark.parametrize("recipe", EXTRACTION_RECIPES)
