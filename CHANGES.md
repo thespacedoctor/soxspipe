@@ -1,5 +1,7 @@
 # Release Notes
 
+* **FEATURE**: new `rectified_spectrum` module merges the rectified full-slit orders on the log-λ grid and flux-calibrates them; no recipe uses it yet (DY-2365).
+
 ## v0.20.0 - November 30, 2026
 
 * **FEATURE**: stare, nod and offset write the `SKY FLEX PRED PX` and `SKY FLEX RESID PX` QCs (px): the shift that a rotator-flexure model (`rotator-flexure-model` in `soxs_detector_parameters.yaml`: VIS r and i, one NIR curve) predicts from `ESO ADA ABSROT`, and the sky-measured shift minus it. A residual above 2 px logs a warning. No QC range, no wavelength changes, X-Shooter unchanged; the new recipe setting `apply-flexure-model` (default `True`) switches it off.
