@@ -8,9 +8,8 @@ The standard makes ``SPECSYS`` mandatory and allows several frames. These checks
 Earth's motion. Standards, ``_F<n>`` and ``_CYCLES`` spectra stay topocentric, but they are never sent to ESO, so the
 frame rule applies to a file named as a Phase 3 product only.
 
-A product with no ``ESO QC VRAD BARYCOR`` gets a warning, not a failure. This is temporary: ``soxs-join`` does not
-exist yet, and DY-2393 says the joined product writes ``VRAD`` as the mean of its arms. When the join writes the
-velocity cards, a missing ``BARYCOR`` on a barycentric product should become a failure.
+A barycentric product with no ``ESO QC VRAD BARYCOR`` fails when it is named as a Phase 3 product, because the joined
+product writes ``VRAD`` as the mean of its arms (DY-2369). Any other file, an internal merged spectrum, gets a warning.
 
 Author
 : David Young
@@ -115,9 +114,10 @@ def check_velocity_cards_are_within_the_earths_motion(product: Phase3Product) ->
 
 @register_check
 def check_barycentric_spectrum_records_its_velocity(product: Phase3Product) -> list[Finding]:
-    """*warn when a barycentric spectrum has no* ``ESO QC VRAD BARYCOR``
+    """*report a barycentric spectrum that has no* ``ESO QC VRAD BARYCOR``
 
-    Without it a user cannot check or undo the correction.
+    Without it a user cannot check or undo the correction. A product named as a Phase 3 product fails. Any other file,
+    an internal merged spectrum, gets a warning.
 
     **Key Arguments:**
 
@@ -136,4 +136,5 @@ def check_barycentric_spectrum_records_its_velocity(product: Phase3Product) -> l
     header = product.header(PRIMARY)
     if header.get(SPECSYS_CARD) != BARYCENTRIC_FRAME or BARYCOR_CARD in header:
         return []
-    return [warn(f"{BARYCOR_CARD} is missing, so the barycentric correction cannot be checked or undone")]
+    message = f"{BARYCOR_CARD} is missing, so the barycentric correction cannot be checked or undone"
+    return [fail(f"{message} ({BARYCENTRIC_RULE})") if is_phase3_product(product) else warn(message)]

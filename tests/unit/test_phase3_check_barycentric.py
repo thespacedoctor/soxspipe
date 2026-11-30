@@ -92,12 +92,27 @@ def test_a_velocity_that_is_not_a_number_fails(tmp_path: Path, log: object) -> N
     assert any(BARYCOR in message and "number" in message for message in messages)
 
 
-def test_a_barycentric_product_with_no_barycentric_velocity_gets_a_warning_not_a_failure(
-    tmp_path: Path, log: object
-) -> None:
-    # ARRANGE: SOXS-JOIN DOES NOT WRITE THE VELOCITY CARDS YET, SO A MISSING VELOCITY IS A WARNING FOR NOW
+def test_a_barycentric_phase_3_product_with_no_barycentric_velocity_fails(tmp_path: Path, log: object) -> None:
+    # ARRANGE: SOXS-JOIN WRITES THE VELOCITY CARDS (DY-2369), SO A PHASE 3 PRODUCT WITHOUT THEM IS FAULTY
     product = phase3_spectrum_file(
         tmp_path / PRODUCT_NAME, log, primary={"SPECSYS": "BARYCENT", hierarch(BARYCOR): None, hierarch(HELICOR): None}
+    )
+
+    # ACT
+    findings = check_phase3(product)
+
+    # ASSERT
+    assert any(BARYCOR in message and "missing" in message for message in finding_messages(findings, "failure"))
+
+
+def test_a_barycentric_file_that_is_not_a_phase_3_product_with_no_velocity_gets_a_warning(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE: AN INTERNAL MERGED SPECTRUM IS NOT SENT TO ESO
+    product = phase3_spectrum_file(
+        tmp_path / "SOXS_STD_SPECTRUM.fits",
+        log,
+        primary={"SPECSYS": "BARYCENT", hierarch(BARYCOR): None, hierarch(HELICOR): None},
     )
 
     # ACT
