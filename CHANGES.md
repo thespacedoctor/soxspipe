@@ -1,5 +1,7 @@
 # Release Notes
 
+* **FEATURE**: new `join_spectra` module joins a UV-VIS and a NIR merged spectrum: the NIR `FLUX`, `ERR` and `BGFLUX` take the UV-VIS/NIR clipped median ratio over 795 to 810 and 835 to 850 nm (no `QUAL` or telluric bin, nothing added to `ERR`, a warning outside 0.7 to 1.3), the arms are cut at 822 nm snapped to a NIR bin edge, each on its own grid, and an `EXPOSURE` column holds the exposure time of each bin's arm; an `UNCALIBRATED` arm next to an `ABSOLUTE` arm counts as failed. The new `soxs-join` block of the SOXS default settings holds the cut, windows, telluric regions, clip and limits. No recipe calls it yet, so reduction output is unchanged.
+
 ## v0.20.0 - November 30, 2026
 
 * **FEATURE**: stare, nod and offset write the `SKY FLEX PRED PX` and `SKY FLEX RESID PX` QCs (px): the shift that a rotator-flexure model (`rotator-flexure-model` in `soxs_detector_parameters.yaml`: VIS r and i, one NIR curve) predicts from `ESO ADA ABSROT`, and the sky-measured shift minus it. A residual above 2 px logs a warning. No QC range, no wavelength changes, X-Shooter unchanged; the new recipe setting `apply-flexure-model` (default `True`) switches it off.

@@ -1,0 +1,125 @@
+"""The ``soxs-join`` settings give the cut, the scale windows and the limits of the joined spectrum (DY-2368)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+import soxspipe
+from soxspipe.commonutils.join_settings import read_join_settings
+from soxspipe.commonutils.settings_migration import apply_migration, superseded_defaults
+
+pytestmark = pytest.mark.unit
+
+PACKAGE_DIR = Path(soxspipe.__file__).parent
+
+
+def _shipped(fileName: str = "soxs_default_settings.yaml") -> dict:
+    return yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+
+
+def test_the_shipped_soxs_defaults_give_the_cut_the_windows_and_the_limits_of_the_spec() -> None:
+    # ARRANGE
+    settings = _shipped()
+
+    # ACT
+    join = read_join_settings(settings)
+
+    # ASSERT
+    assert join.joinWavelengthNm == 822.0
+    assert join.scaleWindowsNm == ((795.0, 810.0), (835.0, 850.0))
+    assert join.acceptableScaleRange == (0.7, 1.3)
+
+
+def test_the_shipped_telluric_regions_are_regions_the_vis_response_fit_leaves_out() -> None:
+    # ARRANGE
+    settings = _shipped()
+    responseRegions = {tuple(region) for region in settings["soxs-response"]["vis"]["telluric_regions"]}
+
+    # ACT
+    join = read_join_settings(settings)
+
+    # ASSERT
+    assert join.telluricRegionsNm
+    assert set(join.telluricRegionsNm) <= responseRegions
+
+
+def test_the_scale_windows_lie_outside_the_shipped_telluric_regions() -> None:
+    # ARRANGE
+    join = read_join_settings(_shipped())
+
+    # ACT
+    overlaps = [
+        (window, region)
+        for window in join.scaleWindowsNm
+        for region in join.telluricRegionsNm
+        if window[0] < region[1] and region[0] < window[1]
+    ]
+
+    # ASSERT
+    assert overlaps == []
+
+
+def test_x_shooter_default_settings_carry_no_join_block() -> None:
+    # ARRANGE
+    settings = _shipped("xsh_default_settings.yaml")
+
+    # ACT / ASSERT
+    assert "soxs-join" not in settings
+
+
+def test_settings_without_the_block_raise_an_error_that_names_it() -> None:
+    # ARRANGE
+    settings = {key: value for key, value in _shipped().items() if key != "soxs-join"}
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="soxs-join"):
+        read_join_settings(settings)
+
+
+def test_a_missing_key_raises_an_error_that_names_the_key() -> None:
+    # ARRANGE
+    settings = _shipped()
+    del settings["soxs-join"]["scale-windows-nm"]
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="scale-windows-nm"):
+        read_join_settings(settings)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("scale-windows-nm", [[810, 795]]),
+        ("scale-windows-nm", []),
+        ("telluric-regions-nm", [[772, 758]]),
+        ("scale-acceptable-range", [1.3, 0.7]),
+        ("scale-acceptable-range", [0, 1.3]),
+        ("join-wavelength-nm", -822),
+        ("scale-clip-sigma", 0),
+        ("scale-clip-iterations", -1),
+        ("scale-min-bins", 0),
+    ],
+)
+def test_a_value_that_cannot_work_raises_an_error_that_names_its_key(key: str, value: object) -> None:
+    # ARRANGE
+    settings = _shipped()
+    settings["soxs-join"][key] = value
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match=key):
+        read_join_settings(settings)
+
+
+def test_a_session_yaml_from_before_the_block_gets_it_at_its_defaults_from_the_migration() -> None:
+    # ARRANGE: THE SESSION SETTINGS OF A WORKSPACE PREPARED BEFORE THE JOIN
+    defaults = _shipped()
+    session = {key: value for key, value in defaults.items() if key != "soxs-join"}
+
+    # ACT
+    migrated = apply_migration(session, defaults, superseded_defaults("soxs")).settings
+
+    # ASSERT
+    assert read_join_settings(migrated) == read_join_settings(defaults)
