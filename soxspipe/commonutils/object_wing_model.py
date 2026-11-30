@@ -18,6 +18,16 @@ The estimate has five steps:
    or a low side of the slit and over-corrected.
 5. If the zero point is negative and significant, the first sky fit holds object light of -P0·G(λ). The wing model is
    G(λ)·(P(s) − P0), which is to be subtracted from the sky pixels before the sky is refitted.
+6. The wings are wider in the red end of an order than in the blue end, so one profile over-subtracts one end and
+   under-subtracts the other (DY-2079). The wing model is therefore not a single G(λ)·P(s). It is G(λ)·P(s, λ),
+   where P(s, λ) is the linear interpolation along the wavelength between ``WING_CHUNKS`` profiles, each measured as
+   in steps 3 and 4 with its own zero point from the profile pixels near its own wavelength. Each profile is still
+   non-parametric. A chunk that fails the sign or significance test of step 5 on its own zero point, or that does not
+   cover the slit as the whole-order profile does, takes the whole-order profile. The gates, and the object-light
+   bias they test, use the whole-order profile of steps 3 and 4. An order whose median usable wavelength is above
+   ``SINGLE_PROFILE_MIN_WAVELENGTH_NM`` (the thermal NIR order) keeps the single whole-order profile of steps 3 and 4,
+   because the thermal sky rises so steeply to the red that the red part of the order has no faint-sky profile
+   pixels. The right correction there is open (DY-2120).
 
 A negative zero point that is small against the noise of a faint-sky pixel, or against its own noise, is not
 corrected. Nor is an order whose median sky fit is at or below a multiple of that noise (DY-1975): the sky there is
@@ -43,12 +53,32 @@ FAR_SLIT_MIN_ARCSEC = 1.0
 # THE PROFILE USES ONLY PIXELS WHOSE SKY MODEL IS AT OR BELOW THIS QUANTILE OF THE ORDER'S SKY, BECAUSE A SLIT
 # ILLUMINATION ERROR SCALES WITH THE SKY AND THE OBJECT LIGHT DOES NOT (DY-1964)
 FAINT_SKY_QUANTILE = 0.5
+# THE WING PROFILE IS MEASURED IN THIS MANY WAVELENGTH CHUNKS, EACH WITH THE SAME NUMBER OF PROFILE PIXELS (DY-2079)
+WING_CHUNKS = 6
+# AN ORDER WHOSE MEDIAN USABLE WAVELENGTH, IN NM, IS ABOVE THIS USES ONE WHOLE-ORDER PROFILE, NOT WAVELENGTH CHUNKS. THE
+# THERMAL SKY RISES STEEPLY TO THE RED THERE, SO THE FAINT-SKY PROFILE PIXELS ALL SIT IN THE BLUE HALF OF THE ORDER AND
+# THE RED PART HAS NONE. THE RIGHT CORRECTION IN THAT PART IS STILL OPEN (DY-2120)
+SINGLE_PROFILE_MIN_WAVELENGTH_NM = 1900
 CORE_MEDIAN_WINDOW = 201
 MIN_CORE_PIXELS = 201
 MIN_PIXELS_PER_PROFILE_BIN = 20
 WING_BIAS_SIGNIFICANCE = 5
 # AN ORDER WHOSE MEDIAN SKY FIT IS AT OR BELOW THIS MANY TIMES THE NOISE OF A FAINT-SKY PIXEL IS NOT CORRECTED (DY-1975)
 DEFAULT_MIN_SKY_SIGMA = 1.0
+# THE ZERO POINT IS MEASURED IN UNITS OF THE CORE SPECTRUM G, SO WHERE THE SKY S IS MANY TIMES G, A SLIT-ILLUMINATION
+# MISMATCH OF A FRACTION F MOVES IT BY ABOUT F * S/G AND A PEDESTAL C BY C/G. THE ZERO POINT THEN CANNOT BE TOLD FROM
+# THOSE TERMS (DY-2120). THE CORRECTION OF AN ORDER IS THEREFORE SCALED BY A WEIGHT THAT FALLS LINEARLY FROM 1 AT A
+# MEDIAN S/G OF THE PROFILE PIXELS OF SKY_TO_CORE_TAPER_START TO 0 AT SKY_TO_CORE_TAPER_END, AND AN ORDER AT OR ABOVE
+# THE END IS NOT CORRECTED. A HARD LIMIT AT 1 TURNED A CHANGE OF S/G BY A FEW HUNDREDTHS INTO A 7% STEP IN THE FLUX OF
+# AN ORDER (DY-2453). THE EDGES COME FROM GD 71 AND CD-32 5613 NIR REDUCED WITH THE 15 S AND THE 120 S MASTER DARK:
+# - S/G OF ONE ORDER MOVED BY A MEDIAN OF 0.023 BETWEEN THE TWO DARKS (90TH PERCENTILE 0.041, MAXIMUM 0.092), SO A
+#   TAPER 0.4 WIDE MOVES THE WEIGHT BY 0.06 FOR THE MEDIAN CHANGE, 0.10 FOR THE 90TH PERCENTILE AND 0.23 AT MOST,
+#   NOT BY 1
+# - THE START, 0.8, IS ABOVE THE S/G OF EVERY ORDER FROM 15 TO 24 OF GD 71 (AT MOST 0.62) AND OF CD-32 (AT MOST 0.03),
+#   WHICH KEEP THE FULL CORRECTION
+# - THE END, 1.2, IS BELOW THE S/G OF THE NIR ORDER 11 OF GD 71 (1.64 TO 1.74), WHERE THE CORRECTION OVER-CORRECTS
+SKY_TO_CORE_TAPER_START = 0.8
+SKY_TO_CORE_TAPER_END = 1.2
 # A SOURCE IS A PROFILE PEAK WHOSE PROMINENCE IS ABOVE THIS MANY TIMES ITS BIN NOISE (DY-1933)
 SOURCE_SIGNIFICANCE = 5
 # ... AND ABOVE THIS FRACTION OF THE PROFILE'S PEAK ABOVE ITS MEDIAN, SO A FAINT HALO BUMP NEXT TO A BRIGHT STAR IS NOT
@@ -56,6 +86,24 @@ SOURCE_SIGNIFICANCE = 5
 MIN_SOURCE_FRACTION = 0.2
 # ... AND AT LEAST THIS FAR FROM A BRIGHTER SOURCE, SO A NOISY CORE IS NOT SPLIT IN TWO
 MIN_SOURCE_SEPARATION_ARCSEC = 1.5
+
+
+@dataclass(frozen=True, eq=False)
+class wing_chunk:
+    """*the wing profile of one wavelength chunk of an order (DY-2079)*
+
+    **Key Arguments:**
+
+    - ``wavelength`` -- the centre of the chunk along the wavelength
+    - ``binCentres`` -- the centre of every profile bin in arcsec
+    - ``profile`` -- the profile of the chunk less its zero point, in units of the core spectrum. NaN for empty bins
+    - ``isFallback`` -- True if the chunk could not be measured and holds the profile of the whole order
+    """
+
+    wavelength: float
+    binCentres: np.ndarray
+    profile: np.ndarray
+    isFallback: bool = False
 
 
 @dataclass(frozen=True, eq=False)
@@ -85,6 +133,18 @@ class object_wing_estimate:
     - ``isSkyBelowNoise`` -- True if the zero-point, leak and significance gates passed but the order is not corrected
       because its median sky fit is at or below ``minSkySigma`` times ``faintSkyNoise`` (DY-1975). The sky gate runs
       before the crowded-slit test, so a crowded slit with a faint sky is flagged only as sky below noise
+    - ``isThermalSingleProfile`` -- True if the order is corrected with the single whole-order profile because its
+      median usable wavelength is above ``SINGLE_PROFILE_MIN_WAVELENGTH_NM`` (DY-2079, DY-2120)
+    - ``skyToCoreRatio`` -- the median first sky fit over the core spectrum S/G, over the profile pixels with a positive
+      core spectrum. NaN if the order did not get as far as the profile, or no profile pixel has a positive core
+      spectrum (DY-2120)
+    - ``isSkyToCoreHigh`` -- True if every other gate, the crowded-slit test included, passed but the order is not
+      corrected because ``skyToCoreRatio`` is at or above ``SKY_TO_CORE_TAPER_END`` (DY-2120, DY-2453)
+    - ``wingWeight`` -- the factor the wing model is scaled by: ``sky_to_core_weight`` of ``skyToCoreRatio`` if
+      ``isCorrected``, else 0. Below 1, the order is only partly corrected (DY-2453)
+    - ``wavelength`` -- a copy of the wavelength of every input pixel, for the chunks of the wing model (DY-2079)
+    - ``chunks`` -- the ``wing_chunk`` of each wavelength chunk, from blue to red. Empty if ``isCorrected`` is False.
+      A single chunk, with ``isFallback`` True, if ``isThermalSingleProfile``
     """
 
     isCorrected: bool
@@ -102,14 +162,22 @@ class object_wing_estimate:
     sourceCentres: np.ndarray
     isCrowdedSlit: bool = False
     isSkyBelowNoise: bool = False
+    isThermalSingleProfile: bool = False
+    skyToCoreRatio: float = float("nan")
+    isSkyToCoreHigh: bool = False
+    wingWeight: float = 0.0
+    wavelength: np.ndarray | None = None
+    chunks: tuple[wing_chunk, ...] = ()
 
 
-def _slit_bin_layout(slitPosition):
+def _slit_bin_layout(slitPosition, lowest=None):
     """*bin the slit positions into ``PROFILE_BIN_ARCSEC`` bins that start at the lowest position*
 
     **Key Arguments:**
 
     - ``slitPosition`` -- the slit position of each pixel in arcsec. Must not be empty
+    - ``lowest`` -- the centre of the first bin. Default *None*, which is the lowest slit position. Pass it to give
+      the pixels of a subset the same bins as the whole set (DY-2079)
 
     **Return:**
 
@@ -118,7 +186,8 @@ def _slit_bin_layout(slitPosition):
     """
     import numpy as np
 
-    lowest = slitPosition.min()
+    if lowest is None:
+        lowest = slitPosition.min()
     binIndex = np.floor((slitPosition - lowest) / PROFILE_BIN_ARCSEC + 0.5).astype(int)
     binCentres = lowest + PROFILE_BIN_ARCSEC * np.arange(binIndex.max() + 1)
     return binIndex, binCentres
@@ -186,12 +255,15 @@ def core_spectrum(wavelength, slitPosition, residual, isUsable, centre):
     return np.interp(wavelength, coreWavelength, coreMedian), nCorePixels
 
 
-def slit_profile(slitPosition, residual, error, coreSpectrum):
+def slit_profile(slitPosition, residual, error, coreSpectrum, weights=None, lowest=None):
     """*measure the spatial profile of the residual, in units of the core spectrum*
 
     In every bin the profile is the summed residual over the summed core spectrum, and its noise is the summed error
     in quadrature over the summed core spectrum. Pixels where the core spectrum is not positive are skipped. A bin
-    with fewer than ``MIN_PIXELS_PER_PROFILE_BIN`` such pixels is NaN. The bins span all the pixels passed in.
+    with fewer than ``MIN_PIXELS_PER_PROFILE_BIN`` such pixels is NaN. The bins span all the pixels passed in. With
+    ``weights``, each pixel's residual, core spectrum and error are multiplied by its weight in those sums, and a
+    pixel counts as its weight. A bin of few pixels is NaN because their mean slit position can differ from the bin
+    centre by enough to change a steep wing by tens of percent.
 
     **Key Arguments:**
 
@@ -199,6 +271,9 @@ def slit_profile(slitPosition, residual, error, coreSpectrum):
     - ``residual`` -- the flux minus the first sky fit at each usable pixel
     - ``error`` -- the flux error at each usable pixel
     - ``coreSpectrum`` -- the core spectrum at each usable pixel
+    - ``weights`` -- the weight of each usable pixel. Default *None*, which weights every pixel by 1
+    - ``lowest`` -- the centre of the first bin, as in ``_slit_bin_layout``. Default *None*, which is the lowest slit
+      position passed in
 
     **Return:**
 
@@ -208,13 +283,15 @@ def slit_profile(slitPosition, residual, error, coreSpectrum):
     """
     import numpy as np
 
-    binIndex, binCentres = _slit_bin_layout(slitPosition)
+    binIndex, binCentres = _slit_bin_layout(slitPosition, lowest)
     nBins = len(binCentres)
+    if weights is None:
+        weights = np.ones(slitPosition.shape)
     isPositive = coreSpectrum > 0
-    counts = np.bincount(binIndex[isPositive], minlength=nBins)
-    coreSum = np.bincount(binIndex[isPositive], weights=coreSpectrum[isPositive], minlength=nBins)
-    residualSum = np.bincount(binIndex[isPositive], weights=residual[isPositive], minlength=nBins)
-    varianceSum = np.bincount(binIndex[isPositive], weights=error[isPositive] ** 2, minlength=nBins)
+    counts = np.bincount(binIndex[isPositive], weights=weights[isPositive], minlength=nBins)
+    coreSum = np.bincount(binIndex[isPositive], weights=(weights * coreSpectrum)[isPositive], minlength=nBins)
+    residualSum = np.bincount(binIndex[isPositive], weights=(weights * residual)[isPositive], minlength=nBins)
+    varianceSum = np.bincount(binIndex[isPositive], weights=(weights * error)[isPositive] ** 2, minlength=nBins)
     isFilled = counts >= MIN_PIXELS_PER_PROFILE_BIN
     profile = np.full(nBins, np.nan)
     profileNoise = np.full(nBins, np.nan)
@@ -250,6 +327,129 @@ def far_slit_zero_point(binCentres, profile, profileNoise, centre):
         return float("nan"), float("nan")
     noise = np.sqrt(np.sum(profileNoise[isFar] ** 2)) / nFar
     return float(np.mean(profile[isFar])), float(noise)
+
+
+def chunk_weight(wavelength, chunkWavelengths, index):
+    """*weight every pixel in one wavelength chunk by a hat function (DY-2079)*
+
+    The weight is 1 at the centre of the chunk and falls linearly to 0 at the centre of each neighbouring chunk. It is
+    1 beyond the centre of the first or last chunk, on that chunk's side. The weights of a pixel in all the chunks add
+    up to 1.
+
+    **Key Arguments:**
+
+    - ``wavelength`` -- the wavelength of each pixel
+    - ``chunkWavelengths`` -- the centre of every chunk, in increasing order
+    - ``index`` -- the position of the chunk in ``chunkWavelengths``
+
+    **Return:**
+
+    - ``weights`` -- the weight of each pixel in the chunk. NaN for a pixel with no wavelength
+    """
+    import numpy as np
+
+    return np.interp(wavelength, chunkWavelengths, np.eye(len(chunkWavelengths))[index])
+
+
+def _measure_chunk(slitPosition, residual, error, coreSpectrum, weights, lowest, nBins, centre, wholeFinite):
+    """*measure one chunk's profile on the bins of the whole profile, and return None if it fails its tests*
+
+    The tests are the zero-point tests of ``_no_correction_reason`` applied to the chunk: the zero point must exist and
+    be more than ``WING_BIAS_SIGNIFICANCE`` times its own noise below 0. On each side of the object where the
+    whole-order profile has a finite bin more than ``FAR_SLIT_ARCSEC`` from the object, the chunk must have one too. A
+    chunk with no pixels at one slit end would hold the last bin it has out to that end, and that is only harmless
+    where the profile is at its zero point, which is beyond ``FAR_SLIT_ARCSEC``.
+
+    **Key Arguments:**
+
+    - ``slitPosition`` -- the slit position in arcsec of the chunk's profile pixels
+    - ``residual`` -- the flux minus the first sky fit at those pixels
+    - ``error`` -- the flux error at those pixels
+    - ``coreSpectrum`` -- the core spectrum at those pixels
+    - ``weights`` -- the hat weight of those pixels in the chunk
+    - ``lowest`` -- the centre of the first bin of the whole-order profile
+    - ``nBins`` -- the number of bins of the whole-order profile
+    - ``centre`` -- the slit position of the object centre in arcsec
+    - ``wholeFinite`` -- True for each bin where the whole-order profile is finite
+
+    **Return:**
+
+    - ``profile`` -- the chunk profile less its zero point on all ``nBins`` bins, NaN where it is not measured, or
+      None if the chunk fails a test
+    """
+    import numpy as np
+
+    binCentres, profile, profileNoise = slit_profile(slitPosition, residual, error, coreSpectrum, weights, lowest)
+    # THE CHUNK'S PIXELS NEVER REACH BEYOND THE WHOLE PROFILE'S PIXELS, SO ITS BINS ARE A PREFIX OF THE WHOLE LAYOUT
+    padded = np.full(nBins, np.nan)
+    paddedNoise = np.full(nBins, np.nan)
+    padded[: len(profile)] = profile
+    paddedNoise[: len(profile)] = profileNoise
+    binCentres = lowest + PROFILE_BIN_ARCSEC * np.arange(nBins)
+    zeroPoint, zeroNoise = far_slit_zero_point(binCentres, padded, paddedNoise, centre)
+    # A NAN FAILS THE COMPARISON, AND SO DOES A ZERO POINT THAT IS NOT BELOW 0
+    if not -zeroPoint > WING_BIAS_SIGNIFICANCE * zeroNoise:
+        return None
+    for isSide in (binCentres < centre - FAR_SLIT_ARCSEC, binCentres > centre + FAR_SLIT_ARCSEC):
+        if (wholeFinite & isSide).any() and not (np.isfinite(padded) & isSide).any():
+            return None
+    return padded - zeroPoint
+
+
+def wing_chunks(wavelength, slitPosition, residual, error, coreSpectrum, isProfile, centre, fallback):
+    """*measure the wing profile and its zero point in each wavelength chunk of an order (DY-2079)*
+
+    There are up to ``WING_CHUNKS`` chunks. Their centres are the medians of equal shares of the profile pixels, so each
+    centre lies where its profile is measured. Two chunks whose centres are equal are one chunk. The chunks overlap
+    through the hat weights of ``chunk_weight``. A chunk's profile comes from the profile pixels with weight above 0, on
+    the bins of ``fallback`` (see ``_measure_chunk``). A chunk that fails the tests of ``_measure_chunk`` takes the
+    profile of ``fallback``. ``estimate_object_wings`` does not call this for an order above
+    ``SINGLE_PROFILE_MIN_WAVELENGTH_NM``.
+
+    **Key Arguments:**
+
+    - ``wavelength`` -- the wavelength of each pixel
+    - ``slitPosition`` -- the slit position of each pixel in arcsec
+    - ``residual`` -- the flux minus the first sky fit at each pixel
+    - ``error`` -- the flux error at each pixel
+    - ``coreSpectrum`` -- the core spectrum at each pixel
+    - ``isProfile`` -- True for the pixels the whole-order profile is measured from. Must not be all False
+    - ``centre`` -- the slit position of the object centre in arcsec
+    - ``fallback`` -- the ``wing_chunk`` of the whole-order profile, less its zero point, with its ``wavelength`` unset.
+      Its bins are the layout of every chunk
+
+    **Return:**
+
+    - ``chunks`` -- the ``wing_chunk`` of each chunk, from blue to red
+    """
+    import numpy as np
+
+    chunkWavelengths = np.unique(np.quantile(wavelength[isProfile], (np.arange(WING_CHUNKS) + 0.5) / WING_CHUNKS))
+    lowest = float(fallback.binCentres[0])
+    nBins = len(fallback.binCentres)
+    wholeFinite = np.isfinite(fallback.profile)
+    chunks = []
+    for index, chunkWavelength in enumerate(chunkWavelengths):
+        weights = chunk_weight(wavelength, chunkWavelengths, index)
+        isMember = isProfile & (weights > 0)
+        profile = None
+        if isMember.any():
+            profile = _measure_chunk(
+                slitPosition[isMember],
+                residual[isMember],
+                error[isMember],
+                coreSpectrum[isMember],
+                weights[isMember],
+                lowest,
+                nBins,
+                centre,
+                wholeFinite,
+            )
+        if profile is None:
+            chunks.append(replace(fallback, wavelength=float(chunkWavelength), isFallback=True))
+        else:
+            chunks.append(wing_chunk(float(chunkWavelength), fallback.binCentres, profile))
+    return tuple(chunks)
 
 
 def profile_sources(binCentres, profile, profileNoise):
@@ -350,6 +550,52 @@ def _no_correction_reason(zeroPoint, biasLevel, biasNoise, faintSkyNoise, minLea
     return ""
 
 
+def sky_to_core_ratio(skyModel, coreSpectrum, isProfile):
+    """*measure the median sky-to-core ratio S/G of the profile pixels (DY-2120)*
+
+    **Key Arguments:**
+
+    - ``skyModel`` -- the first sky fit evaluated at each pixel
+    - ``coreSpectrum`` -- the object spectrum G at each pixel
+    - ``isProfile`` -- True for the pixels the wing profile is measured from. A pixel whose core spectrum is not
+      positive is skipped, because the profile skips it too
+
+    **Return:**
+
+    - ``ratio`` -- the median of ``skyModel / coreSpectrum`` over those pixels, or NaN if there are none
+    """
+    import numpy as np
+
+    isRatio = isProfile & (coreSpectrum > 0)
+    if not isRatio.any():
+        return float("nan")
+    return float(np.median(skyModel[isRatio] / coreSpectrum[isRatio]))
+
+
+def sky_to_core_weight(skyToCoreRatio):
+    """*the share of the object-wing correction that an order with this sky-to-core ratio S/G gets (DY-2453)*
+
+    The weight is 1 at and below ``SKY_TO_CORE_TAPER_START``, 0 at and above ``SKY_TO_CORE_TAPER_END``, and falls
+    linearly between them, so the corrected flux does not step when S/G crosses a limit.
+
+    **Key Arguments:**
+
+    - ``skyToCoreRatio`` -- the median sky-to-core ratio S/G of the profile pixels, from ``sky_to_core_ratio``
+
+    **Return:**
+
+    - ``weight`` -- the weight, from 0 to 1. A NaN ratio, of an order with no profile pixel with a positive core
+      spectrum, gets 1, as it was never stopped by the hard limit this taper replaces
+    """
+    import math
+
+    if math.isnan(skyToCoreRatio) or skyToCoreRatio <= SKY_TO_CORE_TAPER_START:
+        return 1.0
+    if skyToCoreRatio >= SKY_TO_CORE_TAPER_END:
+        return 0.0
+    return (SKY_TO_CORE_TAPER_END - skyToCoreRatio) / (SKY_TO_CORE_TAPER_END - SKY_TO_CORE_TAPER_START)
+
+
 def _blank_estimate(reason, nPixels):
     """*build an estimate that makes no correction and holds no measurements*
 
@@ -397,7 +643,9 @@ def estimate_object_wings(
 
     **Key Arguments:**
 
-    - ``wavelength`` -- the wavelength of each pixel of one order, in any order
+    - ``wavelength`` -- the wavelength of each pixel of one order, in nm and in any order. An order with a median
+      usable wavelength above ``SINGLE_PROFILE_MIN_WAVELENGTH_NM`` is corrected with one whole-order profile, not
+      wavelength chunks (DY-2079)
     - ``slitPosition`` -- the slit position of each pixel in arcsec
     - ``flux`` -- the flux of each pixel
     - ``skyModel`` -- the first sky fit evaluated at each pixel
@@ -439,7 +687,7 @@ def estimate_object_wings(
     if np.isnan(centre):
         return replace(estimate, reason="no slit bin has enough usable pixels to find the object centre")
     spectrum, nCore = core_spectrum(wavelength, slitPosition, residual, isUsable, centre)
-    estimate = replace(estimate, centre=centre, coreSpectrum=spectrum)
+    estimate = replace(estimate, centre=centre, coreSpectrum=spectrum, wavelength=wavelength.copy())
     if nCore < MIN_CORE_PIXELS:
         return replace(estimate, reason=f"only {nCore} core pixels, fewer than the {MIN_CORE_PIXELS} needed")
     # A CLIPPED FIT DID NOT SEE EVERY USABLE PIXEL, SO THE PROFILE COMES FROM THE PIXELS IT DID SEE
@@ -490,6 +738,27 @@ def estimate_object_wings(
             f"the slit profile shows {len(sourceCentres)} sources (at {positions} arcsec), so no part of the slit "
             "is free of object light"
         )
+    # RUNS AFTER THE CROWDED-SLIT TEST SO THAT AN ORDER THE EARLIER GATES ALREADY STOP KEEPS ITS REASON
+    skyToCoreRatio = sky_to_core_ratio(skyModel, spectrum, isProfile)
+    skyToCoreWeight = sky_to_core_weight(skyToCoreRatio)
+    isSkyToCoreHigh = reason == "" and skyToCoreRatio >= SKY_TO_CORE_TAPER_END
+    if isSkyToCoreHigh:
+        reason = (
+            f"the median sky-to-core ratio S/G of the profile pixels {skyToCoreRatio:.3g} is at or above "
+            f"{SKY_TO_CORE_TAPER_END:g}, the end of the taper, so the zero point cannot be told from a "
+            "slit-illumination mismatch or a pedestal over a small core spectrum"
+        )
+    chunks = ()
+    isThermalSingleProfile = False
+    if reason == "":
+        fallback = wing_chunk(float("nan"), binCentres, profile - zeroPoint)
+        medianWavelength = float(np.median(wavelength[isUsable]))
+        isThermalSingleProfile = medianWavelength > SINGLE_PROFILE_MIN_WAVELENGTH_NM
+        chunks = (
+            (replace(fallback, wavelength=medianWavelength, isFallback=True),)
+            if isThermalSingleProfile
+            else wing_chunks(wavelength, slitPosition, residual, error, spectrum, isProfile, centre, fallback)
+        )
     return replace(
         estimate,
         isCorrected=reason == "",
@@ -503,15 +772,23 @@ def estimate_object_wings(
         sourceCentres=sourceCentres,
         isCrowdedSlit=isCrowdedSlit,
         isSkyBelowNoise=isSkyBelowNoise,
+        isThermalSingleProfile=isThermalSingleProfile,
+        skyToCoreRatio=skyToCoreRatio,
+        isSkyToCoreHigh=isSkyToCoreHigh,
+        wingWeight=skyToCoreWeight if reason == "" else 0.0,
+        chunks=chunks,
     )
 
 
 def wing_model(estimate, slitPosition):
     """*evaluate the object wing light that the sky fit holds, at every pixel*
 
-    The wing model is G(λ)·Pc(s), where Pc is the profile minus its zero point, linearly interpolated over slit
-    position from the finite bins. Empty bins are bridged, and Pc is constant beyond the first and last finite bin.
-    The model is zero everywhere if the estimate is not corrected, and a value that is not finite becomes zero.
+    The wing model is G(λ)·Pc(s, λ), not a single G(λ)·P(s). At each wavelength, Pc is the sum of the chunk profiles
+    (each less its zero point) weighted by ``chunk_weight``, and each chunk profile is linearly interpolated over slit
+    position from its finite bins. Empty bins are bridged, and a chunk profile is constant beyond its first and last
+    finite bin. With one chunk, the weight is 1 at every pixel and the model is the single profile G(λ)·(P(s) − P0).
+    The model is scaled by the estimate's ``wingWeight``, the sky-to-core taper weight (DY-2453). It is zero everywhere
+    if the estimate is not corrected, and a value that is not finite becomes zero.
 
     **Key Arguments:**
 
@@ -528,8 +805,10 @@ def wing_model(estimate, slitPosition):
         raise ValueError("the slit positions must be those of the pixels the estimate was made from")
     if not estimate.isCorrected:
         return np.zeros(slitPosition.shape)
-    isFinite = np.isfinite(estimate.profile)
-    wingProfile = np.interp(
-        slitPosition, estimate.binCentres[isFinite], estimate.profile[isFinite] - estimate.zeroPoint
-    )
-    return np.nan_to_num(estimate.coreSpectrum * wingProfile, nan=0.0, posinf=0.0, neginf=0.0)
+    chunkWavelengths = [chunk.wavelength for chunk in estimate.chunks]
+    wingProfile = np.zeros(slitPosition.shape)
+    for index, chunk in enumerate(estimate.chunks):
+        isFinite = np.isfinite(chunk.profile)
+        weights = chunk_weight(estimate.wavelength, chunkWavelengths, index)
+        wingProfile += weights * np.interp(slitPosition, chunk.binCentres[isFinite], chunk.profile[isFinite])
+    return np.nan_to_num(estimate.wingWeight * estimate.coreSpectrum * wingProfile, nan=0.0, posinf=0.0, neginf=0.0)

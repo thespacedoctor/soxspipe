@@ -19,6 +19,7 @@ from ccdproc import ImageFileCollection
 from soxspipe.commonutils.fits_frame_names import is_fits_frame
 from soxspipe.commonutils.fits_headers import read_header
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
+from soxspipe.commonutils.workspace_paths import path_under_root
 
 # A SOF LINE IS A FRAME PATH THEN ITS TAG; THE PATH MAY END IN .fits (ANY CASE) OR .fits.Z. THE MATCH ENDS AT
 # THE FIRST SUCH SUFFIX FOLLOWED BY WHITESPACE, SO A TRAILING COMMENT NAMING ANOTHER FRAME IS IGNORED
@@ -26,6 +27,37 @@ SOF_FITS_PATH = re.compile(r"(.*?\.(?i:fits)(?:\.Z)?)(?=\s|$)")
 
 
 class ImageFileCollection(ImageFileCollection):
+    def filter(self, **kwd: object) -> "ImageFileCollection":
+        """*the frames that match the header values, with no warning when none do (overrides the ccdproc method)*
+
+        The recipes probe for optional calibrations by filtering and then checking ``files``, so an empty result is
+        routine.
+
+        **Key Arguments:**
+
+        - ``kwd`` -- the header keywords and values to match, as ccdproc's ``filter`` takes them
+
+        **Return:**
+
+        - ``collection`` -- the matching frames, as an ``ImageFileCollection``
+
+        **Usage:**
+
+        ```python
+        calibrations = inputFrames.filter(**{"ESO PRO CATG": "MASTER_BIAS_VIS"})
+        if len(calibrations.files):
+            ...
+        ```
+        """
+        import warnings
+
+        from astropy.utils.exceptions import AstropyUserWarning
+
+        with warnings.catch_warnings():
+            # CCDPROC WARNS WHEN A COLLECTION IS EMPTY, AND AN EMPTY RESULT IS ROUTINE FOR THIS CALL
+            warnings.filterwarnings("ignore", message="no FITS files in the collection", category=AstropyUserWarning)
+            return super().filter(**kwd)
+
     def _dict_from_fits_header(self, file_name, input_summary=None, missing_marker=None):
         """*summarise one file's header, keeping keyword case (overrides the ccdproc method)*
 
@@ -136,7 +168,7 @@ class ImageFileCollection(ImageFileCollection):
 os.environ["TERM"] = "vt100"
 
 
-def _fits_path_from_sof_line(line, home):
+def _fits_path_from_sof_line(line):
     """*return the frame path from one SOF line, keeping any ``.Z`` suffix*
 
     The path ends at the first ``.fits`` or ``.fits.Z`` that is followed by
@@ -146,7 +178,6 @@ def _fits_path_from_sof_line(line, home):
     **Key Arguments:**
 
     - ``line`` -- one SOF line, the frame path then its tag
-    - ``home`` -- the home directory that replaces a leading ``~/``
 
     **Return:**
 
@@ -154,23 +185,22 @@ def _fits_path_from_sof_line(line, home):
     """
     match = SOF_FITS_PATH.match(line)
     fitsPath = match.group(1) if match else line[: line.lower().index(".fits")] + ".fits"
-    return fitsPath.replace("~/", home + "/")
+    return os.path.expanduser(fitsPath)
 
 
-def _supplementary_path_from_sof_line(line, home):
+def _supplementary_path_from_sof_line(line):
     """*return the path column from a supplementary SOF row*
 
     **Key Arguments:**
 
     - ``line`` -- one line of the SOF file
-    - ``home`` -- the user's home directory, substituted for a leading ``~/``
 
     **Return:**
 
     - ``path`` -- the supplementary file path, with a trailing arm tag removed when the line is not itself an
       existing path
     """
-    expandedLine = line.replace("~/", home + "/")
+    expandedLine = os.path.expanduser(line)
     if os.path.exists(expandedLine):
         return expandedLine
     columns = expandedLine.rsplit(maxsplit=1)
@@ -260,6 +290,8 @@ class set_of_files:
     - ``recipeName`` -- the name of the recipe. Default *False*
     - ``ext`` -- the data extension for the frame. Default 0.
     - ``session`` -- unused; the workspace session is read from the data organiser. Default *None*
+    - ``rootDir`` -- the workspace root. The session is read from it, and a relative path in an SOF file is taken
+      from it. Default *"."*, the current working directory
 
     **Usage**
 
@@ -294,6 +326,7 @@ class set_of_files:
         recipeName=False,
         ext=0,
         session=None,
+        rootDir=".",
     ):
         self.log = log
         log.debug("instantiating a new 'sof' object")
@@ -302,6 +335,7 @@ class set_of_files:
         self.verbose = verbose
         self.recipeName = recipeName
         self.ext = ext
+        self.rootDir = rootDir
 
         # KEYWORD LOOKUP OBJECT - LOOKUP KEYWORD FROM DICTIONARY IN RESOURCES
         # FOLDER
@@ -319,16 +353,13 @@ class set_of_files:
         self.keys.append("file")
         # INITIAL ACTIONS
         # FIX RELATIVE HOME PATHS
-        from os.path import expanduser
-
-        home = expanduser("~")
-        if isinstance(self.inputFrames, str) and self.inputFrames.startswith("~"):
-            self.inputFrames = home + "/" + self.inputFrames[1:]
+        if isinstance(self.inputFrames, str):
+            self.inputFrames = os.path.expanduser(self.inputFrames)
 
         # GRAB THE WORKSPACE SESSION
         from soxspipe.commonutils import data_organiser
 
-        do = data_organiser(log=self.log, rootDir=".", dbConnect=False)
+        do = data_organiser(log=self.log, rootDir=self.rootDir, dbConnect=False)
         self.currentSession, allSessions = do.session_list(silent=True)
         do.close()
 
@@ -367,13 +398,8 @@ class set_of_files:
         kw = keyword_lookup(log=self.log, settings=self.settings).get
 
         # MAKE RELATIVE HOME PATH ABSOLUTE
-        from os.path import expanduser
-
-        home = expanduser("~")
-        if directory[0] == "~":
-            directory = directory.replace("~", home)
-        if sofPath[0] == "~":
-            sofPath = sofPath.replace("~", home)
+        directory = os.path.expanduser(directory)
+        sofPath = os.path.expanduser(sofPath)
 
         content = ""
         for d in sorted(os.listdir(directory)):
@@ -439,12 +465,8 @@ class set_of_files:
         """
         self.log.debug("starting the ``get`` method")
 
-        from os.path import expanduser
-
-        home = expanduser("~")
-
-        if isinstance(self.inputFrames, str) and self.inputFrames.startswith("~"):
-            self.inputFrames = home + "/" + self.inputFrames[1:]
+        if isinstance(self.inputFrames, str):
+            self.inputFrames = os.path.expanduser(self.inputFrames)
 
         # DIRECTORY OF FRAMES
         if isinstance(self.inputFrames, str) and os.path.isdir(self.inputFrames):
@@ -452,7 +474,7 @@ class set_of_files:
             supplementaryFilepaths = _supplementary_files_in_directory(self.inputFrames)
 
         elif isinstance(self.inputFrames, str) and os.path.isfile(self.inputFrames) and ".sof" in self.inputFrames:
-            fitsFiles, supplementaryFilepaths = self._frames_from_sof_file(home)
+            fitsFiles, supplementaryFilepaths = self._frames_from_sof_file()
             location, fitsFiles = _common_location(fitsFiles)
             sof = self._collection_from_frames(location=location, filenames=fitsFiles)
 
@@ -478,12 +500,10 @@ class set_of_files:
         self.log.debug("completed the ``get`` method")
         return sof, supplementary_sof
 
-    def _frames_from_sof_file(self, home):
+    def _frames_from_sof_file(self):
         """*read the FITS and supplementary file paths listed in the SOF file*
 
         **Key Arguments:**
-
-        - ``home`` -- the user's home directory, substituted for a leading ``~/``
 
         **Return:**
 
@@ -500,10 +520,10 @@ class set_of_files:
         # REMOVE COMMENTED LINES
         lines = [sofLine for sofLine in lines if len(sofLine) and sofLine[0] != "#"]
 
-        fitsFiles = [_fits_path_from_sof_line(sofLine, home) for sofLine in lines if ".fits" in sofLine.lower()]
+        fitsFiles = [_fits_path_from_sof_line(sofLine) for sofLine in lines if ".fits" in sofLine.lower()]
 
         supplementaryFilepaths = [
-            _supplementary_path_from_sof_line(sofLine, home)
+            _supplementary_path_from_sof_line(sofLine)
             for sofLine in lines
             if ".fits" not in sofLine.lower() and len(sofLine) > 3
         ]
@@ -514,6 +534,10 @@ class set_of_files:
             supplementaryFilepaths[:] = [
                 f.replace("./reduced", f"./sessions/{self.currentSession}/reduced") for f in supplementaryFilepaths
             ]
+
+        # RELATIVE PATHS BELONG TO THE WORKSPACE, WHEREVER THE PROCESS HAPPENS TO RUN
+        fitsFiles = [path_under_root(f, self.rootDir) for f in fitsFiles]
+        supplementaryFilepaths = [path_under_root(f, self.rootDir) for f in supplementaryFilepaths]
 
         # MAKE SURE FILES EXIST
         for f in fitsFiles + supplementaryFilepaths:

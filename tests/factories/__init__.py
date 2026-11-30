@@ -2,6 +2,7 @@
 
 from .dataframes import (
     dispersion_table,
+    merged_spectrum,
     order_table,
     product_table,
     qc_row,
@@ -21,13 +22,29 @@ from .files import (
     response_product_fits,
     sof_file,
 )
+from .log_grid import VIS_GRID_STEP_KMS, grid_point_nm
 from .frames import StubInputFrames, instrument_header, noise_frame_pair, synthetic_ccd
+from .late_frames import (
+    calibration_chain_frames,
+    flux_standard_stare,
+    insert_frames,
+    pinhole_frame,
+    spatial_solution_arc,
+)
+from .merge_extractors import soxs_merge_extractor
 from .settings import logging_settings, pipeline_settings
 from .signals import synthetic_signal
 from .slit_illumination import illumination_scene, synthetic_illumination_scene
-from .workspaces import WorkspaceLayout, workspace_layout, workspace_organiser
+from .workspaces import WorkspaceLayout, session_workspace, workspace_layout, workspace_organiser
 
 __all__ = [
+    "VIS_GRID_STEP_KMS",
+    "grid_point_nm",
+    "calibration_chain_frames",
+    "flux_standard_stare",
+    "insert_frames",
+    "pinhole_frame",
+    "spatial_solution_arc",
     "illumination_scene",
     "StubInputFrames",
     "WorkspaceLayout",
@@ -38,6 +55,7 @@ __all__ = [
     "logging_settings",
     "lzw_compress",
     "lzw_compressed_fits",
+    "merged_spectrum",
     "noise_frame_pair",
     "order_table",
     "order_table_fits",
@@ -51,7 +69,9 @@ __all__ = [
     "raw_frame_table",
     "raw_group_table",
     "response_product_fits",
+    "session_workspace",
     "sof_file",
+    "soxs_merge_extractor",
     "synthetic_ccd",
     "synthetic_illumination_scene",
     "synthetic_signal",

@@ -6,14 +6,13 @@
 | Label                     | Content                                      | Data Type | PRO CATG | PRO TYPE | PRO TECH |
 | ------------------------- | -------------------------------------------- | --------- |---------- |---------- |---------- |
 | `EXTRACTED ORDERS TABLE`    | Table of the extracted source in each order  | FITS      |     `SCI_SLIT_FLUX_<ARM>`     |      `REDUCED`     |     `ECHELLE,SLIT`      |
-| `EXTRACTED MERGED TABLE`    | Table of the extracted, order-merged         | FITS      |      `SCI_SLIT_FLUX_<ARM>`      |     `REDUCED`      |      `ECHELLE,SLIT`     |
-| `EXTRACTED FLUXCAL SPECTRUM` | Table of the flux calibrated extracted spectrum | FITS | `SCI_SLIT_FLUX_<ARM>` | `REDUCED` | `ECHELLE,SLIT` |
+| `SPECTRUM TABLE` | Table of the extracted, order-merged spectrum, `<SOF stem>_SPECTRUM.fits`: `WAVE`, `FLUX_COUNTS`, `ERR_COUNTS`, `SKY_COUNTS`, `SNR`. When a response product exists, the flux calibration replaces it with the table of `WAVE`, `FLUX`, `ERR`, `FLUX_COUNTS`, `ERR_COUNTS`, `SKY_COUNTS`, `SNR`. `ERR_COUNTS` is the error of `FLUX_COUNTS` in electrons, and `ERR` is `ERR_COUNTS` scaled by the same factors as `FLUX`. The not-flattened standard star also writes `<SOF stem>_SPECTRUM_NOTFLAT.fits`, with a `FLUX_DENSITY_COUNTS` column, for the response curve. | FITS | `SCI_SLIT_FLUX_<ARM>` | `REDUCED` | `ECHELLE,SLIT` |
 | `SKY SUBTRACTED OBJECT`     | The sky-subtracted object                    | FITS      |       -       |    -       |     -      |
 | `SKY MODEL`                 | The sky background model                     | FITS      |         -       |    -       |     -      |
 | `SKY SUB RESIDUALS`         | The sky subtraction residuals                | FITS      |        -       |    -       |     -      |
 | `RESPONSE_FUNC` | Response curve | FITS | `RESP_TAB_<ARM>` | `REDUCED` | `ECHELLE,SLIT` |
 | `EFFICIENCY` | Efficiency estimate | FITS | `EFFICIENCY_TAB_<ARM>` | `REDUCED` | `ECHELLE,SLIT` |
-| `EXTRACTED MERGED ASCII`    | Ascii version of extracted source spectrum   | TXT       |       -       |    -       |     -      |
+| `SPECTRUM ASCII`    | ASCII spectrum of the `<SOF stem>_SPECTRUM.fits` table, `WAVE` in Å: `<SOF stem>_SPECTRUM.txt`  | TXT       |     -       |    -       |     -      |
 | `BKGROUND`                  | Fitted intra-order image background          | PDF     |     -       |    -       |     -      |
 | `SKY MODEL QC PLOTS`        | QC plots for the sky-background modelling    | PDF       |     -       |    -       |     -      |
 | `SKY SUBTRACTION QUICKLOOK` | Sky-subtraction quicklook                    | PDF       |     -       |    -       |     -      |

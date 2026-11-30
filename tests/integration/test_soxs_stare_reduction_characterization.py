@@ -32,7 +32,7 @@ from soxspipe.commonutils.slit_illumination import (
     _read_disp_map,
     slit_illumination_result,
 )
-from soxspipe.commonutils.slit_illumination_mask import overlap_exclude_mask
+from soxspipe.commonutils.slit_illumination_mask import flat_fit_ranges_from_result, overlap_exclude_mask
 from soxspipe.recipes import soxs_stare
 from tests.factories import pipeline_settings, qc_table, response_product_fits, synthetic_ccd
 from tests.factories.slit_illumination import write_map_images
@@ -48,6 +48,10 @@ pytestmark = pytest.mark.integration
 
 # THE TECHNIQUE EVERY STARE SCIENCE FRAME IS TAKEN WITH.
 STARE_TECHNIQUE = "ECHELLE,SLIT,STARE"
+# THE READ NOISE (E-) THE RECIPE HOLDS IN ITS DETECTOR PARAMETERS, AS THE NDSAMPLES LOOKUP LEAVES IT
+RECIPE_READ_NOISE = 5.5
+# THE STEP OF THE LOG-WAVELENGTH GRID OF THE VIS ARM, WHICH A STACK READS (KM/S PER UNBINNED PIXEL)
+LOG_STEP_KMS = 17.83
 
 # SEEDS OF THE CALIBRATION FRAMES, SO A TEST CAN TELL WHICH FILE WAS READ.
 BIAS_SEED = 501
@@ -88,7 +92,7 @@ def _stare_recipe(
     recipe.log = log
     recipe.arm = arm
     recipe.kw = _keyword
-    recipe.detectorParams = {}
+    recipe.detectorParams = {"ron": RECIPE_READ_NOISE * u.electron, "log-wavelength-step-kms": LOG_STEP_KMS}
     recipe.inputFrames = RouteCollection(routes)
     recipe.recipeName = "soxs-stare"
     recipe.recipeSettings = (
@@ -126,6 +130,7 @@ def _patch_stare(
         "extractor": [],
         "quicklook": [],
         "cleanUp": [],
+        "ascii": [],
     }
 
     def fake_stack(**kwargs: object) -> Any:
@@ -179,6 +184,21 @@ def _patch_stare(
     monkeypatch.setattr(stareModule, "spectroscopic_image_quality_checks", lambda **kwargs: kwargs["qcTable"])
     commonutils = import_module("soxspipe.commonutils")
     monkeypatch.setattr(commonutils, "horne_extraction", FakeExtractor)
+
+    def fake_write_ascii(spectrumPath: str, isFluxCalibrated: bool, products: pd.DataFrame, *_: object) -> pd.DataFrame:
+        captured["ascii"].append({"spectrum": spectrumPath, "isFluxCalibrated": isFluxCalibrated})
+        return products
+
+    monkeypatch.setattr(
+        import_module("soxspipe.commonutils.spectrum_ascii"), "write_ascii_spectrum_product", fake_write_ascii
+    )
+    # THE FAKE EXTRACTOR WRITES NO SPECTRUM FILE, SO THERE IS NOTHING TO SHIFT. THE SHIFT IS TESTED IN
+    # `test_barycentric_final_spectrum.py` (DY-2361)
+    monkeypatch.setattr(
+        import_module("soxspipe.commonutils.barycentric_correction"),
+        "apply_barycentric_correction",
+        lambda *_, **__: None,
+    )
     toolkit = import_module("soxspipe.commonutils.toolkit")
     monkeypatch.setattr(toolkit, "quicklook_image", lambda **kwargs: captured["quicklook"].append(kwargs))
     monkeypatch.setattr(
@@ -491,8 +511,13 @@ MAP_SHAPE = (32, 32)
 OFFSET_ARCSEC = {11: 0.8, 12: -0.4}
 
 
-def _illumination_recipe_settings(block: dict[str, object] | None, *, useFlat: bool = True) -> dict[str, object]:
-    recipeSettings: dict[str, object] = {"use_flat": useFlat, "sky-subtraction": {"subtract_sky": True}}
+def _illumination_recipe_settings(
+    block: dict[str, object] | None, *, useFlat: bool = True, flatSlitGradient: bool | None = None
+) -> dict[str, object]:
+    skySettings: dict[str, object] = {"subtract_sky": True}
+    if flatSlitGradient is not None:
+        skySettings["flat-slit-gradient"] = flatSlitGradient
+    recipeSettings: dict[str, object] = {"use_flat": useFlat, "sky-subtraction": skySettings}
     if block is not None:
         recipeSettings["slit-illumination"] = block
     return recipeSettings
@@ -506,18 +531,21 @@ def _write_illumination_map(tmpPath: Path, arm: str = "VIS") -> Path:
     return write_map_images(tmpPath / f"DISP_IMAGE_{arm}.fits", wavelength, slit, orderMap)
 
 
-def _illumination_result(*, isApplied: bool = True, hasProfiles: bool = True) -> slit_illumination_result:
-    status = STATUS_FITTED if isApplied else STATUS_FAILED
+def _illumination_result(
+    *, isApplied: bool = True, hasProfiles: bool = True, failedOrders: tuple[int, ...] = ()
+) -> slit_illumination_result:
+    """A measurement of orders 11 and 12; none of them fails when applied, all fail when not, else ``failedOrders``."""
+    failed = tuple(OFFSET_ARCSEC) if not isApplied else failedOrders
     offsets = pd.DataFrame(
         [
             {
                 "order": order,
-                "offset": OFFSET_ARCSEC[order] if isApplied else np.nan,
+                "offset": np.nan if order in failed else OFFSET_ARCSEC[order],
                 "offsetErr": 0.02,
                 "scienceWidth": 0.15,
                 "nBins": 100,
-                "status": status,
-                "reason": "" if isApplied else "too few skyline bins",
+                "status": STATUS_FAILED if order in failed else STATUS_FITTED,
+                "reason": "too few skyline bins" if order in failed else "",
                 "borrowedFrom": np.nan,
             }
             for order in OFFSET_ARCSEC
@@ -539,6 +567,7 @@ def _illumination_result(*, isApplied: bool = True, hasProfiles: bool = True) ->
         isApplied=isApplied,
         reason="" if isApplied else "no order has a usable offset",
         overlapMarginArcsec=0.45,
+        maxOffsetErrArcsec=0.3,
     )
 
 
@@ -1007,6 +1036,22 @@ def test_the_stare_extractor_is_asked_for_the_no_trace_boxcar_fallback(
     assert captured["extractor"][0]["noTraceFallback"] is True
 
 
+def test_the_stare_extractor_keeps_the_sky_counts_column(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE
+    recipe = _stare_recipe(log, tmp_path)
+    captured = _patch_stare(recipe, monkeypatch, tmp_path)
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT: STARE ASKS FOR NO CHANGE, SO THE EXTRACTOR KEEPS ITS DEFAULT OF CARRYING THE SKY
+    assert captured["extractor"][0].get("carrySkyCounts", True) is True
+
+
 def test_a_standard_star_without_an_object_trace_makes_no_response_curve_and_fails_the_recipe(
     log: Any,
     tmp_path: Path,
@@ -1119,6 +1164,125 @@ def test_a_science_frame_without_an_object_trace_or_a_response_does_not_fail_the
     assert calls["plot"][0][3] == []
 
 
+def test_the_ascii_spectrum_is_written_once_from_the_fluxcal_table_when_a_response_is_given(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE
+    routes = {_route(PRO_CATG="RESP_TAB_VIS"): [str(response_product_fits(tmp_path / "RESP_TAB_VIS.fits"))]}
+    recipe = _stare_recipe(log, tmp_path, extraRoutes=routes)
+    captured = _patch_stare(recipe, monkeypatch, tmp_path)
+    _spy_response_and_plot(recipe, monkeypatch)
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert captured["ascii"] == [{"spectrum": str(tmp_path / "extracted.fits"), "isFluxCalibrated": True}]
+
+
+def test_the_ascii_spectrum_falls_back_to_the_merged_table_without_a_response(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE
+    recipe = _stare_recipe(log, tmp_path)
+    captured = _patch_stare(recipe, monkeypatch, tmp_path)
+    _spy_response_and_plot(recipe, monkeypatch)
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert captured["ascii"] == [{"spectrum": str(tmp_path / "extracted.fits"), "isFluxCalibrated": False}]
+
+
+def test_a_standard_star_writes_its_ascii_spectrum_from_the_merged_table(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: A STANDARD BUILDS A RESPONSE AND IS NEVER FLUX CALIBRATED IN THE SAME RUN
+    recipe = _stare_recipe(log, tmp_path)
+    recipe.generateReponseCurve = True
+    captured = _patch_stare(recipe, monkeypatch, tmp_path)
+    _spy_response_and_plot(recipe, monkeypatch)
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert captured["ascii"] == [{"spectrum": str(tmp_path / "extracted.fits"), "isFluxCalibrated": False}]
+
+
+def test_the_ascii_spectrum_is_written_before_the_merged_spectrum_plots(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE
+    recipe = _stare_recipe(log, tmp_path)
+    captured = _patch_stare(recipe, monkeypatch, tmp_path)
+    order: list[str] = []
+    monkeypatch.setattr(recipe, "_plot_merged_spectrum_qcs", lambda *args: order.append("plot"))
+    monkeypatch.setattr(recipe, "_write_ascii_spectrum", lambda *args: order.append("ascii"))
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert order == ["ascii", "plot"]
+    assert captured["ascii"] == []
+
+
+def test_no_ascii_spectrum_is_written_when_the_extraction_wrote_no_merged_table(
+    log: Any,
+    tmp_path: Path,
+) -> None:
+    # ARRANGE
+    recipe = _stare_recipe(log, tmp_path)
+    recipe.dateObs = "2024-01-02T03:04:05"
+
+    # ACT
+    recipe._write_ascii_spectrum(False, False)
+
+    # ASSERT: NOTHING TO READ, SO NO PRODUCT ROW
+    assert recipe.products.empty
+
+
+def test_the_fluxcal_plot_reads_snr_and_sky_from_the_fluxcal_table(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from astropy.table import Table
+
+    # ARRANGE: THE FLUX-CALIBRATED TABLE CARRIES ITS OWN SNR AND SKY, SO THE MERGED SPECTRUM'S ARE NOT COPIED OVER
+    recipe = _stare_recipe(log, tmp_path)
+    recipe.dateObs = "2024-01-02T03:04:05"
+    toolkit = import_module("soxspipe.commonutils.toolkit")
+    plotKwargs: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        toolkit,
+        "plot_merged_spectrum_qc",
+        lambda **kwargs: plotKwargs.append(kwargs) or (kwargs["products"], str(tmp_path / "merged.pdf")),
+    )
+    fluxCalPath = tmp_path / "fluxcal.fits"
+    Table({"WAVE": [500.0], "FLUX": [1.0], "SKY_COUNTS": [7.0], "SNR": [9.0]}).write(fluxCalPath)
+    merged = pd.DataFrame({"WAVE": [500.0], "SNR": [20.0], "SKY_COUNTS": [1.0]})
+
+    # ACT
+    recipe._plot_merged_spectrum_qcs(merged, {"10-11": 11}, str(fluxCalPath), [])
+
+    # ASSERT
+    fluxcalSpectrum = plotKwargs[1]["merged_orders"]
+    assert list(fluxcalSpectrum["SKY_COUNTS"]) == [7.0]
+    assert list(fluxcalSpectrum["SNR"]) == [9.0]
+    assert list(fluxcalSpectrum["FLUX_COUNTS"]) == [1.0]
+
+
 @pytest.mark.parametrize("isBoxcar", [False, True])
 def test_both_merged_spectrum_plots_are_told_whether_the_spectrum_is_a_boxcar(
     log: Any,
@@ -1138,7 +1302,7 @@ def test_both_merged_spectrum_plots_are_told_whether_the_spectrum_is_a_boxcar(
         lambda **kwargs: plotKwargs.append(kwargs) or (kwargs["products"], str(tmp_path / "merged.pdf")),
     )
     fluxCalPath = tmp_path / "fluxcal.fits"
-    Table({"WAVE": [500.0], "FLUX_CALIBRATED": [1.0]}).write(fluxCalPath)
+    Table({"WAVE": [500.0], "FLUX": [1.0]}).write(fluxCalPath)
     merged = pd.DataFrame({"WAVE": [500.0], "SNR": [20.0], "SKY_COUNTS": [1.0]})
 
     recipe._plot_merged_spectrum_qcs(merged, {"10-11": 11}, str(fluxCalPath), [], isBoxcar)
@@ -1173,6 +1337,173 @@ def test_the_measured_slit_offsets_reach_the_extractor_for_the_faint_order_trace
 
     # ASSERT
     assert captured["extractor"][0]["slitOffsetsArcsec"] == OFFSET_ARCSEC
+
+
+def test_the_kept_slit_ranges_of_the_slit_illumination_measurement_reach_the_sky_fit(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sky fit takes the flat's slit profile inside the both-lit range of each order (DY-2147)."""
+    # ARRANGE
+    routes = {_route(PRO_CATG="MASTER_FLAT_VIS"): [str(_calibration_path(tmp_path, "MASTER_FLAT_VIS", FLAT_SEED))]}
+    recipe = _stare_recipe(
+        log, tmp_path, extraRoutes=routes, recipeSettings=_illumination_recipe_settings(ILLUMINATION_BLOCK)
+    )
+    _write_illumination_map(tmp_path)
+    Path(recipe.qcDir).mkdir()
+    result = _illumination_result()
+    _stub_measurement(monkeypatch, result)
+    captured = _patch_stare(
+        recipe,
+        monkeypatch,
+        tmp_path,
+        detrended=synthetic_ccd(seed=550, prepared=True, headerOverrides={"WIN_BINX": 1, "WIN_BINY": 1}),
+        skyResult=tuple(synthetic_ccd(seed=560 + n, prepared=True) for n in range(3)),
+    )
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert flat_fit_ranges_from_result(result)
+    assert captured["sky"][0]["flatFitRanges"] == flat_fit_ranges_from_result(result)
+
+
+def test_the_extraction_is_handed_the_read_noise_the_recipe_resolved(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Horne sky-line S/N gate uses the resolved read noise, not the detector default (DY-2323)."""
+    # ARRANGE
+    recipe = _stare_recipe(log, tmp_path)
+    captured = _patch_stare(
+        recipe, monkeypatch, tmp_path, skyResult=tuple(synthetic_ccd(seed=540 + n, prepared=True) for n in range(3))
+    )
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert captured["extractor"][0]["readNoise"] == RECIPE_READ_NOISE
+
+
+def _fallback_warnings(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    result: slit_illumination_result,
+    *,
+    flatSlitGradient: bool,
+    level: str = "warning",
+) -> tuple[list[str], dict[int, tuple[float, float]]]:
+    """Run the recipe on a stubbed measurement; return its flat-fit fallback messages at ``level`` and the ranges."""
+    routes = {_route(PRO_CATG="MASTER_FLAT_VIS"): [str(_calibration_path(tmp_path, "MASTER_FLAT_VIS", FLAT_SEED))]}
+    recipe = _stare_recipe(
+        log,
+        tmp_path,
+        extraRoutes=routes,
+        recipeSettings=_illumination_recipe_settings(ILLUMINATION_BLOCK, flatSlitGradient=flatSlitGradient),
+    )
+    _write_illumination_map(tmp_path)
+    Path(recipe.qcDir).mkdir()
+    _stub_measurement(monkeypatch, result)
+    captured = _patch_stare(
+        recipe,
+        monkeypatch,
+        tmp_path,
+        detrended=synthetic_ccd(seed=550, prepared=True, headerOverrides={"WIN_BINX": 1, "WIN_BINY": 1}),
+        skyResult=tuple(synthetic_ccd(seed=560 + n, prepared=True) for n in range(3)),
+    )
+
+    recipe.produce_product()
+
+    messages = [text for logged, text in log.messages if logged == level and "flat-slit-gradient fit range" in text]
+    return messages, captured["sky"][0]["flatFitRanges"]
+
+
+def test_an_order_with_no_usable_offset_logs_the_median_offset_it_took_at_info(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    result = _illumination_result(failedOrders=(12,))
+
+    # ACT
+    infos, ranges = _fallback_warnings(log, tmp_path, monkeypatch, result, flatSlitGradient=True, level="info")
+
+    # ASSERT: ORDER 11 IS THE ONLY USABLE ORDER, SO ITS OFFSET IS THE MEDIAN. THE FALLBACK IS ROUTINE, SO NOT A WARNING
+    assert set(ranges) == {11, 12}
+    assert len(infos) == 1
+    assert "order 12" in infos[0]
+    assert "median" in infos[0]
+    assert f"{OFFSET_ARCSEC[11]:+.3f} arcsec" in infos[0]
+    assert [text for level, text in log.messages if level == "warning" and "flat-slit-gradient fit range" in text] == []
+
+
+def test_a_frame_with_no_usable_offset_logs_one_warning_per_order_with_the_zero_offset_and_the_inset(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    result = _illumination_result(isApplied=False)
+
+    # ACT
+    warnings, ranges = _fallback_warnings(log, tmp_path, monkeypatch, result, flatSlitGradient=True)
+
+    # ASSERT
+    assert set(ranges) == {11, 12}
+    assert len(warnings) == 2
+    for order, warning in zip((11, 12), warnings, strict=True):
+        assert f"order {order}" in warning
+        assert "+0.000 arcsec" in warning
+        assert "0.30 arcsec" in warning
+        assert "max-order-scatter-arcsec" in warning
+
+
+def test_no_fallback_warning_is_logged_when_every_order_has_a_usable_offset(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ACT
+    warnings, ranges = _fallback_warnings(log, tmp_path, monkeypatch, _illumination_result(), flatSlitGradient=True)
+
+    # ASSERT
+    assert set(ranges) == {11, 12}
+    assert warnings == []
+
+
+@pytest.mark.parametrize("failedOrders", [(), (12,), (11, 12)])
+def test_no_fallback_warning_is_logged_when_the_flat_slit_gradient_is_off(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failedOrders: tuple[int, ...]
+) -> None:
+    # ARRANGE
+    result = _illumination_result(isApplied=bool(failedOrders != (11, 12)), failedOrders=failedOrders)
+
+    # ACT
+    warnings, _ = _fallback_warnings(log, tmp_path, monkeypatch, result, flatSlitGradient=False)
+
+    # ASSERT
+    assert warnings == []
+
+
+def test_a_frame_whose_slit_illumination_is_not_measured_hands_the_sky_fit_no_ranges_from_an_earlier_frame(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Per-frame mode reuses the recipe object, so a stale range dictionary must not outlive its frame."""
+    # ARRANGE
+    recipe = _stare_recipe(log, tmp_path, recipeSettings=_illumination_recipe_settings(None))
+    recipe.slitIlluminationFitRanges = {11: (-4.0, 4.0)}
+    captured = _patch_stare(
+        recipe, monkeypatch, tmp_path, skyResult=tuple(synthetic_ccd(seed=540 + n, prepared=True) for n in range(3))
+    )
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert captured["sky"][0]["flatFitRanges"] == {}
+    assert recipe.slitIlluminationFitRanges == {}
 
 
 def test_a_frame_whose_offsets_are_not_measured_hands_the_extractor_no_offsets_from_an_earlier_frame(

@@ -25,6 +25,7 @@ from astropy.table import Table
 from soxspipe.recipes import soxs_offset
 from soxspipe.recipes.soxs_offset import STACKED_LOCATION_SET
 from tests.factories import response_product_fits, synthetic_ccd
+from tests.factories.offset_frames import fixed_sky_run
 from tests.integration.test_observing_recipe_orchestration import (
     RouteCollection,
     _configure_nodding_recipe,
@@ -44,16 +45,20 @@ OFFSET_TECHNIQUE = "ECHELLE,SLIT,OFFSET"
 CALIBRATION_NAMES = ("ORDER_TAB_VIS", "DISP_TAB_VIS", "DISP_IMAGE_VIS")
 
 
-def _offset_header(ra: float, dec: float, mjd: float, **extra: object) -> dict[str, object]:
-    """Return the header overrides for one offset frame."""
-    return {
-        "HIERARCH ESO SEQ FIXOFF RA": ra,
-        "HIERARCH ESO SEQ FIXOFF DEC": dec,
-        "MJD-OBS": mjd,
-        # A STANDARD NEEDS A POSITIVE EXPOSURE TIME BEFORE IT CAN BE FLUX CALIBRATED (DY-1714)
-        "EXPTIME": 300.0,
-        **extra,
-    }
+def _offset_headers(
+    steps: list[tuple[float, float]], firstMjd: float, mjdStep: float = 0.1, **extra: object
+) -> list[dict[str, object]]:
+    """Return the headers of one FixedSkyOffset template run, one per ``SEQ FIXOFF`` step."""
+    return [
+        {
+            **header,
+            "MJD-OBS": firstMjd + index * mjdStep,
+            # A STANDARD NEEDS A POSITIVE EXPOSURE TIME BEFORE IT CAN BE FLUX CALIBRATED (DY-1714)
+            "EXPTIME": 300.0,
+            **extra,
+        }
+        for index, header in enumerate(fixed_sky_run(steps, firstMjd=firstMjd))
+    ]
 
 
 def _calibration_routes(tmpPath: Path) -> dict[frozenset[tuple[str, object]], list[str]]:
@@ -115,16 +120,11 @@ def _extract_each_cycle(recipe: soxs_offset) -> soxs_offset:
     return recipe
 
 
-# A BALANCED SINGLE-LOCATION PAIR: ONE ON FRAME AND ONE OFF FRAME.
-SINGLE_PAIR = [_offset_header(-2.0, 0.0, 60000.0), _offset_header(0.0, 0.0, 60000.1)]
+# A BALANCED PAIR: ONE ON FRAME AND ONE OFF FRAME 28 ARCSEC AWAY.
+SINGLE_PAIR = _offset_headers([(0.0, 0.0), (20.0, 20.0)], 60000.0)
 
-# TWO ON/OFF PAIRS AT TWO DISTINCT OFFSET LOCATIONS, WHICH TAKES THE PER-CYCLE PATH.
-TWO_LOCATIONS = [
-    _offset_header(-3.0, 1.0, 60000.0),
-    _offset_header(-4.0, 2.0, 60000.1),
-    _offset_header(0.0, 1.0, 60000.2),
-    _offset_header(0.0, 2.0, 60000.3),
-]
+# TWO ON FRAMES, JITTERED BY 0.3 ARCSEC, THEN TWO OFF FRAMES: TWO ON/OFF CYCLES.
+TWO_CYCLES = _offset_headers([(0.0, 0.0), (0.0, 0.3), (20.0, 19.7), (0.0, 0.1)], 60000.0)
 
 
 def test_flux_standard_frames_rename_the_recipe_once_and_skip_later_types(
@@ -138,9 +138,9 @@ def test_flux_standard_frames_rename_the_recipe_once_and_skip_later_types(
         _write_prepared_frame(
             tmp_path / f"telluric-{index}.fits",
             seed=300 + index,
-            headerOverrides=_offset_header(ra, 0.0, 60001.0 + index),
+            headerOverrides=header,
         )
-        for index, ra in enumerate((-9.0, 0.0))
+        for index, header in enumerate(_offset_headers([(0.0, 0.0), (20.0, 20.0)], 60001.0))
     ]
     recipe, standardPaths = _offset_recipe(
         log,
@@ -163,9 +163,9 @@ def test_flux_standard_frames_rename_the_recipe_once_and_skip_later_types(
     assert settingsReads == ["soxs-offset-std"]
     assert recipe.recipeSettings is stdSettings
     assert recipe.productDir == str(tmp_path / "products" / "soxs-offset-std")
-    assert recipe.masterHeaderFrame.header["HIERARCH ESO SEQ FIXOFF RA"] == -2.0
-    stackedRa = [entry["frames"][0].header["HIERARCH ESO SEQ FIXOFF RA"] for entry in captured["stack"]]
-    assert stackedRa == [-2.0, 0.0]
+    assert recipe.masterHeaderFrame.header["ESO TPL EXPNO"] == 1
+    stackedExposures = [entry["frames"][0].header["ESO TPL EXPNO"] for entry in captured["stack"]]
+    assert stackedExposures == [1, 2]
     assert [len(entry["frames"]) for entry in captured["stack"]] == [1, 1]
     assert len(standardPaths) == 2
 
@@ -176,9 +176,9 @@ def test_flux_standard_frames_rename_the_recipe_once_and_skip_later_types(
         (SINGLE_PAIR, True, True, True, True),
         (SINGLE_PAIR, True, False, False, True),
         (SINGLE_PAIR, False, True, False, True),
-        (TWO_LOCATIONS, True, True, True, True),
-        (TWO_LOCATIONS, True, True, True, False),
-        (TWO_LOCATIONS, True, False, False, False),
+        (TWO_CYCLES, True, True, True, True),
+        (TWO_CYCLES, True, True, True, False),
+        (TWO_CYCLES, True, False, False, False),
     ],
 )
 def test_the_master_flat_reaches_extraction_only_when_present_and_enabled(
@@ -207,7 +207,7 @@ def test_the_master_flat_reaches_extraction_only_when_present_and_enabled(
 
     # ASSERT
     flats = [entry["masterFlat"] for entry in captured["extract_cycle"]]
-    assert len(flats) == (2 if headers is TWO_LOCATIONS and not stackFirst else 1)
+    assert len(flats) == (2 if headers is TWO_CYCLES and not stackFirst else 1)
     for flat in flats:
         if expectFlat:
             np.testing.assert_array_equal(flat.data, synthetic_ccd(seed=400, prepared=True).data)
@@ -220,32 +220,27 @@ def test_the_master_flat_reaches_extraction_only_when_present_and_enabled(
 
 
 @pytest.mark.parametrize(
-    ("extraHeader", "expectedRawFrames"),
+    "extraHeader",
     [
-        (
-            lambda index: {"ARCFILE": f"ARC-{index}.fits", "ORIGFILE": f"ORIG-{index}.fits"},
-            [["ARC-0.fits", "ARC-2.fits"], ["ARC-1.fits", "ARC-3.fits"]],
-        ),
-        (
-            lambda index: {"ORIGFILE": f"ORIG-{index}.fits"},
-            [["ORIG-0.fits", "ORIG-2.fits"], ["ORIG-1.fits", "ORIG-3.fits"]],
-        ),
-        (
-            lambda index: {},
-            [["offset-0.fits", "offset-2.fits"], ["offset-1.fits", "offset-3.fits"]],
-        ),
+        lambda index: {"ARCFILE": f"ARC-{index}.fits", "ORIGFILE": f"ORIG-{index}.fits"},
+        lambda index: {"ORIGFILE": f"ORIG-{index}.fits"},
+        lambda index: {},
     ],
 )
-def test_each_cycle_records_its_raw_frame_names_in_priority_order(
+def test_each_cycle_records_the_sof_file_names_of_its_frames_whatever_the_headers_carry(
     log: Any,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     extraHeader: Any,
-    expectedRawFrames: list[list[str]],
 ) -> None:
-    """Per cycle, both frames are stamped with the ON and OFF `ARCFILE`, else `ORIGFILE`, else file name."""
+    """Per cycle, both frames are stamped with the SOF file names of the ON and OFF frames (DY-2356).
+
+    The filter of `ESO PRO REC1 RAWi` matches the SOF file names. It was a defect: the recipe passed the `ARCFILE`
+    (else `ORIGFILE`) of the frames, which match no file when a file is named otherwise, so the header listed no raw
+    frame.
+    """
     # ARRANGE
-    headers = [{**header, **extraHeader(index)} for index, header in enumerate(TWO_LOCATIONS)]
+    headers = [{**header, **extraHeader(index)} for index, header in enumerate(TWO_CYCLES)]
     recipe, _ = _offset_recipe(log, tmp_path, headers)
     _extract_each_cycle(recipe)
     _, captured = _patch(recipe, monkeypatch, tmp_path)
@@ -256,10 +251,10 @@ def test_each_cycle_records_its_raw_frame_names_in_priority_order(
     # ASSERT
     stamped = [entry["rawFrames"] for entry in captured["keywords"]]
     assert stamped == [
-        expectedRawFrames[0],
-        expectedRawFrames[0],
-        expectedRawFrames[1],
-        expectedRawFrames[1],
+        ["offset-0.fits", "offset-2.fits"],
+        ["offset-0.fits", "offset-2.fits"],
+        ["offset-1.fits", "offset-3.fits"],
+        ["offset-1.fits", "offset-3.fits"],
     ]
     assert all(stamped[index] is stamped[index + 1] for index in (0, 2))
 
@@ -355,10 +350,10 @@ def test_the_response_of_a_standard_uses_the_mean_airmass_of_the_on_frames_only(
 
 # TWO ON FRAMES OF 300 S AND 60 S, THEN TWO OFF FRAMES: THE ON FRAMES ARE THE ONES THE COUNTS ARE DIVIDED BY.
 UNEQUAL_ON_EXPOSURES = [
-    {**TWO_LOCATIONS[0], "ARCFILE": "SOXS.ON1.fits", "EXPTIME": 300.0},
-    {**TWO_LOCATIONS[1], "ARCFILE": "SOXS.ON2.fits", "EXPTIME": 60.0},
-    {**TWO_LOCATIONS[2], "EXPTIME": 300.0},
-    {**TWO_LOCATIONS[3], "EXPTIME": 300.0},
+    {**TWO_CYCLES[0], "ARCFILE": "SOXS.ON1.fits", "EXPTIME": 300.0},
+    {**TWO_CYCLES[1], "ARCFILE": "SOXS.ON2.fits", "EXPTIME": 60.0},
+    {**TWO_CYCLES[2], "EXPTIME": 300.0},
+    {**TWO_CYCLES[3], "EXPTIME": 300.0},
 ]
 
 
@@ -433,10 +428,8 @@ def test_a_response_table_flux_calibrates_the_stack_and_returns_the_calibrated_p
     )
     recipe.detectorParams = {"extinction": "extinction.dat"}
     calls, captured = _patch(recipe, monkeypatch, tmp_path)
-    fluxPath = tmp_path / "OBJECT_VIS_FLUXCAL.fits"
-    Table({"WAVE": [500.0], "FLUX_CALIBRATED": [2.5]}).write(fluxPath)
-    fluxProducts = _empty_products()
-    fluxProducts.loc[0] = ["soxs-offset", "FLUXCAL", "f.fits", "FITS", "o", "r", "d", "p", "PROD"]
+    # THE CALIBRATOR OVERWRITES THE SPECTRUM TABLE OF THE STACK, AND ADDS NO PRODUCT ROW (DY-2346)
+    calibratedPaths: list[str] = []
     calibratorArguments: list[dict[str, object]] = []
 
     class FakeFluxCalibrator:
@@ -446,7 +439,11 @@ def test_a_response_table_flux_calibrates_the_stack_and_returns_the_calibrated_p
 
         def calibrate(self) -> tuple[str, pd.DataFrame]:
             calls.append("calibrate")
-            return str(fluxPath), fluxProducts
+            fluxPath = Path(recipe.productDir) / recipe.filenameTemplate.replace(".fits", "_SPECTRUM.fits")
+            fluxPath.parent.mkdir(parents=True, exist_ok=True)
+            Table({"WAVE": [500.0], "FLUX": [2.5], "SNR": [9.0]}).write(fluxPath, overwrite=True)
+            calibratedPaths.append(str(fluxPath))
+            return str(fluxPath), _empty_products()
 
     monkeypatch.setattr(import_module("soxspipe.commonutils.flux_calibration"), "flux_calibration", FakeFluxCalibrator)
     monkeypatch.setattr(import_module("soxspipe.recipes.soxs_offset"), "get_calibrations_path", lambda **_: "/cal")
@@ -455,7 +452,7 @@ def test_a_response_table_flux_calibrates_the_stack_and_returns_the_calibrated_p
     productPath, _ = recipe.produce_product()
 
     # ASSERT
-    assert productPath == str(fluxPath)
+    assert productPath == calibratedPaths[0]
     assert calls[-7:] == ["stack_extractions", "flux_calibrator", "calibrate", "plot", "plot", "report", "clean_up"]
     arguments = calibratorArguments[0]
     assert arguments["responseFunction"] == str(responsePath)
@@ -463,16 +460,21 @@ def test_a_response_table_flux_calibrates_the_stack_and_returns_the_calibrated_p
     assert arguments["airmass"] == pytest.approx(1.2)
     assert arguments["exptime"] == 300.0
     assert arguments["extinctionPath"] == "/cal/extinction.dat"
-    assert arguments["header"]["HIERARCH ESO SEQ FIXOFF RA"] == -2.0
+    assert arguments["header"]["ESO TPL EXPNO"] == 1
     assert arguments["extractedSpectrum"] is captured["plot"][0]["merged_orders"]
-    assert "FLUXCAL" in recipe.products["product_label"].tolist()
     firstPlot, secondPlot = captured["plot"]
     assert firstPlot["fluxCalibrated"] is False
     assert secondPlot["fluxCalibrated"] is True
     calibrated = secondPlot["merged_orders"]
     assert calibrated["WAVE"].unit == u.nm
     assert list(calibrated["FLUX_COUNTS"]) == [2.5]
-    assert list(calibrated["SNR"]) == [20.0]
+    # THE FLUX-CALIBRATED TABLE CARRIES ITS OWN SNR, AND AN OFFSET SPECTRUM HAS NO SKY COLUMN
+    assert list(calibrated["SNR"]) == [9.0]
+    assert "SKY_COUNTS" not in calibrated.colnames
+    # THE ASCII SPECTRUM COMES FROM THE FLUX-CALIBRATED TABLE, ONCE
+    spectrumPath = f"{recipe.productDir}/{recipe.filenameTemplate.replace('.fits', '_SPECTRUM.fits')}"
+    assert [(entry["spectrum"], entry["isFluxCalibrated"]) for entry in captured["ascii"]] == [(spectrumPath, True)]
+    assert captured["ascii"][0]["callsBefore"][-2:] == ["flux_calibrator", "calibrate"]
 
 
 def test_an_empty_inventory_fails_at_the_first_quicklook(
@@ -492,6 +494,43 @@ def test_an_empty_inventory_fails_at_the_first_quicklook(
     assert calls == []
 
 
+def test_the_offset_ascii_spectrum_falls_back_to_the_stacked_table_without_a_response(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE
+    recipe, _ = _offset_recipe(log, tmp_path, SINGLE_PAIR)
+    calls, captured = _patch(recipe, monkeypatch, tmp_path)
+    recipe.filenameTemplate = "2024-01-02_offset.fits"
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT: ONCE, IN COUNTS, BEFORE THE PLOT
+    spectrumPath = f"{recipe.productDir}/2024-01-02_offset_SPECTRUM.fits"
+    assert [(entry["spectrum"], entry["isFluxCalibrated"]) for entry in captured["ascii"]] == [(spectrumPath, False)]
+    assert "plot" not in captured["ascii"][0]["callsBefore"]
+    assert calls.count("plot") == 1
+
+
+def test_with_no_stack_the_offset_cycle_pass_writes_its_own_ascii_spectrum(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, _, captured = _no_stack_standard(log, tmp_path, monkeypatch)
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT: THE STACKED PASS AND THE _CYCLES PASS WRITE ONE EACH, NEITHER FLUX CALIBRATED
+    assert [Path(entry["spectrum"]).name for entry in captured["ascii"]] == [
+        "OBJECT_VIS_SPECTRUM.fits",
+        "OBJECT_VIS_CYCLES_SPECTRUM.fits",
+    ]
+    assert [entry["isFluxCalibrated"] for entry in captured["ascii"]] == [False, False]
+
+
 def test_each_cycle_and_the_stacked_pair_extract_under_their_own_location_set(
     log: Any,
     tmp_path: Path,
@@ -499,7 +538,7 @@ def test_each_cycle_and_the_stacked_pair_extract_under_their_own_location_set(
 ) -> None:
     """Cycles are numbered from one, and the stacked pair takes the stack's own index so its products never collide."""
     # ARRANGE
-    cyclesRecipe, _ = _offset_recipe(log, tmp_path, TWO_LOCATIONS, stem="cycles")
+    cyclesRecipe, _ = _offset_recipe(log, tmp_path, TWO_CYCLES, stem="cycles")
     _extract_each_cycle(cyclesRecipe)
     _, cyclesCaptured = _patch(cyclesRecipe, monkeypatch, tmp_path)
     stackRecipe, _ = _offset_recipe(log, tmp_path, SINGLE_PAIR, stem="stack")
@@ -552,7 +591,7 @@ def test_a_jittered_set_aligns_the_on_frames_and_stacks_the_off_frames_unaligned
 ) -> None:
     """With `stack_before_extraction` on, only the ON frames are aligned, with the OFF frames as their partners."""
     # ARRANGE
-    recipe, _ = _offset_recipe(log, tmp_path, TWO_LOCATIONS)
+    recipe, _ = _offset_recipe(log, tmp_path, TWO_CYCLES)
     calls, captured = _patch(recipe, monkeypatch, tmp_path)
 
     # ACT
@@ -591,12 +630,7 @@ def test_turning_stack_before_extraction_off_extracts_each_offset_cycle_even_wit
 ) -> None:
     """The setting alone chooses the path: two ON/OFF pairs at one offset are extracted cycle by cycle."""
     # ARRANGE
-    headers = [
-        _offset_header(-3.0, 1.0, 60000.0),
-        _offset_header(-3.0, 1.0, 60000.1),
-        _offset_header(0.0, 1.0, 60000.2),
-        _offset_header(0.0, 1.0, 60000.3),
-    ]
+    headers = _offset_headers([(0.0, 0.0), (0.0, 0.0), (20.0, 20.0), (0.0, 0.0)], 60000.0)
     recipe, _ = _offset_recipe(log, tmp_path, headers)
     _extract_each_cycle(recipe)
     calls, captured = _patch(recipe, monkeypatch, tmp_path)
@@ -617,7 +651,7 @@ def test_a_multi_location_standard_is_aligned_stacked_and_builds_a_response_even
 ) -> None:
     """A standard always stacks, so the per-cycle path's forced failure no longer ends a jittered standard."""
     # ARRANGE
-    recipe, _ = _offset_recipe(log, tmp_path, TWO_LOCATIONS)
+    recipe, _ = _offset_recipe(log, tmp_path, TWO_CYCLES)
     _extract_each_cycle(recipe)
     recipe.generateReponseCurve = True
     calls, captured = _patch(recipe, monkeypatch, tmp_path)
@@ -650,7 +684,7 @@ def test_the_offset_fallback_count_is_a_header_qc_and_the_on_shifts_get_one_pdf_
 ) -> None:
     """The ON group's fallbacks become `SLIT ALIGN FALLBACK NUM`, and its shifts one QC plot product."""
     # ARRANGE
-    recipe, _ = _offset_recipe(log, tmp_path, TWO_LOCATIONS)
+    recipe, _ = _offset_recipe(log, tmp_path, TWO_CYCLES)
     recipe.dateObs = False
     _, captured = _patch(recipe, monkeypatch, tmp_path, alignFallbackCount=3)
 
@@ -688,7 +722,7 @@ def _no_stack_standard(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    headers: list[dict[str, object]] = TWO_LOCATIONS,
+    headers: list[dict[str, object]] = TWO_CYCLES,
     failure: Any = False,
     noStack: bool = True,
     stackSetting: bool = False,
@@ -908,7 +942,7 @@ def test_with_no_stack_an_offset_standard_returns_the_stacked_product_path(
     productPath, _ = recipe.produce_product()
 
     # ASSERT
-    assert productPath == str(tmp_path / "OBJECT_VIS_EXTRACTED_MERGED.fits")
+    assert productPath == str(tmp_path / "OBJECT_VIS_SPECTRUM.fits")
 
 
 def _qc_database(sofNames: list[str]) -> Any:

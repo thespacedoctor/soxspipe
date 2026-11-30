@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import numpy as np
 import pandas as pd
+from astropy import units as u
+from astropy.table import Table
 
 
 def order_table() -> pd.DataFrame:
@@ -171,7 +174,7 @@ def raw_frame_table() -> pd.DataFrame:
         "eso obs ntpl": 1,
         "eso tpl start": "2024-01-02T03:04:00",
         "eso obs start": "2024-01-02T03:04:00",
-        "nir temp k": 150.0,
+        "nir temp k": 45.0,
         "vis temp c": 10.0,
         "cp temp c": 11.0,
         "afc1 pos1": 0.0,
@@ -244,3 +247,43 @@ def raw_flat_run_table(
         )
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+def merged_spectrum(
+    waves: Sequence[float],
+    flux: Sequence[float],
+    variance: Sequence[float],
+    sky: Sequence[float] | None = None,
+    *,
+    asTable: bool = False,
+    hasVarianceColumn: bool = False,
+    qual: Sequence[int] | None = None,
+) -> pd.DataFrame | Table:
+    """Return an order-merged spectrum built like production.
+
+    Each column is assigned from an astropy Quantity array (``u.nm`` and ``u.electron``), one at a time, as
+    ``merge_extracted_orders`` does; the frame's dtypes are plain floats (float64 ``WAVE``, float32 counts, error and
+    sky). A SOXS spectrum holds ``ERR_COUNTS``, the square root of ``variance``, as the SOXS merge writes it. With
+    ``hasVarianceColumn`` it holds ``VARIANCE`` instead, as the X-Shooter merge does. ``SNR`` is the flux over the
+    error. With ``asTable`` the result is a table of plain arrays that keep those dtypes. ``sky`` is optional: nod
+    and offset spectra carry no ``SKY_COUNTS``. With ``qual`` the spectrum ends with an integer ``QUAL`` column, as
+    the SOXS merge writes it.
+    """
+    spectrum = pd.DataFrame()
+    spectrum["WAVE"] = np.asarray(waves, dtype=np.float64) * u.nm
+    spectrum["FLUX_COUNTS"] = np.asarray(flux, dtype=np.float32) * u.electron
+    varianceCounts = np.asarray(variance, dtype=np.float32)
+    errorCounts = np.sqrt(varianceCounts)
+    if hasVarianceColumn:
+        spectrum["VARIANCE"] = varianceCounts * u.electron
+    else:
+        spectrum["ERR_COUNTS"] = errorCounts * u.electron
+    if sky is not None:
+        spectrum["SKY_COUNTS"] = np.asarray(sky, dtype=np.float32) * u.electron
+    spectrum["SNR"] = spectrum["FLUX_COUNTS"].values / (errorCounts * u.electron)
+    if qual is not None:
+        spectrum["QUAL"] = np.asarray(qual, dtype=np.int32)
+    if not asTable:
+        return spectrum
+    columns = {name: np.asarray(spectrum[name]) for name in spectrum.columns}
+    return Table(columns)

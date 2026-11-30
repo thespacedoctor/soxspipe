@@ -10,30 +10,120 @@ Date Created
 """
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
+from .barycentric_correction import with_soxs_velocity_cards
 from .base_util import base_util
 from .extraction_notes import extraction_note_logger, format_extraction_notes
 from .figure_guard import closes_its_figures
 from .filenamer import filenamer
+from .on_target_frames import with_frame_accounting
+from .qual_bits import QUAL_COLUMN, QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE, SLICE_QUAL_COLUMN
+from .sky_shift_error import (
+    ATTACHED_ARC_KEY,
+    NIR_FIT_BASIS,
+    NIR_OFFSET_BASIS,
+    NIR_UNTUNED_BASIS,
+    NIR_VELOCITY_BASIS,
+    SOURCE_GLOBAL,
+    SOURCE_OWN_OFFSET,
+    SOURCE_OWN_SEED,
+    UNCERTAINTY_KEY,
+    UNTUNED_KEY,
+    median_standard_error_nm,
+    nir_shift_error_for,
+    sky_shift_error_qc_name,
+    uncertainty_of_untuned_order_nm,
+)
+from .spectrum_columns import ERR_COUNTS_COLUMN, is_soxs_instrument
+from .spectrum_names import SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
+from .wavelength_keywords import with_merged_spectrum_cards
 
 if TYPE_CHECKING:
+    import numpy as np
     import pandas as pd
+    from astropy.io.fits import Header
 
-    from .nir_sky_refit import order_sky_correction
+    from .log_grid_merge import OrderPixels
+    from .nir_sky_refit import order_sky_correction, sky_refit_result
+    from .rotator_flexure import sky_measurement
 
 os.environ["TERM"] = "vt100"
 
 
 class profile_clip_cap_rows(NamedTuple):
-    """Slit rows of one order that stopped at the profile clipping iteration limit while still clipping."""
+    """Slit rows of one order that stopped at the profile clipping iteration limit while still clipping.
+
+    ``zeroed`` counts the rows that held too few points for the polynomial order at the first fit and got a zero
+    profile. Rows with no usable points at all are not counted, because fully masked or off-order rows are routine.
+    """
 
     refitted: int
     kept: int
+    zeroed: int = 0
 
+
+class shift_source(NamedTuple):
+    """Where one order's applied sky shift came from (DY-2461): ``value`` is ``SHIFT_SOURCE_MEASURED``,
+    ``SHIFT_SOURCE_MODEL`` or ``SHIFT_SOURCE_NONE``, and ``comment`` is the short reason, which fits the header comment
+    of the ``SKY SHIFT O<n> SRC`` card."""
+
+    value: str
+    comment: str
+
+
+class shift_error(NamedTuple):
+    """The uncertainty of one order's applied sky shift (DY-2359): ``valueNm`` is the ``SKY SHIFT O<n> ERR`` value and
+    ``comment`` says which formula gave it, short enough for the ``SKY SHIFT O<n> ERR`` header card."""
+
+    valueNm: float
+    comment: str
+
+
+# THE VALUES OF THE SKY SHIFT O<n> SRC CARD: THE SHIFT COMES FROM THE ORDER'S OWN SKY LINES, INCLUDING A NIR OWN-SEED
+# ORDER (MEASURED), FROM A PREDICTION (MODEL: VIS r PREDICTED OR COMBINED, VIS u/g, AND NIR GLOBAL-FIT ORDERS WITH
+# SOURCE global OR own-offset), OR WAS NEVER APPLIED, SO THE 0 IN ITS SKY SHIFT O<n> CARD IS A PLACEHOLDER (NONE)
+SHIFT_SOURCE_MEASURED = "measured"
+SHIFT_SOURCE_MODEL = "model"
+SHIFT_SOURCE_NONE = "none"
+# AN ORDER THE TUNING NEVER MEASURED (NO DATA OR NO MATCHED LINE) HAS NO STATISTICS TO CARRY ITS SOURCE
+NO_SKY_LINE_SHIFT_SOURCE = shift_source(SHIFT_SOURCE_NONE, "no sky line matched")
+# THE SKY SHIFT O<n> SRC CLASS OF A NIR GLOBAL-FIT ORDER BY ITS SOURCE: ONLY AN OWN-SEED ORDER KEEPS ITS MEASURED SHIFT
+NIR_SOURCE_CLASSES = {
+    SOURCE_GLOBAL: SHIFT_SOURCE_MODEL,
+    SOURCE_OWN_OFFSET: SHIFT_SOURCE_MODEL,
+    SOURCE_OWN_SEED: SHIFT_SOURCE_MEASURED,
+}
+# THE 80-CHARACTER FITS CARD LEAVES ABOUT 31 CHARACTERS FOR THE COMMENT OF A SKY SHIFT O<n> SRC CARD
+SNR_REFUSAL_COMMENT = "sky-line SNR below threshold"
+SECOND_LINE_REFUSAL_COMMENT = "2nd sky line SNR below min"
+R_PREDICTED_COMMENT = "predicted from i and ABSROT"
+R_COMBINED_COMMENT = "combined with i prediction"
+UG_MODEL_COMMENT = "predicted from r/i and ABSROT"
+UG_SKIPPED_COMMENT = "u/g transfer model not applied"
+UG_NO_MODEL_COMMENT = "no u/g transfer model"
+NO_GLOBAL_CORRECTION_COMMENT = "no global-fit correction"
+# THE COMMENTS OF THE SKY SHIFT O<n> ERR CARD, ONE PER FORMULA (DY-2359)
+ERROR_MEASURED_COMMENT = "SE of median of sky lines"
+ERROR_R_PREDICTED_COMMENT = "r-from-i model rms"
+ERROR_R_COMBINED_COMMENT = "measured + r-from-i model"
+ERROR_UG_MODEL_COMMENT = "u/g model rms"
+ERROR_UNTUNED_COMMENT = "untuned arm value"
+ERROR_ATTACHED_ARC_COMMENT = "attached-arc arm value"
+# THE ERROR CARD IS WRITTEN TO THE 5TH DECIMAL (0.01 pm): THE VALUES ARE 0.0008 TO 0.08 nm
+SHIFT_ERROR_DECIMALS = 5
+# THE COMMENT OF THE ERROR CARD OF AN ORDER THE TUNING LEFT UNSHIFTED, BY THE KEY OF ITS sky-shift-uncertainty-nm VALUE
+UNTUNED_ERROR_COMMENTS = {UNTUNED_KEY: ERROR_UNTUNED_COMMENT, ATTACHED_ARC_KEY: ERROR_ATTACHED_ARC_COMMENT}
+# THE COMMENT OF THE ERROR CARD OF A NIR ORDER, BY WHAT ITS ERROR IS BASED ON (nir_shift_error_for)
+NIR_ERROR_COMMENTS = {
+    NIR_OFFSET_BASIS: "SE of own offset",
+    NIR_FIT_BASIS: "global-fit rms",
+    NIR_VELOCITY_BASIS: "velocity-fit rms",
+    NIR_UNTUNED_BASIS: ERROR_UNTUNED_COMMENT,
+}
 
 # WIDTH IN COLUMNS OVER WHICH THE LOCAL FRACTION OF USABLE PIXELS IS MEASURED IN EACH SLIT ROW
 PROFILE_SUPPORT_WINDOW = 51
@@ -51,9 +141,16 @@ SLIT_CENTRE_ARCSEC = 0.0
 EXTRACT_METHOD_QC_COMMENT = "Optimal, or boxcar if no trace"
 SKY_TUNING_QC_COMMENT = "Wavelength tuning to sky lines"
 SKY_TUNING_SKIPPED_QC_VALUE = "skipped: attached arc"
+# THE RECIPE SETTING THAT SWITCHES THE SKYLINE WAVELENGTH TUNING ON OR OFF (DY-1154), AND ITS QC VALUE WHEN OFF
+SKY_TUNING_SETTING = "tune-wavelength-to-skylines"
+SKY_TUNING_SWITCHED_OFF_QC_VALUE = "skipped: switched off"
 # THE SKY TUNING QC VALUES OF THE NIR GLOBAL FIT, AND OF ITS FALLBACK TO ONE MEDIAN SHIFT PER ORDER (DY-1968)
 SKY_TUNING_GLOBAL_QC_VALUE = "skylines-global"
 SKY_TUNING_PER_ORDER_QC_VALUE = "skylines-per-order"
+
+# THE RECIPE SETTING THAT SWITCHES THE TELLURIC-LINE SHIFT QC OFF WHEN IT IS False (DY-1969). THE QC IS
+# INFORMATIONAL: IT NEVER CHANGES A WAVELENGTH AND NEVER FAILS A RECIPE
+TELLURIC_SHIFT_SETTING = "measure-telluric-shift"
 
 # A NIR SKY LINE MUST STAND OUT FROM ITS SURROUNDINGS BY THIS MANY TIMES THE SAMPLE-TO-SAMPLE NOISE (DY-1968)
 NIR_SKY_PEAK_PROMINENCE_SIGMA = 5
@@ -64,6 +161,27 @@ NIR_SKY_PEAK_MIN_SEPARATION_PX = 5
 SKYLINE_TOLERANCES_NM = (0.5, 0.1, 0.1)
 # MATCH TOLERANCE (nm) FOR EACH ITERATION OF THE VIS r ORDER WHEN IT STARTS AT THE SHIFT PREDICTED FROM i (DY-1645)
 R_SEEDED_TOLERANCE_NM = 0.05
+
+# THE RECIPE SETTING FOR THE ORDER MERGE: A PIXEL WITH MORE THAN THIS MANY TIMES THE LOCAL MEDIAN VARIANCE IS DROPPED
+# BEFORE THE MERGE RESAMPLES (DY-2078). 1e6 SITS ABOVE THE LARGEST RATIO OF A SKYLINE PIXEL (5.6e5) AND BELOW THE
+# DY-2078 PIXEL (6.6e6) ON THE RECORDED NIR AND VIS EXTRACTIONS. A SETTINGS FILE WITHOUT THE KEY USES THE DEFAULT
+MERGE_VARIANCE_CLIP_SETTING = "merge-variance-clip-factor"
+MERGE_VARIANCE_CLIP_DEFAULT = 1.0e6
+# NUMBER OF NEIGHBOURING PIXELS, IN WAVELENGTH ORDER, THAT THE LOCAL MEDIAN VARIANCE IS TAKEN OVER
+MERGE_VARIANCE_WINDOW = 101
+
+# THE RECIPE SETTING FOR THE OPTIMAL EXTRACTION: A SLICE WHOSE UNMASKED PIXELS HOLD LESS THAN THIS FRACTION OF THE
+# NORMALISED OBJECT PROFILE GETS NO OPTIMAL FLUX AND IS DROPPED (DY-2195; THE DEFAULT IS CHOSEN IN THE HORNE EXTRACTION
+# DOCS). A SETTINGS FILE WITHOUT THE KEY USES THE DEFAULT; 0 KEEPS EVERY SLICE
+MINIMUM_PROFILE_FRACTION_SETTING = "horne-extraction-minimum-profile-fraction"
+MINIMUM_PROFILE_FRACTION_DEFAULT = 0.05
+
+# THE RECIPE SETTING FOR THE OPTIMAL EXTRACTION: A PIXEL WHOSE RESIDUAL FROM THE PROFILE MODEL, (D - P.f)^2 / V, IS
+# MORE THAN THE SQUARE OF THIS SIGMA IS LEFT OUT OF THE OPTIMAL FLUX (HORNE 1986 STEP 8, DY-2221). ONE PIXEL PER
+# WAVELENGTH COLUMN IS REJECTED PER PASS, FOR AT MOST RESIDUAL_CLIP_MAX_PASSES PASSES
+RESIDUAL_CLIPPING_SIGMA_SETTING = "horne-extraction-residual-clipping-sigma"
+RESIDUAL_CLIPPING_SIGMA_DEFAULT = 5.0
+RESIDUAL_CLIP_MAX_PASSES = 5
 
 
 @dataclass(frozen=True)
@@ -144,6 +262,11 @@ class horne_extraction(base_util):
       ``notFlattened`` is set. The not-flattened extraction applies its sky shifts and runs no skyline peak matching
       (DY-1680), and it reuses its object trace instead of detecting the trace again (DY-1650). Default *None* leaves
       the not-flattened wavelengths untuned and detects the trace again
+    - ``readNoise`` -- the read noise (e-) of one integration that the recipe resolved for the frame (the
+      ``ESO DET NDSAMPLES`` table for SOXS NIR), for the signal-to-noise of the sky lines. Default *None* uses the
+      detector default of the extractor's own detector lookup (DY-2323)
+    - ``onTargetFrames`` -- the on-target frames that reach this extraction (``on_target_frame`` tuple). The merged
+      spectrum gets their frame-accounting cards, on a copy of its header. Default *None* adds none (DY-2356)
 
     **Usage:**
 
@@ -176,9 +299,20 @@ class horne_extraction(base_util):
 
     """
 
+    # THE NUMBER OF INTEGRATIONS THE SKY-SUBTRACTED FRAME AVERAGES; SET BY __init__ (DY-2323). A DOUBLE BUILT WITHOUT
+    # __init__ THEREFORE GETS THE NDIT 1 SKY-LINE SNR
+    ndit = 1
+
+    # THE READ NOISE (E-) THE RECIPE RESOLVED FOR THE SKY-LINE SNR, OR NONE FOR THE DETECTOR DEFAULT (DY-2323)
+    readNoise = None
+
     # SET TRUE IN __init__ WHEN NO OBJECT TRACE WAS FOUND AND noTraceFallback ASKED FOR A BOXCAR EXTRACTION INSTEAD
     noTraceFallback = False
     traceFallback = False
+
+    # WHETHER THE ORDER-MERGED SPECTRUM CARRIES A SKY_COUNTS COLUMN. NOD AND OFFSET EXTRACTIONS TURN IT OFF: THEIR "SKY"
+    # FRAME IS THE OTHER NOD POSITION, NOT A SKY MODEL
+    carrySkyCounts = True
 
     # {ORDER: SLIT-ILLUMINATION OFFSET (ARCSEC)} FOR THE FAINT-ORDER TRACE, OR NONE WHEN NOT MEASURED
     slitOffsetsArcsec = None
@@ -191,6 +325,8 @@ class horne_extraction(base_util):
     flatPassHandoff = None
     # {ORDER: SHIFT (nm)} APPLIED BY THE LAST SKYLINE TUNING, OR None WHEN TUNING WAS SKIPPED
     skyShiftsNm = None
+    # {ORDER: shift_source} OF THE SHIFTS IN skyShiftsNm (DY-2461), OR None WHEN TUNING WAS SKIPPED OR NOT BY ORDER
+    skyShiftSources = None
     # THE NIR GLOBAL SKY-FIT SETTINGS (``sky_tuning_settings``), OR None OUTSIDE SOXS NIR. A DOUBLE BUILT WITHOUT
     # __init__ THEREFORE KEEPS THE PER-ORDER TUNING
     nirSkyTuning = None
@@ -200,6 +336,10 @@ class horne_extraction(base_util):
     objectTracePath = None
     # THE TRACE'S PIXEL TABLE, OR None WHEN THERE IS NOTHING TO EXTRACT
     orderPixelTable = None
+    # THE ON-TARGET FRAMES THAT GIVE THE MERGED SPECTRUM ITS FRAME-ACCOUNTING CARDS, OR None WHEN IT GETS NONE
+    onTargetFrames = None
+    # THE MASK OF THE MERGED BINS THAT NO PIXEL OVERLAPS, SET BY THE SOXS LOG-GRID MERGE FOR THE QUAL COLUMN (DY-2352)
+    noDataBins = None
 
     def __init__(
         self,
@@ -224,10 +364,14 @@ class horne_extraction(base_util):
         scienceHeaders=False,
         flatPass=None,
         slitOffsetsArcsec=None,
+        carrySkyCounts=True,
+        readNoise=None,
+        onTargetFrames: Sequence[Any] | None = None,
     ):
         from astropy import units as u
         from astropy.nddata import CCDData
 
+        from soxspipe.commonutils.ndit import read_ndit
         from soxspipe.commonutils.toolkit import nodding_sequence_suffix
 
         # COLLECT THE WARNINGS AND ERRORS OF THE EXTRACTION AND THE HELPERS IT BUILDS, TO PRINT ON THE QC PLOTS
@@ -254,14 +398,14 @@ class horne_extraction(base_util):
         self.noTraceFallback = noTraceFallback
         self.flatPass = flatPass
         self.slitOffsetsArcsec = slitOffsetsArcsec
+        self.carrySkyCounts = carrySkyCounts
+        self.readNoise = readNoise
+        self.onTargetFrames = onTargetFrames
 
         if notFlattened:
             self.notFlattened = "_NOTFLAT"
         else:
             self.notFlattened = ""
-
-        if notFlattened:
-            self.skySubtractedFrame = unflattenedFrame
 
         # DETECTING SEQUENCE AUTOMATICALLY
         self.noddingSequence = nodding_sequence_suffix(
@@ -273,7 +417,6 @@ class horne_extraction(base_util):
         self.slitHalfLength = self.recipeSettings["horne-extraction-slit-length"] / 2
         self.clippingSigma = self.recipeSettings["horne-extraction-profile-clipping-sigma"]
         self.clippingIterationLimit = self.recipeSettings["horne-extraction-profile-clipping-iteration-count"]
-        self.globalClippingSigma = self.recipeSettings["horne-extraction-profile-global-clipping-sigma"]
 
         # OPEN THE SKY-SUBTRACTED FRAME
         if isinstance(skySubtractedFrame, CCDData):
@@ -291,6 +434,9 @@ class horne_extraction(base_util):
 
         # THE RAW SCIENCE FRAMES OF THE OBSERVATION BLOCK, WHOSE FIRST START AND LAST END THE ATTACHED-ARC TEST USES
         self.scienceHeaders = list(scienceHeaders) if scienceHeaders else [self.skySubtractedFrame.header]
+
+        # THE NUMBER OF INTEGRATIONS THE FRAME AVERAGES, FOR THE SKY-LINE SNR (DY-2323)
+        self.ndit = read_ndit(self.skySubtractedFrame.header, self.kw, self.log)
 
         # THE INSTRUMENT, READ BEFORE THE TRACE BRANCH SO THE NO-TRACE FALLBACK HAS IT TOO
         self.inst = self.skySubtractedFrame.header.get(self.kw("INSTRUME"), "")
@@ -444,6 +590,50 @@ class horne_extraction(base_util):
             toHeader=True,
         )
 
+    def _record_aperture_width_qc(self, orderRectifiedImages: "list[dict[str, np.ndarray]]") -> None:
+        """*add the ``EXTRACT APERTURE WIDTH`` QC: the rows of the rectified sky, which the flux calibration reads for
+        BGFLUX (DY-2351)*
+
+        ``SKY_COUNTS`` is the mean of the rectified sky over these rows, so the sky summed over the extraction aperture
+        is that mean times their number. Every order has the same number of rows. Only the flattened extraction of a
+        run that subtracted a sky model and carries ``SKY_COUNTS`` records it, so a nod or offset spectrum, and a stare
+        spectrum with no sky model, get no ``BGFLUX``. The row is kept out of the header.
+
+        **Key Arguments:**
+
+        - ``orderRectifiedImages`` -- the rectified images of each order, whose ``fluxSky`` has one row per aperture
+          pixel
+
+        **Raises:**
+
+        - ``ValueError`` -- if the ``fluxSky`` images of the orders differ in their number of rows
+        """
+        from soxspipe.commonutils.background_flux import APERTURE_WIDTH_QC_NAME
+        from soxspipe.commonutils.toolkit import append_qc, utcnow_string
+
+        if self.subtractedFrame is None or not self.carrySkyCounts or self.notFlattened or isinstance(self.qc, bool):
+            return
+        skyImages = [images["fluxSky"] for images in orderRectifiedImages if "fluxSky" in images]
+        if not skyImages:
+            return
+        rowCounts = sorted({int(image.shape[0]) for image in skyImages})
+        if len(rowCounts) > 1:
+            raise ValueError(
+                "The rectified sky images of the orders have different numbers of rows "
+                f"({', '.join(map(str, rowCounts))}), so there is no single aperture width to sum the sky over."
+            )
+        self.qc = append_qc(
+            self.qc,
+            recipeName=self.recipeName,
+            qcName=APERTURE_WIDTH_QC_NAME,
+            qcValue=rowCounts[0],
+            qcComment="Extraction aperture width the sky is summed over",
+            obsDateUtc=self.dateObs,
+            reductionDateUtc=utcnow_string(),
+            qcUnit="px",
+            toHeader=False,
+        )
+
     def _unpack_trace(self, productPath, unpack_order_table):
         """*read the detected object trace and drop the orders of a SOXS VIS continuum that was badly fitted*
 
@@ -497,7 +687,8 @@ class horne_extraction(base_util):
         import pandas as pd
         from astropy.table import Table
 
-        from soxspipe.commonutils.phase3 import write_fits_table_to_disk
+        from soxspipe.commonutils.fits_headers import set_header_card
+        from soxspipe.commonutils.phase3 import PER_ARM_MODE, with_flux_calibration_cards, write_fits_table_to_disk
         from soxspipe.commonutils.toolkit import (
             add_snr_efficiency_qcs,
         )
@@ -554,6 +745,7 @@ class horne_extraction(base_util):
         orderSlices = transformer.get_order_slices()
         wlMinMax = transformer.get_order_wavelength_ranges()
         orderRectifiedImages = transformer.get_order_rectified()
+        self._record_aperture_width_qc(orderRectifiedImages)
 
         # IF NO SKY FRAME WAS PROVIDED, FILL THE SKY COLUMN WITH ZEROS
         if not self.subtractedFrame:
@@ -578,10 +770,11 @@ class horne_extraction(base_util):
             slitHalfLength=self.slitHalfLength,
             clippingSigma=self.clippingSigma,
             clippingIterationLimit=self.clippingIterationLimit,
-            globalClippingSigma=self.globalClippingSigma,
             axisA=self.axisA,
             axisB=self.axisB,
             hornePolyOrder=self.recipeSettings["horne-extraction-profile-poly-order"],
+            minimumProfileFraction=read_minimum_profile_fraction(self.recipeSettings),
+            residualClippingSigma=read_residual_clipping_sigma(self.recipeSettings),
             debug=self.debug,
             boxcarOnly=self.traceFallback,
             turnOffMP=True,
@@ -607,6 +800,7 @@ class horne_extraction(base_util):
             extractedOrdersDF["pixelScaleNm"] < 3
         ]  # FILTER OUT ANY REMAINING BAD PIXELS WITH UNREALISTICALLY LARGE PIXEL SCALE (I.E. WAVELENGTH JUMPS BETWEEN ADJACENT PIXELS)
         extractedOrdersDF = self._correct_wavelengths(extractedOrdersDF, arm)
+        self._measure_telluric_shift(extractedOrdersDF, arm)
 
         mergedSpectumDF, orderJoins = self.merge_extracted_orders(extractedOrdersDF)
 
@@ -638,9 +832,9 @@ class horne_extraction(base_util):
 
             # header["HIERARCH " + kw("PRO_TECH")] = header.pop(kw("DPR_TECH"))
 
-            header[kw("SEQ_ARM")] = arm
-            header["HIERARCH " + kw("PRO_TYPE")] = "REDUCED"
-            header["HIERARCH " + kw("PRO_CATG")] = f"SCI_SLIT_FLUX_{arm}".upper()
+            set_header_card(header, kw("SEQ_ARM"), arm)
+            set_header_card(header, kw("PRO_TYPE"), "REDUCED")
+            set_header_card(header, kw("PRO_CATG"), f"SCI_SLIT_FLUX_{arm}".upper())
 
             # DISCRETE ORDERS
             filename = self.filenameTemplate.replace(
@@ -686,7 +880,7 @@ class horne_extraction(base_util):
             # NOW MERGED SPECTRUM
             filename = self.filenameTemplate.replace(
                 ".fits",
-                f"_EXTRACTED_MERGED{self.noddingSequence}{self.notFlattened}.fits",
+                f"{SPECTRUM_SUFFIX}{self.noddingSequence}{self.notFlattened}.fits",
             )
             filePath = f"{self.productDir}/{filename}"
 
@@ -695,41 +889,39 @@ class horne_extraction(base_util):
                     value = value.value
                 return round(float(value), decimals)
 
-            for col, decimals in [
-                ("WAVE", 2),
-                ("FLUX_COUNTS", 3),
-                ("SNR", 2),
-                ("FLUX_DENSITY_COUNTS", 3),
-            ]:
-                # ONLY THE NOT-FLATTENED SPECTRUM HAS A FLUX DENSITY COLUMN
-                if col not in mergedSpectumDF.columns:
-                    continue
-                mergedSpectumDF[col] = mergedSpectumDF[col].apply(lambda x: _round_scalar_or_quantity(x, decimals))
+            # ROUND INTO A NEW FRAME SO THE SPECTRUM RETURNED TO THE CALLER KEEPS ITS QUANTITY COLUMNS AT FULL
+            # PRECISION. BUILD IT ONE COLUMN AT A TIME: DataFrame.copy() CONSOLIDATES THE MIXED-UNIT QUANTITY
+            # COLUMNS AND RAISES UnitConversionError. ONLY THE NOT-FLATTENED SPECTRUM HAS A FLUX DENSITY COLUMN.
+            # ON THE LOG GRID ONLY SNR IS ROUNDED: ROUNDING WAVE WOULD MOVE A POINT BY UP TO 0.005 NM, AND THE COUNTS
+            # KEEP THEIR FULL PRECISION (DY-2350). X-SHOOTER KEEPS THE 2-DECIMAL WAVE OF ITS LINEAR GRID AND ITS
+            # 3-DECIMAL COUNTS
+            roundingDecimals = {"SNR": 2}
+            if not self._uses_log_wavelength_grid():
+                roundingDecimals.update({"WAVE": 2, "FLUX_COUNTS": 3, "FLUX_DENSITY_COUNTS": 3})
+            roundedMergedDF = pd.DataFrame(index=mergedSpectumDF.index)
+            for col in mergedSpectumDF.columns:
+                values = mergedSpectumDF[col]
+                if col in roundingDecimals:
+                    values = values.apply(_round_scalar_or_quantity, decimals=roundingDecimals[col])
+                roundedMergedDF[col] = values
 
-            mergedTable = Table.from_pandas(mergedSpectumDF)
+            mergedTable = Table.from_pandas(roundedMergedDF)
             write_fits_table_to_disk(
                 log=self.log,
                 settings=self.settings,
-                header=header,
+                header=with_flux_calibration_cards(self._merged_spectrum_header(header), isCalibrated=False),
                 tables=[mergedTable],
                 filePath=filePath,
                 qc=self.qc,
+                phase3=PER_ARM_MODE,
+                extname="SPECTRUM",
             )
 
-            # EXPORTING SPECTRUM IN ASCII FORMAT
-
-            # CHECKING IF WE ARE IN A NODDING SEQUENCE
-            if self.noddingSequence or len(self.noddingSequence) > 0 and not self.notFlattened:
-                pass
-            elif not self.notFlattened:
-                # SAVE THE MERGED ASTROPY TABLE TO TXT FILE
-                # SAVE THE TABLE stackedSpectrum TO DISK IN ASCII FORMAT
-                asciiFilepath = filePath.replace(".fits", ".txt")
-                asciiFilename = filename.replace(".fits", ".txt")
-                mergedTable["WAVE"] = mergedTable["WAVE"] * 10  # CONVERTING TO ANGSTROMS
-                mergedTable["WAVE"].format = "{:.2f}"
-                mergedTable.write(asciiFilepath, format="ascii", overwrite=True)
-
+            # THE ASCII SPECTRUM IS WRITTEN BY THE RECIPE AFTER FLUX CALIBRATION (SEE spectrum_ascii). THE MERGED-TABLE
+            # ROW IS REGISTERED FOR THE FLATTENED PASS OF A STARE RUN, WHATEVER THE FRAMES' NODDING OFFSET. A NOD OR
+            # OFFSET RECIPE REGISTERS NO ROW FOR A SINGLE POSITION: IT REGISTERS THE STACKED ONE ITSELF
+            isNodPosition = bool(self.noddingSequence) and not self._is_stare_recipe()
+            if not isNodPosition and not self.notFlattened:
                 self.products = pd.concat(
                     [
                         self.products,
@@ -737,34 +929,12 @@ class horne_extraction(base_util):
                             [
                                 {
                                     "soxspipe_recipe": self.recipeName,
-                                    "product_label": f"EXTRACTED_MERGED_ASCII{self.notFlattened}",
-                                    "file_name": asciiFilename,
-                                    "file_type": "TXT",
-                                    "obs_date_utc": self.dateObs,
-                                    "reduction_date_utc": utcnow,
-                                    "product_desc": "Ascii version of extracted source spectrum",
-                                    "file_path": asciiFilepath,
-                                    "label": "PROD",
-                                }
-                            ]
-                        ),
-                    ],
-                    ignore_index=True,
-                )
-
-                self.products = pd.concat(
-                    [
-                        self.products,
-                        pd.DataFrame(
-                            [
-                                {
-                                    "soxspipe_recipe": self.recipeName,
-                                    "product_label": f"EXTRACTED_MERGED_TABLE{self.noddingSequence}{self.notFlattened}",
+                                    "product_label": SPECTRUM_TABLE_LABEL,
                                     "file_name": filename,
                                     "file_type": "FITS",
                                     "obs_date_utc": self.dateObs,
                                     "reduction_date_utc": utcnow,
-                                    "product_desc": "Table of the extracted, order-merged",
+                                    "product_desc": "Table of the extracted, order-merged spectrum",
                                     "file_path": filePath,
                                     "label": "PROD",
                                 }
@@ -779,6 +949,41 @@ class horne_extraction(base_util):
 
         self.log.debug("completed the ``extract`` method")
         return self.qc, self.products, mergedSpectumDF, orderJoins, extractionFilepath
+
+    def _merged_spectrum_header(self, header: "Header") -> "Header":
+        """*the header of the merged spectrum: the frame header with the on-target list and wavelength solution cards*
+
+        The not-flattened spectrum feeds the response only, so it gets no wavelength-calibration, resolution or
+        ``SPEC_SYE`` cards (DY-2358, DY-2359). It still gets ``SPECSYS`` and the velocity cards, as every merged
+        spectrum does (rule DY-2303, code DY-2361). ``SPEC_SYE`` is the largest ``SKY SHIFT O<n> ERR`` in the QC table.
+        The cards go on a copy.
+
+        **Key Arguments:**
+
+        - ``header`` -- the header of the sky-subtracted frame, without the cards the product drops
+
+        **Return:**
+
+        - ``stamped`` -- a stamped copy of ``header``
+        """
+        if self.notFlattened:
+            stamped = with_frame_accounting(header, self.onTargetFrames, self.log)
+            return with_soxs_velocity_cards(stamped, self.onTargetFrames, self.settings, self.log)
+        return with_merged_spectrum_cards(
+            header, self.onTargetFrames, self.dispersionMap, self.arm, self.kw, self.settings, self.log, self.qc
+        )
+
+    def _is_stare_recipe(self) -> bool:
+        """*decide whether a stare recipe runs this extraction, as opposed to a nod or offset recipe*
+
+        ``nod --stare`` reduces nodding frames through the stare recipe, so the frames' nodding offset says nothing
+        about the caller.
+
+        **Return:**
+
+        - ``isStare`` -- True when the recipe name is a stare recipe
+        """
+        return isinstance(self.recipeName, str) and "stare" in self.recipeName.lower()
 
     @property
     def extractionNotes(self) -> list[tuple[str, str]]:  # noqa: N802
@@ -918,12 +1123,86 @@ class horne_extraction(base_util):
             return self._apply_flat_pass_shifts(extractedOrdersDF, arm)
         # CLEARED FIRST, SO A REPEATED extract() NEVER HANDS ON AN EARLIER CALL'S SHIFTS
         self.skyShiftsNm = None
+        self.skyShiftSources = None
         self.skyCorrections = None
         tuned = self._tune_or_skip(extractedOrdersDF, arm)
         self.flatPassHandoff = FlatPassHandoff(
             skyShiftsNm=self.skyShiftsNm, objectTracePath=self.objectTracePath, skyCorrections=self.skyCorrections
         )
         return tuned
+
+    def _measure_telluric_shift(self, extractedOrdersDF: "pd.DataFrame", arm: str) -> None:
+        """*record the wavelength shift of the star's telluric lines as QCs and a QC plot (DY-1969)*
+
+        The flattened extraction measures the sky-tuned orders, before the merge, flux calibration and any barycentric
+        correction. The not-flattened extraction measures nothing. The measurement is informational: it changes no
+        wavelength and never stops the recipe. An error inside it is logged as a warning, and a defect of the shipped
+        line list as an error. The recipe setting ``measure-telluric-shift`` switches it off when it is ``False``. A
+        settings file without the key, or with a value that is not ``True`` or ``False``, measures (the second case
+        also logs a warning).
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- a data-frame containing the extracted, sky-tuned orders (not changed)
+        - ``arm`` -- the arm of the instrument
+        """
+        from soxspipe.commonutils.telluric_shift import TelluricLineListError
+
+        switchedOn = self.recipeSettings.get(TELLURIC_SHIFT_SETTING, True)
+        if not isinstance(switchedOn, bool):
+            self.log.warning(
+                f"The `{TELLURIC_SHIFT_SETTING}` setting must be True or False, not {switchedOn!r}; "
+                "the telluric-line shift is measured as if it were True"
+            )
+            switchedOn = True
+        if self.notFlattened or not switchedOn:
+            return
+        if isinstance(self.qc, bool):
+            self.log.debug("The telluric-line shift is not measured: there is no QC table to record it in")
+            return
+        try:
+            self._record_telluric_shift(extractedOrdersDF, arm)
+        except TelluricLineListError as error:
+            self.log.error(f"The telluric-line shift is not measured, the shipped line list is faulty: {error}")
+        except Exception as error:  # noqa: BLE001 - AN INFORMATIONAL QC MUST NEVER STOP A RECIPE
+            self.log.warning(f"The telluric-line shift could not be measured: {error!r}")
+
+    def _record_telluric_shift(self, extractedOrdersDF: "pd.DataFrame", arm: str) -> None:
+        """*measure the telluric-line shift, append its QCs and write and register its QC plot*
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- a data-frame containing the extracted, sky-tuned orders
+        - ``arm`` -- the arm of the instrument
+        """
+        from soxspipe.commonutils import telluric_shift
+        from soxspipe.commonutils.toolkit import append_product, utcnow_string
+
+        lines = telluric_shift.load_telluric_lines(self.log, self.settings, arm)
+        if lines is None:
+            self.log.print("\tNo telluric line list for this instrument, so no telluric-line shift is measured")
+            return
+        result = telluric_shift.measure_telluric_shift(extractedOrdersDF, lines)
+        utcnow = utcnow_string()
+        self.qc = telluric_shift.record_telluric_qcs(self.qc, result, self.recipeName, self.dateObs, utcnow)
+        self.log.print(telluric_shift.telluric_shift_summary(result))
+
+        filename = self.filenameTemplate.replace(".fits", f"_TELLURIC_SHIFT_QC_PLOT{self.noddingSequence}.pdf")
+        filePath = f"{self.qcDir}/{filename}"
+        telluric_shift.plot_telluric_shift_qc(result, filePath, f"Telluric-line shift of the star ({arm.upper()})")
+        if not isinstance(self.products, bool):
+            self.products = append_product(
+                self.products,
+                recipeName=self.recipeName,
+                productLabel=f"TELLURIC_SHIFT_QC_PLOT{self.noddingSequence}",
+                fileName=filename,
+                filePath=filePath,
+                productDesc="Telluric-line shift of the star against wavelength",
+                obsDateUtc=self.dateObs,
+                reductionDateUtc=utcnow,
+                fileType="PDF",
+                label="QC",
+            )
 
     def _apply_flat_pass_shifts(self, extractedOrdersDF, arm):
         """*shift each order by the sky shift the flattened extraction of the same frame applied (DY-1680)*
@@ -1000,7 +1279,11 @@ class horne_extraction(base_util):
         return extractedOrdersDF
 
     def _tune_or_skip(self, extractedOrdersDF, arm):
-        """*tune the wavelength solution to the sky lines, unless a SOXS arc is attached to the science frame*
+        """*tune the wavelength solution to the sky lines, unless tuning is switched off or a SOXS arc is attached*
+
+        The recipe setting ``tune-wavelength-to-skylines`` switches tuning off when it is ``False`` (DY-1154). A
+        settings file without the key tunes. When tuning is switched off, the spectrum is returned unchanged and the
+        skip is logged, noted on the QC plots and recorded as the ``SKY TUNING`` QC.
 
         With an attached arc (``_arc_attachment``) the arc solution is accurate enough that tuning only adds noise
         (DY-1665), so the spectrum is returned unchanged and the skip is logged, noted on the QC plots and recorded
@@ -1014,23 +1297,26 @@ class horne_extraction(base_util):
         **Return:**
 
         - ``extractedOrdersDF`` -- the tuned data-frame, or the input if tuning was skipped
+
+        **Raises:**
+
+        - ``ValueError`` -- if ``tune-wavelength-to-skylines`` is neither ``True`` nor ``False``
         """
         from soxspipe.commonutils.toolkit import append_qc, utcnow_string
 
-        attachment = self._arc_attachment()
-        if attachment is None:
+        untunedKind = None
+        if not self._skyline_tuning_switched_on():
+            tuned = self._skip_tuning(extractedOrdersDF, "Skyline wavelength tuning is switched off in the settings")
+            qcValue, untunedKind = SKY_TUNING_SWITCHED_OFF_QC_VALUE, UNTUNED_KEY
+        elif (attachment := self._arc_attachment()) is None:
             tuned, qcValue = self._tune_to_skylines(extractedOrdersDF, arm)
         else:
             message = (
                 f"Attached arc (Δt {attachment[0]:0.1f} min, Δrot {attachment[1]:0.1f}°): "
                 "skyline wavelength tuning skipped"
             )
-            self.log.print(message)
-            if isinstance(self.log, extraction_note_logger):
-                self.log.note(message)
-            tuned = extractedOrdersDF
-            qcValue = SKY_TUNING_SKIPPED_QC_VALUE
-            self.skyShiftsNm = None
+            tuned = self._skip_tuning(extractedOrdersDF, message)
+            qcValue, untunedKind = SKY_TUNING_SKIPPED_QC_VALUE, ATTACHED_ARC_KEY
 
         if not isinstance(self.qc, bool):
             self.qc = append_qc(
@@ -1044,7 +1330,46 @@ class horne_extraction(base_util):
                 qcUnit=None,
                 toHeader=True,
             )
+            if untunedKind is not None:
+                self._record_untuned_error_qcs(extractedOrdersDF, arm, untunedKind)
         return tuned
+
+    def _skyline_tuning_switched_on(self):
+        """*whether the recipe setting ``tune-wavelength-to-skylines`` switches the skyline tuning on (DY-1154)*
+
+        A recipe settings file from before the key existed has none, and tunes.
+
+        **Return:**
+
+        - ``switchedOn`` -- *True* unless the setting is ``False``
+
+        **Raises:**
+
+        - ``ValueError`` -- if the setting is neither ``True`` nor ``False``
+        """
+        switchedOn = self.recipeSettings.get(SKY_TUNING_SETTING, True)
+        if not isinstance(switchedOn, bool):
+            raise ValueError(f"The `{SKY_TUNING_SETTING}` setting must be True or False, not {switchedOn!r}")
+        return switchedOn
+
+    def _skip_tuning(self, extractedOrdersDF, message):
+        """*log and note why the skyline tuning is skipped, and return the spectrum unchanged with no sky shifts*
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- a data-frame containing the extracted orders
+        - ``message`` -- the reason the tuning is skipped, for the log and the QC plots
+
+        **Return:**
+
+        - ``extractedOrdersDF`` -- the input data-frame
+        """
+        self.log.print(message)
+        if isinstance(self.log, extraction_note_logger):
+            self.log.note(message)
+        self.skyShiftsNm = None
+        self.skyShiftSources = None
+        return extractedOrdersDF
 
     def _read_nir_sky_tuning(self):
         """*the ``sky-tuning`` settings of a SOXS NIR extraction, or None for any other arm or instrument*
@@ -1092,12 +1417,15 @@ class horne_extraction(base_util):
         return self.tune_wavelength_calibration_to_skylines(extractedOrdersDF, arm=arm), "skylines"
 
     def _tune_nir_globally(self, extractedOrdersDF, arm):
-        """*tune the SOXS NIR orders with one fit over all their sky lines (DY-1968)*
+        """*tune the SOXS NIR orders with one fit over all their sky lines (DY-1968, DY-2477)*
 
         Each order is first measured on its own, as before, to seed the matching with the shift of the line-rich orders
         and to have a per-order fallback. The sky lines of every order are then matched with a tight tolerance and
-        fitted together (``nir_sky_refit``). A frame with too few lines, or lines that do not fit, is tuned order by
-        order and the ``SKY TUNING`` QC says so.
+        fitted together (``nir_sky_velocity``): one velocity (``Δλ/λ``) that is a polynomial in wavelength for every
+        order except those of the ``own-correction-orders`` setting, which keep their own pixel correction
+        (``nir_sky_refit``). If only the velocity fit fails, every order keeps its pixel correction, the reason is
+        logged and the ``SKY TUNING`` QC stays ``skylines-global``. If the pixel fit itself falls back, or no order
+        gives a seed, the frame is tuned order by order and the QC says ``skylines-per-order``.
 
         **Key Arguments:**
 
@@ -1111,14 +1439,14 @@ class horne_extraction(base_util):
         """
         import numpy as np
 
-        from soxspipe.commonutils import nir_sky_refit
+        from soxspipe.commonutils import nir_sky_refit, nir_sky_velocity
 
         orders = np.sort(extractedOrdersDF["order"].unique())
         dispersions = self._signed_order_dispersions(extractedOrdersDF, orders)
         shiftsNm, orderStats = self._measure_orders(extractedOrdersDF, orders, arm, False, dispersions)
         geometry, orderLines = self._nir_order_lines(extractedOrdersDF, orders, dispersions)
         lineCounts = {o: stats["nLines"] for o, stats in orderStats.items()}
-        result = nir_sky_refit.fit_with_iterated_matching(
+        result = nir_sky_velocity.fit_nir_sky_corrections(
             orderLines,
             geometry,
             nir_sky_refit.global_seed_px(shiftsNm, lineCounts, dispersions),
@@ -1132,6 +1460,11 @@ class horne_extraction(base_util):
                 extractedOrdersDF, arm, orders, shiftsNm, orderStats, dispersions, True
             )
             return tuned, SKY_TUNING_PER_ORDER_QC_VALUE
+        if result.velocityFallbackReason is not None:
+            self._print_and_note(
+                f"Velocity sky-line fit not used ({result.velocityFallbackReason}): "
+                "every order takes the pixel-shift correction"
+            )
         return self._apply_global_fit(extractedOrdersDF, orders, result), SKY_TUNING_GLOBAL_QC_VALUE
 
     def _print_and_note(self, message):
@@ -1227,7 +1560,7 @@ class horne_extraction(base_util):
             return None
 
     def _apply_global_fit(self, extractedOrdersDF, orders, result):
-        """*add the global fit's corrections to the wavelengths and record the sky-shift and fit QCs*
+        """*add the global fit's corrections to the wavelengths and record the sky-shift, error and fit QCs*
 
         **Key Arguments:**
 
@@ -1240,15 +1573,19 @@ class horne_extraction(base_util):
         - ``tuned`` -- a new data-frame with the corrected wavelengths
         """
         from soxspipe.commonutils.nir_sky_refit import MAX_TIGHT_TOLERANCE_NM, apply_sky_corrections
+        from soxspipe.commonutils.rotator_flexure import sky_measurement
         from soxspipe.commonutils.toolkit import order_label
 
         corrections = result.corrections
         self.skyCorrections = corrections
         self.skyShiftsNm = {o: c.shift_nm for o, c in corrections.items()}
+        sources = {}
         for o in orders:
             correction = corrections.get(int(o))
             if correction is None:
                 self._record_order_shift_qc(o, 0.0)
+                sources[int(o)] = shift_source(SHIFT_SOURCE_NONE, NO_GLOBAL_CORRECTION_COMMENT)
+                self._record_order_source_qc(o, sources[int(o)])
                 continue
             orderText = order_label(o, self.arm)
             ownLines = "none" if correction.ownSeedLines is None else correction.ownSeedLines
@@ -1264,16 +1601,101 @@ class horne_extraction(base_util):
                 f"\t\t{correction.shift_nm:0.2f} nm shift (slope {correction.slope_px:0.2f} px) applied to order "
                 f"{orderText} from {correction.nLines} sky lines ({correction.source}{seedText})"
             )
-            if correction.source == "own-seed":
+            if correction.source == SOURCE_OWN_SEED:
                 self.log.info(
                     f"order {orderText}: {correction.nLines} sky lines are too few for an offset, "
                     "so the order keeps its own measured shift"
                 )
             self._record_order_shift_qc(o, correction.shift_nm, correction.shiftPx)
+            sourceValue = NIR_SOURCE_CLASSES[correction.source]
+            sources[int(o)] = shift_source(sourceValue, f"{correction.source} fit, {correction.nLines} sky lines")
+            self._record_order_source_qc(o, sources[int(o)])
+        self.skyShiftSources = {o: source.value for o, source in sources.items()}
+        self._record_global_fit_errors(orders, result)
         self._record_global_fit_qcs(result)
+        self._record_flexure_qcs(self.arm, [sky_measurement(c.shiftPx, c.nLines) for c in corrections.values()])
         if self.debug:
             self._plot_nir_sky_fit(result)
         return apply_sky_corrections(extractedOrdersDF, corrections)
+
+    @staticmethod
+    def _measured_flexure_samples(
+        arm: str,
+        uniqueOrders: Sequence[Any],
+        shiftsNm: Mapping[Any, float],
+        sources: Mapping[Any, shift_source],
+        orderStats: Mapping[Any, dict[str, Any]],
+        dispersions: Mapping[Any, float],
+    ) -> list["sky_measurement"]:
+        """*the sky-measured shift (px) and line count of each order that the flexure QCs compare with the model*
+
+        VIS uses order i only (``flexure_reference_order``). Any other arm uses every order. An order counts only if its
+        ``SKY SHIFT O<n> SRC`` is ``measured``, so a modelled order or one with no shift never counts.
+
+        **Key Arguments:**
+
+        - ``arm`` -- the arm of the instrument
+        - ``uniqueOrders`` -- the orders that got a shift
+        - ``shiftsNm`` -- ``{order: applied wavelength shift (nm)}``
+        - ``sources`` -- ``{order: shift_source}``
+        - ``orderStats`` -- per measured order, its sky-line statistics
+        - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
+
+        **Return:**
+
+        - ``samples`` -- a list of ``sky_measurement``
+        """
+        from soxspipe.commonutils.rotator_flexure import flexure_reference_order, sky_measurement
+        from soxspipe.commonutils.ug_wavelength_transfer import nm_shift_to_detector_px
+
+        referenceOrder = flexure_reference_order(arm)
+        orders = uniqueOrders if referenceOrder is None else [o for o in uniqueOrders if o == referenceOrder]
+        return [
+            sky_measurement(nm_shift_to_detector_px(shiftsNm[o], dispersions[o]), orderStats[o]["nLines"])
+            for o in orders
+            if sources[o].value == SHIFT_SOURCE_MEASURED and o in dispersions and o in orderStats
+        ]
+
+    def _record_flexure_qcs(self, arm: str, samples: Sequence["sky_measurement"]) -> None:
+        """*record the ``SKY FLEX PRED PX`` and ``SKY FLEX RESID PX`` QCs, and warn on a large residual (DY-2486)*
+
+        The cards compare the sky-measured shift with the rotator-flexure model. They change no wavelength and have no
+        acceptable range, so they never fail a recipe. An arm with no model, a recipe with ``apply-flexure-model`` set
+        to ``False`` and a run with no QC table record nothing. A frame without a usable ``ABSROT``, or with no
+        sky-measured shift, records nothing, logs one info line and drops the cards of an earlier extraction.
+
+        **Key Arguments:**
+
+        - ``arm`` -- the arm of the instrument
+        - ``samples`` -- the ``sky_measurement`` of each sky-measured order
+
+        **Raises:**
+
+        - ``ValueError`` -- if ``apply-flexure-model`` is neither ``True`` nor ``False``
+        """
+        from soxspipe.commonutils import rotator_flexure
+
+        if not rotator_flexure.flexure_switched_on(self.recipeSettings) or isinstance(self.qc, bool):
+            return
+        models = rotator_flexure.load_flexure_models(self.detectorParams)
+        if models is None:
+            return
+        check, reason = rotator_flexure.evaluate_flexure(
+            models,
+            rotator_flexure.flexure_reference_order(arm),
+            samples,
+            self.skySubtractedFrame.header,
+            self._dispersion_map_header() or {},
+            self.kw,
+        )
+        if check is None:
+            self.log.info(f"No rotator-flexure QCs: {reason}")
+            self.qc = rotator_flexure.drop_flexure_qcs(self.qc)
+            return
+        self.qc = rotator_flexure.record_flexure_qcs(self.qc, self.recipeName, self.dateObs, check)
+        warning = rotator_flexure.flexure_warning(check)
+        if warning is not None:
+            self.log.warning(warning)
 
     def _record_global_fit_qcs(self, result):
         """Append the ``SKY FIT RMS PX`` and ``SKY FIT NLINES`` QCs of the NIR global sky-line fit (DY-1968)."""
@@ -1348,7 +1770,9 @@ class horne_extraction(base_util):
         **Return:**
 
         - ``shiftsNm`` -- ``{order: measured wavelength shift (nm)}``, 0 for an order that was not measured
-        - ``orderStats`` -- ``{order: {"nLines": int, "scatterNm": float, ...}}`` for each measured order
+        - ``orderStats`` -- ``{order: {"nLines": int, "scatterNm": float, "shiftSource": shift_source, ...}}`` for each
+          measured order. ``shiftSource`` is where the returned shift comes from (DY-2461); an order with no entry
+          was not measured
         """
         from soxspipe.commonutils.ug_wavelength_transfer import PREDICTED_ORDERS, VIS_I_ORDER
 
@@ -1368,6 +1792,7 @@ class horne_extraction(base_util):
             else:
                 shiftsNm[o], keptShifts = self._measure_order_shift(orderDF, o)
                 stats = self._order_stats(keptShifts)
+                stats = self._with_shift_source(stats, self._per_order_shift_source(stats))
             if stats is not None:
                 orderStats[o] = stats
         return shiftsNm, orderStats
@@ -1390,9 +1815,11 @@ class horne_extraction(base_util):
         - ``extractedOrdersDF`` -- the shifted data-frame
         """
         if byOrder:
-            orderShifts = self._finalise_order_shifts(arm, uniqueOrders, shiftsNm, orderStats, dispersions)
+            orderShifts, sources = self._finalise_order_shifts(arm, uniqueOrders, shiftsNm, orderStats, dispersions)
+            self.skyShiftSources = {int(o): source.value for o, source in sources.items()}
         else:
             orderShifts = [shiftsNm[o] for o in uniqueOrders]
+            self.skyShiftSources = None
 
         # APPLY PER-ORDER SHIFTS TO WAVELENGTH COLUMN IN FULL DATAFRAME
         self.skyShiftsNm = {
@@ -1405,6 +1832,14 @@ class horne_extraction(base_util):
     def _is_soxs_vis(self, arm):
         """Return whether the arm is the SOXS VIS arm, the only one with the DY-1645 sky-tuning behaviour."""
         return arm.upper() == "VIS" and self.inst.upper() == "SOXS"
+
+    def _is_soxs_nir(self, arm):
+        """Return whether the arm is the SOXS NIR arm (DY-2360)."""
+        return arm.upper() == "NIR" and self.inst.upper() == "SOXS"
+
+    def _has_sky_shift_error_formulas(self, arm):
+        """Return whether the arm has ``SKY SHIFT O<n> ERR`` QCs: the SOXS VIS and NIR arms (DY-2359, DY-2360)."""
+        return self._is_soxs_vis(arm) or self._is_soxs_nir(arm)
 
     def _order_dispersions(self, extractedOrdersDF, uniqueOrders, tolerateReadErrors):
         """*the signed dispersion of each order, optionally returning none if the dispersion map cannot be read*
@@ -1448,6 +1883,24 @@ class horne_extraction(base_util):
             "nLines": int(keptShifts.size),
             "scatterNm": float(np.std(keptShifts)) if keptShifts.size else float("nan"),
         }
+
+    @staticmethod
+    def _with_shift_source(stats: dict[str, Any] | None, source: shift_source) -> dict[str, Any] | None:
+        """Return the order's sky-line statistics with the source of its shift added, or None if it has no data."""
+        return None if stats is None else {**stats, "shiftSource": source}
+
+    @staticmethod
+    def _kept_line_count(stats: dict[str, Any] | None) -> int:
+        """Return the sky lines an order kept, 0 if it has no statistics."""
+        return 0 if stats is None else stats["nLines"]
+
+    @staticmethod
+    def _per_order_shift_source(stats: dict[str, Any] | None) -> shift_source:
+        """Return the source of an order tuned on its own without guards: measured if it kept a sky line."""
+        nLines = horne_extraction._kept_line_count(stats)
+        if nLines < 1:
+            return NO_SKY_LINE_SHIFT_SOURCE
+        return shift_source(SHIFT_SOURCE_MEASURED, f"{nLines} sky lines kept")
 
     def _measure_order_shift(self, orderDF, o, seedNm=0.0, tolerances=SKYLINE_TOLERANCES_NM):
         """*measure one order's wavelength shift from the sky lines*
@@ -1565,7 +2018,7 @@ class horne_extraction(base_util):
         **Return:**
 
         - ``shiftNm`` -- the order's wavelength shift (nm)
-        - ``stats`` -- the order's sky-line statistics, or *None* if no data
+        - ``stats`` -- the order's sky-line statistics with the ``shiftSource`` of its shift, or *None* if no data
         """
         from soxspipe.commonutils.ug_wavelength_transfer import VIS_R_ORDER
 
@@ -1576,8 +2029,8 @@ class horne_extraction(base_util):
         reason = self._unusable_shift_reason(o, stats)
         if reason is not None:
             self.log.info(f"{reason}; no shift applied")
-            shiftNm = 0.0
-        return shiftNm, stats
+            return 0.0, self._with_shift_source(stats, self._refused_shift_source(stats))
+        return shiftNm, self._with_shift_source(stats, self._per_order_shift_source(stats))
 
     def _with_line_snr(self, orderDF, o, stats):
         """*return the order's sky-line statistics with its sky-line SNRs added, or None if it has no data*
@@ -1609,7 +2062,8 @@ class horne_extraction(base_util):
         if not wave.notna().any():
             return np.array([])
         _, calibrationSkylines = self._get_local_skylines_for_order(wave.min(), wave.max(), o, "wavelength")
-        return sky_line_snrs(wave, sky, calibrationSkylines, self.detectorParams["ron"])
+        readNoise = self.detectorParams["ron"] if self.readNoise is None else self.readNoise
+        return sky_line_snrs(wave, sky, calibrationSkylines, readNoise, ndit=self.ndit)
 
     @staticmethod
     def _unusable_shift_reason(o, stats):
@@ -1621,6 +2075,20 @@ class horne_extraction(base_util):
         if nLines < MIN_SHIFT_LINES:
             return f"order {o}: {nLines} sky lines kept (min {MIN_SHIFT_LINES})"
         return sky_line_snr_reason(o, stats["lineSnr"])
+
+    @staticmethod
+    def _refused_shift_source(stats: dict[str, Any] | None) -> shift_source:
+        """Return the ``none`` source of an order that ``_unusable_shift_reason`` refuses, naming the guard.
+
+        The SNR is not quoted: ``SKY LINE SNR O<n>`` is rounded to 0.1, so a refusal just below the threshold reads as
+        the threshold itself.
+        """
+        from soxspipe.commonutils.ug_wavelength_transfer import MIN_SHIFT_LINES
+
+        nLines = horne_extraction._kept_line_count(stats)
+        if nLines < MIN_SHIFT_LINES:
+            return shift_source(SHIFT_SOURCE_NONE, f"{nLines} sky lines kept (min {MIN_SHIFT_LINES})")
+        return shift_source(SHIFT_SOURCE_NONE, SNR_REFUSAL_COMMENT)
 
     def _tune_vis_r_order(self, orderDF, shiftsNm, orderStats, dispersions):
         """*decide the VIS r shift from its own sky lines and the shift predicted from i (DY-1645)*
@@ -1641,7 +2109,8 @@ class horne_extraction(base_util):
         **Return:**
 
         - ``shiftNm`` -- the r wavelength shift (nm)
-        - ``stats`` -- the r sky-line statistics, flagged ``transferred`` when the i prediction contributed
+        - ``stats`` -- the r sky-line statistics with the ``shiftSource`` of the shift, flagged ``transferred`` when the
+          i prediction contributed
         """
         from soxspipe.commonutils import ug_wavelength_transfer as ug_transfer
 
@@ -1663,19 +2132,26 @@ class horne_extraction(base_util):
         nLines = stats["nLines"]
         snrReason = ug_transfer.sky_line_snr_reason(ug_transfer.VIS_R_ORDER, stats["lineSnr"])
         if nLines < ug_transfer.MIN_SHIFT_LINES:
-            source, shiftNm = "predicted", predictedNm
+            source, shiftNm, sourceComment = "predicted", predictedNm, R_PREDICTED_COMMENT
             comment = f"predicted from i and ABSROT; {nLines} sky lines kept"
+            errorPx, errorComment = coeffs[ug_transfer.RMS_TERM], ERROR_R_PREDICTED_COMMENT
         elif snrReason is not None:
-            source, shiftNm = "predicted", predictedNm
+            source, shiftNm, sourceComment = "predicted", predictedNm, R_PREDICTED_COMMENT
             comment = f"predicted from i and ABSROT; {snrReason}"
+            errorPx, errorComment = coeffs[ug_transfer.RMS_TERM], ERROR_R_PREDICTED_COMMENT
         else:
             measuredPx = ug_transfer.nm_shift_to_detector_px(measuredNm, dispersion)
             sigmaPx = stats["scatterNm"] / abs(dispersion) / nLines**0.5
-            combinedPx = ug_transfer.combine_r_shift_px(measuredPx, sigmaPx, predictedPx, coeffs["rms_px"])
+            combinedPx = ug_transfer.combine_r_shift_px(measuredPx, sigmaPx, predictedPx, coeffs[ug_transfer.RMS_TERM])
             source, shiftNm = "combined", ug_transfer.detector_px_to_nm_shift(combinedPx, dispersion)
+            sourceComment = R_COMBINED_COMMENT
             comment = f"measured ({nLines} lines) combined with i prediction"
+            errorPx = ug_transfer.combine_r_sigma_px(sigmaPx, coeffs[ug_transfer.RMS_TERM])
+            errorComment = ERROR_R_COMBINED_COMMENT
         self._record_shift_source_qc("R SHIFT SOURCE", source, comment)
-        return shiftNm, {**stats, "transferred": True}
+        shiftSource = shift_source(SHIFT_SOURCE_MODEL, sourceComment)
+        shiftError = shift_error(errorPx * abs(dispersion), errorComment)
+        return shiftNm, {**stats, "transferred": True, "shiftSource": shiftSource, "shiftError": shiftError}
 
     def _measure_r_alone(self, orderDF, hasCoefficients, reason):
         """Measure the VIS r order without a prediction, applying it only when two or more sky lines are kept from a
@@ -1685,19 +2161,24 @@ class horne_extraction(base_util):
         shiftNm, keptShifts = self._measure_order_shift(orderDF, VIS_R_ORDER)
         stats = self._with_line_snr(orderDF, VIS_R_ORDER, self._order_stats(keptShifts))
         # NO STATS GIVES A "0 SKY LINES" REASON, SO THE SECOND-LINE CHECK ONLY EVER READS A MEASURED ORDER
-        unusableReason = self._unusable_shift_reason(VIS_R_ORDER, stats) or r_second_line_snr_reason(
-            stats["secondLineSnr"]
-        )
+        guardReason = self._unusable_shift_reason(VIS_R_ORDER, stats)
+        unusableReason = guardReason or r_second_line_snr_reason(stats["secondLineSnr"])
         if hasCoefficients:
             self.log.info(f"r shift not predicted from i: {reason}")
         if unusableReason is None:
             source, comment = "measured", f"measured from {stats['nLines']} sky lines"
+            shiftSource = self._per_order_shift_source(stats)
         else:
             self.log.info(f"{unusableReason}; no shift applied")
             source, comment, shiftNm = "none", unusableReason, 0.0
+            shiftSource = (
+                self._refused_shift_source(stats)
+                if guardReason
+                else shift_source(SHIFT_SOURCE_NONE, SECOND_LINE_REFUSAL_COMMENT)
+            )
         if hasCoefficients:
             self._record_shift_source_qc("R SHIFT SOURCE", source, comment)
-        return shiftNm, stats
+        return shiftNm, self._with_shift_source(stats, shiftSource)
 
     def _predict_r_shift_px(self, shiftsNm, orderStats, dispersions, coeffs):
         """*predict the r detector shift (px) from the i shift, or explain why it cannot be*
@@ -1754,16 +2235,16 @@ class horne_extraction(base_util):
         import numpy as np
         from astropy import units as u
         from scipy.signal import find_peaks, savgol_filter
-        from specutils import Spectrum1D
-        from specutils.fitting import fit_generic_continuum
+
+        from soxspipe.commonutils.specutils_calls import fit_generic_continuum_quietly, spectrum1d_quietly
 
         skyValsOriginal = sky[valid].to_numpy()
         waveVals = wave.loc[valid].to_numpy()
         objectVals = objectFlux.loc[valid].to_numpy()
         skyVals = savgol_filter(sky[valid], window_length=3, polyorder=2)
 
-        spec = Spectrum1D(flux=skyValsOriginal * u.Unit(""), spectral_axis=waveVals * u.nm)
-        cont_fit = fit_generic_continuum(spec)
+        spec = spectrum1d_quietly(flux=skyValsOriginal * u.Unit(""), spectral_axis=waveVals * u.nm)
+        cont_fit = fit_generic_continuum_quietly(spec)
         continuum = cont_fit(waveVals * u.nm)
         skyVals = skyValsOriginal / continuum.value
 
@@ -1946,6 +2427,251 @@ class horne_extraction(base_util):
                 qcOrder=int(order),
             )
 
+    def _record_order_source_qc(self, order: "int | np.integer", source: shift_source) -> None:
+        """Append the ``SKY SHIFT O<n> SRC`` QC: ``measured``, ``model`` or ``none``, with the reason as the comment."""
+        from soxspipe.commonutils.toolkit import append_qc, utcnow_string
+
+        self.qc = append_qc(
+            self.qc,
+            recipeName=self.recipeName,
+            qcName=f"SKY SHIFT O{int(order)} SRC",
+            qcValue=source.value,
+            qcComment=source.comment,
+            obsDateUtc=self.dateObs,
+            reductionDateUtc=utcnow_string(),
+            qcUnit=None,
+            toHeader=True,
+            qcOrder=int(order),
+        )
+
+    def _record_order_error_qc(self, order: "int | np.integer", error: shift_error) -> None:
+        """Append the ``SKY SHIFT O<n> ERR`` QC (nm): the uncertainty of the order's applied sky shift (DY-2359).
+
+        The QC table may already hold the error of the same order from an earlier extraction of the recipe (a nod
+        position or cycle, an offset cycle). The larger of the two is kept, in one row, so a stack reports the largest
+        error over its frames and cycles.
+        """
+        from soxspipe.commonutils.toolkit import append_qc, utcnow_string
+
+        name = sky_shift_error_qc_name(order)
+        valueNm = round(error.valueNm, SHIFT_ERROR_DECIMALS)
+        if {"qc_name", "qc_value"} <= set(self.qc.columns):
+            earlier = self.qc.loc[self.qc["qc_name"] == name, "qc_value"]
+            valueNm = max([valueNm, *(float(value) for value in earlier)])
+            self.qc = self.qc.loc[self.qc["qc_name"] != name]
+        self.qc = append_qc(
+            self.qc,
+            recipeName=self.recipeName,
+            qcName=name,
+            qcValue=valueNm,
+            qcComment=error.comment,
+            obsDateUtc=self.dateObs,
+            reductionDateUtc=utcnow_string(),
+            qcUnit="nm",
+            toHeader=True,
+            qcOrder=int(order),
+        )
+
+    def _order_errors(
+        self,
+        arm: str,
+        uniqueOrders: Sequence[Any],
+        sources: Mapping[Any, shift_source],
+        orderStats: Mapping[Any, dict[str, Any]],
+        dispersions: Mapping[Any, float],
+    ) -> dict[Any, shift_error]:
+        """*the uncertainty of the sky shift of each order, from where its shift came from (DY-2359, DY-2307)*
+
+        Only the SOXS VIS and NIR arms have these formulas. The NIR global fit does not come here (see
+        ``_record_global_fit_errors``), but its per-order fallback does, and has no ``SKY FIT RMS PX``, so every NIR
+        order has the ``untuned`` value. An order whose uncertainty cannot be found, because the arm has no ``untuned``
+        value, gets no error and one warning names it.
+
+        **Key Arguments:**
+
+        - ``arm`` -- the arm of the instrument
+        - ``uniqueOrders`` -- the orders that got a shift
+        - ``sources`` -- ``{order: shift_source}``, the classification returned with the shifts
+        - ``orderStats`` -- per measured order, its sky-line statistics; the VIS r order also holds its ``shiftError``
+        - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
+
+        **Return:**
+
+        - ``errors`` -- ``{order: shift_error}``, empty for an arm with no error formulas
+        """
+        if not self._has_sky_shift_error_formulas(arm):
+            return {}
+        if self._is_soxs_vis(arm):
+            found = {o: self._vis_order_error(o, sources[o], orderStats.get(o), dispersions) for o in uniqueOrders}
+        else:
+            found = dict.fromkeys(uniqueOrders, self._untuned_error(UNTUNED_KEY))
+        return self._keep_found_errors(found, uniqueOrders)
+
+    def _keep_found_errors(
+        self, found: Mapping[Any, shift_error | None], orders: Sequence[Any]
+    ) -> dict[Any, shift_error]:
+        """Return the errors that were found, and warn once of the ``orders`` that have none (no ``untuned`` value)."""
+        errors = {o: error for o, error in found.items() if error is not None}
+        missing = [o for o in orders if o not in errors]
+        if missing:
+            self._warn_of_missing_untuned_value(UNTUNED_KEY, f"orders {', '.join(str(int(o)) for o in missing)}")
+        return errors
+
+    def _warn_of_missing_untuned_value(self, kind: str, affected: str) -> None:
+        """Warn that the arm has no ``kind`` value in ``sky-shift-uncertainty-nm``, so ``affected`` get no error QC."""
+        self.log.warning(
+            f"The detector parameters have no `{kind}` value in `{UNCERTAINTY_KEY}`, "
+            f"so these have no SKY SHIFT O<n> ERR QC: {affected}"
+        )
+
+    def _vis_order_error(
+        self,
+        order: Any,
+        source: shift_source,
+        stats: dict[str, Any] | None,
+        dispersions: Mapping[Any, float],
+    ) -> shift_error | None:
+        """*the uncertainty of one VIS order's sky shift: its standard error, the model's rms or the untuned value*
+
+        - ``measured``: the standard error of the median of the kept sky-line offsets
+        - ``model``: the r order's own error (``_tune_vis_r_order``), or for u and g the leave-one-night-out rms of
+          the transfer model times the dispersion
+        - ``none``: the per-arm untuned value, as the shift is a placeholder; *None* if the arm has no such value
+
+        **Key Arguments:**
+
+        - ``order`` -- the order
+        - ``source`` -- the ``shift_source`` of the order's applied shift
+        - ``stats`` -- the order's sky-line statistics, or *None* if it was not measured
+        - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
+
+        **Return:**
+
+        - ``error`` -- the order's ``shift_error``, or *None* when the arm has no ``untuned`` value for it
+
+        **Raises:**
+
+        - ``ValueError`` -- if a u or g order has a modelled shift but the arm has no ``ug-wavelength-transfer`` block.
+          That cannot happen in a reduction, so unlike an absent ``untuned`` value it is not tolerated
+        """
+        from soxspipe.commonutils.ug_wavelength_transfer import load_ug_rms_px
+
+        if source.value == SHIFT_SOURCE_MEASURED:
+            return shift_error(median_standard_error_nm(stats["scatterNm"], stats["nLines"]), ERROR_MEASURED_COMMENT)
+        if source.value == SHIFT_SOURCE_MODEL and stats is not None:
+            return stats["shiftError"]
+        if source.value == SHIFT_SOURCE_MODEL:
+            rmsPx = load_ug_rms_px(self.detectorParams)
+            if rmsPx is None:
+                raise ValueError(f"order {order} has a modelled shift, but the arm has no ug-wavelength-transfer block")
+            return shift_error(rmsPx[order] * abs(dispersions[order]), ERROR_UG_MODEL_COMMENT)
+        return self._untuned_error(UNTUNED_KEY)
+
+    def _untuned_error(self, kind: str) -> shift_error | None:
+        """Return the arm's fixed uncertainty of an untuned order as a ``shift_error``, or *None* if it has none."""
+        valueNm = uncertainty_of_untuned_order_nm(self.detectorParams, kind)
+        return None if valueNm is None else shift_error(valueNm, UNTUNED_ERROR_COMMENTS[kind])
+
+    def _record_global_fit_errors(self, orders: Sequence[int], result: "sky_refit_result") -> None:
+        """*write the ``SKY SHIFT O<n> ERR`` QC of every order of a NIR global fit (DY-2360, DY-2307)*
+
+        The formula is ``nir_shift_error_for``: the standard error of the offset of an ``own-offset`` order, and for
+        every other order with a correction the rms of the fit that set its shift times the dispersion (``global``,
+        and ``own-seed``, whose own measured shift is not given a standard error of its median). A velocity order
+        (DY-2477) takes the scatter about the velocity alone (``velocity_fit_rms_px``), or ``SKY FIT RMS PX`` when that
+        is not available. The other orders, and every order after a velocity-only fallback, take ``SKY FIT RMS PX``. An
+        order with no correction has the ``untuned`` value.
+
+        **Key Arguments:**
+
+        - ``orders`` -- the orders, in the order the QCs are recorded
+        - ``result`` -- the ``sky_refit_result`` of a fit that did not fall back
+        """
+        from soxspipe.commonutils.nir_sky_velocity import velocity_fit_rms_px
+
+        velocityRmsPx = velocity_fit_rms_px(result)
+        corrections = {o: result.corrections.get(int(o)) for o in orders}
+        usesVelocityRms = {
+            o: c is not None and c.velocity is not None and velocityRmsPx is not None for o, c in corrections.items()
+        }
+        found = {
+            o: self._nir_correction_error(
+                corrections[o], velocityRmsPx if usesVelocityRms[o] else result.rmsPx, usesVelocityRms[o]
+            )
+            for o in orders
+        }
+        for o, error in self._keep_found_errors(found, orders).items():
+            self._record_order_error_qc(o, error)
+
+    def _nir_correction_error(
+        self, correction: "order_sky_correction | None", fitRmsPx: float, isVelocityRms: bool = False
+    ) -> shift_error | None:
+        """*the ``shift_error`` of one NIR order, from its correction and the rms of the fit that gave it*
+
+        An ``own-offset`` order with no offset error, which the fit never gives, takes the fit rms like a ``global``
+        order, and the log says so at debug level.
+
+        **Key Arguments:**
+
+        - ``correction`` -- the order's ``order_sky_correction``, or *None* if no shift was applied
+        - ``fitRmsPx`` -- the rms (px) of the fit that set the correction: the velocity fit's for a velocity order, else
+          ``SKY FIT RMS PX``
+        - ``isVelocityRms`` -- whether ``fitRmsPx`` is the velocity fit's own scatter. Default *False*
+
+        **Return:**
+
+        - ``error`` -- the order's ``shift_error``, or *None* if it needs the ``untuned`` value and the arm has none
+        """
+        untunedNm = uncertainty_of_untuned_order_nm(self.detectorParams, UNTUNED_KEY)
+        if correction is None:
+            error = nir_shift_error_for(None, None, None, fitRmsPx, untunedNm)
+        else:
+            if correction.source == SOURCE_OWN_OFFSET and correction.offsetErrorPx is None:
+                self.log.debug(f"order {correction.order}: own offset has no standard error, so the fit rms is used")
+            error = nir_shift_error_for(
+                correction.source,
+                correction.offsetErrorPx,
+                correction.geometry.dispersionNmPerPx,
+                fitRmsPx,
+                untunedNm,
+                isVelocityRms,
+            )
+        return None if error is None else shift_error(error.valueNm, NIR_ERROR_COMMENTS[error.basis])
+
+    def _record_untuned_error_qcs(self, extractedOrdersDF: "pd.DataFrame", arm: str, kind: str) -> None:
+        """*write the per-arm untuned uncertainty as the ``SKY SHIFT O<n> ERR`` QC of every order, for a SOXS VIS or NIR
+        frame whose tuning was skipped (DY-2359, DY-2360)*
+
+        The NIR arm has no ``attached-arc`` value, as none was measured (DY-2378), so a NIR frame with an attached arc
+        takes the ``untuned`` value, and one info line says so (Dave, 2026-11-29). A VIS arm with no value for ``kind``
+        has no error QCs and one warning.
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- a data-frame containing the extracted orders
+        - ``arm`` -- the arm of the instrument
+        - ``kind`` -- ``UNTUNED_KEY`` for tuning switched off, ``ATTACHED_ARC_KEY`` for an attached arc
+        """
+        import numpy as np
+
+        if not self._has_sky_shift_error_formulas(arm):
+            return
+        orders = np.sort(extractedOrdersDF["order"].unique())
+        error = self._untuned_error(kind)
+        effectiveKind = kind
+        if error is None and kind == ATTACHED_ARC_KEY and self._is_soxs_nir(arm):
+            self.log.info(
+                f"The NIR detector parameters have no `{kind}` value in `{UNCERTAINTY_KEY}`, "
+                f"so the `{UNTUNED_KEY}` value is the SKY SHIFT O<n> ERR of every order"
+            )
+            effectiveKind = UNTUNED_KEY
+            error = self._untuned_error(effectiveKind)
+        if error is None:
+            self._warn_of_missing_untuned_value(effectiveKind, "every order")
+            return
+        for o in orders:
+            self._record_order_error_qc(o, error)
+
     def _record_line_snr_qc(self, order, lineSnr):
         """Append the ``SKY LINE SNR O<n>`` QC: the order's combined sky-line signal-to-noise (DY-1663)."""
         from soxspipe.commonutils.toolkit import append_qc, utcnow_string
@@ -1977,18 +2703,27 @@ class horne_extraction(base_util):
         **Return:**
 
         - ``orderShifts`` -- a list of per-order wavelength shifts (nm), with u/g modelled when the guards pass
+        - ``sources`` -- ``{order: shift_source}``, where each of those shifts came from (DY-2461)
         """
         from soxspipe.commonutils.ug_wavelength_transfer import nm_shift_to_detector_px
 
+        sources = {o: orderStats.get(o, {}).get("shiftSource", NO_SKY_LINE_SHIFT_SOURCE) for o in uniqueOrders}
         if arm.upper() == "VIS":
-            shiftsNm = self._apply_ug_transfer(shiftsNm, orderStats, dispersions)
+            shiftsNm, ugSources = self._apply_ug_transfer(shiftsNm, orderStats, dispersions)
+            sources.update(ugSources)
+        errors = self._order_errors(arm, uniqueOrders, sources, orderStats, dispersions)
         for o in uniqueOrders:
             shiftPx = nm_shift_to_detector_px(shiftsNm[o], dispersions[o]) if o in dispersions else None
             self._record_order_shift_qc(o, shiftsNm[o], shiftPx)
+            self._record_order_source_qc(o, sources[o])
+            if o in errors:
+                self._record_order_error_qc(o, errors[o])
             lineSnr = orderStats.get(o, {}).get("lineSnr")
             if lineSnr is not None:
                 self._record_line_snr_qc(o, lineSnr)
-        return [shiftsNm[o] for o in uniqueOrders]
+        measured = self._measured_flexure_samples(arm, uniqueOrders, shiftsNm, sources, orderStats, dispersions)
+        self._record_flexure_qcs(arm, measured)
+        return [shiftsNm[o] for o in uniqueOrders], sources
 
     def _apply_ug_transfer(self, shiftsNm, orderStats, dispersions):
         """*predict the VIS u and g shifts from the r/i sky shifts and the rotator angles (DY-1608)*
@@ -2007,12 +2742,15 @@ class horne_extraction(base_util):
         **Return:**
 
         - ``shiftsNm`` -- a new dictionary with the u/g shifts replaced when the model applies
+        - ``sources`` -- ``{order: shift_source}`` of the u and g orders in ``shiftsNm``: ``model`` when the shift was
+          predicted, ``none`` when it was left unshifted (DY-2461)
         """
         from soxspipe.commonutils import ug_wavelength_transfer as ug_transfer
 
+        predicted = [o for o in ug_transfer.PREDICTED_ORDERS if o in shiftsNm]
         coeffs = ug_transfer.load_ug_transfer_coefficients(self.detectorParams)
         if coeffs is None:
-            return shiftsNm
+            return shiftsNm, dict.fromkeys(predicted, shift_source(SHIFT_SOURCE_NONE, UG_NO_MODEL_COMMENT))
 
         statsPx = {
             o: {
@@ -2033,7 +2771,7 @@ class horne_extraction(base_util):
         if reason is not None:
             self.log.info(f"u/g orders left unshifted: {reason}")
             self._record_ug_source_qc("none", reason)
-            return shiftsNm
+            return shiftsNm, dict.fromkeys(predicted, shift_source(SHIFT_SOURCE_NONE, UG_SKIPPED_COMMENT))
 
         calibrationAngle = ug_transfer.calibration_rotator_angle(self._dispersion_map_header() or {}, self.kw)
         predictedPx = ug_transfer.predict_ug_detector_shifts(
@@ -2048,7 +2786,7 @@ class horne_extraction(base_util):
             if o in updated:
                 updated[o] = ug_transfer.detector_px_to_nm_shift(predictedPx[o], dispersions[o])
         self._record_ug_source_qc("model", "predicted from r/i shifts and ABSROT")
-        return updated
+        return updated, dict.fromkeys(predicted, shift_source(SHIFT_SOURCE_MODEL, UG_MODEL_COMMENT))
 
     def _record_ug_source_qc(self, source, comment):
         """Append the ``UG SHIFT SOURCE`` QC: ``model`` or ``none``, with the reason as the comment."""
@@ -2291,8 +3029,52 @@ class horne_extraction(base_util):
             raise ValueError("No output wavelength bin lies inside the extracted wavelength range.")
         return np.arange(firstIndex, lastIndex + 1) / ratio
 
-    def merge_extracted_orders(self, extractedOrdersDF):
-        """*merge the extracted order spectra in one continuous spectrum*
+    @staticmethod
+    def _order_joins(
+        extractedOrdersDF: "pd.DataFrame", orderPairs: "list[tuple[int, int]]"
+    ) -> "tuple[dict[str, float], dict[str, float]]":
+        """*the join wavelength and the overlap of each pair of neighbouring orders*
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- the extraction table, with ``order`` and ``wavelengthMean`` columns
+        - ``orderPairs`` -- the ``(red order, blue order)`` pairs
+
+        **Return:**
+
+        - ``orderJoins`` -- the midpoint of the overlap (nm) of each pair, keyed ``"<red>-<blue>"``. A pair with a gap
+          between its orders has the midpoint of the gap
+        - ``orderGaps`` -- the overlap of each pair (nm), negative for a gap
+        """
+        from soxspipe.commonutils.toolkit import order_join_key
+
+        orderJoins = {}
+        orderGaps = {}
+        for red, blue in orderPairs:
+            redMin = extractedOrdersDF.loc[extractedOrdersDF["order"] == red]["wavelengthMean"].min()
+            blueMax = extractedOrdersDF.loc[extractedOrdersDF["order"] == blue]["wavelengthMean"].max()
+            orderJoins[order_join_key(red, blue)] = (blueMax + redMin) / 2.0
+            orderGaps[order_join_key(red, blue)] = blueMax - redMin
+        return orderJoins, orderGaps
+
+    def _uses_log_wavelength_grid(self) -> bool:
+        """*whether the merge puts the spectrum on the fixed log-wavelength grid, which every SOXS arm does*
+
+        **Return:**
+
+        - ``usesGrid`` -- *True* for a SOXS extraction, *False* for any other instrument
+        """
+        return is_soxs_instrument(self.inst)
+
+    def _merge_on_log_grid(self, extractedOrdersDF: "pd.DataFrame") -> "tuple[pd.DataFrame, dict[str, float]]":
+        """*merge the extracted orders onto the fixed log-wavelength grid of a SOXS arm (DY-2348)*
+
+        The step of the grid is ``log-wavelength-step-kms`` of the arm per unbinned pixel, times the binning along the
+        dispersion axis of the frame. Each order is cut at its join with the next order, the join snapped to a bin
+        edge, and bins that an order covers only in part are dropped. A bin that no pixel overlaps, such as a bin in
+        the gap between two orders, has flux 0, error 0 and SNR NaN: nothing is interpolated across it. The
+        ``noDataBins`` attribute keeps the mask of these bins for the QUAL column (bit 1, DY-2352); the merged
+        spectrum has no column for it. The extracted-orders table is not changed.
 
         **Key Arguments:**
 
@@ -2300,10 +3082,143 @@ class horne_extraction(base_util):
 
         **Return:**
 
-        - None
+        - ``merged_orders`` -- the merged spectrum, with the quantity columns ``WAVE``, ``FLUX_COUNTS``,
+          ``ERR_COUNTS`` (the square root of the variance, in electrons), ``SKY_COUNTS`` (if carried), ``SNR`` and, for
+          the not-flattened spectrum, ``FLUX_DENSITY_COUNTS``
+        - ``orderJoins`` -- the wavelength (nm) of each join after it was snapped to a bin edge, keyed
+          ``"<red order>-<blue order>"``
+        """
+        import astropy.units as u
+        import numpy as np
+        import pandas as pd
+
+        from soxspipe.commonutils.log_grid_merge import DENSITY_KEY, FLUX_KEY, SKY_KEY, merge_orders_on_log_grid
+        from soxspipe.commonutils.log_wavelength_grid import grid_step_kms
+        from soxspipe.commonutils.response_basis import dispersion_binning
+        from soxspipe.commonutils.toolkit import order_join_key
+
+        binning = dispersion_binning(self.skySubtractedFrame.header, self.arm, self.kw)
+        stepKms = grid_step_kms(self.detectorParams, binning)
+
+        orderSequence = self._orders_red_to_blue(extractedOrdersDF)
+        if not orderSequence:
+            raise ValueError("The 'wavelengthMean' column is empty or contains invalid values.")
+        orderPairs = list(zip(orderSequence[:-1], orderSequence[1:], strict=True))
+        unsnappedJoins, _ = self._order_joins(extractedOrdersDF, orderPairs)
+
+        # DROP PIXELS WHOSE VARIANCE IS FAR ABOVE THEIR NEIGHBOURS' BEFORE RESAMPLING. THE ORDERS TABLE IS LEFT AS IT IS
+        sortedOrdersDF = extractedOrdersDF.sort_values(["wavelengthMean"], ascending=[True], kind="stable")
+        keepMask = self._variance_keep_mask(sortedOrdersDF["varianceSpectrum"].values)
+        orders = self._log_grid_order_pixels(sortedOrdersDF, keepMask, orderSequence)
+
+        merged = merge_orders_on_log_grid(
+            orders, [unsnappedJoins[order_join_key(r, b)] for r, b in orderPairs], stepKms
+        )
+        self.noDataBins = ~merged.hasData
+
+        mergedOrders = pd.DataFrame()
+        mergedOrders["WAVE"] = merged.wavelength * u.nm
+        mergedOrders["FLUX_COUNTS"] = merged.values[FLUX_KEY].astype(np.float32) * u.electron
+        # THE ERROR, NOT THE VARIANCE, SO THE COLUMN IS IN ELECTRONS (DY-2350)
+        mergedOrders[ERR_COUNTS_COLUMN] = np.sqrt(merged.variance.astype(np.float32)) * u.electron
+        if self.carrySkyCounts:
+            # THE SKY IS RESAMPLED WITH THE SAME KEPT ROWS AND WEIGHTS AS THE FLUX. A RUN WITH NO SKY MODEL STAYS NAN
+            sky = merged.values[SKY_KEY].astype(np.float32)
+            if np.isnan(sortedOrdersDF["skyFlux"].values).all():
+                sky = np.full_like(sky, np.nan)
+            mergedOrders["SKY_COUNTS"] = sky * u.electron
+        with np.errstate(divide="ignore", invalid="ignore"):
+            snr = mergedOrders["FLUX_COUNTS"].values / mergedOrders[ERR_COUNTS_COLUMN].values
+        mergedOrders["SNR"] = np.where(merged.hasData, snr, np.nan * snr.unit)
+        mergedOrders[QUAL_COLUMN] = np.where(merged.hasData, merged.flags, QUAL_NO_DATA).astype(np.int32)
+        if self.notFlattened:
+            mergedOrders["FLUX_DENSITY_COUNTS"] = merged.values[DENSITY_KEY].astype(np.float32) * u.electron / u.nm
+
+        snappedJoins = {order_join_key(r, b): j for (r, b), j in zip(orderPairs, merged.joinWavelengths, strict=True)}
+        return mergedOrders, snappedJoins
+
+    def _log_grid_order_pixels(
+        self, sortedOrdersDF: "pd.DataFrame", keepMask: "np.ndarray", orderSequence: "list[int]"
+    ) -> "list[OrderPixels]":
+        """*the pixels of each order, reddest first, as the inputs of the log-grid merge*
+
+        **Key Arguments:**
+
+        - ``sortedOrdersDF`` -- the extraction table sorted by wavelength
+        - ``keepMask`` -- *True* for each row of the table to keep (see ``_variance_keep_mask``)
+        - ``orderSequence`` -- the order numbers from the reddest to the bluest
+
+        **Return:**
+
+        - ``orders`` -- a list of ``OrderPixels``. The sky is carried if the extractor carries sky counts, and the flux
+          density (electrons per nm) if the spectrum is the not-flattened one
+        """
+        import numpy as np
+
+        from soxspipe.commonutils.log_grid_merge import DENSITY_KEY, FLUX_KEY, SKY_KEY, OrderPixels
+
+        orders = []
+        for order in orderSequence:
+            isOrder = (sortedOrdersDF["order"] == order).values
+            rows = sortedOrdersDF.loc[isOrder]
+            flux = rows["extractedFluxOptimal"].to_numpy(dtype=float)
+            pixelScale = rows["pixelScaleNm"].to_numpy(dtype=float)
+            values = {FLUX_KEY: flux}
+            if self.carrySkyCounts:
+                values[SKY_KEY] = rows["skyFlux"].to_numpy(dtype=float)
+            if self.notFlattened:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    values[DENSITY_KEY] = flux / pixelScale
+            orders.append(
+                OrderPixels(
+                    wavelength=rows["wavelengthMean"].to_numpy(dtype=float),
+                    pixelScale=pixelScale,
+                    keep=keepMask[isOrder],
+                    values=values,
+                    variance=rows["varianceSpectrum"].to_numpy(dtype=float),
+                    flags=self._slice_flags(rows),
+                )
+            )
+        return orders
+
+    @staticmethod
+    def _slice_flags(rows: "pd.DataFrame") -> "np.ndarray | None":
+        """*the quality bits of the slices of one order*
+
+        **Key Arguments:**
+
+        - ``rows`` -- the slices of the order, from the extraction table
+
+        **Return:**
+
+        - ``flags`` -- the integer bits of each slice, or *None* when the table has no ``qual`` column
+        """
+        import numpy as np
+
+        if SLICE_QUAL_COLUMN not in rows.columns:
+            return None
+        return rows[SLICE_QUAL_COLUMN].to_numpy(dtype=np.int64)
+
+    def merge_extracted_orders(self, extractedOrdersDF):
+        """*merge the extracted order spectra in one continuous spectrum*
+
+        SOXS spectra go onto the fixed log-wavelength grid of the arm (see ``_merge_on_log_grid``). Every other
+        instrument keeps its linear grid and ``np.interp``.
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- a data-frame containing the extracted orders
+
+        **Return:**
+
+        - ``merged_orders`` -- the merged spectrum
+        - ``orderJoins`` -- the wavelength (nm) of each order join, keyed ``"<red order>-<blue order>"``
         """
 
         self.log.debug("starting the ``merge_extracted_orders`` method")
+
+        # CLEAR THE NO-DATA MASK OF ANY EARLIER MERGE; ONLY THE SOXS LOG-GRID MERGE SETS IT AGAIN
+        self.noDataBins = None
 
         # THINGS TO TRY
         # - experiment with FluxConserving, Linear and Spline resampling
@@ -2320,11 +3235,14 @@ class horne_extraction(base_util):
         import numpy as np
         import pandas as pd
         from astropy.nddata import VarianceUncertainty
-        from specutils import Spectrum1D
 
-        from soxspipe.commonutils.toolkit import plot_merged_spectrum_qc
+        from soxspipe.commonutils.specutils_calls import spectrum1d_quietly
+        from soxspipe.commonutils.toolkit import order_join_key, plot_merged_spectrum_qc
 
         logging.getLogger().setLevel(logging.INFO + 5)
+
+        if self._uses_log_wavelength_grid():
+            return self._merge_on_log_grid(extractedOrdersDF)
 
         kw = self.kw
         arm = self.arm
@@ -2343,23 +3261,17 @@ class horne_extraction(base_util):
         orderSequence = self._orders_red_to_blue(extractedOrdersDF)
         orderPairs = list(zip(orderSequence[:-1], orderSequence[1:], strict=True))
 
-        orderJoins = {}
-        orderGaps = {}
-        for red, blue in orderPairs:
-            redMin = extractedOrdersDF.loc[extractedOrdersDF["order"] == red]["wavelengthMean"].min()
-            blueMax = extractedOrdersDF.loc[extractedOrdersDF["order"] == blue]["wavelengthMean"].max()
-            orderJoins[f"{red}-{blue}"] = (blueMax + redMin) / 2.0
-            orderGaps[f"{red}-{blue}"] = blueMax - redMin
+        orderJoins, orderGaps = self._order_joins(extractedOrdersDF, orderPairs)
 
         # A FIX FOR THE UV XSHOOTER DATA (FLATS TAKEN WITH DIFFERENT LAMPS)
         # GET UNIQUE VALUES IN COLUMN
         if self.arm.upper() == "UVB":
-            orderJoins["20-21"] = 363.5
+            orderJoins[order_join_key(20, 21)] = 363.5
 
         stepRatio = 20
 
         for red, blue in orderPairs:
-            thisKey = f"{red}-{blue}"
+            thisKey = order_join_key(red, blue)
             gap = orderGaps[thisKey]
             if gap > stepWavelengthOrderMerge * stepRatio * 2.1:
                 mask = (extractedOrdersDF["order"] == red) & (
@@ -2379,11 +3291,15 @@ class horne_extraction(base_util):
         # SORT BY COLUMN NAME
         extractedOrdersDF.sort_values(["wavelengthMean"], ascending=[True], inplace=True, kind="stable")
 
+        # DROP PIXELS WHOSE VARIANCE IS FAR ABOVE THEIR NEIGHBOURS' BEFORE RESAMPLING. THE ORDERS TABLE IS LEFT AS IT IS
+        keepMask = self._variance_keep_mask(extractedOrdersDF["varianceSpectrum"].values)
+        keptWavelength = extractedOrdersDF["wavelengthMean"][keepMask]
+
         # DEFINE THE WAVELENGTH ARRAY
         # ENSURE THE COLUMN IS NOT EMPTY AND CONTAINS VALID NUMERIC VALUES
-        if extractedOrdersDF["wavelengthMean"].notna().any():
-            min_wavelength = np.min(extractedOrdersDF["wavelengthMean"])
-            max_wavelength = np.max(extractedOrdersDF["wavelengthMean"])
+        if keptWavelength.notna().any():
+            min_wavelength = np.min(keptWavelength)
+            max_wavelength = np.max(keptWavelength)
 
             # ENSURE THE RANGE IS VALID
             if min_wavelength < max_wavelength and stepWavelengthOrderMerge > 0:
@@ -2404,26 +3320,26 @@ class horne_extraction(base_util):
         extractedOrdersDF["wavelengthMean"] = extractedOrdersDF["wavelengthMean"].values * u.nm
 
         flux_orig = extractedOrdersDF["extractedFluxOptimal"].values
-        spectrum_orig = Spectrum1D(
+        spectrum_orig = spectrum1d_quietly(
             flux=flux_orig,
             spectral_axis=extractedOrdersDF["wavelengthMean"].values,
             uncertainty=VarianceUncertainty(extractedOrdersDF["varianceSpectrum"].values),
             bin_specification="center",
         )
 
-        sky_orig = extractedOrdersDF["skyFlux"].values * u.electron
-        spectrumSky_orig = Spectrum1D(
-            flux=sky_orig,
-            spectral_axis=extractedOrdersDF["wavelengthMean"].values,
-            bin_specification="center",
-        )
+        if self.carrySkyCounts:
+            sky_orig = extractedOrdersDF["skyFlux"].values * u.electron
+            spectrumSky_orig = spectrum1d_quietly(
+                flux=sky_orig,
+                spectral_axis=extractedOrdersDF["wavelengthMean"].values,
+                bin_specification="center",
+            )
 
         # Fast linear resampling — np.interp is O(N log M) vs FluxConservingResampler's
         # O(N·M), and is accurate for output grids with similar resolution to the input.
-        wave_in = spectrum_orig.spectral_axis.to_value(u.nm)
-        flux_in = spectrum_orig.flux.to_value(u.electron)
-        var_in = spectrum_orig.uncertainty.array
-        sky_in = spectrumSky_orig.flux.to_value(u.electron)
+        wave_in = spectrum_orig.spectral_axis.to_value(u.nm)[keepMask]
+        flux_in = spectrum_orig.flux.to_value(u.electron)[keepMask]
+        var_in = spectrum_orig.uncertainty.array[keepMask]
 
         # Deduplicate wavelengths that may overlap at order join boundaries
         _, unique_idx = np.unique(wave_in, return_index=True)
@@ -2441,20 +3357,23 @@ class horne_extraction(base_util):
             left=0.0,
             right=0.0,
         ).astype(np.float32)
-        sky_resampled = np.interp(
-            wave_resample_grid,
-            wave_in[unique_idx],
-            sky_in[unique_idx],
-            left=0.0,
-            right=0.0,
-        ).astype(np.float32)
 
         # flux_resampled = median_smooth(flux_resampled, width=3)
         merged_orders = pd.DataFrame()
         merged_orders["WAVE"] = wave_resample_grid * u.nm
         merged_orders["FLUX_COUNTS"] = flux_resampled * u.electron
         merged_orders["VARIANCE"] = variance_resampled * u.electron
-        merged_orders["SKY_COUNTS"] = sky_resampled * u.electron
+        if self.carrySkyCounts:
+            # THE SKY IS RESAMPLED WITH THE SAME KEPT ROWS, GRID AND INTERPOLATION AS THE FLUX
+            sky_in = spectrumSky_orig.flux.to_value(u.electron)[keepMask]
+            sky_resampled = np.interp(
+                wave_resample_grid,
+                wave_in[unique_idx],
+                sky_in[unique_idx],
+                left=0.0,
+                right=0.0,
+            ).astype(np.float32)
+            merged_orders["SKY_COUNTS"] = sky_resampled * u.electron
         merged_orders["SNR"] = merged_orders["FLUX_COUNTS"].values / np.sqrt(merged_orders["VARIANCE"].values)
 
         # merged_orders = calculate_rolling_snr(dataframe=merged_orders, flux_column="FLUX_COUNTS", window_size=300)
@@ -2463,9 +3382,10 @@ class horne_extraction(base_util):
         # AGAIN WOULD COUNT THE DISPERSION TWICE, SO ONLY THE NOT-FLATTENED SPECTRUM (USED FOR THE EFFICIENCY) GETS THE
         # FLUX DENSITY COLUMN, AND ONLY IT PAYS FOR COMPUTING ONE
         if self.notFlattened:
+            keptRowIdx = np.flatnonzero(keepMask)[unique_idx]
             merged_orders["FLUX_DENSITY_COUNTS"] = (
                 self._add_and_resample_flux_density(
-                    extractedOrdersDF, wave_in[unique_idx], unique_idx, wave_resample_grid
+                    extractedOrdersDF, wave_in[unique_idx], keptRowIdx, wave_resample_grid
                 )
                 * u.electron
                 / u.nm
@@ -2487,6 +3407,44 @@ class horne_extraction(base_util):
             )
 
         return merged_orders, orderJoins
+
+    def _variance_keep_mask(self, variance: "np.ndarray") -> "np.ndarray":
+        """*flag the pixels the order merge keeps: those whose variance is not far above the local median (DY-2078)*
+
+        The merge resamples by linear interpolation, so a pixel with a huge variance would carry its full flux into the
+        merged spectrum. A pixel is dropped when its variance is above the recipe setting
+        ``merge-variance-clip-factor`` times the median variance of the ``MERGE_VARIANCE_WINDOW`` pixels around it. The
+        number dropped is logged. A pixel with no variance value, or in a stretch with no positive median variance, is
+        kept.
+
+        **Key Arguments:**
+
+        - ``variance`` -- the variance of each pixel, sorted by wavelength
+
+        **Return:**
+
+        - ``keepMask`` -- boolean array, *True* for each pixel to keep
+
+        **Raises:**
+
+        - ``ValueError`` -- if the setting is not a number above 1
+        """
+        import numpy as np
+        import pandas as pd
+
+        factor = self.recipeSettings.get(MERGE_VARIANCE_CLIP_SETTING, MERGE_VARIANCE_CLIP_DEFAULT)
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not factor > 1:
+            raise ValueError(f"The `{MERGE_VARIANCE_CLIP_SETTING}` setting must be a number above 1, not {factor!r}")
+
+        variance = pd.Series(np.asarray(variance, dtype=float))
+        localMedian = variance.rolling(MERGE_VARIANCE_WINDOW, center=True, min_periods=1).median()
+        isExtreme = ((localMedian > 0) & (variance > factor * localMedian)).values
+
+        self.log.print(
+            f"Dropped {int(isExtreme.sum())} of {len(variance)} pixels with a variance above {factor:g} times "
+            "the local median variance, before resampling"
+        )
+        return ~isExtreme
 
     def _add_and_resample_flux_density(self, extractedOrdersDF, uniqueWave, uniqueIdx, waveGrid):
         """*add the flux density columns to the order rows and return the optimal one resampled onto the merge grid*
@@ -2906,10 +3864,11 @@ def extract_single_order(
     slitHalfLength,
     clippingSigma,
     clippingIterationLimit,
-    globalClippingSigma,
     axisA,
     axisB,
     hornePolyOrder=3,
+    minimumProfileFraction=MINIMUM_PROFILE_FRACTION_DEFAULT,
+    residualClippingSigma=RESIDUAL_CLIPPING_SIGMA_DEFAULT,
     debug=False,
     boxcarOnly=False,
 ):
@@ -2923,10 +3882,13 @@ def extract_single_order(
     - ``slitHalfLength`` -- half-length of the extraction aperture in detector pixels
     - ``clippingSigma`` -- sigma used to clip outliers when fitting the object profile
     - ``clippingIterationLimit`` -- iteration limit for the profile clipping
-    - ``globalClippingSigma`` -- sigma used to clip the profile globally
     - ``axisA`` -- the dispersion axis
     - ``axisB`` -- the cross-dispersion axis
     - ``hornePolyOrder`` -- order of the polynomial fitted to the object profile along the dispersion axis. Default *3*
+    - ``minimumProfileFraction`` -- a slice whose unmasked pixels hold less than this fraction of the normalised object
+      profile is dropped from the optimal extraction. Default ``MINIMUM_PROFILE_FRACTION_DEFAULT``
+    - ``residualClippingSigma`` -- a pixel whose residual from the profile model passes this many standard deviations is
+      left out of the optimal flux. Default ``RESIDUAL_CLIPPING_SIGMA_DEFAULT``
     - ``debug`` -- show the rectified images. Default *False*
     - ``boxcarOnly`` -- skip the object-profile fit and report the robust boxcar sum as the extracted spectrum. Used
       when no object trace was found. Default *False*
@@ -2970,11 +3932,23 @@ def extract_single_order(
             axisB=axisB,
             order=order,
             debug=debug,
+            minimumProfileFraction=minimumProfileFraction,
+            residualClippingSigma=residualClippingSigma,
         )
-        _log_profile_clip_cap(log=funclog, order=order, clippingIterationLimit=clippingIterationLimit, capRows=capRows)
+        _log_profile_clip_cap(
+            log=funclog,
+            order=order,
+            clippingIterationLimit=clippingIterationLimit,
+            hornePolyOrder=hornePolyOrder,
+            capRows=capRows,
+        )
 
     if "skyFlux" not in extractions.columns:
         extractions["skyFlux"] = np.nan
+    # THE SLIT EDGE CUT ADDS ITS BIT TO THE ONE THE MASKED PIXELS SET
+    extractions[SLICE_QUAL_COLUMN] = extractions[SLICE_QUAL_COLUMN] | np.where(
+        extractions["slitEdgeTruncated"], QUAL_SLIT_EDGE, 0
+    )
 
     return extractions[
         [
@@ -2988,6 +3962,7 @@ def extract_single_order(
             "extractedFluxBoxcarRobust",
             "skyFlux",
             "slitEdgeTruncated",
+            SLICE_QUAL_COLUMN,
         ]
     ]
 
@@ -3001,7 +3976,9 @@ def _extract_optimal_order(
     hornePolyOrder,
     axisB,
     order,
-    debug,
+    minimumProfileFraction=MINIMUM_PROFILE_FRACTION_DEFAULT,
+    residualClippingSigma=RESIDUAL_CLIPPING_SIGMA_DEFAULT,
+    debug=False,
 ):
     """*fit the object profile of one order and extract it optimally*
 
@@ -3039,12 +4016,18 @@ def _extract_optimal_order(
         plot_rectified_images(orderRectifiedImages=orderRectifiedImages, order=order)
 
     extractions = compute_extractions(
-        crossDispersionSlicesDF=crossDispersionSlicesDF, orderRectifiedImages=orderRectifiedImages, order=order
+        crossDispersionSlicesDF=crossDispersionSlicesDF,
+        orderRectifiedImages=orderRectifiedImages,
+        order=order,
+        minimumProfileFraction=minimumProfileFraction,
+        residualClippingSigma=residualClippingSigma,
     )
     return extractions, capRows
 
 
-def _log_profile_clip_cap(log, order: int, clippingIterationLimit: int, capRows: profile_clip_cap_rows) -> None:
+def _log_profile_clip_cap(
+    log, order: int, clippingIterationLimit: int, hornePolyOrder: int, capRows: profile_clip_cap_rows
+) -> None:
     """*log, once for the order, how many slit rows stopped at the profile clipping iteration limit*
 
     **Key Arguments:**
@@ -3052,10 +4035,17 @@ def _log_profile_clip_cap(log, order: int, clippingIterationLimit: int, capRows:
     - ``log`` -- logger
     - ``order`` -- the order number
     - ``clippingIterationLimit`` -- iteration limit for the profile clipping
-    - ``capRows`` -- counts of slit rows that hit the limit while still clipping, as ``refitted`` and ``kept``
+    - ``hornePolyOrder`` -- order of the polynomial fitted to each slit row
+    - ``capRows`` -- counts of slit rows that hit the limit while still clipping, as ``refitted`` and ``kept``, and of
+      rows given a zero profile for too few points, as ``zeroed``
 
-    Logs nothing when no row hit the limit.
+    Logs the ``zeroed`` count at debug level, and the other counts at info level when a row hit the limit.
     """
+    if capRows.zeroed:
+        log.debug(
+            f"fit_object_profile: order {order}: {capRows.zeroed} slit rows had too few points for a degree-"
+            f"{hornePolyOrder} fit and got a zero profile"
+        )
     totalRows = capRows.refitted + capRows.kept
     if not totalRows:
         return
@@ -3066,36 +4056,133 @@ def _log_profile_clip_cap(log, order: int, clippingIterationLimit: int, capRows:
     )
 
 
-def compute_extractions(crossDispersionSlicesDF, orderRectifiedImages, order):
-    """Compute optimal and boxcar extracted spectra from cross-dispersion slices."""
+def read_minimum_profile_fraction(recipeSettings: Mapping) -> float:
+    """*read the minimum unmasked profile fraction of an optimally extracted slice from the recipe settings*
+
+    **Key Arguments:**
+
+    - ``recipeSettings`` -- the recipe settings dictionary
+
+    **Return:**
+
+    - ``minimumProfileFraction`` -- the setting, or ``MINIMUM_PROFILE_FRACTION_DEFAULT`` when the key is absent
+
+    **Raises:**
+
+    - ``ValueError`` -- if the setting is not a number from 0 up to, but not including, 1
+
+    **Usage:**
+
+        minimumProfileFraction = read_minimum_profile_fraction(self.recipeSettings)
+    """
+    fraction = recipeSettings.get(MINIMUM_PROFILE_FRACTION_SETTING, MINIMUM_PROFILE_FRACTION_DEFAULT)
+    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not 0 <= fraction < 1:
+        raise ValueError(
+            f"The `{MINIMUM_PROFILE_FRACTION_SETTING}` setting must be a number at least 0 and less than 1, "
+            f"not {fraction!r}"
+        )
+    return float(fraction)
+
+
+def read_residual_clipping_sigma(recipeSettings: Mapping) -> float:
+    """*read the residual clipping threshold of the optimal extraction from the recipe settings*
+
+    **Key Arguments:**
+
+    - ``recipeSettings`` -- the recipe settings dictionary
+
+    **Return:**
+
+    - ``residualClippingSigma`` -- the setting, or ``RESIDUAL_CLIPPING_SIGMA_DEFAULT`` when the key is absent
+
+    **Raises:**
+
+    - ``ValueError`` -- if the setting is not a finite number above 0
+
+    **Usage:**
+
+        residualClippingSigma = read_residual_clipping_sigma(self.recipeSettings)
+    """
+    import math
+
+    sigma = recipeSettings.get(RESIDUAL_CLIPPING_SIGMA_SETTING, RESIDUAL_CLIPPING_SIGMA_DEFAULT)
+    if isinstance(sigma, bool) or not isinstance(sigma, (int, float)) or not math.isfinite(sigma) or sigma <= 0:
+        raise ValueError(
+            f"The `{RESIDUAL_CLIPPING_SIGMA_SETTING}` setting must be a finite number above 0, not {sigma!r}"
+        )
+    return float(sigma)
+
+
+def compute_extractions(
+    crossDispersionSlicesDF: "pd.DataFrame",
+    orderRectifiedImages: dict,
+    order: int,
+    minimumProfileFraction: float = MINIMUM_PROFILE_FRACTION_DEFAULT,
+    residualClippingSigma: float = RESIDUAL_CLIPPING_SIGMA_DEFAULT,
+) -> "pd.DataFrame":
+    """*compute the optimal and boxcar extracted spectra of an order from its cross-dispersion slices*
+
+    **Key Arguments:**
+
+    - ``crossDispersionSlicesDF`` -- dataframe of the order's cross-dispersion slices. This dataframe is not modified
+    - ``orderRectifiedImages`` -- the rectified images of the order, including the normalised ``objectProfile``.
+      This dict is not modified
+    - ``order`` -- the order number
+    - ``minimumProfileFraction`` -- a slice whose unmasked pixels hold less than this fraction of the normalised object
+      profile gets no optimal flux and is dropped (DY-2195). Default ``MINIMUM_PROFILE_FRACTION_DEFAULT``
+    - ``residualClippingSigma`` -- a pixel whose residual from the profile model passes this many standard deviations is
+      left out of the optimal flux, its variance and its SNR (DY-2221). The boxcar columns keep it. Default
+      ``RESIDUAL_CLIPPING_SIGMA_DEFAULT``
+
+    **Return:**
+
+    - ``crossDispersionSlicesDF`` -- a filtered copy of the slices dataframe with the extracted columns added, sorted by
+      wavelength
+
+    **Usage:**
+
+        extractions = compute_extractions(slices, orderRectifiedImages, order=12, minimumProfileFraction=0.05)
+    """
     import numpy as np
 
     # WORK ON A COPY SO THE CALLER'S SLICES FRAME IS NEVER MODIFIED
     crossDispersionSlicesDF = crossDispersionSlicesDF.copy()
 
-    # CALCULATE HORNE 86 NUMERATOR (EQU 8)
-    orderRectifiedImages["horneNumerator"] = np.ma.masked_array(
-        orderRectifiedImages["fluxRaw"] * orderRectifiedImages["objectProfile"] / orderRectifiedImages["variance"],
+    # REJECT COSMIC RAYS AND DEVIANT PIXELS THAT SURVIVED THE PROFILE FIT (HORNE 86 STEP 8). ONLY THE OPTIMAL SUMS USE
+    # THIS MASK; THE BOXCAR COLUMNS AND THE MEAN WAVELENGTH KEEP THE INPUT MASK
+    optimalMask = _clip_residual_outliers(
+        fluxRaw=orderRectifiedImages["fluxRaw"],
+        objectProfile=orderRectifiedImages["objectProfile"],
+        variance=orderRectifiedImages["variance"],
         mask=orderRectifiedImages["mask"],
-    )
-    horneNumeratorSum = orderRectifiedImages["horneNumerator"].T.sum(axis=1)
-
-    # CALCULATE HORNE 86 DENOMINATOR (EQU 8)
-    orderRectifiedImages["horneDenominator"] = np.ma.masked_array(
-        np.power(orderRectifiedImages["objectProfile"], 2) / orderRectifiedImages["variance"],
-        mask=orderRectifiedImages["mask"],
-    )
-    horneDenominatorSum = orderRectifiedImages["horneDenominator"].T.sum(axis=1)
-
-    orderRectifiedImages["optimalExtraction"] = np.ma.masked_array(
-        orderRectifiedImages["horneNumerator"] / orderRectifiedImages["horneDenominator"],
-        mask=orderRectifiedImages["mask"],
+        clippingSigma=residualClippingSigma,
     )
 
-    # plot_rectified_images(orderRectifiedImages=orderRectifiedImages, order=order)
+    # CALCULATE HORNE 86 NUMERATOR AND DENOMINATOR (EQU 8). MASKED OFF-SLIT PIXELS CAN HAVE ZERO OR NaN VARIANCE; THE
+    # MASKED SUMS LEAVE THOSE PIXELS OUT, SO NUMPY'S DIVIDE WARNINGS ARE SILENCED AS IN `_clip_residual_outliers`
+    with np.errstate(divide="ignore", invalid="ignore"):
+        horneNumerator = np.ma.masked_array(
+            orderRectifiedImages["fluxRaw"] * orderRectifiedImages["objectProfile"] / orderRectifiedImages["variance"],
+            mask=optimalMask,
+        )
+        horneDenominator = np.ma.masked_array(
+            np.power(orderRectifiedImages["objectProfile"], 2) / orderRectifiedImages["variance"],
+            mask=optimalMask,
+        )
+    horneNumeratorSum = horneNumerator.T.sum(axis=1)
+    horneDenominatorSum = horneDenominator.T.sum(axis=1)
 
     wavelengthMasked = np.ma.masked_array(orderRectifiedImages["wavelength"], mask=orderRectifiedImages["mask"])
     crossDispersionSlicesDF["wavelengthMean"] = np.ma.mean(wavelengthMasked.T, axis=1)
+
+    # A SLICE WHOSE UNMASKED PIXELS HOLD ALMOST NONE OF THE PROFILE HAS TINY HORNE SUMS WITH A FINITE BUT MEANINGLESS
+    # RATIO. GIVE IT NO OPTIMAL FLUX, SO THE CLEAN-UP BELOW DROPS IT (DY-2195). MEASURED AFTER THE RESIDUAL CLIP, SO A
+    # SLICE THAT LOSES ITS CORE TO THE CLIP IS DROPPED TOO
+    unmaskedProfileFraction = (
+        np.ma.masked_array(orderRectifiedImages["objectProfile"], mask=optimalMask).T.sum(axis=1)
+    ).filled(0.0)
+    tooLittleProfile = unmaskedProfileFraction < minimumProfileFraction
+    horneDenominatorSum = np.ma.masked_where(tooLittleProfile, horneDenominatorSum)
 
     # CALCULATE THE FINAL EXTRACTED SPECTRA
     crossDispersionSlicesDF["varianceSpectrum"] = 1 / horneDenominatorSum
@@ -3111,8 +4198,58 @@ def compute_extractions(crossDispersionSlicesDF, orderRectifiedImages, order):
     crossDispersionSlicesDF["snr"] = crossDispersionSlicesDF["extractedFluxOptimal"] / np.power(
         crossDispersionSlicesDF["varianceSpectrum"], 0.5
     )
+    with np.errstate(invalid="ignore"):
+        isContributor = np.isfinite(orderRectifiedImages["fluxRaw"]) & (orderRectifiedImages["objectProfile"] > 0)
+    crossDispersionSlicesDF[SLICE_QUAL_COLUMN] = _masked_pixel_bits(optimalMask, isContributor)
 
     return _sort_and_clean_extractions(crossDispersionSlicesDF)
+
+
+def _clip_residual_outliers(
+    fluxRaw: "np.ndarray",
+    objectProfile: "np.ndarray",
+    variance: "np.ndarray",
+    mask: "np.ndarray",
+    clippingSigma: float,
+) -> "np.ndarray":
+    """*mask the pixels whose residual from the optimal-extraction profile model is too large (Horne 1986 step 8)*
+
+    Each pass computes the optimal flux f of every wavelength column from its unmasked pixels, then the residual
+    (D - P.f)^2 / V of each unmasked pixel. In every column, the pixel with the largest residual is masked when the
+    residual passes ``clippingSigma`` squared. The passes stop when no column has such a pixel, or after
+    ``RESIDUAL_CLIP_MAX_PASSES`` passes. A column with a non-finite flux or residual is left as it is.
+
+    **Key Arguments:**
+
+    - ``fluxRaw`` -- the rectified sky-subtracted flux D (rows are slit positions, columns are wavelength)
+    - ``objectProfile`` -- the normalised object profile P, same shape
+    - ``variance`` -- the rectified variance V, same shape
+    - ``mask`` -- the boolean input mask, True where a pixel is masked. It is not modified
+    - ``clippingSigma`` -- the rejection threshold in standard deviations
+
+    **Return:**
+
+    - ``clippedMask`` -- a new boolean mask: the input mask plus the rejected pixels
+    """
+    import numpy as np
+
+    clippedMask = np.array(mask, dtype=bool)
+    threshold = clippingSigma**2
+    columns = np.arange(fluxRaw.shape[1])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        weights = objectProfile / variance
+        for _ in range(RESIDUAL_CLIP_MAX_PASSES):
+            numerator = np.where(clippedMask, 0.0, weights * fluxRaw).sum(axis=0)
+            denominator = np.where(clippedMask, 0.0, weights * objectProfile).sum(axis=0)
+            flux = numerator / denominator
+            residual = (fluxRaw - objectProfile * flux) ** 2 / variance
+            residual = np.where(clippedMask | ~np.isfinite(residual), -np.inf, residual)
+            worstRow = np.argmax(residual, axis=0)
+            isOutlier = residual[worstRow, columns] > threshold
+            if not isOutlier.any():
+                break
+            clippedMask[worstRow[isOutlier], columns[isOutlier]] = True
+    return clippedMask
 
 
 def compute_boxcar_extractions(crossDispersionSlicesDF, orderRectifiedImages):
@@ -3155,8 +4292,26 @@ def compute_boxcar_extractions(crossDispersionSlicesDF, orderRectifiedImages):
     crossDispersionSlicesDF["snr"] = crossDispersionSlicesDF["extractedFluxOptimal"] / np.sqrt(
         crossDispersionSlicesDF["varianceSpectrum"]
     )
+    crossDispersionSlicesDF[SLICE_QUAL_COLUMN] = _masked_pixel_bits(mask, np.isfinite(orderRectifiedImages["fluxRaw"]))
 
     return _sort_and_clean_extractions(crossDispersionSlicesDF)
+
+
+def _masked_pixel_bits(isMasked: "np.ndarray", isContributor: "np.ndarray") -> "np.ndarray":
+    """*the ``QUAL_MASKED_PIXEL`` bit of each slice: set when a pixel that contributes to the slice is masked*
+
+    **Key Arguments:**
+
+    - ``isMasked`` -- boolean array (rows are slit positions, columns are slices), *True* for a masked or rejected pixel
+    - ``isContributor`` -- boolean array of the same shape, *True* for a pixel that contributes to its slice
+
+    **Return:**
+
+    - ``bits`` -- the integer bits of each slice: ``QUAL_MASKED_PIXEL`` or 0
+    """
+    import numpy as np
+
+    return np.where((isMasked & isContributor).any(axis=0), QUAL_MASKED_PIXEL, 0).astype(np.int64)
 
 
 def _sort_and_clean_extractions(crossDispersionSlicesDF):
@@ -3259,8 +4414,8 @@ def generate_masks(crossDispersionSlicesDF, orderRectifiedImages):
     this = np.append(this, np.nan)
     crossDispersionSlicesDF["pixelScaleNm"] = np.abs(this)
 
-    ## REMOVE BAD PIXELS AND COSMIC RAYS FROM THE FLUX ARRAY
-    fluxRawMask = _sigma_clip_and_mask(fluxRaw, bpMask)
+    # MASK THE NON-FINITE AND FLAGGED BAD PIXELS. COSMIC RAYS ARE REJECTED LATER BY THE RESIDUAL CLIP OF THE EXTRACTION
+    fluxRawMask = _non_finite_or_bad_pixel_mask(fluxRaw, bpMask)
 
     # FAIL SAFE FOR BAD WAVELENGTH VALUES - SOME ODD WAVELENGTHS FROM DISPERSION SOLUTION CAN CAUSE PROBLEMS WITH PROFILE FITTING
     wlMask = wavelength.copy()
@@ -3322,7 +4477,9 @@ def fit_object_profile(
     - ``orderRectifiedImages`` -- the rectified images with the object profile added
     - ``capRows`` -- a ``profile_clip_cap_rows`` count of the slit rows that stopped at ``clippingIterationLimit`` while
       still clipping: ``refitted`` to the surviving points, or ``kept`` at their last fit because too few points
-      survived. The function itself logs nothing, since a message per row would fire thousands of times
+      survived. Its ``zeroed`` count is the slit rows that held no more points than ``hornePolyOrder`` at the first
+      fit and got a zero profile, and a row that falls to that limit on a later pass keeps its last valid fit. The
+      function itself logs nothing, since a message per row would fire thousands of times
     """
     import numpy as np
     from astropy.stats import sigma_clip
@@ -3331,6 +4488,8 @@ def fit_object_profile(
     # SLIT ROWS THAT STOPPED AT THE CLIPPING ITERATION LIMIT WHILE STILL CLIPPING
     refittedRows = 0
     keptRows = 0
+    # SLIT ROWS WITH TOO FEW POINTS FOR THE POLYNOMIAL ORDER AT THE FIRST FIT, GIVEN A ZERO PROFILE
+    zeroedRows = 0
 
     shape = orderRectifiedImages["fluxRaw"].shape
     ww = shape[1]
@@ -3362,13 +4521,18 @@ def fit_object_profile(
         coeff = []
 
         # STOP AT THE ITERATION LIMIT, OR AS SOON AS A PASS CLIPS NOTHING (A FURTHER PASS WOULD REPEAT THE SAME FIT)
+        isFitCutShort = False
         while (iteration < clippingIterationLimit) and (clipped_count > 0):
-            # FIT A POLYNOMIAL TO THE FRACTIONAL FLUXES
-            if len(dispersionAxisPixels):
-                coeff = np.polyfit(dispersionAxisPixels, fractions, deg=hornePolyOrder)
-            else:
-                coeff = []
+            # A ROW WITH NO MORE POINTS THAN THE POLYNOMIAL ORDER CANNOT BE FITTED. ON THE FIRST PASS IT GETS A ZERO
+            # PROFILE; ON A LATER PASS IT KEEPS THE LAST VALID COEFFICIENTS
+            if len(dispersionAxisPixels) <= hornePolyOrder:
+                # ROWS WITH ZERO USABLE POINTS ARE NOT COUNTED: FULLY MASKED OR OFF-ORDER ROWS ARE ROUTINE
+                if iteration == 0 and len(dispersionAxisPixels):
+                    zeroedRows += 1
+                isFitCutShort = True
                 break
+            # FIT A POLYNOMIAL TO THE FRACTIONAL FLUXES
+            coeff = np.polyfit(dispersionAxisPixels, fractions, deg=hornePolyOrder)
             residuals = fractions - np.polyval(coeff, dispersionAxisPixels)
             passCount = len(fractions)
 
@@ -3391,7 +4555,7 @@ def fit_object_profile(
 
         # A CAP EXIT WITH POINTS STILL BEING CLIPPED LEAVES COEFFICIENTS THAT INCLUDE THE POINTS JUST REJECTED.
         # REFIT ONLY WHEN THE SURVIVORS CONSTRAIN EVERY COEFFICIENT; OTHERWISE KEEP THE LAST FIT
-        if len(coeff) and clipped_count > 0:
+        if len(coeff) and clipped_count > 0 and not isFitCutShort:
             if len(dispersionAxisPixels) > hornePolyOrder:
                 coeff = np.polyfit(dispersionAxisPixels, fractions, deg=hornePolyOrder)
                 refittedRows += 1
@@ -3438,7 +4602,7 @@ def fit_object_profile(
         orderRectifiedImages["objectProfile"] = crossDispersionProfile / crossDispersionProfileSums[np.newaxis :]
     crossDispersionSlicesDF["objectProfile"] = [x for x in orderRectifiedImages["objectProfile"].T]
 
-    return crossDispersionSlicesDF, orderRectifiedImages, profile_clip_cap_rows(refittedRows, keptRows)
+    return crossDispersionSlicesDF, orderRectifiedImages, profile_clip_cap_rows(refittedRows, keptRows, zeroedRows)
 
 
 def _unsupported_pixel_mask(fluxRaw, mask):
@@ -3503,33 +4667,20 @@ def _slit_edge_truncated_columns(fluxRaw, mask, unsupported):
     return hasSupport & (peak > 0) & (topSpill | bottomSpill)
 
 
-def _sigma_clip_and_mask(fluxRaw, bpMask):
+def _non_finite_or_bad_pixel_mask(fluxRaw, bpMask):
+    """*mask the non-finite pixels and every pixel flagged in the bad-pixel mask*
+
+    Cosmic rays are not clipped here. The residual clip in ``compute_extractions`` rejects them.
+
+    **Key Arguments:**
+
+    - ``fluxRaw`` -- the rectified order flux (rows are slit positions, columns are wavelength)
+    - ``bpMask`` -- the rectified bad-pixel mask, nonzero where a pixel is flagged. It is not modified
+
+    **Return:**
+
+    - ``mask`` -- a new boolean array, True where the flux is NaN or infinite or the pixel is flagged
+    """
     import numpy as np
-    from astropy.stats import sigma_clip
 
-    # BUILDS A 2D DISTANCE-FROM-CENTER WEIGHTING ARRAY (SAME SHAPE AS fluxRaw) .. ONLY USED FOR SIGMA-CLIPPING THE FLUX ARRAY, NOT FOR WEIGHTING THE PROFILE FITTING
-    # EACH ROW GETS IDENTICAL CENTER-DISTANCE WEIGHTS, LATER USED TO BIAS SIGMA-CLIPPING SO OUTLIERS FARTHER FROM THE CENTER ARE PENALIZED MORE.
-    sliceIndexArray = np.tile(
-        np.abs(np.arange(fluxRaw.shape[1]) - fluxRaw.shape[1] // 2) * 50 + 1,
-        (fluxRaw.shape[0], 1),
-    )
-    bpMask[bpMask > 1] = 1
-    fluxRawMasked = np.ma.array(fluxRaw, mask=np.isnan(fluxRaw) | bpMask)
-    fluxRawMasked = sigma_clip(
-        fluxRawMasked * sliceIndexArray,
-        sigma_lower=3000,
-        sigma_upper=7,
-        maxiters=3,
-        cenfunc="mean",
-        stdfunc="std",
-        axis=1,
-    )
-
-    ## COMPUTE NUMBER OF NEWLY MASKED PIXELS IN EACH ROW AFTER SIGMA-CLIPPING
-    newlyMaskedPixels = np.zeros(fluxRaw.shape[0])
-    for i in range(fluxRaw.shape[0]):
-        newlyMaskedPixels[i] = np.sum(fluxRawMasked.mask[i]) - np.sum(bpMask[i])
-        # print(f"Row {i}: {np.sum(fluxRawMasked.mask[i])} pixels masked, {np.sum(bpMask[i])} pixels were already masked, {newlyMaskedPixels[i]} newly masked")
-    # print(f"Total newly masked pixels across all slices: {int(np.sum(newlyMaskedPixels))}")
-
-    return fluxRawMasked.mask
+    return ~np.isfinite(fluxRaw) | (bpMask != 0)

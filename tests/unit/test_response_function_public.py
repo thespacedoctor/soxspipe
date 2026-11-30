@@ -73,7 +73,7 @@ def _build_vis_response(
         startNightDate="2024-01-02",
         stdNotFlatExtractionPath=str(unflattenedPath),
         orderJoins=["12"],
-        **kwargs,
+        **{"exptime": 30.0, **kwargs},
     )
 
 
@@ -91,6 +91,19 @@ def test_response_constructor_reads_and_normalizes_synthetic_standard(
     assert response.stdExtractionNotFlatDF["WAVE"].to_list() == [500.0, 600.0]
     assert response.qcDir == str(tmp_path / "qc")
     assert response.productDir == str(tmp_path / "products")
+
+
+def test_response_divides_by_the_exposure_time_it_is_given_not_the_spectrum_header(
+    tmp_path: Path,
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The merged spectrum carries the summed exposure time of its frames, so the caller gives one frame's (DY-2356)."""
+    # ACT: THE EXTRACTION HEADER HOLDS AN EXPTIME OF 30 s
+    response = _build_vis_response(tmp_path, log, monkeypatch, airmass=1.2, exptime=10.0)
+
+    # ASSERT
+    assert response.texp == pytest.approx(10.0)
 
 
 def test_response_uses_the_airmass_its_caller_passes_not_the_extraction_header(
@@ -125,6 +138,7 @@ def _response_writer(tmp_path: Path, log: object) -> response_function:
     response.kw = lambda key: key
     response.sofName = "SYNTHETIC"
     response.header = fits.Header({"OBJECT": "Synthetic standard"})
+    response.texp = 30.0
     response.productDir = str(tmp_path)
     response.qc = qc_table()
     response.products = product_table().iloc[0:0]
@@ -392,6 +406,7 @@ def _build_real_nir_response(tmp_path: Path, log: object, monkeypatch: pytest.Mo
         startNightDate="2024-01-02",
         stdNotFlatExtractionPath=str(unflattenedPath),
         orderJoins={"1-2": 1500.0},
+        exptime=10.0,
         **tables,
     )
 
@@ -452,3 +467,72 @@ def test_plot_response_curve_closes_only_its_own_figure(tmp_path: Path, log: obj
     # ASSERT
     assert plt.get_fignums() == [callerFigure.number]
     plt.close(callerFigure)
+
+
+def test_resp_and_efficiency_carry_the_exposure_time_of_one_frame(
+    tmp_path: Path,
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RESP and EFFICIENCY values are per frame, so their EXPTIME is one frame's, not the summed stack (DY-2356)."""
+    # ARRANGE: THE MERGED SPECTRUM HEADER CARRIES THE SUM OF 4 FRAMES OF 10 s
+    import soxspipe.commonutils.phase3 as phase3
+
+    written: dict[str, fits.Header] = {}
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: written.update(header=kwargs["header"]))
+    response = _build_real_nir_response(tmp_path, log, monkeypatch)
+    response.header["EXPTIME"] = 40.0
+    response.header["TEXPTIME"] = 40.0
+
+    # ACT
+    _, products, recipeError = response.get()
+
+    # ASSERT
+    assert recipeError is False
+    respPath = products.loc[products["product_label"] == "RESPONSE_FUNC", "file_path"].iloc[0]
+    with fits.open(respPath) as hdul:
+        assert hdul[0].header["EXPTIME"] == pytest.approx(10.0)
+        assert hdul[0].header["TEXPTIME"] == pytest.approx(40.0)
+    assert written["header"]["EXPTIME"] == pytest.approx(10.0)
+    assert response.header["EXPTIME"] == pytest.approx(40.0)
+
+
+def test_get_raises_no_divide_warning_for_a_sample_with_zero_extracted_flux(log: object) -> None:
+    """A zero-flux sample gives a non-finite raw response that is dropped and reported, with no numpy warning."""
+    # ARRANGE
+    import warnings
+
+    wavelengths = np.linspace(1000.0, 2400.0, 3000)
+    flux = np.full(3000, 10.0)
+    flux[1200] = 0.0
+    response = object.__new__(response_function)
+    response.log = log
+    response.dispersionBinning = 1
+    response.stdExtractionDF = pd.DataFrame({"WAVE": wavelengths, "FLUX_COUNTS": flux})
+    response.stdExtractionNotFlatDF = pd.DataFrame(
+        {"WAVE": wavelengths[[0, 1500, 2999]], "FLUX_DENSITY_COUNTS": np.full(3, 10.0)}
+    )
+    response.stdAbsFluxDF = pd.DataFrame({"WAVE": wavelengths, "SYNTHETIC_STAR": np.full(3000, 2.0)})
+    response.std_objName = "SYNTHETIC_STAR"
+    response.arm = "NIR"
+    response.instrument = "soxs"
+    response.texp = 10.0
+    response.recipeSettings = {"nir": {"max_iteration": 5, "poly_order": 2}}
+    response.calibrationRootPath = "/calibration"
+    response.detectorParams = {"extinction": "extinction.fits"}
+    response.airmass = 1.0
+    response.qc = pd.DataFrame()
+    response.products = pd.DataFrame()
+    response.recipeName = "soxs-response"
+    response.dateObs = "2024-01-02T03:04:05"
+    response.orderJoins = []
+    response.write_response_function_to_file = lambda **kwargs: None
+    response.plot_response_curve = lambda **kwargs: None
+
+    # ACT
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        _, _, recipeError = response.get()
+
+    # ASSERT
+    assert recipeError is False

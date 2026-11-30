@@ -17,7 +17,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # DECIDES WHETHER THE REQUIRED SUITE NEEDS TO RUN, WITH THE SHARED change-scope WORKFLOW IN
+  # thespacedoctor/reusable-workflows. THE SUITE IS SKIPPED WHEN THE CHANGE TOUCHES ONLY
+  # CHANGES.md, OR WHEN A PUSH TO A PULL REQUEST ONLY MOVED ITS BASE (A MERGE FROM, OR REBASE
+  # ONTO, develop THAT LEFT THE PULL REQUEST'S OWN CODE DIFF UNCHANGED) AND THE RUN ON THE
+  # PREVIOUS HEAD PASSED (DY-2452). THE SECOND RULE ACCEPTS THAT THE PULL REQUEST'S CODE IS NOT
+  # RE-TESTED ON TOP OF THE NEW develop. THE WORKFLOW ITSELF STILL RUNS, BECAUSE `tests` IS A
+  # REQUIRED CHECK ON main: A JOB SKIPPED BY `if` COUNTS AS PASSED, BUT A WORKFLOW SKIPPED BY
+  # `paths-ignore` LEAVES THE CHECK PENDING AND BLOCKS THE MERGE. ANY DOUBT RUNS THE SUITE
+  changes:
+    permissions:
+      contents: read
+      actions: read
+    uses: thespacedoctor/reusable-workflows/.github/workflows/change-scope.yml@main
+
+  # RUNS ON EVERY CHANGE, INCLUDING A CHANGES.md-ONLY ONE. THE SCRIPT USES THE STANDARD
+  # LIBRARY ONLY, SO IT NEEDS NO PACKAGE INSTALL
+  changelog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+
+      - name: Reject duplicate changelog entries
+        run: python tools/check_changelog.py CHANGES.md
+
   tests:
+    needs: changes
+    # RUNS UNLESS `changes` SUCCEEDED AND SAID `false`: A FAILED `changes` JOB MUST NOT SKIP
+    # THE SUITE, BECAUSE A SKIPPED `tests` JOB PASSES THE REQUIRED CHECK
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -56,8 +91,6 @@ jobs:
       - name: Enforce changed-line lint
         run: python tools/lint_ratchet.py --compare-branch origin/develop
 
-      - name: Reject duplicate changelog entries
-        run: python tools/check_changelog.py CHANGES.md
       # UNLIKE THE LINT RATCHET THIS GATE IS ABSOLUTE: THE WHOLE TREE WAS REFORMATTED
       # IN DY-850, SO ANY UNFORMATTED FILE IS NEW. THE ruff VERSION IS THE ONE PINNED IN
       # pyproject.toml, WHICH A LOCAL ruff MAY NOT MATCH; REFORMAT WITH THAT VERSION

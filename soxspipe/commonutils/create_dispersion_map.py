@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     import numpy as np
     import numpy.typing as npt
     import pandas as pd
+    from astropy.table import Row, Table
     from matplotlib.axes import Axes
 
 from soxspipe.commonutils import detector_lookup, keyword_lookup
@@ -52,6 +53,7 @@ from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
 from soxspipe.commonutils.pinhole_set_offsets import (
     OFFSET_SET_CLIP_SIGMA,
+    OFFSET_SET_MIN_SIGMA,
     SET_OFFSET_COLUMN,
     flag_offset_pinhole_sets,
 )
@@ -60,15 +62,18 @@ from soxspipe.commonutils.toolkit import (
     QC_PLOT_DECORATION_HEIGHT_INCHES,
     QC_RESIDUAL_ROW_HEIGHT_INCHES,
     QC_STRIP_ROW_HEIGHT_INCHES,
+    concat_tables,
     get_calibrations_path,
     legend_below_axis,
     order_label,
     qc_image_panel_height,
     qc_table_heights,
+    quiet_least_squares_fit,
     read_spectral_format,
     twoD_disp_map_image_to_dataframe,
     unpack_order_table,
 )
+from soxspipe.commonutils.wavelength_ramp import ramp_cards, read_ramp_settings
 
 os.environ["TERM"] = "vt100"
 
@@ -118,6 +123,11 @@ END_OFFSET_TOLERANCE_SPACINGS = 0.5
 
 # AN END DETECTION THIS FAR OUT, MIDWAY BETWEEN ONE SPACING AND TWO, MEANS AN OFFSET OF TWO OR MORE SPACINGS
 TWO_SPACING_JUMP = 1.5
+
+# A SINGLE-SOURCE STAMP IS AMBIGUOUS, AND GIVES NO DETECTION, WHEN ITS SECOND-NEAREST SOURCE LIES CLOSER TO THE FIRST
+# GUESS THAN THIS MULTIPLE OF THE NEAREST SOURCE'S DISTANCE. WITH TWO LINES IN ONE STAMP AND THE GUESS BETWEEN THEM, A
+# SUB-PIXEL DRIFT OF THE GUESS WOULD OTHERWISE DECIDE WHICH LINE IS KEPT (DY-2207)
+AMBIGUITY_DISTANCE_RATIO = 1.5
 
 
 class WholeSpacingShift(NamedTuple):
@@ -382,7 +392,6 @@ class create_dispersion_map:
         log.debug("instantiating a new 'create_dispersion_map' object")
 
         import copy
-        import warnings
 
         # STORE INITIALIZATION PARAMETERS
         self._store_init_params(
@@ -415,8 +424,8 @@ class create_dispersion_map:
         # INITIALIZE DETECTOR PARAMETERS
         self._setup_detector_params()
 
-        # CONFIGURE WARNINGS AND LOGGING LEVELS
-        self._configure_warnings_and_logging(warnings)
+        # CONFIGURE LOGGING LEVELS
+        self._configure_logging()
 
         # SET IMAGE ORIENTATION AXES
         self._set_image_orientation()
@@ -505,14 +514,9 @@ class create_dispersion_map:
         """*Initialize detector parameters lookup for the current arm*"""
         self.detectorParams = detector_lookup(log=self.log, settings=self.settings).get(self.arm)
 
-    def _configure_warnings_and_logging(self, warnings):
-        """*Configure warning filters and reset logging levels*"""
+    def _configure_logging(self):
+        """*Reset logging levels*"""
         import logging
-
-        from photutils.utils import NoDetectionsWarning
-
-        # SUPPRESS PHOTUTILS NO DETECTIONS WARNINGS
-        warnings.simplefilter("ignore", NoDetectionsWarning)
 
         # FIX ASTROPY LOGGING LEVEL RESET
         logging.getLogger().setLevel(logging.INFO + 5)
@@ -810,7 +814,11 @@ class create_dispersion_map:
         return orderPixelTable, centrex, centrey
 
     def _handle_multipin_hole_big_shift(self, orderPixelTable, order_num, mask, iteration):
-        """*DETECT AND CORRECT LARGE SHIFTS BETWEEN SINGLE/MULTI-PINHOLE FRAMES*"""
+        """*DETECT AND CORRECT LARGE SHIFTS BETWEEN SINGLE/MULTI-PINHOLE FRAMES*
+
+        On the first iteration only, the order's line sets move along the slit when the end shifts show a pinhole
+        offset (above 0.4 px), and always move along the other axis by the group's sigma-clipped median offset.
+        """
         from astropy.stats import sigma_clipped_stats
 
         # ONLY CHECK ON FIRST ITERATION
@@ -854,10 +862,13 @@ class create_dispersion_map:
 
         # CHECK IF SHIFT IS SIGNIFICANT (> 0.4 PIXELS)
         if abs(centreATop - centreABottom) > 0.4:
-            if self.inst.upper() == "SOXS" and self.arm.upper() == "VIS":
-                shift = self._vis_pinhole_shift(orderPixelTable, mask, order_num, centreABottom, centreATop)
+            if self.inst.upper() == "SOXS":
+                # BOTH SOXS ARMS: VIS GROUPS BY ORDER (DY-1618), NIR ON A 3x3 DETECTOR GRID (DY-1717)
+                shift = self._soxs_pinhole_shift(orderPixelTable, mask, order_num, centreABottom, centreATop)
             else:
-                # USE LARGER SHIFT
+                # X-SHOOTER KEEPS THE LARGER END SHIFT: ON THE UNIT-TEST ARCS NO END PINHOLE LATCHES, AND THE OLD
+                # ORDER TABLES DO NOT CENTRE THE PATTERN ON THE SLIT, SO THE SLIT-CENTRED STEP PICKS A WHOLE SPACING
+                # FOR 4 UVB AND VIS GROUPS THAT NEED NONE (DY-1717)
                 shift = centreATop if abs(centreATop) > abs(centreABottom) else centreABottom
 
             # APPLY CORRECTION
@@ -872,15 +883,28 @@ class create_dispersion_map:
         elif self.debug:
             _plot_slit_index_comparisons(orderPixelTable.loc[mask])
 
+        # THE FIRST PASS ALSO MOVES THE GROUP ALONG THE OTHER AXIS BY ITS MEDIAN OFFSET, SO THE NARROW LATER WINDOWS
+        # START ON THE LINES RATHER THAN ON NOISE A FEW PIXELS AWAY (DY-1928)
+        _, offsetB, _ = sigma_clipped_stats(
+            orderPixelTable.loc[mask][f"{self.axisB}_diff"], sigma=3.0, cenfunc="median", stdfunc="mad_std", maxiters=5
+        )
+        orderPixelTable.loc[mask, f"detector_{self.axisB}_shifted"] = (
+            orderPixelTable.loc[mask][f"detector_{self.axisB}_shifted"] - offsetB
+        )
+
         return orderPixelTable
 
-    def _vis_pinhole_shift(self, orderPixelTable, mask, order_num, centreABottom, centreATop):
-        """*return the first-iteration multi-pinhole shift for SOXS VIS: whole pinhole spacings plus a remainder*
+    def _soxs_pinhole_shift(self, orderPixelTable, mask, order_num, centreABottom, centreATop):
+        """*return the first-iteration multi-pinhole shift for SOXS: whole pinhole spacings plus a remainder*
 
         A jump at one slit end is a real offset of one pinhole spacing or a missing end pinhole. The image decides the
         whole-spacing part when it can: a real pinhole beyond the opposite end of the predicted pattern means the
         pattern is one spacing off. Otherwise the slit edges decide (DY-1618). The remainder, the median over all
-        pinholes, measures the sub-spacing part, because a lost end pinhole is a minority (DY-1735).
+        pinholes, measures the sub-spacing part, because a lost end pinhole is a minority (DY-1735). A gradient across
+        the slit therefore moves the group by its median offset, not by the larger end shift.
+
+        VIS shift groups are orders. NIR shift groups are cells of a 3x3 grid on the detector and hold sets from
+        several orders, so each set is judged against the slit edges of its own order (DY-1717).
 
         **Key Arguments:**
 
@@ -1380,6 +1404,8 @@ class create_dispersion_map:
                         brightest=brightest,
                         exclude_border=exclude_border,
                         returnAll=returnAll,
+                        # A MULTI-PINHOLE STAMP HOLDS SEVERAL PINHOLES OF ONE LINE, SO TWO ARE OFTEN ALMOST EQUALLY NEAR
+                        shouldTestAmbiguity=not self.firstGuessMap,
                     )
 
                     iteration += 1
@@ -2105,6 +2131,7 @@ class create_dispersion_map:
         brightest=False,
         exclude_border=False,
         returnAll=False,
+        shouldTestAmbiguity=True,
     ):
         """*detect the observed position of an arc-line given the predicted pixel positions*
 
@@ -2116,6 +2143,8 @@ class create_dispersion_map:
         - ``iteration`` -- which detect and shift iteration are we on?
         - ``brightest`` -- find the brightest source?
         - ``exclude_border`` -- exclude border pixels from detection?
+        - ``returnAll`` -- return every source on each stamp, not just one?
+        - ``shouldTestAmbiguity`` -- reject a stamp when two sources are almost equally near the guess? Default *True*.
 
         **Return:**
 
@@ -2150,10 +2179,11 @@ class create_dispersion_map:
         ylows = np.clip(np.round(yArray - windowHalf).astype(int), 0, None)
         yups = np.clip(np.round(yArray + windowHalf).astype(int), None, pinholeFrame.shape[0])
 
-        # CREATE IMAGE STAMPS (CUTOUTS) FOR EACH PREDICTED LINE POSITION
+        # CREATE IMAGE STAMPS (CUTOUTS) FOR EACH PREDICTED LINE POSITION, CARRYING THE FIRST GUESS ITSELF SO THE
+        # STAMP-ORIGIN ROUNDING CANNOT MOVE THE POINT THE DETECTIONS ARE MEASURED FROM
         stamps = [
-            (pinholeFrame[ylow:yup, xlow:xup], xlow, xup, ylow, yup)
-            for xlow, xup, ylow, yup in zip(xlows, xups, ylows, yups)
+            (pinholeFrame[ylow:yup, xlow:xup], xlow, xup, ylow, yup, guessX, guessY)
+            for xlow, xup, ylow, yup, guessX, guessY in zip(xlows, xups, ylows, yups, xArray, yArray, strict=True)
         ]
 
         # INITIALIZE OUTPUT DICTIONARY FOR LINE MEASUREMENTS
@@ -2188,8 +2218,15 @@ class create_dispersion_map:
             exclude_border=exclude_border,
             iteration=iteration,
             returnAll=returnAll,
+            shouldTestAmbiguity=shouldTestAmbiguity,
             debug=self.debug,
         )
+
+        if not returnAll:
+            ambiguousStamps = sum(1 for rr in results for r in rr if r.get("ambiguous", False))
+            self.log.debug(
+                f"{ambiguousStamps} of {len(stamps)} arc-line stamps rejected as ambiguous (iteration {iteration})"
+            )
 
         # AGGREGATE RESULTS FROM ALL STAMP MEASUREMENTS
         for rr in results:
@@ -2228,6 +2265,7 @@ class create_dispersion_map:
         import pandas as pd
         from astropy.table import Table
 
+        from soxspipe.commonutils.fits_headers import set_header_card
         from soxspipe.commonutils.phase3 import write_fits_table_to_disk
 
         arm = self.arm
@@ -2312,10 +2350,10 @@ class create_dispersion_map:
         # SET PROCESSING TECHNIQUE BASED ON FRAME TYPE
         if slitDeg == 0 or slitDeg == [0, 0]:
             # SINGLE PINHOLE FRAME
-            header[kw("PRO_TECH").upper()] = "ECHELLE,PINHOLE"
+            set_header_card(header, kw("PRO_TECH").upper(), "ECHELLE,PINHOLE")
         else:
             # MULTI-PINHOLE FRAME
-            header[kw("PRO_TECH").upper()] = "ECHELLE,MULTI-PINHOLE"
+            set_header_card(header, kw("PRO_TECH").upper(), "ECHELLE,MULTI-PINHOLE")
         filePath = f"{self.productDir}/{filename}"
 
         # CREATE BINARY TABLE WITH COEFFICIENT DICTIONARIES
@@ -2331,9 +2369,12 @@ class create_dispersion_map:
         t = t[cols]
 
         # UPDATE HEADER WITH STANDARD PROCESSING KEYWORDS
-        header[kw("SEQ_ARM").upper()] = arm
-        header[kw("PRO_TYPE").upper()] = "REDUCED"
-        header[kw("PRO_CATG").upper()] = f"DISP_TAB_{arm}".upper()
+        set_header_card(header, kw("SEQ_ARM").upper(), arm)
+        set_header_card(header, kw("PRO_TYPE").upper(), "REDUCED")
+        set_header_card(header, kw("PRO_CATG").upper(), f"DISP_TAB_{arm}".upper())
+        # THE WAVELENGTH RAMPS OF THE SPATIAL SOLUTION TRAVEL WITH THE MAP THEY WERE MEASURED ON (DY-2473)
+        for keyword, value, comment in ramp_cards(read_ramp_settings(self.recipeSettings.get("wavelength-ramps"))):
+            set_header_card(header, keyword, value, comment)
         self.dispMapHeader = header
 
         write_fits_table_to_disk(
@@ -2485,9 +2526,7 @@ class create_dispersion_map:
 
         if self.arcFrame:
             self.slitWidth = self.arcFrame.header[self.kw(f"SLIT_{arm}")].replace("SLIT", "").split("x")[0]
-            orderPixelTable[["R_slit", "fwhm_slit_px"]] = orderPixelTable.apply(
-                self._calculate_resolution_on_slit, axis=1
-            )
+            orderPixelTable[["R_slit", "fwhm_slit_px"]] = self._measure_slit_resolutions(orderPixelTable)
 
         else:
             orderPixelTable["R_slit"] = 0.0
@@ -2582,6 +2621,13 @@ class create_dispersion_map:
                 "Median spectral resolution measured from detected lines in pinhole frames",
                 "Std-dev spectral resolution measured from detected lines in pinhole frames",
             ]
+
+            # THE WAVELENGTH ACCURACY THE PHASE 3 KEYWORDS LAMRMS AND LAMNLIN ARE READ FROM (DY-2358). EVERY LIST GROWS
+            # BY THE SAME ROWS, SO THE LENGTH CHECK BELOW COVERS THEM
+            accuracyRows = self._wavelength_accuracy_qc_rows(orderPixelTable)
+            for row in accuracyRows:
+                for column, item in zip((qc_names, qc_values, qc_units, qc_comments, qc_order), row, strict=True):
+                    column.append(item)
 
             if len(qc_units) != len(qc_names) or len(qc_comments) != len(qc_names) or len(qc_values) != len(qc_names):
                 raise ValueError("Mismatch in lengths of QC arrays")
@@ -2683,7 +2729,7 @@ class create_dispersion_map:
             for name, value, unit, comment, order in zip(qc_names, qc_values, qc_units, qc_comments, qc_order):
                 if unit != "lines":
                     value = round(float(value), 5)
-                self.qc = pd.concat(
+                self.qc = concat_tables(
                     [
                         self.qc,
                         pd.DataFrame(
@@ -2708,10 +2754,58 @@ class create_dispersion_map:
         self.log.debug("completed the ``calculate_residuals`` method")
         return combined_res_mean, combined_res_std, combined_res_median, orderPixelTable
 
+    def _wavelength_accuracy_qc_rows(
+        self, orderPixelTable: "pd.DataFrame"
+    ) -> list[tuple[str, float | int, str, str, None]]:
+        """*the* ``WAVE RMS`` *and* ``WAVE NLINES`` *QC rows of the fitted lines*
+
+        Each residual along the dispersion axis is converted to nm with the pixel scale of its own line. The RMS is over
+        every detection in the table, which holds the lines that survived the clipping. A line seen through several
+        pinholes is one line, so the count is of distinct (order, wavelength) pairs (DY-2307).
+
+        **Key Arguments:**
+
+        - ``orderPixelTable`` -- the fitted line table, with ``residuals_x``, ``residuals_y`` and ``pixelScaleNm``
+
+        **Return:**
+
+        - ``rows`` -- ``(name, value, unit, comment, order)`` for each QC. Empty, with a warning, when no detection
+          has a finite residual, so the header never holds a NaN
+        """
+        import numpy as np
+
+        residualsNm = orderPixelTable[f"residuals_{self.axisA}"] * orderPixelTable["pixelScaleNm"]
+        residualsNm = residualsNm[np.isfinite(residualsNm)]
+        if not len(residualsNm):
+            self.log.warning("No fitted line has a finite residual, so the WAVE RMS and WAVE NLINES QCs are left out.")
+            return []
+        waveRmsNm = float(np.sqrt(np.mean(np.square(residualsNm))))
+        waveLineCount = int(len(orderPixelTable[["order", "wavelength"]].drop_duplicates()))
+        return [
+            ("WAVE RMS", waveRmsNm, "nm", "[nm] RMS of the arc-line residuals along the dispersion axis", None),
+            ("WAVE NLINES", waveLineCount, "lines", "Number of distinct arc lines in the dispersion solution", None),
+        ]
+
+    def _measure_slit_resolutions(self, orderPixelTable):
+        """*measure the slit resolution and FWHM of every arc line*
+
+        The whole table is measured inside one ``quiet_least_squares_fit`` block: entering the block once per line
+        would invalidate the warning registries once per line.
+
+        **Key Arguments:**
+
+        - ``orderPixelTable`` -- the line table, with the observed position and the pixel scale of each line
+
+        **Return:**
+
+        - ``resolutions`` -- a two-column table, ``R_slit`` then ``fwhm_slit_px``, one row per line
+        """
+        with quiet_least_squares_fit():
+            return orderPixelTable.apply(self._calculate_resolution_on_slit, axis=1)
+
     def _calculate_resolution_on_slit(self, row):
         import math
 
-        import matplotlib.pyplot as plt
         import numpy as np
         import pandas as pd
         from astropy.modeling import fitting, models
@@ -2746,40 +2840,15 @@ class create_dispersion_map:
 
         try:
             g = fit_g(g_init, np.arange(0, len(detector_row)), detector_row)
-
-            if g.stddev.value < guessStd / 2.0:
-                # 1.0 SLIT CANNOT BE LESS THAN 1.0 px
-                raise Exception
-
-            # stddev_corrected = np.sqrt(g.stddev.value*g.stddev.value - np.abs(13*np.sin(row['tilt'])*np.sin(row['tilt'])))
             stddev_corrected = float(g.stddev.value)
-            fwhm = stddev_corrected * stdToFwhm
 
-            import random
-
-            random_number = random.randint(1, 5)
-            print("COME BACK HERE AND TRASH SOME LINES")
-            if False and random_number == 2:
-                gaussx = np.arange(0, len(detector_row), 0.05)
-                plt.plot(np.arange(0, len(detector_row)), detector_row)
-                stddev_corrected * stdToFwhm
-                plt.plot(
-                    gaussx,
-                    g(gaussx),
-                    label=f"STD = {g.stddev.value:0.2f}, FWHM = {fwhm:0.2f}",
-                )
-                plt.legend()
-                plt.show()
+            # ENFORCING RESONABLE VALUES EXCLUDING OUTLIERS. A 1.0 SLIT CANNOT BE LESS THAN 1.0 px
+            if stddev_corrected < guessStd / 2.0 or stddev_corrected > guessStd * 2.0:
+                return pd.Series([None, None])
         except Exception:
             return pd.Series([None, None])
 
-        # stddev_corrected = np.sqrt(g.stddev.value*g.stddev.value - np.abs(13*np.sin(row['tilt'])*np.sin(row['tilt'])))
-        stddev_corrected = float(g.stddev.value)
-
-        # ENFORCING RESONABLE VALUES EXCLUDING OUTLIERS
-        if stddev_corrected < guessStd / 2.0 or stddev_corrected > guessStd * 2.0:
-            return pd.Series([None, None])
-
+        fwhm = stddev_corrected * stdToFwhm
         delta_wavelength = row["pixelScaleNm"] * fwhm
         resolution_line = row["wavelength"] / delta_wavelength
 
@@ -2983,6 +3052,8 @@ class create_dispersion_map:
             clipOnMphSets = False
         # OLDER WORKSPACE SETTINGS FILES PREDATE THIS KEY (DY-1526)
         setOffsetSigma = self.recipeSettings.get("poly-clipping-set-offset-sigma", OFFSET_SET_CLIP_SIGMA)
+        # OLDER WORKSPACE SETTINGS FILES PREDATE THIS KEY TOO; WITHOUT IT THE GUARD HAS NO FLOOR (DY-2170)
+        setOffsetMinSigma = self.recipeSettings.get("poly-clipping-set-offset-min-sigma", OFFSET_SET_MIN_SIGMA)
 
         self.log.print("\n# FINDING DISPERSION SOLUTION")
 
@@ -3188,7 +3259,9 @@ class create_dispersion_map:
             # THE TEST RUNS ON THE FIRST FIT ONLY: EACH REFIT WITHOUT OUTLIERS TIGHTENS THE SPREAD, SO REPEATING IT
             # WOULD DROP SETS THAT ARE NOT OUTLIERS OF THE FIRST FIT (DY-1526)
             if iteration == 1:
-                offsetSets = flag_offset_pinhole_sets(orderPixelTable, sigmaLimit=setOffsetSigma)
+                offsetSets = flag_offset_pinhole_sets(
+                    orderPixelTable, sigmaLimit=setOffsetSigma, minSigma=setOffsetMinSigma
+                )
                 if offsetSets.any():
                     orderPixelTable.loc[offsetSets, ["sigma_clipped", SET_OFFSET_COLUMN]] = True
                     self._log_offset_pinhole_sets(orderPixelTable.loc[offsetSets])
@@ -3417,6 +3490,7 @@ class create_dispersion_map:
 
         from soxspipe.commonutils import toolkit
         from soxspipe.commonutils.combiner import Combiner
+        from soxspipe.commonutils.fits_headers import set_header_card
 
         self.log.print("\n# CREATING 2D IMAGE MAP FROM DISPERSION SOLUTION\n\n")
 
@@ -3498,7 +3572,7 @@ class create_dispersion_map:
         # WRITE CCDDATA OBJECT TO FILE
         # from astropy.io import fits
         header = copy.deepcopy(self.dispMapHeader)
-        header[kw("PRO_CATG")] = f"DISP_IMAGE_{arm}".upper()
+        set_header_card(header, kw("PRO_CATG"), f"DISP_IMAGE_{arm}".upper())
         primary_hdu = fits.PrimaryHDU(combinedWlImage.data, header=header)
         primary_hdu.header["EXTNAME"] = "WAVELENGTH"
         image_hdu = fits.ImageHDU(combinedSlitImage.data)
@@ -4119,7 +4193,6 @@ class create_dispersion_map:
                     midrow.plot(
                         gridLinePixelTable.loc[mask][f"fit_{self.axisB}"],
                         gridLinePixelTable.loc[mask][f"fit_{self.axisA}"],
-                        "w-",
                         linewidth=0.2,
                         alpha=0.5 * alphaBoost,
                         color="blue",
@@ -4128,7 +4201,6 @@ class create_dispersion_map:
                     toprow.plot(
                         gridLinePixelTable.loc[mask][f"fit_{self.axisB}"],
                         gridLinePixelTable.loc[mask][f"fit_{self.axisA}"],
-                        "w-",
                         linewidth=0.2,
                         alpha=0.5 * alphaBoost,
                         color="blue",
@@ -4138,7 +4210,6 @@ class create_dispersion_map:
                     midrow.plot(
                         gridLinePixelTable.loc[mask][f"fit_{self.axisB}"],
                         gridLinePixelTable.loc[mask][f"fit_{self.axisA}"],
-                        "w-",
                         linewidth=0.2,
                         alpha=0.5 * alphaBoost,
                         color="blue",
@@ -4146,7 +4217,6 @@ class create_dispersion_map:
                     toprow.plot(
                         gridLinePixelTable.loc[mask][f"fit_{self.axisB}"],
                         gridLinePixelTable.loc[mask][f"fit_{self.axisA}"],
-                        "w-",
                         linewidth=0.2,
                         alpha=0.5 * alphaBoost,
                         color="blue",
@@ -5066,18 +5136,23 @@ def measure_line_position(
     multipinhole=False,
     returnAll=True,
     debug=False,
+    shouldTestAmbiguity=True,
 ):
     """*measure the line position on a given stamp*
 
     **Key Arguments:**
 
-    - `stampInfo` -- stamp pixels, xlow, xup, ylow, yup
+    - `stampInfo` -- stamp pixels, xlow, xup, ylow, yup, and optionally the first-guess detector x and y. In
+      single-source mode (`returnAll=False`) the source nearest the first guess is kept, unless the second-nearest
+      lies within `AMBIGUITY_DISTANCE_RATIO` times that distance: the stamp is then ambiguous and gives one entry with
+      NaN values and `ambiguous` set to True. Without a first guess, distances are measured from the stamp centre
     - `log` -- logger
     - `windowHalf` -- half of the stamp side
     - `iraf` -- run IRAF source detection to get FWHM?
     - `sigmaLimit` -- stamp source detection minimum sigma
     - `brightest` -- find the brightest source?
     - `multipinhole` -- is this a multipinhole frame?
+    - `shouldTestAmbiguity` -- reject an ambiguous stamp in single-source mode? Default *True*.
 
     **Returns:**
 
@@ -5086,22 +5161,22 @@ def measure_line_position(
     log.debug("starting the ``measure_line_position`` function")
 
     import logging
+    import warnings
 
     import numpy as np
     from astropy.stats import sigma_clipped_stats
     from photutils import DAOStarFinder, IRAFStarFinder
+    from photutils.utils import NoDetectionsWarning
 
     # FIX ASTROPY LOGGING LEVEL RESET
     logging.getLogger().setLevel(logging.INFO + 5)
 
     # EXTRACT STAMP INFORMATION
-    stamp, xlow, xup, ylow, yup = (
-        stampInfo[0],
-        stampInfo[1],
-        stampInfo[2],
-        stampInfo[3],
-        stampInfo[4],
-    )
+    stamp, xlow, xup, ylow, yup = stampInfo[:5]
+    if len(stampInfo) > 5:
+        guessX, guessY = stampInfo[5] - xlow, stampInfo[6] - ylow
+    else:
+        guessX, guessY = windowHalf, windowHalf
 
     # CONVERT CCDDATA TO MASKED NUMPY ARRAY
     stamp = np.ma.array(stamp.data, mask=stamp.mask)
@@ -5124,17 +5199,17 @@ def measure_line_position(
             exclude_border=exclude_border,
         )
         # SUBTRACT MEDIAN FOR BETTER DETECTION IN LOW SIGNAL IMAGES
-        sources = daofind(stamp.data - median, mask=stamp.mask)
+        with warnings.catch_warnings():
+            # A STAMP WITH NO LINE IN IT IS ROUTINE: `sources` IS THEN None AND THE CODE BELOW HANDLES THAT,
+            # SO THE WARNING ADDS NOTHING
+            warnings.simplefilter("ignore", NoDetectionsWarning)
+            sources = daofind(stamp.data - median, mask=stamp.mask)
     except Exception:
         sources = None
 
     # INITIALIZE DETECTION VARIABLES
-    old_resid = windowHalf * 4
-    selectedSource = None
     observed_x = np.nan
     observed_y = np.nan
-    fwhm = np.nan
-    old_detectionSigma = 0.0
 
     predictedLines = []
     keepValues = [
@@ -5165,31 +5240,26 @@ def measure_line_position(
                     predictedLine[k] = source[k]
                 predictedLines.append(predictedLine)
         else:
-            # SELECT BEST SINGLE SOURCE (CLOSEST TO CENTER OR BRIGHTEST)
-            if len(sources) > 1:
-                for source in sources:
-                    tmp_x = source["xcentroid"]
-                    tmp_y = source["ycentroid"]
-                    new_resid = np.sqrt((windowHalf - tmp_x) ** 2 + (windowHalf - tmp_y) ** 2)
-                    detectionSigma = source["peak"] / std
-
-                    # SELECT BY BRIGHTNESS OR PROXIMITY TO CENTER
-                    if (brightest and detectionSigma > old_detectionSigma) or (not brightest and new_resid < old_resid):
-                        observed_x = tmp_x + xlow
-                        observed_y = tmp_y + ylow
-                        stamp_x = tmp_x
-                        stamp_y = tmp_y
-                        old_resid = new_resid
-                        selectedSource = source
-                        old_detectionSigma = detectionSigma
+            # SELECT BEST SINGLE SOURCE (NEAREST THE FIRST GUESS OR BRIGHTEST)
+            if brightest:
+                selectedSource = _brightest_source(sources, std)
+                if selectedSource is None:
+                    log.debug("completed the ``measure_line_position`` function")
+                    return []
             else:
-                # ONLY ONE SOURCE DETECTED
-                observed_x = sources[0]["xcentroid"] + xlow
-                observed_y = sources[0]["ycentroid"] + ylow
-                stamp_x = sources[0]["xcentroid"]
-                stamp_y = sources[0]["ycentroid"]
-                selectedSource = sources[0]
-                detectionSigma = sources[0]["peak"] / std
+                if shouldTestAmbiguity:
+                    selectedSource = _nearest_unambiguous_source(sources, guessX, guessY)
+                else:
+                    selectedSource = _nearest_source(sources, guessX, guessY)
+                if selectedSource is None:
+                    log.debug("completed the ``measure_line_position`` function")
+                    return [_ambiguous_stamp_entry(keepValues)]
+
+            stamp_x = selectedSource["xcentroid"]
+            stamp_y = selectedSource["ycentroid"]
+            observed_x = stamp_x + xlow
+            observed_y = stamp_y + ylow
+            detectionSigma = selectedSource["peak"] / std
 
             # BUILD PREDICTED LINE DICTIONARY
             predictedLine = {
@@ -5198,6 +5268,7 @@ def measure_line_position(
                 "stamp_x": stamp_x,
                 "stamp_y": stamp_y,
                 "detectionSigma": detectionSigma,
+                "ambiguous": False,
             }
 
             # ADD PHOTOMETRIC PROPERTIES
@@ -5217,7 +5288,10 @@ def measure_line_position(
                         exclude_border=True,
                         xycoords=[(stamp_x, stamp_y)],
                     )
-                    iraf_sources = iraf_find(stamp)
+                    with warnings.catch_warnings():
+                        # NO SOURCE AT THE LINE IS ROUTINE: `iraf_sources` IS THEN None AND THE FWHM BECOMES NaN BELOW
+                        warnings.simplefilter("ignore", NoDetectionsWarning)
+                        iraf_sources = iraf_find(stamp)
                     predictedLine["fwhm_pin_px"] = iraf_sources["fwhm"][0]
                 except Exception:
                     predictedLine["fwhm_pin_px"] = np.nan
@@ -5253,6 +5327,65 @@ def measure_line_position(
 
     log.debug("completed the ``measure_line_position`` function")
     return predictedLines
+
+
+def _brightest_source(sources: "Table", std: float) -> "Row | None":
+    """*return the source with the highest detection sigma*
+
+    A lone source is returned whatever its peak. Of several, the first with the highest positive sigma is returned, or
+    None when none has a positive one.
+    """
+    if len(sources) == 1:
+        return sources[0]
+    selectedSource = None
+    bestSigma = 0.0
+    for source in sources:
+        detectionSigma = source["peak"] / std
+        if detectionSigma > bestSigma:
+            selectedSource = source
+            bestSigma = detectionSigma
+    return selectedSource
+
+
+def _distances_from_guess(sources: "Table", guessX: float, guessY: float) -> "tuple[np.ndarray, np.ndarray]":
+    """*return each source's distance from the first guess and the source indices ranked nearest first*"""
+    import numpy as np
+
+    distances = np.hypot(
+        np.asarray(sources["xcentroid"], dtype=float) - guessX,
+        np.asarray(sources["ycentroid"], dtype=float) - guessY,
+    )
+    return distances, np.argsort(distances, kind="stable")
+
+
+def _nearest_source(sources: "Table", guessX: float, guessY: float) -> "Row":
+    """*return the source nearest the first guess, with no ambiguity test*"""
+    _, ranked = _distances_from_guess(sources, guessX, guessY)
+    return sources[int(ranked[0])]
+
+
+def _nearest_unambiguous_source(sources: "Table", guessX: float, guessY: float) -> "Row | None":
+    """*return the source nearest the first guess, or None when the stamp is ambiguous*
+
+    The stamp is ambiguous when the second-nearest source lies closer than `AMBIGUITY_DISTANCE_RATIO` times the
+    nearest source's distance. A source exactly at the first guess is never ambiguous.
+    """
+    distances, ranked = _distances_from_guess(sources, guessX, guessY)
+    nearest = distances[ranked[0]]
+    if len(ranked) > 1 and nearest > 0 and distances[ranked[1]] < AMBIGUITY_DISTANCE_RATIO * nearest:
+        return None
+    return sources[int(ranked[0])]
+
+
+def _ambiguous_stamp_entry(keepValues: list[str]) -> dict[str, object]:
+    """*return the non-detection entry of an ambiguous stamp*"""
+    import numpy as np
+
+    entry = dict.fromkeys(
+        ["observed_x", "observed_y", "stamp_x", "stamp_y", "detectionSigma", "fwhm_pin_px", *keepValues], np.nan
+    )
+    entry["ambiguous"] = True
+    return entry
 
 
 def straighten_mph_sets(group):

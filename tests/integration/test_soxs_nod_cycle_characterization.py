@@ -18,15 +18,22 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 from astropy import units as u
 from astropy.io import fits
 
+from soxspipe.commonutils.log_wavelength_grid import grid_index, grid_wavelength
 from soxspipe.recipes import soxs_nod
 from tests.factories import pipeline_settings, qc_row, qc_table, synthetic_ccd
 
 pytestmark = pytest.mark.integration
+
+# THE READ NOISE (E-) THE RECIPE HOLDS IN ITS DETECTOR PARAMETERS, AS THE NDSAMPLES LOOKUP LEAVES IT
+NOD_RECIPE_READ_NOISE = 5.5
+# THE STEP OF THE LOG-WAVELENGTH GRID OF THE VIS ARM, WHICH A STACK READS (KM/S PER UNBINNED PIXEL)
+LOG_STEP_KMS = 17.83
 
 
 def _cycle_recipe(
@@ -51,6 +58,7 @@ def _cycle_recipe(
     recipe.startNightDate = "2024-01-02"
     recipe.turnOffMP = True
     recipe.arm = "VIS"
+    recipe.detectorParams = {"ron": NOD_RECIPE_READ_NOISE * u.electron}
     # produce_product SETS THIS FROM THE RAW FRAMES; FALSE LETS THE EXTRACTOR USE ITS OWN FRAME HEADER
     recipe.scienceHeaders = False
     productDir = tmp_path / "products"
@@ -149,6 +157,25 @@ def test_nod_cycle_writes_ab_and_ba_difference_frames_with_expected_data_and_hea
     with fits.open(productDir / "SYNTHETIC_BA_1.fits") as hdus:
         assert hdus[0].header["OBJECT"] == "FRAME-B"
         assert hdus[0].data == pytest.approx(bFrame.data - aFrame.data, rel=1e-12)
+
+
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-offset"])
+def test_the_cycle_extraction_is_handed_the_read_noise_the_recipe_resolved(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recipeName: str,
+) -> None:
+    """The Horne sky-line S/N gate uses the resolved read noise, not the detector default (DY-2323)."""
+    recipe = _cycle_recipe(log, tmp_path, recipeName=recipeName)
+    extractCalls, _ = _patch_extraction_collaborators(monkeypatch, recipe)
+    aFrame, bFrame = _ab_frames()
+
+    recipe.process_single_ab_nodding_cycle(
+        aFrame=aFrame, bFrame=bFrame, locationSetIndex=1, orderTablePath="orders.fits"
+    )
+
+    assert extractCalls[0]["readNoise"] == NOD_RECIPE_READ_NOISE
 
 
 def test_nod_cycle_prints_the_flattened_cycle_banner(
@@ -564,6 +591,7 @@ def _stack_recipe(log: Any, tmp_path: Path, *, recipeName: str = "soxs-nod") -> 
     recipe = soxs_nod.__new__(soxs_nod)
     recipe.log = log
     recipe.arm = "VIS"
+    recipe.detectorParams = {"ron": NOD_RECIPE_READ_NOISE * u.electron, "log-wavelength-step-kms": LOG_STEP_KMS}
     recipe.recipeName = recipeName
     recipe.sofName = "SYNTHETIC"
     recipe.settings = pipeline_settings(tmp_path)
@@ -577,39 +605,49 @@ def _stack_recipe(log: Any, tmp_path: Path, *, recipeName: str = "soxs-nod") -> 
     return recipe
 
 
+# THE BINS OF THE LOG-WAVELENGTH GRID THE SPECTRA OF `_spectrum_frames` SIT ON: TWO NEIGHBOURS NEAR 500.1 NM, AND 700 NM
+BIN_INDICES = grid_index(np.array([500.12, 700.0]), LOG_STEP_KMS)
+GRID_WAVELENGTHS = grid_wavelength(np.array([BIN_INDICES[0], BIN_INDICES[0] + 1, BIN_INDICES[1]]), LOG_STEP_KMS)
+
+
 def _spectrum_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return the two order-merged spectra whose medians and roundings this file pins."""
+    """Return the two order-merged spectra whose medians and roundings this file pins.
+
+    Each wavelength is a grid point of the arm moved by 1e-5 nm, as the old 4-decimal rounding left it, so the two
+    spectra agree on the bin of the first and the last wavelength and not on the middle one.
+    """
+    low, middle, high = GRID_WAVELENGTHS
     first = pd.DataFrame(
         {
-            "WAVE": [500.12344 * u.nm, 500.12346 * u.nm, 700.0 * u.nm],
+            "WAVE": [(low - 1e-5) * u.nm, middle * u.nm, high * u.nm],
             "FLUX_COUNTS": [9.0, 55.0, 42.0],
-            "VARIANCE": [9.0, 4.0, 49.0],
+            "ERR_COUNTS": [3.0, 2.0, 7.0],
             "FLUX_DENSITY_COUNTS": [1.111, 3.001, 9.5],
         }
     )
     second = pd.DataFrame(
         {
-            "WAVE": [500.12345 * u.nm, 700.0 * u.nm],
+            "WAVE": [(low + 1e-5) * u.nm, high * u.nm],
             "FLUX_COUNTS": [15.6913, 58.0],
-            "VARIANCE": [9.0, 49.0],
+            "ERR_COUNTS": [3.0, 7.0],
             "FLUX_DENSITY_COUNTS": [3.3334, 10.5],
         }
     )
     return first, second
 
 
-def test_stack_extractions_computes_column_specific_rounded_medians(
+def test_stack_extractions_takes_per_column_medians_and_rounds_only_the_snr(
     log: Any,
     tmp_path: Path,
     passthrough_snr_qcs: None,
 ) -> None:
-    """4-dp WAVE rounding decides merge-vs-split, then each column keeps its own decimal precision.
+    """The bin index decides merge-vs-split, then SNR is rounded and the counts are not.
 
-    500.12344 and 500.12345 round to the same 4-dp key and merge (median); 500.12344 and 500.12346 do not
-    and stay as two rows — even though both display as WAVE 500.12 at 2 dp, proving the two-row split, not
-    just the displayed value. FLUX_COUNTS at 3 dp, SNR at 2 dp and FLUX_DENSITY_COUNTS at 3 dp each keep their
-    own decimals rather than any other column's: the raw FLUX_COUNTS median 12.34565 would round to 12.35 at
-    SNR's 2 dp, not the pinned 12.346.
+    The first wavelength of each spectrum is in the same bin and merges (median), although the two values differ by
+    2e-5 nm; the middle wavelength is in a bin of its own. WAVE is the exact grid wavelength of the bin (DY-2349), not
+    rounded to 2 dp, which moved a log-grid point by up to half a bin (DY-2348). SOXS keeps FLUX_COUNTS and
+    FLUX_DENSITY_COUNTS at full precision (DY-2350), so the median 12.34565 stays as it is, and only SNR is rounded to
+    2 dp.
     """
     recipe = _stack_recipe(log, tmp_path)
     first, second = _spectrum_frames()
@@ -617,9 +655,9 @@ def test_stack_extractions_computes_column_specific_rounded_medians(
     stacked, _ = recipe.stack_extractions([first, second], orderJoins={"10-11": 1})
 
     assert len(stacked) == 3
-    assert stacked["WAVE"].tolist() == pytest.approx([500.12, 500.12, 700.0], rel=1e-12)
-    assert stacked["FLUX_COUNTS"].tolist() == pytest.approx([12.346, 55.0, 50.0], rel=1e-12)
-    assert stacked["FLUX_DENSITY_COUNTS"].tolist() == pytest.approx([2.222, 3.001, 10.0], rel=1e-12)
+    assert stacked["WAVE"].tolist() == GRID_WAVELENGTHS.tolist()
+    assert stacked["FLUX_COUNTS"].tolist() == pytest.approx([12.34565, 55.0, 50.0], rel=1e-12)
+    assert stacked["FLUX_DENSITY_COUNTS"].tolist() == pytest.approx([2.2222, 3.001, 10.0], rel=1e-12)
     # THE VARIANCE OF A TWO-SPECTRUM MEDIAN IS SUM(VAR) / 4 (DY-1675): 12.34565 / SQRT(4.5) AND 50 / SQRT(24.5)
     assert stacked["SNR"].tolist() == pytest.approx([5.82, 27.5, 10.10], rel=1e-12)
 
@@ -635,8 +673,8 @@ def test_stack_extractions_writes_notflat_suffixed_files_when_requested(
 
     _, fitsPath = recipe.stack_extractions([first, second], notFlattened=True, orderJoins={"10-11": 1})
 
-    assert Path(fitsPath).name == "SYNTHETIC_EXTRACTED_MERGED_NOTFLAT.fits"
-    assert (tmp_path / "SYNTHETIC_EXTRACTED_MERGED_NOTFLAT.txt").is_file()
+    assert Path(fitsPath).name == "SYNTHETIC_SPECTRUM_NOTFLAT.fits"
+    assert (tmp_path / "SYNTHETIC_SPECTRUM_NOTFLAT.txt").is_file()
     assert recipe.filenameTemplate == "SYNTHETIC.fits"
 
 
@@ -661,21 +699,38 @@ def test_stack_extractions_sets_the_reduced_header_keywords_and_date_obs(
     assert recipe.dateObs == recipe.masterHeaderFrame.header["DATE-OBS"]
 
 
-def test_stack_extractions_writes_wave_in_angstrom_with_two_decimal_formatting(
+def test_stack_extractions_writes_no_ascii_for_the_flattened_stack(
     log: Any,
     tmp_path: Path,
     passthrough_snr_qcs: None,
 ) -> None:
-    """The ASCII companion converts WAVE to Angstrom (x10) and formats it to 2 decimal places."""
+    """The flattened ASCII spectrum is written by the recipe after flux calibration, not while stacking (DY-1361)."""
     recipe = _stack_recipe(log, tmp_path)
     first, second = _spectrum_frames()
 
     _, fitsPath = recipe.stack_extractions([first, second], orderJoins={"10-11": 1})
 
+    assert not list(tmp_path.glob("*.txt"))
+    assert recipe.products["product_label"].tolist() == ["SPECTRUM_TABLE"]
+
+
+def test_stack_extractions_writes_wave_in_angstrom_with_two_decimal_formatting_for_the_notflat_ascii(
+    log: Any,
+    tmp_path: Path,
+    passthrough_snr_qcs: None,
+) -> None:
+    """The NOTFLAT ASCII companion converts the nm WAVE to Angstrom (x10) and formats it to 2 decimals."""
+    recipe = _stack_recipe(log, tmp_path)
+    first, second = _spectrum_frames()
+
+    _, fitsPath = recipe.stack_extractions([first, second], notFlattened=True, orderJoins={"10-11": 1})
+
     asciiLines = Path(fitsPath.replace(".fits", ".txt")).read_text().splitlines()
-    assert asciiLines[0] == "WAVE FLUX_COUNTS VARIANCE FLUX_DENSITY_COUNTS SNR"
-    assert asciiLines[1].startswith("5001.20 ")
-    assert asciiLines[3].startswith("7000.00 ")
+    assert asciiLines[0] == "WAVE FLUX_COUNTS ERR_COUNTS FLUX_DENSITY_COUNTS SNR"
+    # THE LITERAL IS INDEPENDENT OF THE GRID CODE: THE GRID POINT 1000 NM * EXP(-11650 * 17.83 / C) = 500.1348 NM
+    assert asciiLines[1].startswith("5001.35 ")
+    assert asciiLines[1].startswith(f"{GRID_WAVELENGTHS[0] * 10:.2f} ")
+    assert asciiLines[3].startswith(f"{GRID_WAVELENGTHS[2] * 10:.2f} ")
 
 
 def test_stack_extractions_appends_product_rows_that_push_desc_to_the_last_column(
@@ -694,7 +749,7 @@ def test_stack_extractions_appends_product_rows_that_push_desc_to_the_last_colum
     recipe = _stack_recipe(log, tmp_path)
     first, second = _spectrum_frames()
 
-    _, fitsPath = recipe.stack_extractions([first, second], orderJoins={"10-11": 1})
+    _, fitsPath = recipe.stack_extractions([first, second], notFlattened=True, orderJoins={"10-11": 1})
 
     assert list(recipe.products.columns) == [
         "soxspipe_recipe",
@@ -708,14 +763,14 @@ def test_stack_extractions_appends_product_rows_that_push_desc_to_the_last_colum
         "product_desc",
     ]
     tableRow, asciiRow = recipe.products.to_dict("records")
-    assert tableRow["product_label"] == "EXTRACTED_MERGED_TABLE"
+    assert tableRow["product_label"] == "SPECTRUM_TABLE"
     assert tableRow["file_type"] == "FITS"
-    assert tableRow["product_desc"] == "Table of the extracted source in each order. All nodding cycles combined."
+    assert tableRow["product_desc"] == "Table of the extracted, order-merged spectrum. All nodding cycles combined."
     assert tableRow["file_path"] == fitsPath
     assert tableRow["label"] == "PROD"
     assert tableRow["obs_date_utc"] == recipe.dateObs
     assert asciiRow["obs_date_utc"] == recipe.dateObs
-    assert asciiRow["product_label"] == "EXTRACTED_MERGED_ASCII"
+    assert asciiRow["product_label"] == "SPECTRUM_ASCII"
     assert asciiRow["file_type"] == "TXT"
     assert asciiRow["product_desc"] == "Ascii version of extracted source spectrum"
     assert asciiRow["file_path"] == fitsPath.replace(".fits", ".txt")
@@ -735,7 +790,7 @@ def test_stack_extractions_stamps_both_product_rows_with_one_whole_second_timest
     recipe = _stack_recipe(log, tmp_path)
     first, second = _spectrum_frames()
 
-    recipe.stack_extractions([first, second], orderJoins={"10-11": 1})
+    recipe.stack_extractions([first, second], notFlattened=True, orderJoins={"10-11": 1})
 
     reductionDates = recipe.products["reduction_date_utc"].tolist()
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", reductionDates[0])
@@ -755,7 +810,7 @@ def test_stack_extractions_reads_the_clock_exactly_once(
     test written against the old source.
     """
     toolkit = import_module("soxspipe.commonutils.toolkit")
-    nodModule = import_module("soxspipe.recipes.soxs_nod")
+    stackingModule = import_module("soxspipe.recipes.extraction_stacking")
     monkeypatch.setattr(toolkit, "add_snr_efficiency_qcs", lambda **kwargs: kwargs["qcTable"])
     reads: list[str] = []
 
@@ -763,11 +818,11 @@ def test_stack_extractions_reads_the_clock_exactly_once(
         reads.append("read")
         return f"2024-01-02T03:04:0{len(reads)}"
 
-    monkeypatch.setattr(nodModule, "utcnow_string", counting_clock)
+    monkeypatch.setattr(stackingModule, "utcnow_string", counting_clock)
     recipe = _stack_recipe(log, tmp_path)
     first, second = _spectrum_frames()
 
-    recipe.stack_extractions([first, second], orderJoins={"10-11": 1})
+    recipe.stack_extractions([first, second], notFlattened=True, orderJoins={"10-11": 1})
 
     assert reads == ["read"]
     assert recipe.products["reduction_date_utc"].tolist() == ["2024-01-02T03:04:01"] * 2
@@ -784,7 +839,7 @@ def test_stack_extractions_stamps_product_rows_with_the_current_recipe_name(
     recipe = _stack_recipe(log, tmp_path, recipeName=recipeName)
     first, second = _spectrum_frames()
 
-    recipe.stack_extractions([first, second], orderJoins={"10-11": 1})
+    recipe.stack_extractions([first, second], notFlattened=True, orderJoins={"10-11": 1})
 
     assert recipe.products["soxspipe_recipe"].tolist() == [recipeName, recipeName]
 
@@ -838,6 +893,9 @@ def test_stack_extractions_writes_the_product_and_warns_when_the_extraction_foun
 
     assert Path(fitsPath).exists()
     assert recipe.qc.empty
-    assert [message for level, message in log.messages if level == "warning"] == [
+    # THIS RECIPE HAS NO SLIT CARD AND NO DISPERSION MAP, SO IT ALSO WARNS THAT SPEC_RES AND THE WAVELENGTH ACCURACY ARE
+    # LEFT OUT. THOSE WARNINGS HAVE THEIR OWN TESTS (DY-2358)
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert [message for message in warnings if "SNR and efficiency" in message] == [
         "The SNR and efficiency QCs were skipped: no order joins were supplied (no object trace found)."
     ]

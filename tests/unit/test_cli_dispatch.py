@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from typing import Any, ClassVar
@@ -20,6 +21,7 @@ class CliLogger:
 
     def __init__(self) -> None:
         self.messages: list[tuple[str, str]] = []
+        self.handlers: list[object] = []
         self.keywordArguments: list[dict[str, object]] = []
         self.instances.append(self)
 
@@ -117,16 +119,18 @@ def _run_cli(
     currentSession: str | None = None,
     allowSleep: bool = False,
     settings: dict[str, object] | None = None,
+    logger: Any = None,
+    parseArgv: list[str] | None = None,
 ) -> tuple[CliLogger, list[dict[str, object]]]:
     clUtils = import_module("soxspipe.cl_utils")
     commonutilsModule = import_module("soxspipe.commonutils")
     fundamentalsModule = import_module("fundamentals")
-    parsedArguments = parse_docopt(clUtils.__doc__, argv=argv[1:])
+    parsedArguments = parse_docopt(clUtils.__doc__, argv=argv[1:] if parseArgv is None else parseArgv)
     if argumentOverrides:
         parsedArguments = {**parsedArguments, **argumentOverrides}
     parserCalls: list[dict[str, object]] = []
     CliLogger.instances = []
-    logger = CliLogger()
+    logger = logger if logger is not None else CliLogger()
 
     def fake_docopt(docString: str, **kwargs: object) -> dict[str, object]:
         parserCalls.append(kwargs)
@@ -678,11 +682,13 @@ def test_main_watch_dispatches_daemon_lifecycle_without_starting_action(
     assert (daemonCommand, None) in RecordingDaemon.calls
 
 
-def test_main_file_exists_failure_exits_successfully(
+def test_main_existing_product_exits_successfully(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Preserve the CLI's successful exit status for existing products."""
+    """Preserve the CLI's successful exit status for a recipe whose product already exists."""
+    from soxspipe.recipes.base_recipe import RecipeProductExistsError
+
     recipesModule = import_module("soxspipe.recipes")
 
     class ExistingRecipe:
@@ -690,7 +696,7 @@ def test_main_file_exists_failure_exits_successfully(
             pass
 
         def produce_product(self) -> None:
-            raise FileExistsError("already exists")
+            raise RecipeProductExistsError("already exists")
 
     monkeypatch.setattr(recipesModule, "soxs_mbias", ExistingRecipe)
 
@@ -698,6 +704,58 @@ def test_main_file_exists_failure_exits_successfully(
         _run_cli(monkeypatch, tmp_path, ["soxspipe", "mbias", "frames"])
 
     assert error.value.code == 0
+
+
+@pytest.mark.parametrize(
+    ("argv", "failingMethod"),
+    [
+        (["soxspipe", "prep"], "prepare"),
+        (["soxspipe", "session", "new"], "session_create"),
+    ],
+)
+def test_main_unexpected_file_exists_error_logs_and_exits_non_zero(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    failingMethod: str,
+) -> None:
+    """A `FileExistsError` that is not an existing recipe product is an error, not a success (DY-2109)."""
+
+    def fail_command(self: object, *args: object, **kwargs: object) -> None:
+        raise FileExistsError("database backup `/workspace/backups/x.db` already exists")
+
+    monkeypatch.setattr(RecordingOrganiser, failingMethod, fail_command)
+
+    with pytest.raises(SystemExit) as error:
+        _run_cli(monkeypatch, tmp_path, argv)
+
+    assert error.value.code == 1
+    assert "database backup `/workspace/backups/x.db` already exists" in capsys.readouterr().err
+    logger = CliLogger.instances[-1]
+    assert any(
+        level == "error" and "database backup `/workspace/backups/x.db` already exists" in message
+        for level, message in logger.messages
+    )
+
+
+def test_main_unexpected_file_exists_error_exits_non_zero_with_the_verbose_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The error path does not rely on the session lookup that the verbose flag skips (DY-2109)."""
+
+    def fail_command(self: object, *args: object, **kwargs: object) -> None:
+        raise FileExistsError("output already in place")
+
+    monkeypatch.setattr(RecordingOrganiser, "prepare", fail_command)
+
+    with pytest.raises(SystemExit) as error:
+        _run_cli(monkeypatch, tmp_path, ["soxspipe", "prep", "-v"], parseArgv=["prep"])
+
+    assert error.value.code == 1
+    assert "output already in place" in capsys.readouterr().err
 
 
 def test_main_recipe_failure_exits_with_error_without_success_output(
@@ -1077,3 +1135,538 @@ def test_main_gives_the_reducer_unchanged_settings_without_no_stack(
 
     # ASSERT
     assert initCalls[0]["settings"] == STACKING_SETTINGS
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["nod", "frames", "--stare"],
+        ["nod_std", "frames", "--stare"],
+        ["nod", "frames", "--stare", "--no-stack"],
+        ["nod_std", "frames", "--no-stack", "--stare"],
+        ["-V", "nod", "frames", "-o", "out", "--stare"],
+    ],
+)
+def test_usage_accepts_stare_on_nod_and_nod_std(argv: list[str]) -> None:
+    """The docopt usage lets `--stare` through on the nodding commands, with or without `--no-stack`."""
+    clUtils = import_module("soxspipe.cl_utils")
+
+    parsed = parse_docopt(clUtils.__doc__, argv=argv)
+
+    assert parsed["--stare"] is True
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["stare", "frames", "--stare"],
+        ["stare_std", "frames", "--stare"],
+        ["offset", "frames", "--stare"],
+        ["reduce", "all", "--stare"],
+        ["reduce", "sof", "my.sof", "--stare"],
+        ["mbias", "frames", "--stare"],
+        ["prep", "--stare"],
+    ],
+)
+def test_usage_rejects_stare_on_other_commands(argv: list[str]) -> None:
+    """Only the nodding commands take `--stare`. The reducer follows the settings key instead."""
+    clUtils = import_module("soxspipe.cl_utils")
+
+    with pytest.raises(SystemExit):
+        parse_docopt(clUtils.__doc__, argv=argv)
+
+
+def test_usage_leaves_stare_off_by_default() -> None:
+    clUtils = import_module("soxspipe.cl_utils")
+
+    parsed = parse_docopt(clUtils.__doc__, argv=["nod", "frames"])
+
+    assert parsed["--stare"] is False
+
+
+@pytest.mark.parametrize("command", ["nod", "nod_std"])
+def test_main_builds_the_stare_recipe_in_nod_mode_when_stare_is_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    # ARRANGE
+    stareCalls: list[dict[str, object]] = []
+    nodCalls: list[dict[str, object]] = []
+
+    class RecordingStare:
+        def __init__(self, **kwargs: object) -> None:
+            stareCalls.append(kwargs)
+
+        def produce_product(self) -> str:
+            return "product.fits"
+
+    class RecordingNod(RecordingStare):
+        def __init__(self, **kwargs: object) -> None:
+            nodCalls.append(kwargs)
+
+    recipes = import_module("soxspipe.recipes")
+    monkeypatch.setattr(recipes, "soxs_stare", RecordingStare)
+    monkeypatch.setattr(recipes, "soxs_nod", RecordingNod)
+
+    # ACT
+    _run_cli(monkeypatch, tmp_path, ["soxspipe", command, "frames", "--stare"], settings=dict(STACKING_SETTINGS))
+
+    # ASSERT
+    assert nodCalls == []
+    assert len(stareCalls) == 1
+    assert stareCalls[0]["reduceNodAsStare"] is True
+    assert stareCalls[0]["inputFrames"] == "frames"
+    assert stareCalls[0]["settings"] == STACKING_SETTINGS
+
+
+def test_main_gives_the_stare_recipe_the_stacking_off_settings_for_stare_with_no_stack(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # ARRANGE
+    stareCalls: list[dict[str, object]] = []
+
+    class RecordingStare:
+        def __init__(self, **kwargs: object) -> None:
+            stareCalls.append(kwargs)
+
+        def produce_product(self) -> str:
+            return "product.fits"
+
+    monkeypatch.setattr(import_module("soxspipe.recipes"), "soxs_stare", RecordingStare)
+
+    # ACT
+    _run_cli(
+        monkeypatch,
+        tmp_path,
+        ["soxspipe", "nod", "frames", "--stare", "--no-stack"],
+        settings=dict(STACKING_SETTINGS),
+    )
+
+    # ASSERT
+    assert stareCalls[0]["reduceNodAsStare"] is True
+    assert stareCalls[0]["settings"] == _stacking_off(STACKING_SETTINGS)
+
+
+@pytest.mark.parametrize(
+    ("command", "settingsBlock", "expectsStare"),
+    [
+        ("nod", "soxs-nod", True),
+        ("nod_std", "soxs-nod-std", True),
+        ("nod", "soxs-nod-std", False),
+        ("nod_std", "soxs-nod", False),
+    ],
+)
+def test_main_follows_the_reduce_as_stare_key_without_the_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, settingsBlock: str, expectsStare: bool
+) -> None:
+    # ARRANGE
+    calls: dict[str, list[dict[str, object]]] = {"stare": [], "nod": []}
+
+    def recorder(name: str) -> type:
+        class Recording:
+            def __init__(self, **kwargs: object) -> None:
+                calls[name].append(kwargs)
+
+            def produce_product(self) -> str:
+                return "product.fits"
+
+        return Recording
+
+    recipes = import_module("soxspipe.recipes")
+    monkeypatch.setattr(recipes, "soxs_stare", recorder("stare"))
+    monkeypatch.setattr(recipes, "soxs_nod", recorder("nod"))
+    # THE CLI TREATS A "_STD_" INPUT AS A STANDARD, SO THE COMMAND NAME ALONE DOES NOT PICK THE BLOCK
+    inputFrames = "20251212T045200_VIS_NOD_STD_SOXS.sof" if command == "nod_std" else "20251212T045200_VIS_NOD_OBJ.sof"
+    settings = {**STACKING_SETTINGS, settingsBlock: {"reduce-as-stare": True}}
+
+    # ACT
+    _run_cli(monkeypatch, tmp_path, ["soxspipe", command, inputFrames], settings=settings)
+
+    # ASSERT
+    assert (len(calls["stare"]), len(calls["nod"])) == ((1, 0) if expectsStare else (0, 1))
+
+
+def test_main_writes_the_run_trailer_to_the_recipe_log_then_detaches_its_handlers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A programmatic ``main()`` caller must not keep the recipe's log handlers after the trailer is written."""
+    import logging
+
+    recipesModule = import_module("soxspipe.recipes")
+    toolkitModule = import_module("soxspipe.commonutils.toolkit")
+    sharedLog = logging.Logger("dy1704-cli", level=logging.DEBUG)
+    sharedLog.print = lambda message, **kwargs: sharedLog.log(logging.INFO + 5, message)
+    attached: list[logging.Handler] = []
+
+    class AttachingRecipe:
+        def __init__(self, **kwargs: Any) -> None:
+            toolkitModule.add_recipe_logger(kwargs["log"], str(tmp_path / "A" / "A.fits"))
+            attached.extend(kwargs["log"].handlers)
+
+        def produce_product(self) -> None:
+            return None
+
+    monkeypatch.setattr(recipesModule, "soxs_mbias", AttachingRecipe)
+
+    try:
+        _run_cli(monkeypatch, tmp_path, ["soxspipe", "mbias", "frames"], logger=sharedLog)
+        sharedLog.error("a later error")
+    finally:
+        for handler in list(sharedLog.handlers):
+            handler.close()
+            sharedLog.removeHandler(handler)
+
+    recipeLogText = (tmp_path / "A" / "A.log").read_text()
+    assert "Recipe Command: soxspipe mbias frames" in recipeLogText
+    assert "Recipe Run Time: 0s" in recipeLogText
+    assert not (tmp_path / "A" / "A_ERROR.log").exists()
+    assert attached
+
+
+def test_main_detaches_the_recipe_log_handlers_even_when_writing_the_trailer_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A failure while the run trailer is written must not leave the recipe's log handlers on the shared logger."""
+    import logging
+
+    recipesModule = import_module("soxspipe.recipes")
+    toolkitModule = import_module("soxspipe.commonutils.toolkit")
+    sharedLog = logging.Logger("dy2284-cli", level=logging.DEBUG)
+
+    def failing_print(message: object, **kwargs: object) -> None:
+        raise OSError("the terminal went away")
+
+    sharedLog.print = failing_print
+
+    class AttachingRecipe:
+        def __init__(self, **kwargs: Any) -> None:
+            toolkitModule.add_recipe_logger(kwargs["log"], str(tmp_path / "A" / "A.fits"))
+
+        def produce_product(self) -> None:
+            return None
+
+    monkeypatch.setattr(recipesModule, "soxs_mbias", AttachingRecipe)
+
+    try:
+        with pytest.raises(OSError, match="the terminal went away"):
+            _run_cli(monkeypatch, tmp_path, ["soxspipe", "mbias", "frames"], logger=sharedLog)
+        recipeHandlers = [handler for handler in sharedLog.handlers if handler.get_name() in ("recipeLog", "recipeErr")]
+    finally:
+        for handler in list(sharedLog.handlers):
+            handler.close()
+            sharedLog.removeHandler(handler)
+
+    assert recipeHandlers == []
+
+
+def _predict_by_marker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, existing: set[str]) -> list[tuple[object, ...]]:
+    """Make `predict_product_path` name a file in `tmp_path` by recipe and marker, and create those in ``existing``."""
+    calls: list[tuple[object, ...]] = []
+
+    def predict(*args: object, **kwargs: object) -> tuple[str, str]:
+        calls.append(args)
+        path = tmp_path / f"{args[1]}{args[2] if len(args) > 2 else ''}.fits"
+        if path.name in existing:
+            path.touch()
+        return str(path), "2025-12-11"
+
+    monkeypatch.setattr(import_module("soxspipe.commonutils.toolkit"), "predict_product_path", predict)
+    return calls
+
+
+def _recording_recipes(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, object]]]:
+    calls: dict[str, list[dict[str, object]]] = {"stare": [], "nod": []}
+
+    def recorder(name: str) -> type:
+        class Recording:
+            def __init__(self, **kwargs: object) -> None:
+                calls[name].append(kwargs)
+
+            def produce_product(self) -> str:
+                return "product.fits"
+
+        return Recording
+
+    recipes = import_module("soxspipe.recipes")
+    monkeypatch.setattr(recipes, "soxs_stare", recorder("stare"))
+    monkeypatch.setattr(recipes, "soxs_nod", recorder("nod"))
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("argv", "settings", "existing", "expectsRun"),
+    [
+        # THE KEY MAKES THE RUN A STARE-MODE RUN, SO AN EXISTING NOD PRODUCT IS NOT ITS PRODUCT
+        (
+            ["soxspipe", "nod", "x_NOD_OBJ.sof", "-s", "soxspipe.yaml"],
+            {"soxs-nod": {"reduce-as-stare": True}},
+            {"soxs-nod.fits"},
+            True,
+        ),
+        (
+            ["soxspipe", "nod", "x_NOD_OBJ.sof", "-s", "soxspipe.yaml"],
+            {"soxs-nod": {"reduce-as-stare": True}},
+            {"soxs-stare_STAREMODE.fits"},
+            False,
+        ),
+        (["soxspipe", "nod", "x_NOD_OBJ.sof", "-s", "soxspipe.yaml"], {}, {"soxs-nod.fits"}, False),
+        (["soxspipe", "nod", "x_NOD_OBJ.sof", "-s", "soxspipe.yaml"], {}, {"soxs-stare_STAREMODE.fits"}, True),
+        (["soxspipe", "nod", "x_NOD_OBJ.sof", "--stare"], {}, {"soxs-nod.fits"}, True),
+        (["soxspipe", "nod_std", "x_NOD_STD_FLUX.sof", "--stare"], {}, {"soxs-stare-std_STAREMODE.fits"}, False),
+    ],
+)
+def test_main_skips_a_nod_command_only_when_the_product_of_its_own_mode_exists(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    settings: dict[str, object],
+    existing: set[str],
+    expectsRun: bool,
+) -> None:
+    # ARRANGE
+    _predict_by_marker(monkeypatch, tmp_path, existing)
+    calls = _recording_recipes(monkeypatch)
+
+    # ACT
+    try:
+        _run_cli(monkeypatch, tmp_path, argv, settings={"workspace-root-dir": str(tmp_path), **settings})
+    except SystemExit as error:
+        assert error.code == 0
+
+    # ASSERT
+    assert (len(calls["nod"]) + len(calls["stare"]) == 1) is expectsRun
+    assert ("already exists" in capsys.readouterr().out) is not expectsRun
+
+
+def test_main_does_not_skip_a_nod_command_with_an_existing_product_when_overwrite_is_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # ARRANGE
+    _predict_by_marker(monkeypatch, tmp_path, {"soxs-nod.fits"})
+    calls = _recording_recipes(monkeypatch)
+
+    # ACT
+    _run_cli(monkeypatch, tmp_path, ["soxspipe", "-x", "nod", "x_NOD_OBJ.sof", "-s", "soxspipe.yaml"])
+
+    # ASSERT
+    assert len(calls["nod"]) == 1
+
+
+OUTPUT_DIR_CASES = [
+    pytest.param(
+        "nod",
+        "soxs_nod",
+        "soxs-nod",
+        "20251211T123456_NOD_OBJ",
+        "20251211T123456_NOD_OBJ_SPECTRUM.fits",
+        id="nod",
+    ),
+    pytest.param(
+        "mbias", "soxs_mbias", "soxs-mbias", "20251211T123456_MBIAS", "20251211T123456_MBIAS.fits", id="mbias"
+    ),
+]
+
+
+def _touch_product(root: Path, layout: str, recipeDir: str, productName: str) -> Path:
+    """Create an empty product under ``root`` in the ``layout`` directory and return its path."""
+    path = root / layout / "2025-12-10" / recipeDir / productName
+    path.parent.mkdir(parents=True)
+    path.touch()
+    return path
+
+
+def _run_with_recorded_recipe(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    argv: list[str],
+    recipeAttribute: str,
+    settings: dict[str, object] | None = None,
+) -> list[dict[str, object]]:
+    """Run the CLI in a ``tmp_path/workspace`` working directory, and return the constructor calls of the recipe."""
+    constructorCalls: list[dict[str, object]] = []
+
+    class RecordingRecipe:
+        def __init__(self, **kwargs: object) -> None:
+            constructorCalls.append(kwargs)
+
+        def produce_product(self) -> str:
+            return "product.fits"
+
+    monkeypatch.setattr(import_module("soxspipe.recipes"), recipeAttribute, RecordingRecipe)
+    try:
+        _run_cli(monkeypatch, tmp_path, argv, currentSession="S1", settings=settings)
+    except SystemExit as error:
+        assert error.code == 0
+    return constructorCalls
+
+
+@pytest.mark.parametrize(("command", "recipeAttribute", "recipeDir", "sofStem", "productName"), OUTPUT_DIR_CASES)
+def test_main_skips_a_command_whose_product_exists_only_under_the_output_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    recipeAttribute: str,
+    recipeDir: str,
+    sofStem: str,
+    productName: str,
+) -> None:
+    # ARRANGE
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    outputDir = tmp_path / "output"
+    _touch_product(outputDir, "reduced", recipeDir, productName)
+
+    # ACT
+    calls = _run_with_recorded_recipe(
+        monkeypatch, tmp_path, ["soxspipe", command, f"{sofStem}.sof", "-o", str(outputDir)], recipeAttribute
+    )
+
+    # ASSERT
+    assert calls == []
+    assert "already exists" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("command", "recipeAttribute", "recipeDir", "sofStem", "productName"), OUTPUT_DIR_CASES)
+def test_main_runs_a_command_whose_product_exists_only_in_the_working_directory_when_output_is_given(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    recipeAttribute: str,
+    recipeDir: str,
+    sofStem: str,
+    productName: str,
+) -> None:
+    # ARRANGE
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    _touch_product(workspace, "sessions/S1/reduced", recipeDir, productName)
+    outputDir = tmp_path / "output"
+    outputDir.mkdir()
+
+    # ACT
+    calls = _run_with_recorded_recipe(
+        monkeypatch, tmp_path, ["soxspipe", command, f"{sofStem}.sof", "-o", str(outputDir)], recipeAttribute
+    )
+
+    # ASSERT
+    assert len(calls) == 1
+    assert "already exists" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extraArguments", [[], ["-s", "soxspipe.yaml"]], ids=["sof-only", "with-settings"])
+@pytest.mark.parametrize(("command", "recipeAttribute", "recipeDir", "sofStem", "productName"), OUTPUT_DIR_CASES)
+def test_main_skips_a_command_whose_product_exists_in_the_working_directory_session_without_output(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extraArguments: list[str],
+    command: str,
+    recipeAttribute: str,
+    recipeDir: str,
+    sofStem: str,
+    productName: str,
+) -> None:
+    # ARRANGE
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    _touch_product(workspace, "sessions/S1/reduced", recipeDir, productName)
+
+    # ACT
+    calls = _run_with_recorded_recipe(
+        monkeypatch,
+        tmp_path,
+        ["soxspipe", command, f"{sofStem}.sof", *extraArguments],
+        recipeAttribute,
+        settings={},
+    )
+
+    # ASSERT
+    assert calls == []
+    assert "already exists" in capsys.readouterr().out
+
+
+OUTPUT_ARGV_FORMS = [
+    pytest.param(lambda sof, out: ["soxspipe", "mbias", sof, "-o", out], id="output-after-the-sof"),
+    pytest.param(lambda sof, out: ["soxspipe", "mbias", "-o", out, sof], id="output-before-the-sof"),
+    pytest.param(lambda sof, out: ["soxspipe", "mbias", sof, f"--output={out}"], id="long-option-with-equals"),
+    pytest.param(lambda sof, out: ["soxspipe", "-d", "mbias", sof, "-o", out], id="a-flag-before-the-command"),
+    pytest.param(lambda sof, out: ["soxspipe", "mbias", sof, "-o", out, "-s", "soxspipe.yaml"], id="with-settings"),
+]
+
+
+@pytest.mark.parametrize("makeArgv", OUTPUT_ARGV_FORMS)
+def test_main_skips_a_recipe_command_in_every_argument_form_when_the_product_exists_under_the_output_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    makeArgv: Callable[[str, str], list[str]],
+) -> None:
+    # ARRANGE
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    outputDir = tmp_path / "output"
+    _touch_product(outputDir, "reduced", "soxs-mbias", "20251211T123456_MBIAS.fits")
+
+    # ACT
+    calls = _run_with_recorded_recipe(
+        monkeypatch, tmp_path, makeArgv("20251211T123456_MBIAS.sof", str(outputDir)), "soxs_mbias"
+    )
+
+    # ASSERT
+    assert calls == []
+    assert "already exists" in capsys.readouterr().out
+
+
+def test_main_runs_a_recipe_command_over_an_existing_product_when_overwrite_is_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ARRANGE
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    outputDir = tmp_path / "output"
+    _touch_product(outputDir, "reduced", "soxs-mbias", "20251211T123456_MBIAS.fits")
+
+    # ACT
+    calls = _run_with_recorded_recipe(
+        monkeypatch,
+        tmp_path,
+        ["soxspipe", "-x", "mbias", "20251211T123456_MBIAS.sof", "-o", str(outputDir)],
+        "soxs_mbias",
+    )
+
+    # ASSERT
+    assert len(calls) == 1
+    assert "already exists" not in capsys.readouterr().out
+
+
+def test_main_skips_a_nod_command_whose_product_exists_under_the_settings_workspace_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ARRANGE
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    workspaceRoot = tmp_path / "root"
+    _touch_product(workspaceRoot, "reduced", "soxs-nod", "20251211T123456_NOD_OBJ_SPECTRUM.fits")
+
+    # ACT
+    calls = _run_with_recorded_recipe(
+        monkeypatch,
+        tmp_path,
+        ["soxspipe", "nod", "20251211T123456_NOD_OBJ.sof", "-s", "soxspipe.yaml"],
+        "soxs_nod",
+        settings={"workspace-root-dir": str(workspaceRoot)},
+    )
+
+    # ASSERT
+    assert calls == []
+    assert "already exists" in capsys.readouterr().out

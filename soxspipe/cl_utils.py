@@ -10,6 +10,7 @@ Usage:
     soxspipe session ((ls|new|<sessionId>)|new <sessionId>)
     soxspipe list (ob|sof) [<workspaceDirectory> -s <pathToSettingsFile>]
     soxspipe raw sof <sofFile> [<workspaceDirectory> -s <pathToSettingsFile>]
+    soxspipe check-phase3 <file>...
     soxspipe [-Vxd] mdark <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile>]
     soxspipe [-Vxd] mbias <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile>]
     soxspipe [-Vxd] disp_solution <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --poly=<ooww>]
@@ -17,7 +18,7 @@ Usage:
     soxspipe [-Vxd] mflat <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile>]
     soxspipe [-Vxd] spat_solution <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --poly=<oowwss>]
     soxspipe [-Vxd] (stare|stare_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
-    soxspipe [-Vxd] (nod|nod_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
+    soxspipe [-Vxd] (nod|nod_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack --stare]
     soxspipe [-Vxd] offset <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
     soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]
 
@@ -31,6 +32,7 @@ Options:
     reduce all                             reduce all of the data in a workspace.
     reduce sof                             reduce a single science object SOF file.
     raw sof                                export all the raw frames needed to reduce a science object SOF file to a directory called `exported` in the current working directory.
+    check-phase3                           check ESO Phase 3 products against the standard; exits 1 if any file fails
 
     mbias                                  the master bias recipe
     mdark                                  the master dark recipe
@@ -65,6 +67,7 @@ Options:
     -w, --watch                            watch the workspace and reduce new raw data as it is added (similar to 'watch' mode but runs in the foreground)
     -x, --overwrite                        overwrite existing products
     --no-stack                             extract each frame or cycle on its own, not stacked (use -x to redo a SOF)
+    --stare                                reduce nodding frames in stare mode (nod and nod_std only)
     --poly=<ORDERS>                        polynomial degrees (overrides parameters found in setting file). oowwss = order_x,order_y,wavelength_x,wavelength_y,slit_x,slit_y e.g. 345435. od = order,dispersion-axis
     --vlt                                  only use this flag if setting up a workspace on a VLT environment workstation
 """
@@ -81,6 +84,24 @@ from docopt import docopt
 from fundamentals import times, tools
 
 os.environ["TERM"] = "vt100"
+
+# `fundamentals.tools` EXECS EACH DOCOPT KEY AS A PYTHON VARIABLE NAME, AND `check-phase3` IS NOT A VALID ONE.
+# THE COMMAND RUNS BEFORE `tools`, SO ITS LINES ARE LEFT OUT OF THE USAGE TEXT THAT `tools` READS.
+TOOLS_DOC = "\n".join(line for line in __doc__.split("\n") if "check-phase3" not in line)
+
+# THE SINGLE-RECIPE COMMANDS WHOSE PRODUCT IS CHECKED BEFORE THE SETTINGS LOAD. THE NOD COMMANDS WAIT FOR
+# THEIR SETTINGS, WHICH CHOOSE THE NOD OR THE STARE MODE
+QUICK_SKIP_COMMANDS = (
+    "mdark",
+    "mbias",
+    "disp_solution",
+    "order_centres",
+    "mflat",
+    "spat_solution",
+    "stare",
+    "stare_std",
+    "offset",
+)
 
 
 def tab_complete(text, state):
@@ -107,15 +128,20 @@ def _prepared_organiser(log, rootDir, vlt=False, **prepareArguments):
     **Raises:**
 
     - `SystemExit` (status 1), chained from the `DatabasePreservationError`, when a database rebuild is refused,
-      or from the `OutdatedWorkspaceError`, when the workspace was made by an older soxspipe
+      from the `OutdatedWorkspaceError`, when the workspace was made by an older soxspipe, or from the
+      `LooseRawFrameError`, when a frame sits directly in the VLT raw folder
     """
     from soxspipe.commonutils import data_organiser
-    from soxspipe.commonutils.data_organiser import DatabasePreservationError, OutdatedWorkspaceError
+    from soxspipe.commonutils.data_organiser import (
+        DatabasePreservationError,
+        LooseRawFrameError,
+        OutdatedWorkspaceError,
+    )
 
     try:
         do = data_organiser(log=log, rootDir=rootDir, vlt=vlt)
         do.prepare(**prepareArguments)
-    except (DatabasePreservationError, OutdatedWorkspaceError) as error:
+    except (DatabasePreservationError, LooseRawFrameError, OutdatedWorkspaceError) as error:
         _exit_with_message(error)
     return do
 
@@ -159,6 +185,78 @@ def _pool_size_from_cores(cores, multiprocess):
     return poolSize
 
 
+def _is_sof_name(inputFrames):
+    """*return True when the ``<inputFrames>`` argument names a SOF file*
+
+    **Key Arguments:**
+
+    - ``inputFrames`` -- the ``<inputFrames>`` argument of the command
+
+    **Return:**
+
+    - ``isSof`` -- True when the argument ends in ``.sof``
+    """
+    return bool(inputFrames) and len(inputFrames) > 3 and inputFrames.split(".")[-1].lower() == "sof"
+
+
+def _exit_if_product_exists(productPath):
+    """*print a message and exit with status 0 when the product at the predicted path exists*
+
+    **Key Arguments:**
+
+    - ``productPath`` -- the predicted path of the product of the recipe
+    """
+    if os.path.exists(productPath):
+        basename = os.path.basename(productPath)
+        print(
+            f"The product of this recipe already exists: `{basename}`. "
+            "To overwrite this product, rerun the pipeline command with the overwrite flag (-x)."
+        )
+        sys.exit(0)
+
+
+def _exit_if_recipe_product_exists(arguments, outputDir):
+    """*print a message and exit with status 0 when the product of a single-recipe command already exists*
+
+    This runs before the settings load, so it can only see the ``-o`` output directory. A nod command is left to
+    ``_exit_if_nod_product_exists``, because the settings choose its nod or stare mode. A command without a SOF
+    file, or with the overwrite flag, has nothing to check.
+
+    **Key Arguments:**
+
+    - ``arguments`` -- the parsed command line
+    - ``outputDir`` -- the ``-o`` output directory, where the recipe writes its product. *None* when it is not given,
+      and the workspace in the current working directory is used
+    """
+    from soxspipe.commonutils import toolkit
+
+    command = next((name for name in QUICK_SKIP_COMMANDS if arguments.get(name)), None)
+    inputFrames = arguments.get("<inputFrames>")
+    if not command or arguments.get("--overwrite") or not _is_sof_name(inputFrames):
+        return
+    productPath, _ = toolkit.predict_product_path(inputFrames, f"soxs-{command}", outputDir=outputDir)
+    _exit_if_product_exists(productPath)
+
+
+def _exit_if_nod_product_exists(settings, inputFrames, isRequested):
+    """*print a message and exit with status 0 when the product of a nod or nod_std command already exists*
+
+    The product is that of the mode the recipe runs in: the nod mode, or the stare mode that ``--stare`` or the
+    ``reduce-as-stare`` setting chooses. Only a SOF file has a predicted product.
+
+    **Key Arguments:**
+
+    - ``settings`` -- the settings dictionary
+    - ``inputFrames`` -- the ``<inputFrames>`` argument of the command
+    - ``isRequested`` -- True when the command has ``--stare``
+    """
+    from soxspipe.commonutils.stare_mode import predicted_nod_product_path
+
+    if not _is_sof_name(inputFrames):
+        return
+    _exit_if_product_exists(predicted_nod_product_path(settings, inputFrames, isRequested))
+
+
 def main(arguments=None):
     """
     *The main function used when `cl_utils.py` is run as a single script from the cl, or when installed as a cl command*
@@ -166,40 +264,40 @@ def main(arguments=None):
     # DETERMINE CURRENT DATA-REDUCTION SESSION
     from fundamentals.logs import emptyLogger
 
-    from soxspipe.commonutils import data_organiser
+    from soxspipe.commonutils import data_organiser, toolkit
     from soxspipe.commonutils.data_organiser import DatabasePreservationError, _UnsafePathError
+    from soxspipe.commonutils.scratch import removing_new_scratch
 
     arguments = docopt(__doc__)
+    if arguments["check-phase3"]:
+        # THE CHECKER READS THE FILES NAMED ON THE COMMAND LINE ONLY: NO WORKSPACE, SESSION OR SETTINGS
+        from soxspipe.commonutils.phase3_check import check_phase3_command
+
+        sys.exit(check_phase3_command(arguments["<file>"]))
     if arguments["<workspaceDirectory>"]:
         # CHANGE INTO WORKSPACE DIRECTORY
         os.chdir(arguments["<workspaceDirectory>"])
     arguments["<workspaceDirectory>"] = "."
+    outputDir = arguments.get("--output")
+
+    # QUICKLY SKIP IF PRODUCT EXIST
+    _exit_if_recipe_product_exists(arguments, outputDir)
 
     # setup the command-line util settings
     arguments = None
 
-    # QUICKLY SKIP IF PRODUCT EXIST
-    if len(sys.argv[1:]) == 2 or len(sys.argv[1:]) == 4:
-        if len(sys.argv[2]) > 3 and sys.argv[2].split(".")[-1].lower() == "sof":
-            from soxspipe.commonutils import toolkit
-
-            productPath, startNightDate = toolkit.predict_product_path(sys.argv[2])
-            if os.path.exists(productPath):
-                basename = os.path.basename(productPath)
-                print(
-                    f"The product of this recipe already exists: `{basename}`. To overwrite this product, rerun the pipeline command with the overwrite flag (-x)."
-                )
-                sys.exit(0)
+    clCommand = sys.argv[0].split("/")[-1] + " " + " ".join(sys.argv[1:])
 
     if "-v" not in sys.argv:
         eLog = emptyLogger()
         try:
             do = data_organiser(log=eLog, rootDir=".")
-            currentSession, allSessions = do.session_list(silent=True)
+            try:
+                currentSession, allSessions = do.session_list(silent=True)
+            finally:
+                do.close()
         except (_UnsafePathError, DatabasePreservationError) as error:
             _exit_with_message(error)
-
-        clCommand = sys.argv[0].split("/")[-1] + " " + " ".join(sys.argv[1:])
 
         if "-s" not in sys.argv and "prep" not in sys.argv and "session" not in sys.argv and currentSession:
             settingsFile = f"./sessions/{currentSession}/soxspipe.yaml"
@@ -208,19 +306,21 @@ def main(arguments=None):
             sys.argv.append(settingsFile)
 
         if "prep" in sys.argv or "watch" in sys.argv or ("reduce" in sys.argv and "-s" not in sys.argv):
-            arguments = docopt(__doc__)
+            arguments = docopt(TOOLS_DOC)
             if "--settings" in arguments.keys():
                 del arguments["--settings"]
 
     su = tools(
         arguments=arguments,
-        docString=__doc__,
+        docString=TOOLS_DOC,
         logLevel="WARNING",
         options_first=False,
         projectName="soxspipe",
         defaultSettingsFile=False,
     )
     arguments, settings, log, dbConn = su.setup()
+    toolkit.route_warnings_to_console(log)
+    toolkit.ignore_expected_library_warnings()
 
     arguments["workspaceDirectory"] = "."
     arguments["--settings"] = "./soxspipe.yaml"
@@ -299,136 +399,142 @@ def main(arguments=None):
 
     try:
         # PACK UP SOME OF THE CL SWITCHES INTO SETTINGS DICTIONARY
-        if a["outputFlag"]:
-            settings["workspace-root-dir"] = a["outputFlag"]
+        if outputDir:
+            settings["workspace-root-dir"] = outputDir
 
         command = (" ").join(sys.argv)
 
-        if a["mbias"]:
-            from soxspipe.recipes import soxs_mbias
+        if (a["nod"] or a["nod_std"]) and not a["overwriteFlag"]:
+            _exit_if_nod_product_exists(settings, a["inputFrames"], a["stareFlag"])
 
-            recipe = soxs_mbias(
-                log=log,
-                settings=settings,
-                inputFrames=a["inputFrames"],
-                verbose=verbose,
-                overwrite=a["overwriteFlag"],
-                command=command,
-                debug=a["debugFlag"],
-            )
-            mbiasFrame = recipe.produce_product()
+        # ONE SCOPE FOR EVERY SINGLE-RECIPE COMMAND: A RECIPE THAT RAISES MUST NOT LEAVE ITS SCRATCH DIRECTORY BEHIND
+        with removing_new_scratch(log, settings):
+            if a["mbias"]:
+                from soxspipe.recipes import soxs_mbias
 
-        if a["mdark"]:
-            from soxspipe.recipes import soxs_mdark
+                recipe = soxs_mbias(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                )
+                mbiasFrame = recipe.produce_product()
 
-            recipe = soxs_mdark(
-                log=log,
-                settings=settings,
-                inputFrames=a["inputFrames"],
-                verbose=verbose,
-                overwrite=a["overwriteFlag"],
-                command=command,
-                debug=a["debugFlag"],
-            )
-            mdarkFrame = recipe.produce_product()
+            if a["mdark"]:
+                from soxspipe.recipes import soxs_mdark
 
-        if a["disp_solution"]:
-            from soxspipe.recipes import soxs_disp_solution
+                recipe = soxs_mdark(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                )
+                mdarkFrame = recipe.produce_product()
 
-            disp_map = soxs_disp_solution(
-                log=log,
-                settings=settings,
-                inputFrames=a["inputFrames"],
-                verbose=verbose,
-                overwrite=a["overwriteFlag"],
-                polyOrders=a["polyFlag"],
-                command=command,
-                debug=a["debugFlag"],
-            ).produce_product()
+            if a["disp_solution"]:
+                from soxspipe.recipes import soxs_disp_solution
 
-        if a["order_centres"]:
-            from soxspipe.recipes import soxs_order_centres
+                disp_map = soxs_disp_solution(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    polyOrders=a["polyFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                ).produce_product()
 
-            order_table = soxs_order_centres(
-                log=log,
-                settings=settings,
-                inputFrames=a["inputFrames"],
-                verbose=verbose,
-                overwrite=a["overwriteFlag"],
-                polyOrders=a["polyFlag"],
-                command=command,
-                debug=a["debugFlag"],
-            ).produce_product()
+            if a["order_centres"]:
+                from soxspipe.recipes import soxs_order_centres
 
-        if a["spat_solution"]:
-            from soxspipe.recipes import soxs_spatial_solution
+                order_table = soxs_order_centres(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    polyOrders=a["polyFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                ).produce_product()
 
-            disp_map = soxs_spatial_solution(
-                log=log,
-                settings=settings,
-                inputFrames=a["inputFrames"],
-                verbose=verbose,
-                overwrite=a["overwriteFlag"],
-                polyOrders=a["polyFlag"],
-                command=command,
-                debug=a["debugFlag"],
-            ).produce_product()
+            if a["spat_solution"]:
+                from soxspipe.recipes import soxs_spatial_solution
 
-        if a["mflat"]:
-            from soxspipe.recipes import soxs_mflat
+                disp_map = soxs_spatial_solution(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    polyOrders=a["polyFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                ).produce_product()
 
-            recipe = soxs_mflat(
-                log=log,
-                settings=settings,
-                inputFrames=a["inputFrames"],
-                verbose=verbose,
-                overwrite=a["overwriteFlag"],
-                command=command,
-                debug=a["debugFlag"],
-            )
-            mflatFrame = recipe.produce_product()
+            if a["mflat"]:
+                from soxspipe.recipes import soxs_mflat
 
-        if a["stare"] or a["stare_std"]:
-            from soxspipe.recipes import soxs_stare
+                recipe = soxs_mflat(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                )
+                mflatFrame = recipe.produce_product()
 
-            recipe = soxs_stare(
-                log=log,
-                settings=settings,
-                inputFrames=a["inputFrames"],
-                verbose=verbose,
-                overwrite=a["overwriteFlag"],
-                command=command,
-                debug=a["debugFlag"],
-            )
-            reducedStare = recipe.produce_product()
+            if a["stare"] or a["stare_std"]:
+                from soxspipe.recipes import soxs_stare
 
-        if a["nod"] or a["nod_std"]:
-            from soxspipe.recipes import soxs_nod
+                recipe = soxs_stare(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                )
+                reducedStare = recipe.produce_product()
 
-            recipe = soxs_nod(
-                log=log,
-                settings=settings,
-                inputFrames=a["inputFrames"],
-                verbose=verbose,
-                overwrite=a["overwriteFlag"],
-                command=command,
-                debug=a["debugFlag"],
-            )
-            reducedNod = recipe.produce_product()
+            if a["nod"] or a["nod_std"]:
+                from soxspipe.commonutils.stare_mode import nod_recipe
 
-        if a["offset"]:
-            from soxspipe.recipes import soxs_offset
+                recipe = nod_recipe(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    isRequested=a["stareFlag"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                )
+                reducedNod = recipe.produce_product()
 
-            recipe = soxs_offset(
-                log=log,
-                settings=settings,
-                inputFrames=a["inputFrames"],
-                verbose=verbose,
-                overwrite=a["overwriteFlag"],
-                command=command,
-                debug=a["debugFlag"],
-            )
-            reducedOffset = recipe.produce_product()
+            if a["offset"]:
+                from soxspipe.recipes import soxs_offset
+
+                recipe = soxs_offset(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                )
+                reducedOffset = recipe.produce_product()
 
         if a["prep"]:
             _prepared_organiser(log, rootDir=a["workspaceDirectory"], vlt=a["vltFlag"], refresh=a["refreshFlag"])
@@ -516,10 +622,13 @@ def main(arguments=None):
                     )
                 return
 
-    except FileExistsError:
-        sys.exit(0)
+    except (FileExistsError, _UnsafePathError) as error:
+        # A RECIPE THAT FINDS ITS PRODUCT OR ERROR LOG ALREADY IN PLACE EXITS 0; ANY OTHER FileExistsError IS AN ERROR
+        if isinstance(error, FileExistsError):
+            from soxspipe.recipes.base_recipe import RecipeProductExistsError
 
-    except _UnsafePathError as error:
+            if isinstance(error, RecipeProductExistsError):
+                sys.exit(0)
         log.error(f"{error}\n{clCommand}", exc_info=True)
         _exit_with_message(error)
 
@@ -609,8 +718,14 @@ def main(arguments=None):
                     thisLog.error(refusal.__cause__)
                     raise
 
+                # THE ORGANISER IS ONLY NEEDED FOR THE SESSION LOOKUP; RELEASE ITS CONNECTION BEFORE REDUCING
+                try:
+                    sessionLookup = None if currentSession else do.session_list(silent=True)
+                finally:
+                    do.close()
+
                 if not currentSession:
-                    currentSession, allSessions = do.session_list(silent=True)
+                    currentSession, allSessions = sessionLookup
 
                     if currentSession:
                         import logging
@@ -629,7 +744,7 @@ def main(arguments=None):
                         arguments["--settings"] = settingsFile
                         su = tools(
                             arguments=arguments,
-                            docString=__doc__,
+                            docString=TOOLS_DOC,
                             logLevel="WARNING",
                             options_first=False,
                             projectName="soxspipe",
@@ -664,7 +779,7 @@ def main(arguments=None):
 
     su = tools(
         arguments=arguments,
-        docString=__doc__,
+        docString=TOOLS_DOC,
         logLevel="WARNING",
         options_first=False,
         projectName="soxspipe",
@@ -693,8 +808,12 @@ def main(arguments=None):
     sys.argv[0] = os.path.basename(sys.argv[0])
 
     if not a["prep"] and not a["session"] and not a["reduce"] and not a["watch"] and not a["list"]:
-        log.print(f"\nRecipe Command: {(' ').join(sys.argv)}")
-        log.print(f"Recipe Run Time: {runningTime}\n\n")
+        try:
+            log.print(f"\nRecipe Command: {(' ').join(sys.argv)}")
+            log.print(f"Recipe Run Time: {runningTime}\n\n")
+        finally:
+            # THE TRAILER IS THE RECIPE'S LAST MESSAGE, SO A LATER ERROR MUST NOT REACH ITS LOG FILES
+            toolkit.remove_recipe_logger(log)
         print(f"{'=' * 70}\n")
 
     return

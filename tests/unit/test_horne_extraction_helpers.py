@@ -16,6 +16,7 @@ from astropy.nddata import CCDData, StdDevUncertainty
 
 from soxspipe.commonutils.extraction_notes import extraction_note_logger
 from soxspipe.commonutils.horne_extraction import (
+    FlatPassHandoff,
     _slit_edge_truncated_columns,
     _sort_and_clean_extractions,
     _unsupported_pixel_mask,
@@ -24,20 +25,29 @@ from soxspipe.commonutils.horne_extraction import (
     extract_single_order,
     fit_object_profile,
     generate_masks,
-    FlatPassHandoff,
     horne_extraction,
     profile_clip_cap_rows,
 )
-from tests.factories import instrument_header, product_table
+from soxspipe.commonutils.phase3 import PER_ARM_MODE
+from tests.factories import instrument_header, product_table, qc_table, soxs_merge_extractor
+from tests.factories.disp_tab import disp_tab_with_qcs
+from tests.factories.flux_calibration import calibrate_spectrum
 from tests.unit._plot_spies import probe_on_savefig
 
 pytestmark = pytest.mark.unit
 
+# A FLAT RESPONSE THAT COVERS THE SYNTHETIC NIR ORDERS OF THE EMPTY-ORDER TEST
+RESPONSE_WAVES = [900.0, 1100.0]
+
 
 def _extractor(log: object) -> horne_extraction:
+    """A bare extractor. It is an X-Shooter one, so the order merge tests here pin the linear grid and ``np.interp``
+    that X-Shooter keeps; the SOXS log-wavelength merge is tested in ``test_merge_on_log_grid`` (DY-2348)."""
     extractor = object.__new__(horne_extraction)
     extractor.log = log
+    extractor.inst = "XSHOOTER"
     extractor.notFlattened = ""
+    extractor.recipeSettings = {}
     return extractor
 
 
@@ -120,10 +130,10 @@ def _configure_synthetic_orchestration(
     extractor.turnOffMP = True
     extractor.clippingSigma = 3.0
     extractor.clippingIterationLimit = 2
-    extractor.globalClippingSigma = 3.0
     extractor.axisA = "x"
     extractor.axisB = "y"
-    extractor.recipeSettings = {"horne-extraction-profile-poly-order": 2}
+    # THE TELLURIC-LINE SHIFT QC HAS ITS OWN TESTS (test_horne_telluric_shift.py); THIS SCENE PINS THE ORCHESTRATION
+    extractor.recipeSettings = {"horne-extraction-profile-poly-order": 2, "measure-telluric-shift": False}
     extractor.recipeName = "soxs-stare"
     extractor.dateObs = "2024-01-02T03:04:05"
     extractor.notFlattened = ""
@@ -339,8 +349,15 @@ def _construct_extractor(
     omitHeaderKeys: tuple[str, ...] = (),
     scienceHeaders: object = False,
     slitOffsetsArcsec: object = None,
+    unflattenedLevel: float | None = None,
+    extraRecipeSettings: dict[str, object] | None = None,
+    constructorArguments: dict[str, object] | None = None,
 ) -> tuple[horne_extraction, dict[str, object]]:
-    """Build an extractor through its real constructor, with synthetic trace detection."""
+    """Build an extractor through its real constructor, with synthetic trace detection.
+
+    The sky-subtracted frame is all ones. ``unflattenedLevel`` gives the unflattened frame that constant value instead
+    of passing the sky-subtracted frame as both.
+    """
     import soxspipe.commonutils as commonutils
     import soxspipe.commonutils.toolkit as toolkit
     from soxspipe.commonutils.base_util import base_util
@@ -359,6 +376,9 @@ def _construct_extractor(
         mask=np.zeros((3, 3), dtype=bool),
         uncertainty=StdDevUncertainty(np.ones((3, 3)), unit=u.electron),
     )
+    unflattenedFrame = frame if unflattenedLevel is None else frame.copy()
+    if unflattenedLevel is not None:
+        unflattenedFrame.data[:] = unflattenedLevel
     orderPixels = pd.DataFrame(
         {
             "order": [10, 10],
@@ -424,10 +444,10 @@ def _construct_extractor(
             "horne-extraction-slit-length": slitLength,
             "horne-extraction-profile-clipping-sigma": 3.0,
             "horne-extraction-profile-clipping-iteration-count": 2,
-            "horne-extraction-profile-global-clipping-sigma": 4.0,
+            **(extraRecipeSettings or {}),
         },
         skySubtractedFrame=frame,
-        unflattenedFrame=frame,
+        unflattenedFrame=unflattenedFrame,
         twoDMapPath="two-d-map.fits",
         recipeName=recipeName,
         qcTable=pd.DataFrame(),
@@ -441,6 +461,7 @@ def _construct_extractor(
         notFlattened=notFlattened,
         scienceHeaders=scienceHeaders,
         slitOffsetsArcsec=slitOffsetsArcsec,
+        **(constructorArguments or {}),
     )
 
     return extractor, captured
@@ -466,6 +487,118 @@ def test_constructor_prepares_vis_extraction_after_trace_detection(
     assert extractor.imageMap["wavelength"].tolist() == [500.0]
     assert captured["recipeName"] == "soxs-stare"
     assert captured["locationSetIndex"] == 2
+
+
+def test_constructor_reads_the_ndit_card_of_the_sky_subtracted_frame(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sky-line S/N gate needs the frame's NDIT (DY-2323)."""
+    extractor, _ = _construct_extractor(
+        log,
+        monkeypatch,
+        headerOverrides={"DET_NDIT": 4},
+        recipeName="soxs-stare",
+        locationSetIndex=None,
+    )
+
+    assert extractor.ndit == 4
+
+
+def test_constructor_takes_ndit_as_one_when_the_frame_has_no_ndit_card(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extractor, _ = _construct_extractor(
+        log,
+        monkeypatch,
+        headerOverrides={},
+        recipeName="soxs-stare",
+        locationSetIndex=None,
+    )
+
+    assert extractor.ndit == 1
+
+
+def test_constructor_keeps_the_read_noise_the_recipe_passes(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sky-line S/N gate uses the recipe's resolved read noise (DY-2323)."""
+    extractor, _ = _construct_extractor(
+        log,
+        monkeypatch,
+        headerOverrides={},
+        recipeName="soxs-stare",
+        locationSetIndex=None,
+        constructorArguments={"readNoise": 5.5},
+    )
+
+    assert extractor.readNoise == 5.5
+
+
+def test_constructor_has_no_recipe_read_noise_by_default(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extractor, _ = _construct_extractor(
+        log, monkeypatch, headerOverrides={}, recipeName="soxs-stare", locationSetIndex=None
+    )
+
+    assert extractor.readNoise is None
+
+
+def _sky_line_order(wavelength: np.ndarray) -> pd.DataFrame:
+    """An order with a flat sky of 16 e- and one 20 e- sky line at 510 nm."""
+    sky = np.full_like(wavelength, 16.0) + 20.0 * np.exp(-0.5 * ((wavelength - 510.0) / 0.08) ** 2)
+    return pd.DataFrame({"wavelengthMean": wavelength, "skyFlux": sky})
+
+
+def test_order_sky_line_snrs_use_the_recipe_read_noise_when_it_is_given(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate reads the resolved read noise, not the detector default of the extractor's own lookup."""
+    orderDF = _sky_line_order(np.arange(500.0, 520.0, 0.05))
+    extractor = _extractor(log)
+    extractor.detectorParams = {"ron": 3.0}
+    extractor.readNoise = 6.0
+    monkeypatch.setattr(extractor, "_get_local_skylines_for_order", lambda *_: (None, np.array([510.0])), raising=False)
+
+    snrs = extractor._order_sky_line_snrs(orderDF, 10)
+
+    # 20 / SQRT(16 + 6^2)
+    assert snrs == pytest.approx([20.0 / np.sqrt(52.0)], rel=1e-6)
+
+
+def test_order_sky_line_snrs_use_the_detector_default_read_noise_when_the_recipe_gives_none(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orderDF = _sky_line_order(np.arange(500.0, 520.0, 0.05))
+    extractor = _extractor(log)
+    extractor.detectorParams = {"ron": 3.0}
+    monkeypatch.setattr(extractor, "_get_local_skylines_for_order", lambda *_: (None, np.array([510.0])), raising=False)
+
+    snrs = extractor._order_sky_line_snrs(orderDF, 10)
+
+    # 20 / SQRT(16 + 3^2)
+    assert snrs == pytest.approx([4.0], rel=1e-6)
+
+
+@pytest.mark.parametrize("ndit", [1, 4])
+def test_order_sky_line_snrs_follow_the_extractor_ndit(log: object, monkeypatch: pytest.MonkeyPatch, ndit: int) -> None:
+    """The gate's sky-line S/N is the NDIT 1 value times sqrt(NDIT) (DY-2323)."""
+    wavelength = np.arange(500.0, 520.0, 0.05)
+    sky = np.full_like(wavelength, 16.0)
+    sky += 20.0 * np.exp(-0.5 * ((wavelength - 510.0) / 0.08) ** 2)
+    orderDF = pd.DataFrame({"wavelengthMean": wavelength, "skyFlux": sky})
+    extractor = _extractor(log)
+    extractor.detectorParams = {"ron": 3.0}
+    extractor.ndit = ndit
+    monkeypatch.setattr(extractor, "_get_local_skylines_for_order", lambda *_: (None, np.array([510.0])), raising=False)
+
+    snrs = extractor._order_sky_line_snrs(orderDF, 10)
+
+    assert snrs == pytest.approx([4.0 * np.sqrt(ndit)], rel=1e-6)
 
 
 def test_constructor_hands_the_slit_offsets_to_trace_detection(
@@ -546,6 +679,45 @@ def test_constructor_tells_trace_detection_whether_the_extraction_is_not_flatten
     )
 
     assert captured["notFlattened"] is notFlattened
+
+
+@pytest.mark.parametrize("notFlattened", [False, True])
+def test_constructor_extracts_from_the_sky_subtracted_frame_the_caller_passes(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    notFlattened: bool,
+) -> None:
+    """The not-flattened pass reads the frame passed as ``skySubtractedFrame``, not the unflattened frame (DY-1976)."""
+    extractor, _ = _construct_extractor(
+        log,
+        monkeypatch,
+        headerOverrides={},
+        recipeName="soxs-stare",
+        locationSetIndex=False,
+        notFlattened=notFlattened,
+        unflattenedLevel=5.0,
+    )
+
+    np.testing.assert_array_equal(extractor.skySubtractedFrame.data, np.ones((3, 3)))
+    np.testing.assert_array_equal(extractor.unflattenedFrame.data, np.full((3, 3), 5.0))
+
+
+def test_constructor_ignores_the_removed_global_clipping_sigma_key_in_a_workspace_settings_file(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A workspace ``soxspipe.yaml`` that still holds the removed key changes nothing (DY-1976)."""
+    extractor, _ = _construct_extractor(
+        log,
+        monkeypatch,
+        headerOverrides={},
+        recipeName="soxs-stare",
+        locationSetIndex=False,
+        extraRecipeSettings={"horne-extraction-profile-global-clipping-sigma": 4.0},
+    )
+
+    assert extractor.clippingSigma == 3.0
+    assert not hasattr(extractor, "globalClippingSigma")
 
 
 def test_constructor_builds_a_table_of_every_order_when_no_trace_is_found_and_fallback_is_on(
@@ -662,6 +834,8 @@ def test_skyline_tuning_after_the_no_trace_fallback_knows_the_instrument(
     extractor._order_sky_line_snrs = lambda *args: np.array([100.0, 100.0])
     extractor._signed_order_dispersions = lambda *args: {}
     extractor._record_order_shift_qc = lambda *args, **kwargs: None
+    extractor._record_order_source_qc = lambda *args, **kwargs: None
+    extractor._record_order_error_qc = lambda *args, **kwargs: None
     extractor._record_line_snr_qc = lambda *args: None
     extraction = pd.DataFrame(
         {"order": [1, 4], "wavelengthMean": [600.0, 750.0], "pixelScaleNm": [0.1, 0.1]},
@@ -816,7 +990,6 @@ def test_constructor_names_products_without_a_sof_name(
             "horne-extraction-slit-length": 20,
             "horne-extraction-profile-clipping-sigma": 3,
             "horne-extraction-profile-clipping-iteration-count": 5,
-            "horne-extraction-profile-global-clipping-sigma": 25,
         },
         skySubtractedFrame=frame,
         unflattenedFrame=frame,
@@ -833,7 +1006,7 @@ def test_extract_writes_order_and_merged_product_contracts(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Write stable extracted-spectrum product metadata and an ASCII companion file."""
+    """Write stable extracted-spectrum product metadata; the ASCII file is written later, after flux calibration."""
     import soxspipe.commonutils.phase3 as phase3
 
     extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
@@ -847,18 +1020,465 @@ def test_extract_writes_order_and_merged_product_contracts(
 
     assert len(calls) == 2
     assert calls[0]["filePath"].endswith("SYNTHETIC_EXTRACTED_ORDERS.fits")
-    assert calls[1]["filePath"].endswith("SYNTHETIC_EXTRACTED_MERGED.fits")
+    assert calls[1]["filePath"].endswith("SYNTHETIC_SPECTRUM.fits")
     assert calls[1]["header"]["PRO_TYPE"] == "REDUCED"
     assert calls[1]["header"]["PRO_CATG"] == "SCI_SLIT_FLUX_VIS"
-    assert products["product_label"].tolist() == [
-        "EXTRACTED_ORDERS_TABLE",
-        "EXTRACTED_MERGED_ASCII",
-        "EXTRACTED_MERGED_TABLE",
-    ]
-    assert (tmp_path / "SYNTHETIC_EXTRACTED_MERGED.txt").is_file()
-    assert filePath == str(tmp_path / "SYNTHETIC_EXTRACTED_MERGED.fits")
+    assert calls[1]["phase3"] == PER_ARM_MODE
+    assert calls[1]["extname"] == "SPECTRUM"
+    assert not calls[0].get("phase3")
+    assert products["product_label"].tolist() == ["EXTRACTED_ORDERS_TABLE", "SPECTRUM_TABLE"]
+    assert not list(tmp_path.glob("*.txt"))
+    assert filePath == str(tmp_path / "SYNTHETIC_SPECTRUM.fits")
     assert mergedSpectrum["WAVE"].tolist() == [500.0, 502.0]
     assert joins == {"10-11": 501.0}
+
+
+def _two_on_target_frames(log: object) -> tuple[object, ...]:
+    """Return the on-target list of two VIS frames of 600 s."""
+    from soxspipe.commonutils.on_target_frames import build_on_target_frames
+    from tests.factories.on_target_frames import raw_science_header
+
+    headers = [
+        raw_science_header("VIS", mjd=61000.0 + index, exptime=600.0, arcfile=f"SOXS.{index}.fits")
+        for index in range(2)
+    ]
+    return build_on_target_frames(
+        headers,
+        ["a.fits", "b.fits"],
+        lambda alias: {
+            "MJDOBS": "MJD-OBS",
+            "OBS_ID": "ESO OBS ID",
+            "OBS_PROG_ID": "ESO OBS PROG ID",
+            "TPL_START": "ESO TPL START",
+        }.get(alias, alias),
+        "VIS",
+        log,
+    )
+
+
+def test_extract_gives_the_merged_spectrum_alone_the_frame_accounting_cards_of_its_on_target_list(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The cards go on the merged spectrum, not on the order table or on the header of the frame (DY-2356)."""
+    import soxspipe.commonutils.phase3 as phase3
+
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    extractor.skySubtractedFrame.header["EXPTIME"] = 600.0
+    extractor.onTargetFrames = _two_on_target_frames(log)
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    ordersHeader, mergedHeader = calls[0]["header"], calls[1]["header"]
+    assert "NCOMBINE" not in ordersHeader
+    assert ordersHeader["EXPTIME"] == 600.0
+    assert mergedHeader["EXPTIME"] == mergedHeader["TEXPTIME"] == 1200.0
+    assert mergedHeader["NCOMBINE"] == 2
+    assert (mergedHeader["PROV1"], mergedHeader["PROV2"]) == ("SOXS.0", "SOXS.1")
+    assert extractor.skySubtractedFrame.header["EXPTIME"] == 600.0
+
+
+def _target_on_target_frames(log: object) -> tuple[object, ...]:
+    """Return the on-target list of two VIS frames, the second of which is the earliest and has a target position."""
+    from soxspipe.commonutils.keyword_lookup import keyword_lookup
+    from soxspipe.commonutils.on_target_frames import build_on_target_frames
+    from tests.factories.on_target_frames import raw_science_header
+
+    target = {"HIERARCH ESO TEL TARG ALPHA": 3019.8, "HIERARCH ESO TEL TARG DELTA": -331501.08}
+    headers = [
+        raw_science_header("VIS", mjd=61000.0, exptime=600.0, arcfile="SOXS.0.fits", RA=7.58343, DEC=-33.25143),
+        raw_science_header("VIS", mjd=61000.1, exptime=600.0, arcfile="SOXS.1.fits", RA=7.9, DEC=-33.0, **target),
+    ]
+    kw = keyword_lookup(log=log, settings={"instrument": "soxs"}).get
+    return build_on_target_frames(headers, ["a.fits", "b.fits"], kw, "VIS", log)
+
+
+def test_extract_gives_the_merged_spectrum_the_target_position_and_the_uncalibrated_flux_cards(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The merged spectrum has the decoded target position, not the pointing, and says it is in counts (DY-2357)."""
+    import soxspipe.commonutils.phase3 as phase3
+
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    extractor.skySubtractedFrame.header["RA"] = 7.9
+    extractor.skySubtractedFrame.header["DEC"] = -33.0
+    extractor.skySubtractedFrame.header["OBJECT"] = "SN2026ob"
+    extractor.onTargetFrames = _target_on_target_frames(log)
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    ordersHeader, mergedHeader = calls[0]["header"], calls[1]["header"]
+    assert mergedHeader["RA"] == pytest.approx(7.5825, abs=1e-9)
+    assert mergedHeader["DEC"] == pytest.approx(-33.2503, abs=1e-9)
+    assert (mergedHeader["RADESYS"], mergedHeader["EQUINOX"], mergedHeader["OBJECT"]) == ("FK5", 2000.0, "SN2026ob")
+    assert (mergedHeader["FLUXCAL"], mergedHeader["TOT_FLUX"], mergedHeader["FLUXERR"]) == ("UNCALIBRATED", False, -1.0)
+    assert "FLUXCAL" not in ordersHeader and ordersHeader["RA"] == 7.9
+
+
+def test_extract_gives_the_merged_spectrum_alone_the_resolution_and_wavelength_accuracy_cards(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The cards come from the `DISP_TAB` the extraction used and the slit of the frame (DY-2358)."""
+    import soxspipe.commonutils.phase3 as phase3
+
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    extractor.dispersionMap = disp_tab_with_qcs(tmp_path, **{"WAVE RMS": 0.0036, "WAVE NLINES": 121})
+    extractor.scienceHeaders = []
+    extractor.skySubtractedFrame.header["SLIT_VIS"] = "SLIT1.0"
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    ordersHeader, mergedHeader = calls[0]["header"], calls[1]["header"]
+    assert mergedHeader["SPEC_RES"] == 4770
+    assert (mergedHeader["LAMRMS"], mergedHeader["LAMNLIN"]) == (0.0036, 121)
+    assert mergedHeader["SPEC_ERR"] == pytest.approx(0.0036 / 11.0)
+    assert not {"SPEC_RES", "LAMRMS", "LAMNLIN", "SPEC_ERR"} & set(ordersHeader)
+
+
+def test_extract_gives_the_not_flattened_spectrum_no_resolution_or_accuracy_cards(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The not-flattened spectrum feeds the response only, so it is not stamped with the keywords of a product."""
+    import soxspipe.commonutils.phase3 as phase3
+
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    extractor.notFlattened = "_NOTFLAT"
+    extractor.dispersionMap = disp_tab_with_qcs(tmp_path, **{"WAVE RMS": 0.0036, "WAVE NLINES": 121})
+    extractor.scienceHeaders = []
+    extractor.skySubtractedFrame.header["SLIT_VIS"] = "SLIT1.0"
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    assert not {"SPEC_RES", "LAMRMS", "LAMNLIN", "SPEC_ERR"} & set(calls[1]["header"])
+
+
+def test_extract_gives_the_merged_spectrum_alone_spec_sye_from_its_sky_shift_error_qcs(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """``SPEC_SYE`` is the largest ``SKY SHIFT O<n> ERR`` of the extraction's QC table (DY-2359)."""
+    import soxspipe.commonutils.phase3 as phase3
+    from soxspipe.commonutils.toolkit import append_qc
+
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    extractor.dispersionMap = disp_tab_with_qcs(tmp_path, **{"WAVE RMS": 0.0036, "WAVE NLINES": 121})
+    extractor.scienceHeaders = []
+    extractor.skySubtractedFrame.header["SLIT_VIS"] = "SLIT1.0"
+    for order, errorNm in {1: 0.0182, 3: 0.0285, 4: 0.0031}.items():
+        extractor.qc = append_qc(
+            extractor.qc, "soxs-stare", f"SKY SHIFT O{order} ERR", errorNm, "c", "d", "d", qcUnit="nm", qcOrder=order
+        )
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    ordersHeader, mergedHeader = calls[0]["header"], calls[1]["header"]
+    assert mergedHeader["SPEC_SYE"] == 0.0285
+    assert "SPEC_SYE" not in ordersHeader
+
+
+def test_extract_gives_the_not_flattened_spectrum_no_spec_sye(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The not-flattened spectrum feeds the response only, so it gets no ``SPEC_SYE`` and no warning for it."""
+    import soxspipe.commonutils.phase3 as phase3
+
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    extractor.notFlattened = "_NOTFLAT"
+    extractor.scienceHeaders = []
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    assert "SPEC_SYE" not in calls[1]["header"]
+    assert not [message for level, message in log.messages if level == "warning" and "SPEC_SYE" in message]
+
+
+def test_the_merged_spectrum_extract_writes_passes_the_frame_accounting_checks_of_the_phase_3_checker(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The stare spectrum of a run with no response, as the extraction writes it, has no frame-accounting finding."""
+    from soxspipe.commonutils.phase3_check import check_phase3
+
+    # ARRANGE
+    productDir = tmp_path / "stare"
+    productDir.mkdir()
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(productDir)
+    extractor.noddingSequence = ""
+    extractor.qc = qc_table()
+    extractor.skySubtractedFrame.header["EXPTIME"] = 600.0
+    extractor.skySubtractedFrame.header["ESO SEQ ARM"] = "VIS"
+    extractor.onTargetFrames = _two_on_target_frames(log)
+
+    # ACT
+    _, _, _, _, filePath = extractor.extract()
+    findings = check_phase3(filePath)
+
+    # ASSERT: THE OTHER KEYWORDS OF THE STANDARD ARE THE BUSINESS OF OTHER ISSUES
+    assert fits.getheader(filePath)["NCOMBINE"] == 2
+    keywords = ("NCOMBINE", "PROV", "OBID", "MJD-END", "MJD-OBS", "EXPTIME", "PROG_ID", "PROGID")
+    assert [f.message for f in findings if any(keyword in f.message for keyword in keywords)] == []
+
+
+def test_extract_without_an_on_target_list_writes_the_header_it_always_wrote(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import soxspipe.commonutils.phase3 as phase3
+
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    assert "NCOMBINE" not in calls[1]["header"]
+
+
+@pytest.mark.parametrize(
+    ("notFlattened", "expectedName"),
+    [("", "SYNTHETIC_SPECTRUM.fits"), ("_NOTFLAT", "SYNTHETIC_SPECTRUM_NOTFLAT.fits")],
+)
+def test_extract_writes_a_real_spectrum_file_tagged_sci_slit_flux(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    notFlattened: str,
+    expectedName: str,
+) -> None:
+    """Write the merged spectrum through the real writer, so a crash in a real reduction cannot hide behind a mock."""
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    extractor.notFlattened = notFlattened
+    extractor.qc = qc_table()
+
+    # ACT
+    _, _, _, _, filePath = extractor.extract()
+
+    # ASSERT
+    assert filePath == str(tmp_path / expectedName)
+    with fits.open(filePath) as hdus:
+        assert hdus[0].header["PRO_CATG"] == "SCI_SLIT_FLUX_VIS"
+        assert hdus[1].name == "SPECTRUM"
+        assert hdus[1].data["WAVE"].tolist() == [500.0, 502.0]
+    assert not list(tmp_path.glob("*EXTRACTED_MERGED*"))
+
+
+def _extract_labels_for_sequence(
+    log: object, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, recipeName: str, cumulativeOffset: float
+) -> list[str]:
+    """Run ``extract`` for a frame with ``ESO SEQ CUMOFF Y`` and return the product labels it registers."""
+    import soxspipe.commonutils.phase3 as phase3
+    from soxspipe.commonutils.toolkit import nodding_sequence_suffix
+
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.recipeName = recipeName
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    # THE SUFFIX THE CONSTRUCTOR BUILDS FOR A FRAME WITH A NODDING OFFSET: STARE-MODE FRAMES OF A NODDING SOF CARRY IT
+    extractor.noddingSequence = nodding_sequence_suffix(
+        header={"HIERARCH ESO SEQ CUMOFF Y": cumulativeOffset}, locationSetIndex=False, recipeName=recipeName
+    )
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: None)
+
+    _, products, _, _, _ = extractor.extract()
+
+    assert not list(tmp_path.glob("*.txt"))
+    return products["product_label"].tolist()
+
+
+@pytest.mark.parametrize(("cumulativeOffset", "suffix"), [(3.0, "_A"), (-3.0, "_B")])
+@pytest.mark.parametrize("recipeName", ["soxs-stare", "soxs-stare-std"])
+def test_a_stare_pass_over_nodding_frames_registers_the_merged_table_like_a_normal_stare_run(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    recipeName: str,
+    cumulativeOffset: float,
+    suffix: str,
+) -> None:
+    """``nod --stare`` frames carry ``CUMOFF Y``, but the stare recipe still gets its merged-table row (DY-1361)."""
+    # ACT
+    labels = _extract_labels_for_sequence(log, monkeypatch, tmp_path, recipeName, cumulativeOffset)
+
+    # ASSERT: THE ORDERS TABLE KEEPS ITS SEQUENCE SUFFIX; THE MERGED TABLE HAS THE LABEL OF A NORMAL STARE RUN
+    assert labels == [f"EXTRACTED_ORDERS_TABLE{suffix}", "SPECTRUM_TABLE"]
+
+
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
+def test_a_nod_mode_extraction_of_one_position_registers_no_merged_table(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    recipeName: str,
+) -> None:
+    """The nod recipes register the stacked table themselves, so a single position adds no row (DY-1361)."""
+    # ACT
+    labels = _extract_labels_for_sequence(log, monkeypatch, tmp_path, recipeName, 3.0)
+
+    # ASSERT
+    assert labels == ["EXTRACTED_ORDERS_TABLE_A"]
+
+
+WRITE_WAVE_GRID = np.array([500.12345, 502.98765])
+WRITE_FLUX_COUNTS = np.array([1.23456, 3.65432], dtype=np.float32)
+WRITE_VARIANCE = np.array([4.0, 9.0], dtype=np.float32)
+WRITE_FLUX_DENSITY = np.array([0.123456, 0.345678])
+
+
+def _extract_and_snapshot_merged_table(
+    log: object, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, instrument: str, errorColumn: str
+) -> tuple[object, pd.DataFrame]:
+    """Run ``extract`` on a merge that returns known columns and return the table written and the spectrum returned.
+
+    ``errorColumn`` is ``ERR_COUNTS`` (the SOXS layout, holding the error) or ``VARIANCE`` (the X-Shooter layout).
+    """
+    import soxspipe.commonutils.phase3 as phase3
+
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.inst = instrument
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    error = np.sqrt(WRITE_VARIANCE) if errorColumn == "ERR_COUNTS" else WRITE_VARIANCE
+
+    def build_merged_spectrum(_: object) -> tuple[pd.DataFrame, dict[str, float]]:
+        # BUILT ONE COLUMN AT A TIME WITH MIXED UNITS, AS merge_extracted_orders BUILDS IT
+        merged = pd.DataFrame()
+        merged["WAVE"] = WRITE_WAVE_GRID * u.nm
+        merged["FLUX_COUNTS"] = WRITE_FLUX_COUNTS * u.electron
+        merged[errorColumn] = error * u.electron
+        merged["SKY_COUNTS"] = WRITE_VARIANCE * u.electron
+        merged["SNR"] = merged["FLUX_COUNTS"].values / np.sqrt(WRITE_VARIANCE)
+        merged["FLUX_DENSITY_COUNTS"] = WRITE_FLUX_DENSITY * u.electron / u.nm
+        return merged, {"10-11": 501.0}
+
+    extractor.merge_extracted_orders = build_merged_spectrum
+    writtenTables: dict[str, object] = {}
+
+    def snapshot_written_table(**kwargs: object) -> None:
+        writtenTables[kwargs["filePath"]] = kwargs["tables"][0].copy()
+
+    monkeypatch.setattr(phase3, "write_fits_table_to_disk", snapshot_written_table)
+
+    _, _, mergedSpectrum, _, _ = extractor.extract()
+    return writtenTables[str(tmp_path / "SYNTHETIC_SPECTRUM.fits")], mergedSpectrum
+
+
+def test_extract_writes_the_soxs_merged_counts_without_rounding(
+    log: object, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The SOXS merged table keeps the counts and the flux density at full precision; only the SNR is rounded (DY-2350).
+
+    The wavelength of the log grid is not rounded either (DY-2348). The returned spectrum keeps its Quantity columns.
+    """
+    # ACT
+    mergedTable, mergedSpectrum = _extract_and_snapshot_merged_table(log, monkeypatch, tmp_path, "SOXS", "ERR_COUNTS")
+
+    # ASSERT
+    assert mergedTable.colnames == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SKY_COUNTS", "SNR", "FLUX_DENSITY_COUNTS"]
+    assert mergedTable["WAVE"].tolist() == WRITE_WAVE_GRID.tolist()
+    assert np.asarray(mergedTable["FLUX_COUNTS"]).tolist() == WRITE_FLUX_COUNTS.tolist()
+    assert np.asarray(mergedTable["FLUX_DENSITY_COUNTS"]).tolist() == WRITE_FLUX_DENSITY.tolist()
+    assert np.asarray(mergedTable["ERR_COUNTS"]).tolist() == np.sqrt(WRITE_VARIANCE).tolist()
+    assert np.asarray(mergedTable["SKY_COUNTS"]).tolist() == WRITE_VARIANCE.tolist()
+    assert mergedTable["SNR"].tolist() == [round(float(snr), 2) for snr in WRITE_FLUX_COUNTS / np.sqrt(WRITE_VARIANCE)]
+    assert np.asarray(mergedSpectrum["SNR"].values.value) == pytest.approx(
+        WRITE_FLUX_COUNTS / np.sqrt(WRITE_VARIANCE), rel=1e-6
+    )
+    assert all(hasattr(wave, "value") for wave in mergedSpectrum["WAVE"])
+    assert [wave.value for wave in mergedSpectrum["WAVE"]] == pytest.approx(WRITE_WAVE_GRID.tolist(), rel=1e-12)
+    # THE NOD STACKER READS EACH WAVE AS A QUANTITY
+    assert mergedSpectrum["WAVE"].apply(lambda x: round(float(x.value), 4)).tolist() == [500.1234, 502.9876]
+
+
+def test_extract_rounds_the_xshooter_merged_table_and_keeps_its_variance_column(
+    log: object, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """X-Shooter keeps the 2-decimal wavelength, the 3-decimal counts and its VARIANCE column (DY-2350)."""
+    # ACT
+    mergedTable, mergedSpectrum = _extract_and_snapshot_merged_table(log, monkeypatch, tmp_path, "XSHOOTER", "VARIANCE")
+
+    # ASSERT
+    assert mergedTable.colnames == ["WAVE", "FLUX_COUNTS", "VARIANCE", "SKY_COUNTS", "SNR", "FLUX_DENSITY_COUNTS"]
+    assert mergedTable["WAVE"].tolist() == [500.12, 502.99]
+    assert mergedTable["FLUX_COUNTS"].tolist() == [1.235, 3.654]
+    assert mergedTable["FLUX_DENSITY_COUNTS"].tolist() == [0.123, 0.346]
+    assert np.asarray(mergedTable["VARIANCE"]).tolist() == WRITE_VARIANCE.tolist()
+    assert np.asarray(mergedSpectrum["SNR"].values.value) == pytest.approx(
+        WRITE_FLUX_COUNTS / np.sqrt(WRITE_VARIANCE), rel=1e-6
+    )
+    assert [wave.value for wave in mergedSpectrum["WAVE"]] == pytest.approx(WRITE_WAVE_GRID.tolist(), rel=1e-12)
 
 
 @pytest.mark.parametrize("recipeName", ["soxs-stare", "soxs-nod", "soxs-offset"])
@@ -880,12 +1500,8 @@ def test_extract_labels_every_product_row_with_the_running_recipe(
 
     _, products, _, _, _ = extractor.extract()
 
-    assert products["product_label"].tolist() == [
-        "EXTRACTED_ORDERS_TABLE",
-        "EXTRACTED_MERGED_ASCII",
-        "EXTRACTED_MERGED_TABLE",
-    ]
-    assert products["soxspipe_recipe"].tolist() == [recipeName] * 3
+    assert products["product_label"].tolist() == ["EXTRACTED_ORDERS_TABLE", "SPECTRUM_TABLE"]
+    assert products["soxspipe_recipe"].tolist() == [recipeName] * 2
 
 
 @pytest.mark.parametrize("recipeName", ["soxs-stare", "soxs-nod", "soxs-offset"])
@@ -1279,6 +1895,8 @@ def test_skyline_tuning_recovers_the_offset_of_a_flat_topped_line_with_a_central
     extractor._get_local_skylines_for_order = lambda *args: (np.array([catalogueLine]), np.array([catalogueLine]))
     recordedShifts: list[float] = []
     extractor._record_order_shift_qc = lambda order, shift, shiftPx=None: recordedShifts.append(shift)
+    extractor._record_order_source_qc = lambda *args, **kwargs: None
+    extractor._record_flexure_qcs = lambda *args, **kwargs: None
     extractor._signed_order_dispersions = lambda *args: {}
     extractor.detectorParams = {}
 
@@ -1767,6 +2385,41 @@ def test_order_merge_resamples_nir_flux_and_preserves_variance(log: object) -> N
     assert joins == {}
 
 
+def test_order_merge_gives_nan_sky_counts_when_the_extraction_had_no_sky_frame(log: object) -> None:
+    """A run with no sky model has NaN sky in the orders table, and the merge keeps it NaN rather than 0 (DY-1361)."""
+    # ARRANGE
+    extractor = _extractor(log)
+    extractor.arm = "NIR"
+    extractor.kw = lambda key: key
+    extractedOrders = _merge_rows([(10, [1000.00, 1000.06, 1000.12], [12.0, 18.0, 24.0])], pixelScale=0.06)
+    extractedOrders["skyFlux"] = np.nan
+
+    # ACT
+    merged, _ = extractor.merge_extracted_orders(extractedOrders)
+
+    # ASSERT
+    assert merged["SKY_COUNTS"].values.value.shape == (2,)
+    assert np.isnan(merged["SKY_COUNTS"].values.value).all()
+
+
+def test_order_merge_carries_no_sky_column_when_the_extractor_extracts_no_sky_model(log: object) -> None:
+    """Nod and offset extractions difference two frames, so there is no sky model to carry (DY-1361)."""
+    # ARRANGE
+    extractor = _extractor(log)
+    extractor.arm = "NIR"
+    extractor.kw = lambda key: key
+    extractor.carrySkyCounts = False
+    extractedOrders = _merge_rows([(10, [1000.00, 1000.06, 1000.12], [12.0, 18.0, 24.0])], pixelScale=0.06)
+    extractedOrders["skyFlux"] = 5.0
+
+    # ACT
+    merged, _ = extractor.merge_extracted_orders(extractedOrders)
+
+    # ASSERT
+    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "VARIANCE", "SNR"]
+    np.testing.assert_allclose(merged["FLUX_COUNTS"].values.value, [14.0, 20.0])
+
+
 @pytest.mark.parametrize(("notFlattened", "hasDensity"), [("", False), ("_NOTFLAT", True)])
 def test_order_merge_writes_flux_density_only_for_the_not_flattened_extraction(
     log: object, notFlattened: str, hasDensity: bool
@@ -1928,10 +2581,7 @@ def _vis_trace_orders() -> pd.DataFrame:
 
 
 def _vis_extractor(log: object) -> horne_extraction:
-    extractor = _extractor(log)
-    extractor.arm = "VIS"
-    extractor.kw = lambda key: key
-    return extractor
+    return soxs_merge_extractor(log, "VIS", {"ESO DET BINX": 1, "ESO DET BINY": 1})
 
 
 def test_order_merge_joins_soxs_vis_orders_red_to_blue_under_their_trace_numbers(log: object) -> None:
@@ -1939,8 +2589,9 @@ def test_order_merge_joins_soxs_vis_orders_red_to_blue_under_their_trace_numbers
 
     _, joins = extractor.merge_extracted_orders(_vis_trace_orders())
 
+    # EACH JOIN IS SNAPPED TO A BIN EDGE, WITHIN HALF A BIN (ABOUT 0.02 NM) OF THE MIDPOINT OF THE OVERLAP
     assert list(joins) == ["4-1", "1-3", "3-2"]
-    assert joins == pytest.approx({"4-1": 650.02, "1-3": 550.02, "3-2": 450.02})
+    assert joins == pytest.approx({"4-1": 650.02, "1-3": 550.02, "3-2": 450.02}, abs=0.03)
 
 
 def test_orders_red_to_blue_sorts_by_median_wavelength_whatever_the_numbering() -> None:
@@ -2059,6 +2710,9 @@ def test_wavelength_tuning_shifts_only_the_orders_it_measures_and_leaves_vis_u_a
         np.array([0.0, 0.0]),
     )
     extractor._record_order_shift_qc = lambda order, shift, shiftPx=None: recordedOrders.append((order, shift))
+    extractor._record_order_source_qc = lambda *args, **kwargs: None
+    extractor._record_flexure_qcs = lambda *args, **kwargs: None
+    extractor._record_order_error_qc = lambda *args, **kwargs: None
     # A BRIGHT SKY, SO THE DY-1663 SKY-LINE SNR GATE PASSES
     extractor._order_sky_line_snrs = lambda *args: np.array([100.0, 100.0])
     extractor._record_line_snr_qc = lambda *args: None
@@ -2171,6 +2825,7 @@ def test_compute_extractions_keeps_its_columns_and_values_after_sharing_the_sort
         "skyFlux",
         "extractedFluxBoxcarRobust",
         "snr",
+        "qual",
     ]
     np.testing.assert_array_equal(result["wavelengthMean"], [501.0, 502.0, 503.0])
     np.testing.assert_allclose(result["extractedFluxOptimal"], [80.0, 60.0, 40.0])
@@ -2516,7 +3171,6 @@ def test_single_order_extraction_returns_sorted_science_columns(log: object) -> 
         slitHalfLength=1,
         clippingSigma=3.0,
         clippingIterationLimit=2,
-        globalClippingSigma=3.0,
         axisA="y",
         axisB="x",
         hornePolyOrder=0,
@@ -2534,6 +3188,7 @@ def test_single_order_extraction_returns_sorted_science_columns(log: object) -> 
         "extractedFluxBoxcarRobust",
         "skyFlux",
         "slitEdgeTruncated",
+        "qual",
     ]
     assert result["slitEdgeTruncated"].tolist() == [False, False, False]
     assert result["wavelengthMean"].tolist() == [501.0, 502.0, 503.0]
@@ -2557,7 +3212,6 @@ def _boxcar_only_order(log: object) -> pd.DataFrame | None:
         slitHalfLength=1,
         clippingSigma=3.0,
         clippingIterationLimit=2,
-        globalClippingSigma=3.0,
         axisA="y",
         axisB="x",
         hornePolyOrder=0,
@@ -2610,7 +3264,6 @@ def test_single_order_extraction_marks_slices_where_the_object_spills_over_the_s
         slitHalfLength=6,
         clippingSigma=3.0,
         clippingIterationLimit=5,
-        globalClippingSigma=3.0,
         axisA="y",
         axisB="x",
         hornePolyOrder=0,
@@ -2973,7 +3626,6 @@ def _extract_noisy_order(
         slitHalfLength=2,
         clippingSigma=clippingSigma,
         clippingIterationLimit=clippingIterationLimit,
-        globalClippingSigma=3.0,
         axisA="y",
         axisB="x",
         hornePolyOrder=hornePolyOrder,
@@ -3026,6 +3678,88 @@ def test_object_profile_counts_nothing_when_every_row_converges() -> None:
     assert counts == profile_clip_cap_rows(refitted=0, kept=0)
 
 
+def _fit_two_row_profile(
+    fractions: np.ndarray, unmaskedColumns: int, hornePolyOrder: int, clippingSigma: float = 3.0
+) -> tuple[dict[str, np.ndarray], profile_clip_cap_rows]:
+    """Fit the profile of a two-row order whose first row holds `fractions` of each column's flux.
+
+    The second row holds the rest. The first row is masked beyond its first `unmaskedColumns` columns.
+    """
+    columns = len(fractions)
+    flux = np.vstack([fractions, 1.0 - fractions])
+    mask = np.zeros((2, columns), dtype=bool)
+    mask[0, unmaskedColumns:] = True
+    images = {"fluxRaw": flux, "mask": mask}
+    _, fitted, capRows = fit_object_profile(
+        pd.DataFrame(index=range(columns)),
+        images,
+        slitHalfLength=1,
+        clippingSigma=clippingSigma,
+        clippingIterationLimit=5,
+        hornePolyOrder=hornePolyOrder,
+        axisB="x",
+        order=7,
+        debug=False,
+        plt=None,
+    )
+    return fitted, capRows
+
+
+@pytest.mark.parametrize(("survivingPoints", "zeroedRows"), [(0, 0), (1, 1), (7, 1)])
+def test_object_profile_is_zero_for_a_row_with_no_more_points_than_the_polynomial_order(
+    survivingPoints: int, zeroedRows: int
+) -> None:
+    # ARRANGE: A ROW WITH 1 OR 7 UNMASKED POINTS CANNOT CONSTRAIN A DEGREE-7 POLYNOMIAL.
+    # A FULLY MASKED ROW IS ROUTINE, SO IT IS NOT COUNTED
+    fractions = np.linspace(0.4, 0.6, 10)
+
+    # ACT
+    fitted, capRows = _fit_two_row_profile(fractions, unmaskedColumns=survivingPoints, hornePolyOrder=7)
+
+    # ASSERT
+    np.testing.assert_array_equal(fitted["objectProfile"][0], 0.0)
+    assert capRows.zeroed == zeroedRows
+
+
+def test_object_profile_keeps_the_last_valid_fit_when_clipping_leaves_too_few_points() -> None:
+    # ARRANGE: PASS 1 FITS ALL 4 POINTS AND CLIPS 2 OF THEM, LEAVING FEWER THAN THE 3 A DEGREE-2 FIT NEEDS
+    fractions = np.array([0.50, 0.56, 0.47, 0.55])
+    columns = np.arange(len(fractions))
+    lastValidFit = np.polyval(np.polyfit(columns, fractions, deg=2), columns)
+
+    # ACT
+    fitted, capRows = _fit_two_row_profile(fractions, unmaskedColumns=4, hornePolyOrder=2, clippingSigma=1.2)
+
+    # ASSERT: THE SECOND ROW HOLDS THE REST OF EACH COLUMN, SO THE FIRST ROW'S NORMALISED PROFILE IS ITS OWN FIT
+    np.testing.assert_allclose(fitted["objectProfile"][0], lastValidFit, atol=1e-9)
+    assert capRows.zeroed == 0
+
+
+def test_single_order_extraction_logs_the_rows_zeroed_for_too_few_points_at_debug_level(log: object) -> None:
+    # ARRANGE: ONE SLIT ROW KEEPS A SINGLE UNMASKED PIXEL, TOO FEW FOR A DEGREE-7 FIT
+    columns = 10
+    images = _noisy_order_images(slitRows=5, columns=columns)
+    images["bpMask"][2, 1:] = True
+
+    # ACT
+    extract_single_order(
+        (pd.DataFrame({"order": [7] * columns}), images),
+        log,
+        slitHalfLength=2,
+        clippingSigma=5.0,
+        clippingIterationLimit=5,
+        axisA="y",
+        axisB="x",
+        hornePolyOrder=7,
+    )
+
+    # ASSERT
+    assert (
+        "debug",
+        "fit_object_profile: order 7: 1 slit rows had too few points for a degree-7 fit and got a zero profile",
+    ) in log.messages
+
+
 def test_single_order_extraction_logs_one_info_line_per_order_with_the_cap_counts(log: object) -> None:
     # ARRANGE / ACT
     _extract_noisy_order(log, clippingSigma=1.0, clippingIterationLimit=1, hornePolyOrder=0)
@@ -3057,23 +3791,11 @@ def test_single_order_extraction_logs_nothing_when_every_row_converges(log: obje
     assert log.messages == []
 
 
-def test_extract_logs_one_cap_line_for_each_order_that_has_capped_rows(
-    log: object,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # ARRANGE: THREE ORDERS RUN THROUGH THE REAL PER-ORDER EXTRACTION; ORDERS 7 AND 9 HOLD A SPIKE, ORDER 8 IS CLEAN
-    import fundamentals
+def _synthetic_orders_transformer(orders: dict[int, bool], columns: int) -> type:
+    """A rectification collaborator class that hands out one synthetic order per key of orders (value: has a spike)."""
 
-    transformerModule = importlib.import_module("soxspipe.commonutils.image_transformer")
-    extractor, extraction, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
-    extractor.clippingSigma = 5.0
-    extractor.clippingIterationLimit = 1
-    extractor.recipeSettings = {"horne-extraction-profile-poly-order": 0}
-    orders = {7: True, 8: False, 9: True}
-    columns = 40
-
-    class ThreeOrderTransformer:
-        """Rectification collaborator that hands out three synthetic orders."""
+    class SyntheticOrdersTransformer:
+        """Rectification collaborator that hands out synthetic orders."""
 
         def __init__(self, **kwargs: object) -> None:
             pass
@@ -3090,13 +3812,33 @@ def test_extract_logs_one_cap_line_for_each_order_that_has_capped_rows(
         def get_order_rectified(self) -> list[dict[str, np.ndarray]]:
             return [_noisy_order_images(slitRows=5, columns=columns, hasSpike=hasSpike) for hasSpike in orders.values()]
 
-    def run_serially(function: object, inputArray: list[object], **kwargs: object) -> list[object]:
-        fmultiprocessOnly = {"log", "poolSize", "timeout", "turnOffMP", "progressBar"}
-        funcKwargs = {key: value for key, value in kwargs.items() if key not in fmultiprocessOnly}
-        return [function(item, **funcKwargs) for item in inputArray]
+    return SyntheticOrdersTransformer
 
-    monkeypatch.setattr(transformerModule, "image_transformer", ThreeOrderTransformer)
-    monkeypatch.setattr(fundamentals, "fmultiprocess", run_serially)
+
+def _run_serially(function: object, inputArray: list[object], **kwargs: object) -> list[object]:
+    """Stand-in for fmultiprocess: call function on each item in-process, with the function's own keyword arguments."""
+    fmultiprocessOnly = {"log", "poolSize", "timeout", "turnOffMP", "progressBar"}
+    funcKwargs = {key: value for key, value in kwargs.items() if key not in fmultiprocessOnly}
+    return [function(item, **funcKwargs) for item in inputArray]
+
+
+def test_extract_logs_one_cap_line_for_each_order_that_has_capped_rows(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: THREE ORDERS RUN THROUGH THE REAL PER-ORDER EXTRACTION; ORDERS 7 AND 9 HOLD A SPIKE, ORDER 8 IS CLEAN
+    import fundamentals
+
+    transformerModule = importlib.import_module("soxspipe.commonutils.image_transformer")
+    extractor, extraction, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
+    extractor.clippingSigma = 5.0
+    extractor.clippingIterationLimit = 1
+    extractor.recipeSettings = {"horne-extraction-profile-poly-order": 0}
+    orders = {7: True, 8: False, 9: True}
+    columns = 40
+
+    monkeypatch.setattr(transformerModule, "image_transformer", _synthetic_orders_transformer(orders, columns))
+    monkeypatch.setattr(fundamentals, "fmultiprocess", _run_serially)
     extractor.merge_extracted_orders = lambda orders: (extraction.iloc[:0].copy(), {})
 
     # ACT
@@ -3107,3 +3849,156 @@ def test_extract_logs_one_cap_line_for_each_order_that_has_capped_rows(
     assert len(capLines) == 2
     assert "order 7:" in capLines[0]
     assert "order 9:" in capLines[1]
+
+
+def test_extract_hands_the_minimum_profile_fraction_setting_to_every_order_extraction(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: TWO ORDERS RUN THROUGH THE REAL PER-ORDER EXTRACTION, WITH compute_extractions SPIED ON (DY-2195)
+    import fundamentals
+
+    transformerModule = importlib.import_module("soxspipe.commonutils.image_transformer")
+    horneModule = importlib.import_module("soxspipe.commonutils.horne_extraction")
+    extractor, extraction, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
+    extractor.clippingSigma = 5.0
+    extractor.clippingIterationLimit = 1
+    extractor.recipeSettings = {
+        "horne-extraction-profile-poly-order": 0,
+        "horne-extraction-minimum-profile-fraction": 0.25,
+    }
+    received = []
+    originalCompute = horneModule.compute_extractions
+
+    def spy(*args: object, **kwargs: object) -> pd.DataFrame:
+        received.append(kwargs.get("minimumProfileFraction"))
+        return originalCompute(*args, **kwargs)
+
+    monkeypatch.setattr(transformerModule, "image_transformer", _synthetic_orders_transformer({7: False, 8: False}, 40))
+    monkeypatch.setattr(fundamentals, "fmultiprocess", _run_serially)
+    monkeypatch.setattr(horneModule, "compute_extractions", spy)
+    extractor.merge_extracted_orders = lambda orders: (extraction.iloc[:0].copy(), {})
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    assert received == [0.25, 0.25]
+
+
+def test_extract_hands_the_residual_clipping_sigma_setting_to_every_order_extraction(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: TWO ORDERS RUN THROUGH THE REAL PER-ORDER EXTRACTION, WITH compute_extractions SPIED ON (DY-2221)
+    import fundamentals
+
+    transformerModule = importlib.import_module("soxspipe.commonutils.image_transformer")
+    horneModule = importlib.import_module("soxspipe.commonutils.horne_extraction")
+    extractor, extraction, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
+    extractor.clippingSigma = 5.0
+    extractor.clippingIterationLimit = 1
+    extractor.recipeSettings = {
+        "horne-extraction-profile-poly-order": 0,
+        "horne-extraction-residual-clipping-sigma": 7.5,
+    }
+    received = []
+    originalCompute = horneModule.compute_extractions
+
+    def spy(*args: object, **kwargs: object) -> pd.DataFrame:
+        received.append(kwargs.get("residualClippingSigma"))
+        return originalCompute(*args, **kwargs)
+
+    monkeypatch.setattr(transformerModule, "image_transformer", _synthetic_orders_transformer({7: False, 8: False}, 40))
+    monkeypatch.setattr(fundamentals, "fmultiprocess", _run_serially)
+    monkeypatch.setattr(horneModule, "compute_extractions", spy)
+    extractor.merge_extracted_orders = lambda orders: (extraction.iloc[:0].copy(), {})
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    assert received == [7.5, 7.5]
+
+
+@pytest.mark.parametrize("boxcarOnly", [False, True])
+def test_an_order_with_every_pixel_masked_is_extracted_as_no_spectrum(log: object, boxcarOnly: bool) -> None:
+    # ARRANGE: THE STARE TAIL FLAGS EVERY PIXEL OF AN ORDER THAT HAS NO SLIT RANGE COVERED BY EVERY FRAME (DY-2290)
+    slices = pd.DataFrame({"order": [10] * 5})
+    images = {
+        "bpMask": np.ones((2, 5), dtype=bool),
+        "fluxRaw": np.zeros((2, 5)),
+        "variance": np.ones((2, 5)),
+        "wavelength": np.array([[504.0, 503.0, 502.0, 501.0, 500.0], [504.0, 503.0, 502.0, 501.0, 500.0]]),
+    }
+
+    # ACT
+    result = extract_single_order(
+        (slices, images),
+        log,
+        slitHalfLength=1,
+        clippingSigma=3.0,
+        clippingIterationLimit=2,
+        axisA="y",
+        axisB="x",
+        hornePolyOrder=0,
+        boxcarOnly=boxcarOnly,
+    )
+
+    # ASSERT: AN EMPTY SPECTRUM WITH THE SCIENCE COLUMNS, WHICH THE CALLER CONCATENATES WITH THE OTHER ORDERS
+    assert result is not None
+    assert result.empty
+    assert "extractedFluxOptimal" in result.columns
+
+
+def _spectrum_rows(order: int, wavelengths: list[float], fluxes: list[float]) -> pd.DataFrame:
+    """Return the extraction of one order as ``extract_single_order`` returns it, with the slit-edge flag."""
+    return _merge_rows([(order, wavelengths, fluxes)], pixelScale=0.06).assign(slitEdgeTruncated=False)
+
+
+def test_extract_merges_an_order_with_no_pixel_left_beside_its_neighbours_without_nan(
+    log: object, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # ARRANGE: THE MIDDLE ORDER HAS EVERY PIXEL MASKED, SO ITS EXTRACTION IS EMPTY (DY-2290). THE EXTRACTOR RUNS ITS
+    # REAL CONCATENATION, WAVELENGTH CORRECTION AND ORDER MERGE
+    import fundamentals
+
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
+    del extractor.merge_extracted_orders
+    extractor.arm = "NIR"
+    extractor.inst = "XSHOOTER"
+    lowOrder = _spectrum_rows(10, [1000.00, 1000.06, 1000.12, 1000.18], [10.0, 12.0, 14.0, 16.0])
+    emptyOrder = lowOrder.iloc[0:0].assign(order=11)
+    highOrder = _spectrum_rows(12, [1000.24, 1000.30, 1000.36, 1000.42], [18.0, 20.0, 22.0, 24.0])
+    transformerModule = importlib.import_module("soxspipe.commonutils.image_transformer")
+    fakeTransformer = transformerModule.image_transformer
+
+    class ThreeOrderTransformer(fakeTransformer):
+        def get_order_slices(self) -> list[pd.DataFrame]:
+            return [pd.DataFrame({"order": [order]}) for order in (10, 11, 12)]
+
+        def get_order_wavelength_ranges(self) -> list[tuple[float, float]]:
+            return [(999.0, 1001.0)] * 3
+
+        def get_order_rectified(self) -> list[dict[str, np.ndarray]]:
+            return [{}, {}, {}]
+
+    monkeypatch.setattr(transformerModule, "image_transformer", ThreeOrderTransformer)
+    monkeypatch.setattr(fundamentals, "fmultiprocess", lambda **kwargs: [lowOrder, emptyOrder, highOrder])
+    withoutEmptyOrder = extractor.merge_extracted_orders(pd.concat([lowOrder, highOrder], ignore_index=True))[0]
+
+    # ACT
+    _, _, merged, _, _ = extractor.extract()
+
+    # ASSERT: EVERY MERGED VALUE IS FINITE AND THE EMPTY ORDER CHANGED NOTHING IN THE ORDERS NEXT TO IT
+    for column in ("WAVE", "FLUX_COUNTS", "VARIANCE", "SNR"):
+        assert np.isfinite(merged[column].values.value).all()
+    np.testing.assert_allclose(merged["WAVE"].values.value, withoutEmptyOrder["WAVE"].values.value)
+    np.testing.assert_allclose(merged["FLUX_COUNTS"].values.value, withoutEmptyOrder["FLUX_COUNTS"].values.value)
+    assert len(merged) > 0
+
+    # THE FLUX CALIBRATION OF THE MERGED SPECTRUM IS FINITE TOO
+    calibrated = calibrate_spectrum(
+        tmp_path, log, monkeypatch, merged, responseWave=RESPONSE_WAVES, settings={"instrument": "xsh"}
+    )
+    assert np.isfinite(np.asarray(calibrated["FLUX_CALIBRATED"], dtype=float)).all()

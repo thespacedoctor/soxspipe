@@ -13,7 +13,6 @@ Date Created
 import os
 import sys
 from dataclasses import dataclass
-from os.path import expanduser
 from types import MappingProxyType
 from typing import Any
 
@@ -21,12 +20,16 @@ from soxspipe.commonutils import detect_order_edges, subtract_background
 from soxspipe.commonutils.toolkit import (
     append_product,
     append_qc,
+    concat_tables,
     generic_quality_checks,
     quicklook_image,
+    require_unbinned_order_centres,
     spectroscopic_image_quality_checks,
     unpack_order_table,
     utcnow_string,
 )
+from soxspipe.commonutils.unusable_flat_pixels import unusable_flat_pixel_mask
+from soxspipe.commonutils.workspace_paths import expand_workspace_root
 
 from .base_recipe import base_recipe
 
@@ -196,12 +199,6 @@ class soxs_mflat(base_recipe):
 
         error = False
 
-        import warnings
-
-        from astropy.utils.exceptions import AstropyWarning
-
-        warnings.simplefilter("ignore", AstropyWarning)
-
         # BASIC VERIFICATION COMMON TO ALL RECIPES
         imageTypes, imageTech, imageCat = self._verify_input_frames_basics()
 
@@ -363,8 +360,7 @@ class soxs_mflat(base_recipe):
         arm = self.arm
         kw = self.kw
 
-        home = expanduser("~")
-        outDir = self.settings["workspace-root-dir"].replace("~", home)
+        outDir = expand_workspace_root(self.settings["workspace-root-dir"])
 
         # CALIBRATE THE FRAMES BY SUBTRACTING BIAS AND/OR DARK
         calibratedFlats, dcalibratedFlats, qcalibratedFlats, domecalibratedFlats = self.calibrate_frame_set()
@@ -472,7 +468,7 @@ class soxs_mflat(base_recipe):
         if canStitchUvFlats:
             mflat = self.stitch_uv_mflats(medianOrderFluxDF, orderTablePath=thisPath)
         else:
-            self.qc = pd.concat([self.qc, qcTable], ignore_index=True)
+            self.qc = concat_tables([self.qc, qcTable], ignore_index=True)
 
         quicklook_image(
             log=self.log,
@@ -1079,6 +1075,10 @@ class soxs_mflat(base_recipe):
         - ``inputFlats`` -- the input flat field frames
         - ``orderTablePath`` -- path to the order table
         - ``kw`` -- the keyword lookup
+
+        **Raise:**
+
+        - ``ValueError`` -- if the order table records a binning other than 1
         """
         from astropy.io import fits
 
@@ -1101,6 +1101,9 @@ class soxs_mflat(base_recipe):
             self.log.debug(f"normalise_flats: `dpBinx = header[kw('WIN_BINX')]` failed, continuing: {e}")
             dpBinx = 1
             dpBiny = 1
+
+        # A BINNED ORDER-CENTRE TABLE IS NOT SUPPORTED, AND GIVES A FLAT/TABLE RATIO BELOW 1 ON AN UNBINNED FLAT
+        require_unbinned_order_centres(int(dpBinx), int(dpBiny), orderTablePath, "table")
 
         self.binRatioX = self.binx / dpBinx
         self.binRatioY = self.biny / dpBiny
@@ -1331,7 +1334,7 @@ class soxs_mflat(base_recipe):
             recipeName=self.recipeName,
             qcName="ORDEXP10",
             qcValue=round(float(ORDEXP10), 3),
-            qcComment="[e-] 10th percentile inter-order flux",
+            qcComment="[e-] in-order flux P10, median of frames",
             obsDateUtc=self.dateObs,
             reductionDateUtc=utcnow,
             qcUnit="electrons",
@@ -1342,7 +1345,7 @@ class soxs_mflat(base_recipe):
             recipeName=self.recipeName,
             qcName="ORDEXP50",
             qcValue=round(float(ORDEXP50), 3),
-            qcComment="[e-] 50th percentile inter-order flux",
+            qcComment="[e-] in-order flux P50, median of frames",
             obsDateUtc=self.dateObs,
             reductionDateUtc=utcnow,
             qcUnit="electrons",
@@ -1353,7 +1356,7 @@ class soxs_mflat(base_recipe):
             recipeName=self.recipeName,
             qcName="ORDEXP90",
             qcValue=round(float(ORDEXP90), 3),
-            qcComment="[e-] 90th percentile inter-order flux",
+            qcComment="[e-] in-order flux P90, median of frames",
             obsDateUtc=self.dateObs,
             reductionDateUtc=utcnow,
             qcUnit="electrons",
@@ -1361,6 +1364,27 @@ class soxs_mflat(base_recipe):
         )
 
         return normalisedFrames
+
+    @staticmethod
+    def _ratio_to_usable_flat(frameData, flatData):
+        """*divide frame data by the master flat, leaving NaN where the flat is unusable*
+
+        **Key Arguments:**
+
+        - ``frameData`` -- the frame data, or a chunk of it
+        - ``flatData`` -- the master-flat data, with the same shape as ``frameData``
+
+        **Return:**
+
+        - ``ratio`` -- ``frameData / flatData``, NaN where the flat is unusable: below float32 epsilon (zero and
+          negative included) or not finite (DY-2279, DY-2440)
+        """
+        import numpy as np
+
+        usable = ~unusable_flat_pixel_mask(flatData)
+        ratio = np.full(frameData.shape, np.nan, dtype=np.result_type(frameData.dtype, flatData.dtype, np.float32))
+        np.divide(frameData, flatData, out=ratio, where=usable)
+        return ratio
 
     def _normalise_flats_second_pass(self, inputFlats, mask, firstPassMasterFlat, frameNames=None):
         """*normalise each flat frame, divided by the first-pass master flat, to its sigma-clipped unmasked mean*
@@ -1396,7 +1420,9 @@ class soxs_mflat(base_recipe):
             chunk_vals = []
             for row_start in range(0, nrows, chunk_size):
                 row_end = min(row_start + chunk_size, nrows)
-                chunk_data = frame.data[row_start:row_end] / firstPassMasterFlat.data[row_start:row_end]
+                chunk_data = self._ratio_to_usable_flat(
+                    frame.data[row_start:row_end], firstPassMasterFlat.data[row_start:row_end]
+                )
                 chunk_nan_mask = np.isnan(chunk_data)
                 chunk_combined_mask = mask[row_start:row_end] | chunk_nan_mask
                 valid = chunk_data[~chunk_combined_mask]
@@ -1686,6 +1712,8 @@ class soxs_mflat(base_recipe):
 
         import numpy as np
 
+        from soxspipe.commonutils.fits_headers import set_header_card
+
         kw = self.kw
 
         dLamp = self._stitch_lamp(D_LAMP_TAG)
@@ -1748,7 +1776,11 @@ class soxs_mflat(base_recipe):
             dLamp, qLamp, axisAStitchCoords, axisBStitchCoords, stitchedFlat.mask.shape
         )
 
-        stitchedFlat.header[kw("DPR_TYPE")] = stitchedFlat.header[kw("DPR_TYPE")].replace(",D", ",").replace(",Q", ",")
+        set_header_card(
+            stitchedFlat.header,
+            kw("DPR_TYPE"),
+            stitchedFlat.header[kw("DPR_TYPE")].replace(",D", ",").replace(",Q", ","),
+        )
 
         from soxspipe.commonutils.toolkit import quicklook_image
 

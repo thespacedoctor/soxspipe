@@ -12,8 +12,16 @@ Date Created
 ################# GLOBAL IMPORTS ####################
 import os
 import sys
+from typing import Any
 
+from soxspipe.commonutils.offset_frames import (
+    OFFSET_TECHNIQUES,
+    SKY_TYPE,
+    classify_offset_frames,
+)
+from soxspipe.commonutils.on_target_frames import frames_named
 from soxspipe.commonutils.toolkit import (
+    concat_tables,
     get_calibrations_path,
 )
 
@@ -172,6 +180,8 @@ class soxs_offset(soxs_nod):
         allObjectFrames, allFilenames = self._read_offset_object_frames(kw)
         # THE ATTACHED-ARC TEST MEASURES THE ARC FROM THE FIRST START AND LAST END OF THE BLOCK (DY-1666)
         self.scienceHeaders = [frame.header.copy() for frame in allObjectFrames]
+        # THE LIST HOLDS EVERY FRAME NOW, BECAUSE THE PRODUCT WRITES SCRUB THE HEADERS. ONLY THE ON FRAMES STAY IN IT
+        self._build_on_target_frames(allFilenames)
         master_flat, orderTablePath, responseFunctionPath = self._read_calibration_inputs(kw, arm)
 
         quicklook_image(
@@ -185,17 +195,14 @@ class soxs_offset(soxs_nod):
             saveToPath=False,
         )
 
-        (
-            allFrameON,
-            allFrameOFF,
-            allFrameONOffsets,
-            allFrameOFFOffsets,
-            allFrameONNames,
-            allFrameOFFNames,
-        ) = self._split_on_off_frames(allObjectFrames, allFilenames, kw)
+        # EACH TEMPLATE RUN IS CLASSIFIED ON ITS OWN. A FRAME THAT CANNOT BE CLASSIFIED FAILS THE SOF (DY-2354)
+        allFrameON, allFrameOFF, allFrameONNames, allFrameOFFNames = classify_offset_frames(
+            self.log, allObjectFrames, allFilenames, kw
+        )
         # THE SPLIT HOLDS THE FRAMES NOW. DROPPING THIS LIST LETS THE ALIGNED FRAMES REPLACE THE ORIGINALS IN MEMORY
         del allObjectFrames
-        self._check_on_off_balance(allFrameONOffsets, allFrameOFFOffsets)
+        # AN OFF FRAME IS AN INPUT OF THE PRODUCT, BUT ITS LIGHT IS SKY ONLY
+        self.onTargetFrames = frames_named(self.onTargetCandidates, allFrameONNames)
 
         forceFailure = False
         shouldStack = self._should_align_and_stack()
@@ -224,13 +231,16 @@ class soxs_offset(soxs_nod):
             )
 
         # CHECK IF FLUX CALIBRATION IS REQUESTED
-        filePath_fluxcal = None
+        filePathFluxcal = None
         if responseFunctionPath:
-            filePath_fluxcal = self._flux_calibrate_stack(responseFunctionPath, stackedSpectrum, allFrameON)
+            filePathFluxcal = self._flux_calibrate_stack(responseFunctionPath, stackedSpectrum, allFrameON)
 
-        self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePath_fluxcal)
-        if filePath_fluxcal:
-            productPath = filePath_fluxcal
+        # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
+        self._barycentre_science_spectrum()
+        self._write_ascii_spectrum(bool(filePathFluxcal))
+        self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
+        if filePathFluxcal:
+            productPath = filePathFluxcal
 
         qcTable = self.report_output()
         if cycleFrames:
@@ -240,6 +250,21 @@ class soxs_offset(soxs_nod):
         self.log.debug("completed the ``produce_product`` method")
 
         return productPath, qcTable
+
+    @staticmethod
+    def _on_target_names(cycleFrames: tuple[Any, ...]) -> list[str]:
+        """*the file names of the frames of the cycle pass that are on target: the ON frames*
+
+        **Key Arguments:**
+
+        - ``cycleFrames`` -- the ON frames, OFF frames and their file names
+
+        **Return:**
+
+        - ``names`` -- the file names of the ON frames
+        """
+        _, _, namesON, _ = cycleFrames
+        return list(namesON)
 
     def _inspect_each_cycle(self, cycleFrames, orderTablePath, master_flat):
         """*extract, plot and report each ON-OFF cycle on its own, without flux calibration or a response curve*
@@ -257,6 +282,7 @@ class soxs_offset(soxs_nod):
         stackedSpectrum, _, orderJoins = self._reduce_each_offset_cycle(
             *cycleFrames, orderTablePath=orderTablePath, master_flat=master_flat
         )
+        self._write_ascii_spectrum(False)
         self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, None)
         return self.report_output()
 
@@ -286,11 +312,30 @@ class soxs_offset(soxs_nod):
         )
         return allFrameON
 
-    def _read_offset_object_frames(self, kw):
-        """*read the offset science frames of the first frame type that has any*
+    def _offset_frame_paths(self, kw, dprType):
+        """*the paths of the input frames of one ``DPR TYPE`` taken with either offset template*
 
-        Sets ``self.masterHeaderFrame``. Flux-standard input also renames the recipe to its ``-std`` variant,
-        re-reads ``self.recipeSettings`` and moves ``self.productDir`` to match.
+        **Key Arguments:**
+
+        - ``kw`` -- the keyword lookup
+        - ``dprType`` -- the ``DPR TYPE`` to select
+
+        **Return:**
+
+        - ``paths`` -- the frame paths, FixedSkyOffset frames first
+        """
+        paths = []
+        for technique in OFFSET_TECHNIQUES:
+            filters = {kw("DPR_TYPE"): dprType, kw("DPR_TECH"): technique}
+            paths.extend(self.inputFrames.files_filtered(include_path=True, **filters))
+        return paths
+
+    def _read_offset_object_frames(self, kw):
+        """*read the offset science frames of the first frame type that has any, and the sky frames with them*
+
+        The frames are of either offset template. Sky frames (``DPR TYPE`` SKY) follow the science frames, so the first
+        frame is always a science frame. Sets ``self.masterHeaderFrame``. Flux-standard input also renames the recipe
+        to its ``-std`` variant, re-reads ``self.recipeSettings`` and moves ``self.productDir`` to match.
 
         **Key Arguments:**
 
@@ -298,38 +343,38 @@ class soxs_offset(soxs_nod):
 
         **Return:**
 
-        - ``allObjectFrames`` -- the science frames, as CCDData objects
+        - ``allObjectFrames`` -- the science and sky frames, as CCDData objects
         - ``allFilenames`` -- the frames' file names, with the ``_pre`` suffix removed
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
 
-        # OBJECT/STANDARD FRAMES
+        from soxspipe.commonutils.fits_headers import read_ccd
+
+        # THE FIRST FRAME TYPE WITH ANY FRAMES SETS THE SCIENCE FRAMES. THE SKY FRAMES OF EITHER TEMPLATE FOLLOW THEM
         types = ["OBJECT", "STD,FLUX", "STD,TELLURIC"]
+        typesWithPaths = ((t, self._offset_frame_paths(kw, t)) for t in types)
+        chosenType, paths = next(((t, p) for t, p in typesWithPaths if p), (None, []))
+
         allObjectFrames, allFilenames = [], []
         self.masterHeaderFrame = False
-        for t in types:
-            add_filters = {kw("DPR_TYPE"): t, kw("DPR_TECH"): "ECHELLE,SLIT,OFFSET"}
-            for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-                if t == "STD,FLUX" and "-std" not in self.recipeName:
-                    self.recipeName += "-std"
-                    self.recipeSettings = self.get_recipe_settings()
-                    self.productDir = self.productDir.replace("soxs-offset", "soxs-offset-std")
-                singleFrame = CCDData.read(
-                    i,
-                    hdu=0,
-                    unit=u.electron,
-                    hdu_uncertainty="ERRS",
-                    hdu_mask="QUAL",
-                    hdu_flags="FLAGS",
-                    key_uncertainty_type="UTYPE",
-                )
-                allObjectFrames.append(singleFrame)
-                allFilenames.append(os.path.basename(i).replace("_pre.", "."))
-                if not self.masterHeaderFrame:
-                    self.masterHeaderFrame = singleFrame.copy()
-            if len(allObjectFrames):
-                break
+        if chosenType == "STD,FLUX" and "-std" not in self.recipeName:
+            self.recipeName += "-std"
+            self.recipeSettings = self.get_recipe_settings()
+            self.productDir = self.productDir.replace("soxs-offset", "soxs-offset-std")
+        for i in paths + (self._offset_frame_paths(kw, SKY_TYPE) if chosenType else []):
+            singleFrame = read_ccd(
+                i,
+                hdu=0,
+                unit=u.electron,
+                hdu_uncertainty="ERRS",
+                hdu_mask="QUAL",
+                hdu_flags="FLAGS",
+                key_uncertainty_type="UTYPE",
+            )
+            allObjectFrames.append(singleFrame)
+            allFilenames.append(os.path.basename(i).replace("_pre.", "."))
+            if not self.masterHeaderFrame:
+                self.masterHeaderFrame = singleFrame.copy()
 
         return allObjectFrames, allFilenames
 
@@ -350,14 +395,15 @@ class soxs_offset(soxs_nod):
         - ``responseFunctionPath`` -- the path to the response table, or False when none was supplied
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         master_flat = False
 
         # UVB/VIS/NIR FLAT
         add_filters = {kw("PRO_CATG"): "MASTER_FLAT_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            master_flat = CCDData.read(
+            master_flat = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -398,104 +444,13 @@ class soxs_offset(soxs_nod):
 
         return master_flat, orderTablePath, responseFunctionPath
 
-    def _split_on_off_frames(self, allObjectFrames, allFilenames, kw):
-        """*split the science frames into ON and OFF frames by the sign of their net offset*
-
-        **Key Arguments:**
-
-        - ``allObjectFrames`` -- the science frames
-        - ``allFilenames`` -- the science frames' file names, in the same order
-        - ``kw`` -- the keyword lookup
-
-        **Return:**
-
-        - ``allFrameON``, ``allFrameOFF``, ``allFrameONOffsets``, ``allFrameOFFOffsets``, ``allFrameONNames``,
-          ``allFrameOFFNames`` -- the ON and OFF frames, their declination offsets and their file names
-        """
-        # DIVIDING IN A AND B SEQUENCES
-        (
-            allFrameON,
-            allFrameOFF,
-            allFrameONOffsets,
-            allFrameOFFOffsets,
-            allFrameONNames,
-            allFrameOFFNames,
-        ) = (
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-        )
-
-        # SPLIT FRAMES INTO ON (NEGATIVE NET OFFSET: OFFSETRA + OFFSETDEC < 0) AND OFF (ZERO OR POSITIVE NET OFFSET)
-        for frame, filename in zip(allObjectFrames, allFilenames):
-            offsetRA = frame.header[kw("OFFSET_RA")]
-            offsetDec = frame.header[kw("OFFSET_DEC")]
-
-            if (offsetRA + offsetDec) < 0:
-                allFrameONOffsets.append(offsetDec)
-                allFrameON.append(frame)
-                allFrameONNames.append(filename)
-            else:
-                allFrameOFFOffsets.append(offsetDec)
-                allFrameOFF.append(frame)
-                allFrameOFFNames.append(filename)
-
-        return (
-            allFrameON,
-            allFrameOFF,
-            allFrameONOffsets,
-            allFrameOFFOffsets,
-            allFrameONNames,
-            allFrameOFFNames,
-        )
-
-    def _check_on_off_balance(self, allFrameONOffsets, allFrameOFFOffsets):
-        """*refuse an unbalanced or ON-less set of offset frames and announce the cycles to process*
-
-        **Key Arguments:**
-
-        - ``allFrameONOffsets`` -- the declination offsets of the ON frames
-        - ``allFrameOFFOffsets`` -- the declination offsets of the OFF frames
-
-        **Return:**
-
-        - ``uniqueOffsets`` -- the distinct ON-frame offsets
-        """
-        uniqueOffsets = list(set(allFrameONOffsets))
-
-        if len(allFrameONOffsets) != len(allFrameOFFOffsets):
-            error = f"Found {len(allFrameONOffsets)} ON frames and {len(allFrameOFFOffsets)} OFF frames. The number of ON and OFF frames must be the same for offset reductions."
-            self.log.error(
-                f"Found {len(allFrameONOffsets)} ON frames and {len(allFrameOFFOffsets)} OFF frames. The number of ON and OFF frames must be the same for offset reductions."
-            )
-            raise Exception(error)
-
-        if len(uniqueOffsets) == 0:
-            error = "Did not find any ON frames (frames with a negative net offset, i.e. offsetRA + offsetDec < 0). Please check the `HIERARCH ESO SEQ FIXOFF` header keywords in the provided offset frames."
-            self.log.error(
-                "Did not find any ON frames (frames with a negative net offset, i.e. offsetRA + offsetDec < 0). Please check the `HIERARCH ESO SEQ FIXOFF` header keywords in the provided offset frames."
-            )
-            raise Exception(error)
-
-        if len(uniqueOffsets) > 1:
-            s = "S"
-        else:
-            s = ""
-        self.log.print(
-            f"# PROCESSING {len(allFrameONOffsets)} ON-OFF OFFSET CYCLES WITH {len(uniqueOffsets)} UNIQUE PAIR{s} OF OFFSET LOCATIONS"
-        )
-
-        return uniqueOffsets
-
     def _reduce_each_offset_cycle(
         self, allFrameON, allFrameOFF, allFrameONNames, allFrameOFFNames, orderTablePath, master_flat
     ):
         """*extract each ON-OFF cycle on its own and stack the extractions*
 
-        Sorts ``allFrameON`` and ``allFrameOFF`` in place by observation date.
+        The nth ON frame and the nth OFF frame make one cycle. ``classify_offset_frames`` orders both lists so that
+        they are from the same template run.
 
         **Key Arguments:**
 
@@ -517,11 +472,7 @@ class soxs_offset(soxs_nod):
         allSpectrumA = []
         orderJoins = None
         sequenceCount = 1
-        # SORT FRAMEON AND FRAMEOFF LOOPING AT THEIR MJDOBS KEYWORD IN THE HEADER IN ORDER TO THE CLOSEST A AND B
-        # FRAMES IN TIME
-        allFrameON.sort(key=lambda x: x.header["MJD-OBS"])
-        allFrameOFF.sort(key=lambda x: x.header["MJD-OBS"])
-
+        cycleRons = ()
         for frameON, frameOFF, frameONName, frameOFFName in zip(
             allFrameON, allFrameOFF, allFrameONNames, allFrameOFFNames, strict=False
         ):
@@ -555,20 +506,13 @@ class soxs_offset(soxs_nod):
                 frameON.write(filePathON, overwrite=True, checksum=True)
                 frameOFF.write(filePathOFF, overwrite=True, checksum=True)
 
-            rawFrames = []
-            if "ARCFILE" in frameON.header:
-                rawFrames.append(frameON.header["ARCFILE"])
-                rawFrames.append(frameOFF.header["ARCFILE"])
-            elif "ORIGFILE" in frameON.header:
-                rawFrames.append(frameON.header["ORIGFILE"])
-                rawFrames.append(frameOFF.header["ORIGFILE"])
-            else:
-                rawFrames.append(frameONName)
-                rawFrames.append(frameOFFName)
+            # THE RAW-FRAME FILTER MATCHES THE SOF FILE NAMES, NOT THE ARCFILE OF THE FRAME HEADERS
+            rawFrames = [frameONName, frameOFFName]
 
             # INJECT KEYWORDS INTO HEADER
             self.update_fits_keywords(frame=frameON, rawFrames=rawFrames)
             self.update_fits_keywords(frame=frameOFF, rawFrames=rawFrames)
+            cycleRons = (*cycleRons, self._difference_read_noise(frameON, frameOFF))
 
             if self.recipeSettings["use_flat"] and master_flat:
                 masterFlat = master_flat
@@ -586,11 +530,16 @@ class soxs_offset(soxs_nod):
             # A CYCLE WITH NO OBJECT TRACE REPORTS NO ORDER JOINS, SO KEEP THE LATEST ONES AN EARLIER CYCLE FOUND
             if cycleJoins is not None:
                 orderJoins = cycleJoins
+            self._leave_untraced_frames_out(
+                (mergedSpectrumDF_A,), ([frameONName],), (f"ON frame of cycle {sequenceCount}",)
+            )
             allSpectrumA = (
                 mergedSpectrumDF_A if sequenceCount == 1 else self._append_spectrum(allSpectrumA, mergedSpectrumDF_A)
             )
 
             sequenceCount += 1
+        # THE STACKED SPECTRUM IS BUILT FROM ALL THE CYCLES, SO IT CARRIES THEIR ROOT MEAN SQUARE READ NOISE
+        self._record_cycle_read_noise(cycleRons)
         stackedSpectrum, extractionPath = self.stack_extractions(
             [
                 allSpectrumA,
@@ -658,7 +607,11 @@ class soxs_offset(soxs_nod):
 
         if self.generateReponseCurve:
             from soxspipe.commonutils import response_function
-            from soxspipe.commonutils.sequence_airmass import mean_airmass, require_equal_exposure_times
+            from soxspipe.commonutils.sequence_airmass import (
+                mean_airmass,
+                one_frame_exposure_time,
+                require_equal_exposure_times,
+            )
 
             require_equal_exposure_times([frame.header for frame in allFrameON], self.kw)
             mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(
@@ -690,6 +643,8 @@ class soxs_offset(soxs_nod):
                 stdNotFlatExtractionPath=extractionPath_notflat,
                 orderJoins=orderJoins,
                 airmass=mean_airmass([frame.header for frame in allFrameON], self.kw, self.log),
+                # THE MERGED SPECTRUM HOLDS THE SUMMED EXPOSURE TIME OF THE FRAMES, THE COUNTS ARE FOR ONE OF THEM
+                exptime=one_frame_exposure_time([frame.header for frame in allFrameON], self.kw),
             )
             self.qc, self.products, forceFailure = response.get()
 
@@ -707,9 +662,8 @@ class soxs_offset(soxs_nod):
 
         **Return:**
 
-        - ``filePath_fluxcal`` -- the path to the flux-calibrated spectrum
+        - ``filePathFluxcal`` -- the path to the flux-calibrated spectrum
         """
-        import pandas as pd
 
         calibrationRootPath = get_calibrations_path(log=self.log, settings=self.settings)
         from soxspipe.commonutils.flux_calibration import flux_calibration
@@ -727,26 +681,27 @@ class soxs_offset(soxs_nod):
             exptime=allFrameON[0].header.get(self.kw("EXPTIME")),
             extinctionPath=calibrationRootPath + "/" + self.detectorParams["extinction"],
             arm=self.arm,
-            header=allFrameON[0].header,
+            header=self._merged_spectrum_header(),
             recipeName=self.recipeName,
             startNightDate=self.startNightDate,
             sofName=self.sofName,
             debug=self.debug,
+            qc=self.qc,
         )
-        filePath_fluxcal, products = fluxCalibrator.calibrate()
-        self.products = pd.concat([self.products, products], ignore_index=True)
+        filePathFluxcal, products = fluxCalibrator.calibrate()
+        self.products = concat_tables([self.products, products], ignore_index=True)
         self.log.print("# FLUX CALIBRATION COMPLETED\n")
 
-        return filePath_fluxcal
+        return filePathFluxcal
 
-    def _plot_stacked_spectrum_qcs(self, stackedSpectrum, orderJoins, filePath_fluxcal):
+    def _plot_stacked_spectrum_qcs(self, stackedSpectrum, orderJoins, filePathFluxcal):
         """*plot the merged-spectrum QC, and the flux-calibrated one when there is one*
 
         **Key Arguments:**
 
         - ``stackedSpectrum`` -- the stacked extraction
         - ``orderJoins`` -- the order joins
-        - ``filePath_fluxcal`` -- the path to the flux-calibrated spectrum, or None
+        - ``filePathFluxcal`` -- the path to the flux-calibrated spectrum, or None
         """
         from soxspipe.commonutils.toolkit import plot_merged_spectrum_qc
 
@@ -768,15 +723,16 @@ class soxs_offset(soxs_nod):
             extractionNotes=list(self.extractionNotes),
         )
 
-        if filePath_fluxcal:
+        if filePathFluxcal:
             from astropy import units as u
             from astropy.table import Table
 
-            fluxcal_spec = Table.read(filePath_fluxcal, format="fits")
+            from soxspipe.commonutils.spectrum_columns import calibrated_flux_column_name
+
+            fluxcal_spec = Table.read(filePathFluxcal, format="fits")
             fluxcal_spec["WAVE"] = fluxcal_spec["WAVE"] * u.nm
-            fluxcal_spec["FLUX_COUNTS"] = fluxcal_spec["FLUX_CALIBRATED"]  # BACK COMPATIBILITY WITH THE CODE
-            # ADD THE SNR COLUMN AND COPY VALUES FROM STACKEDSPECTRUM
-            fluxcal_spec["SNR"] = stackedSpectrum["SNR"]
+            # THE PLOT DRAWS THE CALIBRATED FLUX FROM THE COUNTS COLUMN. THE TABLE CARRIES ITS OWN SNR
+            fluxcal_spec["FLUX_COUNTS"] = fluxcal_spec[calibrated_flux_column_name(fluxcal_spec.colnames)]
 
             self.products, filePath = plot_merged_spectrum_qc(
                 merged_orders=fluxcal_spec,

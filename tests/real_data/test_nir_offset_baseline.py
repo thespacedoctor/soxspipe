@@ -28,7 +28,23 @@ from six bit-identical CI runs (42199793267, 42199797269, 42199800679, 421998048
 multi-pinhole lines and the higher NIR x fit degrees (DY-1989) moved the red end from
 2031.96 to 2030.76 nm, outside its band. The row count fell from 20612 to 20592 and the
 flux-calibrated median rose 0.13%. The SNR median and the detected fraction moved inside
-their bands and were left as they are.
+their bands and were left as they are. Since the `_SPECTRUM` rename (DY-2346) the recipe log is
+`<stem>_SPECTRUM.log`, as for stare (DY-2441).
+
+The 3 values below were re-recorded on 2026-11-30 for the order 11 and 12 Hg I 1692.090 nm wavelength and the removed
+order 11 Ne I 1716.194 nm set in both NIR pinhole line tables (DY-2484). All of them use one method: new centre = old
+centre x (branch value / develop value), the two values from one local run of develop 52288ba0 and one of the branch
+on the CI raw data (two runs of each side agreed on every value). The ratio takes out the offset between a Mac and CI
+and leaves each earlier drift of develop in place, so a value that already failed on develop still fails. A value the
+change did not move was left as it is. The centres are provisional: six CI runs of the branch must confirm them. The
+old centre, the ratio and the new centre of each:
+
+- snr median: 149.8 x 1.001966 = 150.1
+- fluxcal median: 8.26761842371472e-15 x 1.000616 = 8.27272e-15
+- samples det frac: 0.984 x 1.001021 = 0.985
+
+The row count, both wavelength ends and the wave step did not move. The row count, the wave step, the SNR median and
+the fluxcal median already fail on develop (DY-2348, DY-2350) and still fail here; they stay with DY-2376.
 """
 
 from __future__ import annotations
@@ -49,7 +65,7 @@ _PRODUCT_STEM = "20250514T040311_NIR_3_OFFSET_OBJ_SLIT1_0_300_0S_SOXS_CD-4412736
 
 
 def _offset_product_directory(workspace_path: Path) -> Path:
-    product_paths = list(workspace_path.rglob(f"{_PRODUCT_STEM}_EXTRACTED_MERGED.fits"))
+    product_paths = list(workspace_path.rglob(f"{_PRODUCT_STEM}_SPECTRUM.fits"))
     assert len(product_paths) == 1
     return product_paths[0].parent
 
@@ -57,43 +73,33 @@ def _offset_product_directory(workspace_path: Path) -> Path:
 def test_nir_offset_reduction_matches_approved_baseline(reduced_workspace: Path) -> None:
     product_directory = _offset_product_directory(reduced_workspace)
     expected_products = {
-        f"{_PRODUCT_STEM}.log",
-        f"{_PRODUCT_STEM}_EXTRACTED_MERGED.fits",
-        f"{_PRODUCT_STEM}_EXTRACTED_MERGED.txt",
-        f"{_PRODUCT_STEM}_FLUXCAL.fits",
+        f"{_PRODUCT_STEM}_SPECTRUM.log",
+        f"{_PRODUCT_STEM}_SPECTRUM.fits",
+        f"{_PRODUCT_STEM}_SPECTRUM.txt",
         f"{_PRODUCT_STEM}_OBJTRACE_STACK.fits",
         f"{_PRODUCT_STEM}_ONOFF_STACK.fits",
     }
     productNames = {path.name for path in product_directory.iterdir()}
 
-    merged_path = product_directory / f"{_PRODUCT_STEM}_EXTRACTED_MERGED.fits"
-    fluxcal_path = product_directory / f"{_PRODUCT_STEM}_FLUXCAL.fits"
-    with fits.open(merged_path) as merged_hdus:
-        assert len(merged_hdus) == 2
-        assert merged_hdus[0].header["INSTRUME"] == "SOXS"
-        assert merged_hdus[0].header["ESO PRO REC1 ID"] == "soxs-offset"
-        dateObs = merged_hdus[0].header["DATE-OBS"]
-        merged_table = merged_hdus[1].data
-        assert set(merged_table.names) == {
-            "WAVE",
-            "FLUX_COUNTS",
-            "VARIANCE",
-            "SKY_COUNTS",
-            "SNR",
-        }
-        mergedRows = len(merged_table)
-        mergedWave = np.asarray(merged_table["WAVE"], dtype=float)
-        snrMedian = float(np.nanmedian(merged_table["SNR"]))
+    spectrum_path = product_directory / f"{_PRODUCT_STEM}_SPECTRUM.fits"
+    # ONE FILE HOLDS THE MERGED COUNTS AND THE FLUX-CALIBRATED COLUMNS (DY-2346). AN OFFSET SPECTRUM CARRIES NO SKY
+    # COLUMN: ITS "SKY" FRAME IS THE OFF FRAME, NOT A SKY MODEL (DY-1361)
+    with fits.open(spectrum_path) as spectrum_hdus:
+        assert len(spectrum_hdus) == 2
+        assert spectrum_hdus[0].header["INSTRUME"] == "SOXS"
+        assert spectrum_hdus[0].header["ESO PRO REC1 ID"] == "soxs-offset"
+        assert spectrum_hdus[0].header["ESO PRO CATG"] == "SCI_SLIT_FLUX_NIR"
+        dateObs = spectrum_hdus[0].header["DATE-OBS"]
+        spectrum_table = spectrum_hdus[1].data
+        assert spectrum_table.names == ["WAVE", "FLUX", "ERR", "FLUX_COUNTS", "ERR_COUNTS", "SNR"]
+        mergedRows = len(spectrum_table)
+        mergedWave = np.asarray(spectrum_table["WAVE"], dtype=float)
+        snrMedian = float(np.nanmedian(spectrum_table["SNR"]))
+        fluxcalRows = len(spectrum_table)
+        fluxcalMedian = float(np.nanmedian(spectrum_table["FLUX"]))
     waveMin = float(np.nanmin(mergedWave))
     waveMax = float(np.nanmax(mergedWave))
     waveStep = float(np.nanmedian(np.diff(mergedWave)))
-
-    with fits.open(fluxcal_path) as fluxcal_hdus:
-        assert len(fluxcal_hdus) == 2
-        fluxcal_table = fluxcal_hdus[1].data
-        assert set(fluxcal_table.names) == {"WAVE", "FLUX_CALIBRATED"}
-        fluxcalRows = len(fluxcal_table)
-        fluxcalMedian = float(np.nanmedian(fluxcal_table["FLUX_CALIBRATED"]))
 
     with sqlite3.connect(reduced_workspace / "soxspipe.db") as connection:
         qc_values = dict(
@@ -132,11 +138,11 @@ def test_nir_offset_reduction_matches_approved_baseline(reduced_workspace: Path)
     assert waveMin == pytest.approx(795.3, abs=0.12)
     assert waveMax == pytest.approx(2030.76, abs=1.0)
     assert waveStep == pytest.approx(0.06, abs=1e-6)
-    assert snrMedian == pytest.approx(149.8, abs=2.0)
+    assert snrMedian == pytest.approx(150.1, abs=2.0)
     assert fluxcalRows == pytest.approx(20_592, abs=25)
     assert fluxcalRows == mergedRows
     # abs=0: WITH rel ALONE pytest.approx KEEPS AN ABSOLUTE TOLERANCE OF 1e-12, WHICH PASSES ANY FLUX NEAR 1e-15
-    assert fluxcalMedian == pytest.approx(8.26761842371472e-15, rel=0.05, abs=0)
+    assert fluxcalMedian == pytest.approx(8.27272e-15, rel=0.05, abs=0)
     # EVERY ORDER MUST BE PRESENT: A MISSING ORDER IS A FAILURE, NOT DRIFT
     assert nOrders == 15
-    assert detectedFraction == pytest.approx(0.984, abs=0.02)
+    assert detectedFraction == pytest.approx(0.985, abs=0.02)

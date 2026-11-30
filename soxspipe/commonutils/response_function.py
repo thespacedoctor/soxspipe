@@ -10,7 +10,7 @@
 """
 
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.response_basis import (
     RESPONSE_BASIS,
@@ -25,6 +25,9 @@ from soxspipe.commonutils.response_fit import (
     resolve_response_settings,
 )
 from soxspipe.commonutils.toolkit import extinction_correction_factor
+
+if TYPE_CHECKING:
+    from astropy.io import fits
 
 os.environ["TERM"] = "vt100"
 
@@ -102,6 +105,9 @@ class response_function:
         - ``airmass`` -- the airmass of the standard for the UVB/VIS extinction correction: the ``mean_airmass`` of the
           raw frames that contributed to its extraction, as flux calibration uses (DY-1713). Required for UVB and VIS.
           Default None.
+        - ``exptime`` -- the exposure time in seconds of one frame of the standard, which the counts are divided by. The
+          recipe passes it, because the merged spectrum holds the summed exposure time of all its frames (DY-2356).
+          Required.
 
     **Usage:**
 
@@ -111,9 +117,11 @@ class response_function:
 
     ```python
     from soxspipe.commonutils import response_function
-    from soxspipe.commonutils.sequence_airmass import mean_airmass
+    from soxspipe.commonutils.sequence_airmass import mean_airmass, one_frame_exposure_time
     # THE RAW FRAMES THAT CONTRIBUTED TO THE STANDARD'S EXTRACTION
     airmass = mean_airmass([frame.header for frame in standardFrames], kw, log)
+    # THE FRAMES SHARE ONE EXPOSURE TIME
+    exptime = one_frame_exposure_time([frame.header for frame in standardFrames], kw)
     response = response_function(
         log=log,
         settings=settings,
@@ -126,6 +134,7 @@ class response_function:
         stdNotFlatExtractionPath=stdNotFlatExtractionPath,
         orderJoins=orderJoins,
         airmass=airmass,
+        exptime=exptime,
     )
     qcTable, productsTable = response.get()
     ```
@@ -144,6 +153,8 @@ class response_function:
         stdNotFlatExtractionPath="",
         orderJoins=None,
         airmass=None,
+        *,
+        exptime: float,
     ):
         self.log = log
         log.debug("instansiating a new 'response_function' object")
@@ -172,7 +183,7 @@ class response_function:
         self.arm = self.header[kw("SEQ_ARM")].strip().upper()  # KW lookup
         self.detectorParams = detector_lookup(log=log, settings=settings).get(self.arm)
         self.dateObs = self.header[kw("DATE_OBS")]
-        self.texp = float(self.header[kw("EXPTIME")])
+        self.texp = float(exptime)
         self.dispersionBinning = dispersion_binning(self.header, self.arm, kw)
 
         # CONVERTING EXTRACTION (BACK) TO DATAFRAME
@@ -254,6 +265,8 @@ class response_function:
         from matplotlib import pyplot as plt
         from scipy.interpolate import interp1d
         from scipy.signal import savgol_filter
+
+        from soxspipe.commonutils.fits_headers import set_header_card
 
         response_function = None
 
@@ -384,7 +397,9 @@ class response_function:
                 plt.show()
             stdExtFlux = stdExtFlux * extCorrectionFactor
 
-        self.response_function_raw = self.std_wavelength_to_abs_flux(stdExtWave) / stdExtFlux
+        # A SAMPLE WITH ZERO EXTRACTED FLUX GIVES A NON-FINITE RATIO; `mask_response_samples` DROPS AND REPORTS IT
+        with np.errstate(divide="ignore", invalid="ignore"):
+            self.response_function_raw = self.std_wavelength_to_abs_flux(stdExtWave) / stdExtFlux
         fit, fitSettings = self._fit_response(stdExtWave, self.response_function_raw)
         self.response_function_raw = fit.ratio
         qcWarnings = self._add_response_qcs(fit, fitSettings)
@@ -396,18 +411,16 @@ class response_function:
             # CREATE A DATAFRAME FOR EFFICIENCY ESTIMATE
             stdEfficiencyEstimateDF = pd.DataFrame({"WAVE": stdExtWaveNotFlat, "EFFICIENCY": stdEfficiencyEstimate})
             # WRITE THE EFFICIENCY ESTIMATE TO FITS BINARY TABLE
-            import copy
-
             from soxspipe.commonutils.phase3 import write_fits_table_to_disk
             from soxspipe.commonutils.toolkit import add_snr_efficiency_qcs
 
             filename = f"{self.sofName}_EFFICIENCY.fits"
             filepath = f"{self.productDir}/{filename}"
 
-            header = copy.deepcopy(self.header)
-            header[self.kw("SEQ_ARM").upper()] = self.arm
-            header[self.kw("PRO_TYPE").upper()] = "REDUCED"
-            header[self.kw("PRO_CATG").upper()] = f"EFFICIENCY_TAB_{self.arm}".upper()
+            header = self._per_frame_header()
+            set_header_card(header, self.kw("SEQ_ARM").upper(), self.arm)
+            set_header_card(header, self.kw("PRO_TYPE").upper(), "REDUCED")
+            set_header_card(header, self.kw("PRO_CATG").upper(), f"EFFICIENCY_TAB_{self.arm}".upper())
 
             self.qc = add_snr_efficiency_qcs(
                 log=self.log,
@@ -575,6 +588,20 @@ class response_function:
         self.log.debug("completed the ``plot_response_curve`` method")
         return plotFilePath
 
+    def _per_frame_header(self) -> "fits.Header":
+        """*a copy of the standard's header whose EXPTIME is the exposure time of one frame*
+
+        The response and efficiency values are per frame, so their products state one frame's time, not the summed
+        time of the stack (DY-2356).
+        """
+        import copy
+
+        from soxspipe.commonutils.fits_headers import set_header_card
+
+        header = copy.deepcopy(self.header)
+        set_header_card(header, self.kw("EXPTIME"), self.texp, "[s] Exposure time of one frame of the standard")
+        return header
+
     def write_response_function_to_file(self, wavelength: Any, response: Any) -> str:
         """*write out the response curve*
 
@@ -592,11 +619,10 @@ class response_function:
         """
         self.log.debug("starting the ``write_response_function_to_file`` method")
 
-        import copy
-
         from astropy.io import fits
 
         from soxspipe.commonutils.atomic_fits import write_hdulist_atomically
+        from soxspipe.commonutils.fits_headers import set_header_card
         from soxspipe.commonutils.phase3 import add_qc_to_header
 
         arm = self.arm
@@ -604,14 +630,14 @@ class response_function:
 
         filename = self.sofName + "_RESP.fits"
 
-        header = copy.deepcopy(self.header)
+        header = self._per_frame_header()
 
         filePath = f"{self.productDir}/{filename}"
 
-        header[kw("SEQ_ARM").upper()] = arm
-        header[kw("PRO_TYPE").upper()] = "REDUCED"
-        header[kw("PRO_CATG").upper()] = f"RESP_TAB_{arm}".upper()
-        header[RESPONSE_BASIS_KEYWORD] = (RESPONSE_BASIS, RESPONSE_BASIS_COMMENT)
+        set_header_card(header, kw("SEQ_ARM").upper(), arm)
+        set_header_card(header, kw("PRO_TYPE").upper(), "REDUCED")
+        set_header_card(header, kw("PRO_CATG").upper(), f"RESP_TAB_{arm}".upper())
+        set_header_card(header, RESPONSE_BASIS_KEYWORD, RESPONSE_BASIS, RESPONSE_BASIS_COMMENT)
 
         # WRITE QCs TO HEADERS
         add_qc_to_header(header, self.qc)

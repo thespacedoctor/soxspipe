@@ -11,11 +11,13 @@ Date Created
 
 import logging
 import os
+import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from os.path import expanduser
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from soxspipe.commonutils import detector_lookup, keyword_lookup
 from soxspipe.commonutils.dispersion_map_to_pixel_arrays import (
@@ -25,6 +27,8 @@ from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.polynomials import (
     chebyshev_order_xy_polynomials,
 )
+from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
+from soxspipe.commonutils.workspace_paths import CURRENT_DIRECTORY_ROOTS, expand_workspace_root, path_under_root
 
 if TYPE_CHECKING:
     import numpy as np
@@ -47,6 +51,33 @@ QC_RESIDUAL_ROW_HEIGHT_INCHES = 2.5
 QC_STRIP_ROW_HEIGHT_INCHES = 2.0
 # DROP THE LEGENDS BELOW THE TICK LABELS, BESIDE THE AXIS LABEL
 QC_LEGEND_OFFSET_POINTS = 14
+
+# THE LOGGER THAT `logging.captureWarnings` SENDS PYTHON WARNINGS TO
+WARNINGS_LOGGER_NAME = "py.warnings"
+
+# LIBRARY WARNINGS THAT ARE EXPECTED AND CHANGE NOTHING IN THE PRODUCTS. EACH FILTER MATCHES THE FULL MESSAGE (ANCHORED
+# AT BOTH ENDS) AND THE CATEGORY. THE FIRST TWO HAVE TOO MANY CALL SITES TO WRAP (ABOUT 150 `sigma_clip` CALLS, EVERY
+# ESO HEADER CARD), SO THEY ARE ALSO TIED TO THE ASTROPY 7.2.2 MODULE THAT RAISES THEM
+CARD_TOO_LONG_MESSAGE = "Card is too long, comment will be truncated."
+CARD_TOO_LONG_MODULE = "astropy.io.fits.card"
+SIGMA_CLIP_INVALID_MESSAGE = "Input data contains invalid values (NaNs or infs), which were automatically clipped."
+SIGMA_CLIP_INVALID_MODULE = "astropy.stats.sigma_clipping"
+# ASTROPY'S NOTE THAT A LEVMAR FIT MAY NOT HAVE CONVERGED. THIS ONE IS A DELIBERATE PREFIX MATCH: THE TEXT AFTER
+# "; check" VARIES BETWEEN THE ASTROPY CODE PATHS. IT IS A REAL SIGNAL ELSEWHERE, SO IT IS HIDDEN AT THE FIT SITES ONLY
+FIT_UNSUCCESSFUL_PREFIX = "The fit may be unsuccessful"
+# THE NUMPY WARNINGS THAT SCIPY'S `leastsq` RAISES IN `scipy.optimize._minpack_py` WHEN IT INVERTS A SINGULAR JACOBIAN
+# FOR A COVARIANCE NO CALLER READS
+MINPACK_MODULE = "scipy.optimize._minpack_py"
+MINPACK_COVARIANCE_MESSAGES = ("invalid value encountered in matmul", "overflow encountered in matmul")
+# THE NUMPY WARNING ASTROPY'S NON-LINEAR FITTERS RAISE WHEN THEY SCALE THAT SAME UNREAD COVARIANCE BY THE RESIDUAL SUM
+ASTROPY_FITTING_MODULE = "astropy.modeling.fitting"
+ASTROPY_COVARIANCE_SCALING_MESSAGE = "overflow encountered in multiply"
+# MATPLOTLIB 3.9'S NOTE THAT IT KEPT THE UNCONSTRAINED LAYOUT BECAUSE A PANEL COLLAPSED. IT IS RAISED WITH A STACK LEVEL
+# THAT POINTS AT THE CALLER, SO IT IS NOT TIED TO A MODULE
+CONSTRAINED_LAYOUT_MESSAGE = (
+    "constrained_layout not applied because axes sizes collapsed to zero.  "
+    "Try making figure larger or Axes decorations smaller."
+)
 
 # EXTRACTION NOTES PRINTED UNDER A QC PLOT
 # THE MOST NOTES DRAWN ON A PLOT. THE REST ARE SUMMARISED AS A COUNT
@@ -662,7 +693,6 @@ def _draw_dispersion_grid_lines(ax2, gridLinePixelTable, inst):
             ax2.plot(
                 gridLinePixelTable.loc[mask]["fit_x"],
                 gridLinePixelTable.loc[mask]["fit_y"],
-                "w-",
                 linewidth=0.5,
                 alpha=0.8,
                 color="black",
@@ -671,11 +701,45 @@ def _draw_dispersion_grid_lines(ax2, gridLinePixelTable, inst):
             ax2.plot(
                 gridLinePixelTable.loc[mask]["fit_y"],
                 gridLinePixelTable.loc[mask]["fit_x"],
-                "w-",
                 linewidth=0.5,
                 alpha=0.8,
                 color="black",
             )
+
+
+ORDER_CENTRES_MUST_BE_UNBINNED = (
+    "Order-centre frames must be unbinned (1x1): make the order-centre table from an unbinned order-centre frame."
+)
+
+
+def require_unbinned_order_centres(binx: float, biny: float, name: str, kind: Literal["frame", "table"]) -> None:
+    """*raise an error when an order-centre frame or table is binned*
+
+    Order-centre tables are fitted in unbinned pixels, and the consumers of the table scale it by the binning of
+    their own frame. A binned order-centre frame or table would be scaled by the wrong factor.
+
+    **Key Arguments:**
+
+    - ``binx`` -- the x binning of the order-centre frame, or of the frame the order-centre table was made from
+    - ``biny`` -- the y binning of the order-centre frame, or of the frame the order-centre table was made from
+    - ``name`` -- the name of the frame or the path of the table, used in the error message
+    - ``kind`` -- ``frame`` or ``table``, used in the error message
+
+    **Raise:**
+
+    - ``ValueError`` -- if either binning is not 1
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import require_unbinned_order_centres
+    require_unbinned_order_centres(binx=1, biny=1, name="orders.fits", kind="table")
+    ```
+    """
+    if binx != 1 or biny != 1:
+        raise ValueError(
+            f"The order-centre {kind} {name} is binned {int(binx)}x{int(biny)}. {ORDER_CENTRES_MUST_BE_UNBINNED}"
+        )
 
 
 def unpack_order_table(
@@ -731,9 +795,7 @@ def unpack_order_table(
         pixelDelta += 1  # RETURN THE NEAREST ODD NUMBER ABOVE IF IT'S EVEN
 
     # MAKE RELATIVE HOME PATH ABSOLUTE
-
-    home = expanduser("~")
-    orderTablePath = orderTablePath.replace("~", home)
+    orderTablePath = expanduser(orderTablePath)
 
     dat = Table.read(orderTablePath, format="fits", hdu=1)
     orderPolyTable = dat.to_pandas()
@@ -1571,14 +1633,10 @@ def twoD_disp_map_image_to_dataframe(  # noqa: N802
     log.debug("starting the ``twoD_disp_map_image_to_dataframe`` function")
 
     # MAKE RELATIVE HOME PATH ABSOLUTE
-    from os.path import expanduser
-
     import numpy as np
     import pandas as pd
 
-    home = expanduser("~")
-    if twoDMapPath[0] == "~":
-        twoDMapPath = twoDMapPath.replace("~", home)
+    twoDMapPath = expanduser(twoDMapPath)
 
     binx, biny = _associated_frame_binning(associatedFrame, kw)
 
@@ -1819,6 +1877,9 @@ def _add_pixel_scale_column(mapDF, dispAxis):
     mapDF.sort_values(["wavelength"], inplace=True, kind="stable")
 
 
+# THE HEADER CARD `_write_prepared_frame` STAMPS ON EVERY PREPARED FRAME. SUCH A FRAME IS NEVER A RAW FRAME
+PREPARED_FRAME_KEYWORD = "SXSPRE"
+
 # AN OBSERVING NIGHT IS DATED BY THE UTC DAY THAT BEGAN 15 HOURS BEFORE THE OBSERVATION
 NIGHT_START_OFFSET_SECONDS = 15.0 * 60 * 60
 
@@ -1995,13 +2056,22 @@ def start_night_date_from_frames(log, settings, inputFrames):
     return start_night_date(Time(earliestMjd, format="mjd", scale="utc")), str(arm).strip()
 
 
-def predict_product_path(sofName, recipeName=False):
+def predict_product_path(sofName, recipeName=False, productMarker="", rootDir=".", outputDir=None):
     """*predict the path of the recipe product from a given SOF name*
 
     **Key Arguments:**
 
     - ``sofName`` -- name or full path to the sof file
     - ``recipeName`` -- name of the recipe being considered. Default *False*.
+    - ``productMarker`` -- a marker added to the SOF name in the product name, before the product suffix (the stare-mode
+      reduction of a nodding SOF uses ``_STAREMODE``). Default ""
+    - ``rootDir`` -- the workspace root. The session is read from it, and a root other than *"."* is prefixed to the
+      product path. Default *"."*, the current working directory
+    - ``outputDir`` -- the ``workspace-root-dir`` the recipe runs with (the ``-o`` option sets it). The recipe writes
+      its product to ``<outputDir>/reduced/<night>/<recipe>/``, so the path is predicted there, and ``rootDir`` and the
+      session are not read. *None* and the current working directory (``"."``, ``"./"`` and ``""``) predict the
+      session path under ``rootDir``, which ``<outputDir>/reduced`` is a link to in a prepared workspace. Default
+      *None*
 
     **Return:**
 
@@ -2054,29 +2124,60 @@ def predict_product_path(sofName, recipeName=False):
             print("Could not determine OBSDATE from sof filename")
             pass
 
-    from fundamentals.logs import emptyLogger
+    if "_STARE_STD" in sofName or "_NOD_STD" in sofName or "_OFFSET_STD" in sofName:
+        sofName += productMarker + "_RESP"
+    elif "_STARE" in sofName or "_NOD" in sofName or "_OFFSET" in sofName:
+        sofName += productMarker + SPECTRUM_SUFFIX
+    # WITH NO NIGHT THE FILE PART MUST NOT START WITH `/`, OR `os.path.join` WOULD DROP THE ROOT
+    productFile = os.path.join(startNightDate, recipeName.replace("_", "-"), f"{sofName}.fits")
 
-    from soxspipe.commonutils import data_organiser
+    if outputDir and outputDir not in CURRENT_DIRECTORY_ROOTS:
+        productPath = os.path.join(expand_workspace_root(outputDir), "reduced", productFile)
+    else:
+        from fundamentals.logs import emptyLogger
 
-    log = emptyLogger()
-    do = data_organiser(log=log, rootDir=".", dbConnect=False)
-    currentSession, allSessions = do.session_list(silent=True)
-    do.close()
+        from soxspipe.commonutils import data_organiser
 
-    if "_STARE_STD" in sofName or "_NOD_STD" in sofName:
-        sofName += "_RESP"
-    elif "_STARE" in sofName or "_NOD" in sofName:
-        sofName += "_EXTRACTED_MERGED"
-    productPath = (
-        f"./sessions/{currentSession}/reduced/{startNightDate}/"
-        + recipeName.replace("_", "-")
-        + "/"
-        + sofName
-        + ".fits"
-    )
+        log = emptyLogger()
+        do = data_organiser(log=log, rootDir=rootDir, dbConnect=False)
+        currentSession, allSessions = do.session_list(silent=True)
+        do.close()
+
+        productPath = path_under_root(f"./sessions/{currentSession}/reduced/{productFile}", rootDir)
     productPath = productPath.replace("//", "/")
 
     return productPath, startNightDate
+
+
+def route_warnings_to_console(log):
+    """*print Python warnings on the terminal as well as in the log files*
+
+    `logging.captureWarnings` sends each warning to the ``py.warnings`` logger, which reaches the root logger's file
+    handler and no further. The terminal handler (named ``consoleLog``) sits on ``log``, so this attaches it to
+    ``py.warnings`` as well. A handler that is already attached is not attached twice, so a warning prints once.
+
+    **Key Arguments:**
+
+    - ``log`` -- the logger that holds the ``consoleLog`` handler
+
+    **Return:**
+
+    - ``log`` -- the same logger
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import route_warnings_to_console
+    log = route_warnings_to_console(log)
+    ```
+    """
+    import logging
+
+    warningsLog = logging.getLogger(WARNINGS_LOGGER_NAME)
+    for handler in log.handlers:
+        if handler.get_name() == "consoleLog" and handler not in warningsLog.handlers:
+            warningsLog.addHandler(handler)
+    return log
 
 
 def add_recipe_logger(log, productPath):
@@ -2102,14 +2203,7 @@ def add_recipe_logger(log, productPath):
     import logging
     import os
 
-    i = 0
-    while i < 3:
-        for handler in log.handlers:
-            if handler.get_name() == "recipeLog":
-                log.removeHandler(handler)
-            if handler.get_name() == "recipeErr":
-                log.removeHandler(handler)
-        i += 1
+    remove_recipe_logger(log)
 
     # GET THE EXTENSION (WITH DOT PREFIX)
     loggingPath = os.path.splitext(productPath)[0] + ".log"
@@ -2133,8 +2227,11 @@ def add_recipe_logger(log, productPath):
     recipeLog.set_name("recipeLog")
     recipeLog.setLevel(logging.INFO + 1)
     recipeLog.setFormatter(recipeLogFormatter)
-    recipeLog.addFilter(MaxFilter(logging.WARNING))
+    recipeLog.addFilter(MaxFilter(logging.WARNING, alsoAdmit=WARNINGS_LOGGER_NAME))
     log.addHandler(recipeLog)
+
+    # `logging.captureWarnings` LOGS TO `py.warnings`, A SIBLING OF `log`, SO THE HANDLER MUST SIT THERE TOO
+    logging.getLogger(WARNINGS_LOGGER_NAME).addHandler(recipeLog)
 
     recipeErr = logging.FileHandler(loggingErrorPath, mode="a", encoding=None, delay=True)
     recipeErrFormatter = logging.Formatter(
@@ -2149,12 +2246,51 @@ def add_recipe_logger(log, productPath):
     return log
 
 
+def remove_recipe_logger(log):
+    """*detach and close the recipe-specific handlers that ``add_recipe_logger`` attached*
+
+    Call this once the recipe has logged its last message, so a later message on the shared logger cannot reach the
+    recipe's log files. A logger with no recipe handlers is left as it is.
+
+    **Key Arguments:**
+
+    - ``log`` -- the logger the recipe handlers were attached to
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import remove_recipe_logger
+    remove_recipe_logger(log)
+    ```
+    """
+    import logging
+
+    for logger in (log, logging.getLogger(WARNINGS_LOGGER_NAME)):
+        recipeHandlers = [handler for handler in logger.handlers if handler.get_name() in ("recipeLog", "recipeErr")]
+        for handler in recipeHandlers:
+            logger.removeHandler(handler)
+            handler.close()
+
+
 class MaxFilter:
-    def __init__(self, max_level):
+    """*admit records below a level, and every record from a named logger*
+
+    The recipe log holds the recipe's progress messages (below WARNING). The recipe's own WARNING and ERROR messages
+    go to the console and, for errors, the ``_ERROR.log``. A Python warning arrives from the ``py.warnings`` logger
+    and has no other place in the recipe's files, so ``alsoAdmit`` lets it through.
+
+    **Key Arguments:**
+
+    - ``max_level`` -- admit records with a level below this
+    - ``alsoAdmit`` -- name of a logger whose records are admitted at any level. Default *None*
+    """
+
+    def __init__(self, max_level, alsoAdmit=None):
         self.max_level = max_level
+        self.alsoAdmit = alsoAdmit
 
     def filter(self, record):
-        if record.levelno < self.max_level:
+        if record.levelno < self.max_level or record.name == self.alsoAdmit:
             return True
         return None
 
@@ -2205,7 +2341,6 @@ def create_dispersion_solution_grid_lines_for_plot(
         ax.plot(
             gridLinePixelTable.loc[mask]["fit_y"],
             gridLinePixelTable.loc[mask]["fit_x"],
-            "w-",
             linewidth=0.5,
             alpha=0.8,
             color="black",
@@ -2522,6 +2657,31 @@ def qc_settings_plot_tables(log, qc, qcAx, settings, settingsAx):
     return
 
 
+def recipe_directory_name(recipeName: str) -> str:
+    """*return the name of the folder a recipe writes its QC and products to*
+
+    A science recipe is named ``soxs-<mode>-obj`` in the data organiser, and writes to the folder of the mode, so the
+    ``-obj`` ending is dropped. The recipe directories (``utility_setup``) and the product paths the data organiser
+    predicts both take their folder name from here.
+
+    **Key Arguments:**
+
+    - ``recipeName`` -- the name of the recipe, as given in the settings dictionary
+
+    **Return:**
+
+    - ``directoryName`` -- the recipe name without ``-obj``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import recipe_directory_name
+    directoryName = recipe_directory_name("soxs-stare-obj")  # soxs-stare
+    ```
+    """
+    return recipeName.replace("-obj", "")
+
+
 def utility_setup(log, settings, recipeName, startNightDate):
     """*setup some tools needed by most soxspipe utils*
 
@@ -2548,20 +2708,16 @@ def utility_setup(log, settings, recipeName, startNightDate):
     """
     log.debug("starting the ``utility_setup`` function")
 
-    from os.path import expanduser
-
-    home = expanduser("~")
-
-    recipeName = recipeName.replace("-obj", "")
+    recipeName = recipe_directory_name(recipeName)
     # QC DIR
-    qcDir = settings["workspace-root-dir"].replace("~", home) + f"/qc/{startNightDate}/{recipeName}/"
+    qcDir = expand_workspace_root(settings["workspace-root-dir"]) + f"/qc/{startNightDate}/{recipeName}/"
     qcDir = qcDir.replace("//", "/")
     # RECURSIVELY CREATE MISSING DIRECTORIES. A CONCURRENT RUN MAY WIN THE RACE,
     # SO exist_ok ABSORBS THAT; ANY OTHER FAILURE PROPAGATES.
     os.makedirs(qcDir, exist_ok=True)
 
     # PRODUCT DIR
-    productDir = settings["workspace-root-dir"].replace("~", home) + f"/reduced/{startNightDate}/{recipeName}/"
+    productDir = expand_workspace_root(settings["workspace-root-dir"]) + f"/reduced/{startNightDate}/{recipeName}/"
     productDir = productDir.replace("//", "/")
     # RECURSIVELY CREATE MISSING DIRECTORIES. A CONCURRENT RUN MAY WIN THE RACE,
     # SO exist_ok ABSORBS THAT; ANY OTHER FAILURE PROPAGATES.
@@ -2701,7 +2857,8 @@ def _lowest_axes_bottom_in_figure_fraction(fig: "Figure") -> float:
         return 0.0
 
     # NO RENDERER ARGUMENT: MATPLOTLIB PICKS THE FIGURE'S OWN, SO NON-AGG CANVASES (PDF, SVG, PS) WORK TOO
-    fig.draw_without_rendering()
+    with quiet_constrained_layout():
+        fig.draw_without_rendering()
     lowestPixel = min(ax.get_tightbbox().y0 for ax in visibleAxes)
     return float(lowestPixel / fig.bbox.height)
 
@@ -2960,7 +3117,12 @@ def _draw_merged_flux_panels(fig, gs, merged_orders, arm, filenameTemplate, flux
 
     top_panel.set_ylim(minFlux, maxFlux)
 
-    middle_panel.set_ylim(max(arrayMask.min() * 0.5, 0), arrayMask.max() * 2)
+    # A LOG AXIS NEEDS A POSITIVE LOWER LIMIT: USE HALF THE SMALLEST POSITIVE FLUX THE SIGMA CLIP KEPT, AND LEAVE THE
+    # AXIS TO AUTOSCALE WHEN THERE IS NONE
+    positiveFlux = arrayMask.compressed()
+    positiveFlux = positiveFlux[positiveFlux > 0]
+    if positiveFlux.size:
+        middle_panel.set_ylim(positiveFlux.min() * 0.5, arrayMask.max() * 2)
     _set_wavelength_xlim(middle_panel, merged_orders)
 
     return top_panel, middle_panel
@@ -3333,6 +3495,28 @@ def frame_to_32(frame):
     return frame
 
 
+def order_join_key(redOrder: int, blueOrder: int) -> str:
+    """*build the key of the join between two neighbouring orders*
+
+    **Key Arguments:**
+
+    - ``redOrder`` -- the order on the red side of the join
+    - ``blueOrder`` -- the order on the blue side of the join
+
+    **Return:**
+
+    - ``key`` -- the join key, ``"<red order>-<blue order>"``, which ``parse_order_join_key`` reads back
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import order_join_key
+    key = order_join_key(4, 1)
+    ```
+    """
+    return f"{redOrder}-{blueOrder}"
+
+
 def parse_order_join_key(key: str) -> tuple[int, int]:
     """*split an order-join key into the two orders it joins*
 
@@ -3575,6 +3759,107 @@ class _omitted:
 OMITTED = _omitted()
 
 
+def _is_all_na_column(table, column):
+    """*whether a column of a table holds no value at all*"""
+    return bool(table[column].isna().all())
+
+
+def _align_all_na_columns(tables):
+    """*give every all-NA column the dtype the other tables hold in that column*
+
+    pandas 2 leaves an all-NA column out when it picks the result dtype, and pandas 3 will not. Casting the column
+    first gives the result the same dtype on both versions and raises no warning. The dtype comes from every table
+    that holds values in the column, so the order of the tables does not matter: float if any of them is float, else
+    object if any is object. If all of them are NumPy int or bool columns, which cannot hold a missing value, they and
+    the all-NA column become object, as pandas 2 returns for that mix. The helper is written for float, object, int
+    and bool columns. A nullable ``Float64`` donor counts as float; other nullable, string, datetime and categorical
+    columns are not handled and become object.
+
+    **Key Arguments:**
+
+    - ``tables`` -- the non-empty tables about to be concatenated
+
+    **Return:**
+
+    - ``aligned`` -- new tables, with the all-NA columns cast
+    """
+    import pandas as pd
+
+    aligned = [table.copy() for table in tables]
+    columns = list(dict.fromkeys(column for table in tables for column in table.columns))
+    for column in columns:
+        holders = [table for table in aligned if column in table.columns]
+        donors = [table for table in holders if not _is_all_na_column(table, column)]
+        naTables = [table for table in holders if _is_all_na_column(table, column)]
+        if not donors or not naTables:
+            continue
+        donorDtypes = [table[column].dtype for table in donors]
+        floatDtypes = [dtype for dtype in donorDtypes if pd.api.types.is_float_dtype(dtype)]
+        if floatDtypes:
+            targetDtype = floatDtypes[0]
+        elif any(pd.api.types.is_object_dtype(dtype) for dtype in donorDtypes):
+            targetDtype = object
+        else:
+            targetDtype = object
+            for table in donors:
+                table[column] = table[column].astype(object)
+        for table in naTables:
+            table[column] = table[column].astype(targetDtype)
+    return aligned
+
+
+def concat_tables(tables, **concatKwargs):
+    """*concatenate tables without the pandas FutureWarning for empty and all-NA entries*
+
+    ``pd.concat`` warns when an empty or all-NA entry would change the result dtype under pandas 3. The result of
+    this function has the dtypes pandas 2 gave, which the QC and product tables depend on. The empty tables are left
+    out of the concatenation. Their columns are kept, in their order, and an empty ``object`` column keeps a
+    non-float result column as ``object``.
+
+    **Key Arguments:**
+
+    - ``tables`` -- the list of tables to concatenate, in order
+    - ``concatKwargs`` -- keyword arguments for ``pd.concat``, such as ``ignore_index``
+
+    **Return:**
+
+    - ``combined`` -- the concatenated table
+
+    **Raises:**
+
+    - ``ValueError`` -- a table has duplicate column labels
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import concat_tables
+    self.qc = concat_tables([self.qc, qcTable])
+    ```
+    """
+    import numpy as np
+    import pandas as pd
+
+    duplicates = [column for table in tables for column in table.columns[table.columns.duplicated()].unique()]
+    if duplicates:
+        raise ValueError(f"cannot concatenate tables with duplicate column labels: {list(dict.fromkeys(duplicates))}")
+
+    nonEmpty = [table for table in tables if not table.empty]
+    if not nonEmpty:
+        return pd.concat(tables, **concatKwargs)
+
+    columns = list(dict.fromkeys(column for table in tables for column in table.columns))
+    combined = pd.concat(_align_all_na_columns(nonEmpty), **concatKwargs)
+    for table in tables:
+        if not table.empty:
+            continue
+        for column in table.columns:
+            if column not in combined.columns:
+                combined[column] = pd.Series(np.nan, index=combined.index, dtype=table[column].dtype)
+            elif pd.api.types.is_object_dtype(table[column]) and not pd.api.types.is_float_dtype(combined[column]):
+                combined[column] = combined[column].astype(object)
+    return combined[columns]
+
+
 def append_qc(
     qcTable,
     recipeName,
@@ -3653,7 +3938,7 @@ def append_qc(
     if toHeader is not OMITTED:
         row["to_header"] = toHeader
 
-    return pd.concat([qcTable, pd.DataFrame([row])], ignore_index=True)
+    return concat_tables([qcTable, pd.DataFrame([row])], ignore_index=True)
 
 
 def append_product(
@@ -3736,6 +4021,147 @@ def append_product(
     return pd.concat([productsTable, pd.DataFrame([row])], ignore_index=True)
 
 
+def _anchored(message: str) -> str:
+    """*the regular expression that matches the whole of ``message`` and nothing else*
+
+    **Key Arguments:**
+
+    - ``message`` -- the literal warning text
+
+    **Return:**
+
+    - ``pattern`` -- the escaped text, anchored at both ends
+    """
+    return "^" + re.escape(message) + r"\Z"
+
+
+def ignore_expected_library_warnings() -> None:
+    """*hide the library warnings that are expected and change nothing in the products*
+
+    Two warnings have too many call sites to wrap: astropy's ``VerifyWarning`` for a header card whose comment is
+    cut to fit, and ``sigma_clip``'s note that NaN pixels, which are masked pixels by design, were clipped. Each
+    filter matches the full message, the category and the astropy module that raises it, so any other warning of the
+    same class, and the same message from another module, still reaches the log.
+
+    This changes the process-wide warning filters. The filters are appended after the ones that are already set, so
+    ``-W error`` and a user's own filters keep precedence. A filter that is already installed is not added again, so
+    calling this for every recipe leaves the filter list as it is.
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import ignore_expected_library_warnings
+    ignore_expected_library_warnings()
+    ```
+    """
+    import warnings
+
+    from astropy.io.fits.verify import VerifyWarning
+    from astropy.utils.exceptions import AstropyUserWarning
+
+    expected = (
+        (CARD_TOO_LONG_MESSAGE, VerifyWarning, CARD_TOO_LONG_MODULE),
+        (SIGMA_CLIP_INVALID_MESSAGE, AstropyUserWarning, SIGMA_CLIP_INVALID_MODULE),
+    )
+    for message, category, module in expected:
+        messagePattern = _anchored(message)
+        modulePattern = re.escape(module) + r"\Z"
+        # THE ENTRY `warnings.filterwarnings` WOULD STORE (THE CPYTHON 3.12 TUPLE SHAPE). ADDING AN IDENTICAL ONE STILL
+        # INVALIDATES EVERY WARNING REGISTRY, SO IT IS SKIPPED
+        entry = ("ignore", re.compile(messagePattern, re.IGNORECASE), category, re.compile(modulePattern), 0)
+        if entry in warnings.filters:
+            continue
+        warnings.filterwarnings("ignore", message=messagePattern, category=category, module=modulePattern, append=True)
+
+
+@contextmanager
+def quiet_least_squares_fit() -> Iterator[None]:
+    """*hide the warnings of a least-squares fit that is allowed to fail, inside a ``with`` block*
+
+    A fit that does not converge is routine here: the callers test the fitted values and drop a bad fit. The block
+    hides astropy's "The fit may be unsuccessful" warning (a prefix match, because its tail varies) and the two numpy
+    ``RuntimeWarning`` messages that SciPy's ``leastsq`` raises in ``scipy.optimize._minpack_py`` while it inverts a
+    singular Jacobian for a covariance that no caller reads, plus the overflow that ``astropy.modeling.fitting`` raises
+    when it scales that covariance by the residual sum. Any other warning, including a numpy warning from the model
+    itself, still shows. The filters apply inside the block only, and the previous filters return on exit.
+    Put the block around a loop of fits, not around each fit: entering it invalidates the warning registries. Not
+    thread-safe: do not enter it from worker threads.
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import quiet_least_squares_fit
+    with quiet_least_squares_fit():
+        g = fit_g(g_init, x, y)
+    ```
+    """
+    import warnings
+
+    from astropy.utils.exceptions import AstropyUserWarning
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=re.escape(FIT_UNSUCCESSFUL_PREFIX), category=AstropyUserWarning)
+        for message in MINPACK_COVARIANCE_MESSAGES:
+            warnings.filterwarnings(
+                "ignore",
+                message=_anchored(message),
+                category=RuntimeWarning,
+                module=re.escape(MINPACK_MODULE) + r"\Z",
+            )
+        ignore_astropy_covariance_scaling_overflow()
+        yield
+
+
+def ignore_astropy_covariance_scaling_overflow() -> None:
+    """*add a filter for the overflow astropy's non-linear fitters raise while they scale a covariance no caller reads*
+
+    The filter matches the full message, ``RuntimeWarning`` and the ``astropy.modeling.fitting`` module only, so an
+    overflow anywhere else still shows. Call it inside a ``warnings.catch_warnings()`` block: it changes the current
+    filters and does not restore them.
+
+    **Usage:**
+
+    ```python
+    import warnings
+    from soxspipe.commonutils.toolkit import ignore_astropy_covariance_scaling_overflow
+    with warnings.catch_warnings():
+        ignore_astropy_covariance_scaling_overflow()
+        model = fitter(model, x, y)
+    ```
+    """
+    import warnings
+
+    warnings.filterwarnings(
+        "ignore",
+        message=_anchored(ASTROPY_COVARIANCE_SCALING_MESSAGE),
+        category=RuntimeWarning,
+        module=re.escape(ASTROPY_FITTING_MODULE) + r"\Z",
+    )
+
+
+@contextmanager
+def quiet_constrained_layout() -> Iterator[None]:
+    """*hide matplotlib's collapsed-axes layout notice, inside a ``with`` block*
+
+    Matplotlib keeps the unconstrained layout and still writes the figure, so the notice changes nothing in the
+    product. It repeats for every QC figure that has a collapsed panel. The filter matches the full message of
+    matplotlib 3.9 and applies inside the block only. Not thread-safe: do not enter it from worker threads.
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import quiet_constrained_layout
+    with quiet_constrained_layout():
+        fig.draw_without_rendering()
+    ```
+    """
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=_anchored(CONSTRAINED_LAYOUT_MESSAGE), category=UserWarning)
+        yield
+
+
 def save_qc_plot(filePath, dpi=120, bboxInches="tight"):
     """*save the current matplotlib figure as a QC PDF plot*
 
@@ -3767,7 +4193,8 @@ def save_qc_plot(filePath, dpi=120, bboxInches="tight"):
     kwargs = {"dpi": dpi, "format": "pdf"}
     if bboxInches is not None:
         kwargs["bbox_inches"] = bboxInches
-    plt.savefig(filePath, **kwargs)
+    with quiet_constrained_layout():
+        plt.savefig(filePath, **kwargs)
     return filePath
 
 

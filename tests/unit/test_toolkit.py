@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from soxspipe.commonutils import toolkit
 from soxspipe.commonutils.detect_order_edges import detect_order_edges
+from tests.factories import session_workspace
 
 pytestmark = pytest.mark.unit
 
@@ -221,14 +223,151 @@ def test_predict_product_path_uses_observation_night_and_cli_recipe(
     )
 
 
+def test_predict_product_path_reads_the_session_and_builds_the_path_from_root_dir_whatever_the_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    root = session_workspace(tmp_path, "mysession")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    # ACT
+    productPath, night = toolkit.predict_product_path(
+        "20240102T030405_STARE.sof", recipeName="soxs-stare", rootDir=str(root)
+    )
+
+    # ASSERT
+    assert night == "2024-01-01"
+    assert productPath == (
+        f"{root}/sessions/mysession/reduced/2024-01-01/soxs-stare/20240102T030405_STARE_SPECTRUM.fits"
+    )
+    assert not (elsewhere / "sessions").exists()
+
+
+def test_predict_product_path_builds_the_path_under_the_output_directory_where_the_recipe_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    outputDir = tmp_path / "output"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    # ACT
+    productPath, night = toolkit.predict_product_path(
+        "20240102T030405_STARE.sof", recipeName="soxs-stare", outputDir=str(outputDir)
+    )
+
+    # ASSERT
+    assert night == "2024-01-01"
+    assert productPath == (f"{outputDir}/reduced/2024-01-01/soxs-stare/20240102T030405_STARE_SPECTRUM.fits")
+    assert not (elsewhere / "sessions").exists()
+    assert not outputDir.exists()
+
+
+def test_predict_product_path_keeps_the_output_directory_for_a_sof_name_with_no_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: A SOF NAME WITH NO LEADING TIMESTAMP GIVES NO NIGHT
+    outputDir = tmp_path / "output"
+    monkeypatch.chdir(tmp_path)
+
+    # ACT
+    productPath, night = toolkit.predict_product_path("my_bias.sof", recipeName="soxs-mbias", outputDir=str(outputDir))
+
+    # ASSERT
+    assert night == ""
+    assert productPath == f"{outputDir}/reduced/soxs-mbias/my_bias.fits"
+
+
+def test_predict_product_path_expands_the_home_directory_of_the_output_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # ARRANGE
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    # ACT
+    productPath, _ = toolkit.predict_product_path("20240102T030405_STARE.sof", "soxs-stare", outputDir="~/out")
+
+    # ASSERT
+    assert productPath == f"{tmp_path}/out/reduced/2024-01-01/soxs-stare/20240102T030405_STARE_SPECTRUM.fits"
+
+
+@pytest.mark.parametrize("workspaceRoot", ["{tmp}/out", "~/out", "relative/out", "{tmp}/out/"])
+def test_predict_product_path_names_the_directory_utility_setup_writes_the_product_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, log: object, workspaceRoot: str
+) -> None:
+    # ARRANGE
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    root = workspaceRoot.format(tmp=tmp_path)
+
+    # ACT
+    productPath, night = toolkit.predict_product_path("20240102T030405_STARE.sof", "soxs-stare", outputDir=root)
+    _, productDir = toolkit.utility_setup(log, {"workspace-root-dir": root}, "soxs-stare", night)
+
+    # ASSERT
+    assert os.path.dirname(productPath) == productDir.rstrip("/")
+
+
+@pytest.mark.parametrize(
+    ("workspaceRoot", "expectedRoot"),
+    [("{tmp}/a~b", "{tmp}/a~b"), ("~/x", "{tmp}/x"), ("~/a~b", "{tmp}/a~b")],
+)
+def test_writer_and_prediction_expand_only_a_leading_tilde_of_the_workspace_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, log: object, workspaceRoot: str, expectedRoot: str
+) -> None:
+    # ARRANGE
+    homeDir = tmp_path / "tilde-home"
+    homeDir.mkdir()
+    monkeypatch.setenv("HOME", str(homeDir))
+    root = workspaceRoot.format(tmp=tmp_path)
+    expected = expectedRoot.format(tmp=homeDir if workspaceRoot.startswith("~") else tmp_path)
+
+    # ACT
+    productPath, night = toolkit.predict_product_path("20240102T030405_STARE.sof", "soxs-stare", outputDir=root)
+    _, productDir = toolkit.utility_setup(log, {"workspace-root-dir": root}, "soxs-stare", night)
+
+    # ASSERT
+    assert productDir == f"{expected}/reduced/{night}/soxs-stare/"
+    assert os.path.dirname(productPath) == productDir.rstrip("/")
+    assert Path(productDir).is_dir()
+
+
+@pytest.mark.parametrize("workspaceRoot", [None, "", ".", "./"])
+def test_predict_product_path_keeps_the_session_layout_for_a_workspace_root_in_the_working_directory(
+    monkeypatch: pytest.MonkeyPatch, workspaceRoot: str | None
+) -> None:
+    # ARRANGE
+    class Organiser:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def session_list(self, silent: bool) -> tuple[str, list[str]]:
+            return "session_01", ["session_01"]
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("soxspipe.commonutils.data_organiser", Organiser)
+
+    # ACT
+    productPath, _ = toolkit.predict_product_path("20240102T030405_STARE.sof", "soxs-stare", outputDir=workspaceRoot)
+
+    # ASSERT
+    assert productPath == ("./sessions/session_01/reduced/2024-01-01/soxs-stare/20240102T030405_STARE_SPECTRUM.fits")
+
+
 @pytest.mark.parametrize(
     ("sofName", "expectedProductName"),
     [
         ("20240102T030405_STARE_STD.sof", "20240102T030405_STARE_STD_RESP.fits"),
         ("20240102T030405_NOD_STD.sof", "20240102T030405_NOD_STD_RESP.fits"),
+        ("20240102T030405_OFFSET_STD.sof", "20240102T030405_OFFSET_STD_RESP.fits"),
     ],
 )
-def test_predict_product_path_appends_resp_for_std_stare_and_nod(
+def test_predict_product_path_appends_resp_for_std_stare_nod_and_offset(
     monkeypatch: pytest.MonkeyPatch,
     sofName: str,
     expectedProductName: str,
@@ -255,11 +394,12 @@ def test_predict_product_path_appends_resp_for_std_stare_and_nod(
 @pytest.mark.parametrize(
     ("sofName", "expectedProductName"),
     [
-        ("20240102T030405_STARE.sof", "20240102T030405_STARE_EXTRACTED_MERGED.fits"),
-        ("20240102T030405_NOD.sof", "20240102T030405_NOD_EXTRACTED_MERGED.fits"),
+        ("20240102T030405_STARE.sof", "20240102T030405_STARE_SPECTRUM.fits"),
+        ("20240102T030405_NOD.sof", "20240102T030405_NOD_SPECTRUM.fits"),
+        ("20240102T030405_OFFSET_OBJ.sof", "20240102T030405_OFFSET_OBJ_SPECTRUM.fits"),
     ],
 )
-def test_predict_product_path_appends_extracted_merged_for_non_std_stare_and_nod(
+def test_predict_product_path_appends_spectrum_for_non_std_stare_nod_and_offset(
     monkeypatch: pytest.MonkeyPatch,
     sofName: str,
     expectedProductName: str,
@@ -281,6 +421,54 @@ def test_predict_product_path_appends_extracted_merged_for_non_std_stare_and_nod
 
     assert night == "2024-01-01"
     assert productPath == (f"./sessions/session_01/reduced/2024-01-01/soxs-stare/{expectedProductName}")
+
+
+@pytest.mark.parametrize(
+    ("sofName", "expectedProductName"),
+    [
+        ("20240102T030405_NOD_STD.sof", "20240102T030405_NOD_STD_STAREMODE_RESP.fits"),
+        ("20240102T030405_NOD_OBJ.sof", "20240102T030405_NOD_OBJ_STAREMODE_SPECTRUM.fits"),
+    ],
+)
+def test_predict_product_path_puts_the_marker_before_the_product_suffix(
+    monkeypatch: pytest.MonkeyPatch,
+    sofName: str,
+    expectedProductName: str,
+) -> None:
+    class Organiser:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def session_list(self, silent: bool) -> tuple[str, list[str]]:
+            return "session_01", ["session_01"]
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("soxspipe.commonutils.data_organiser", Organiser)
+
+    productPath, night = toolkit.predict_product_path(sofName, "soxs-stare", "_STAREMODE")
+
+    assert night == "2024-01-01"
+    assert productPath == f"./sessions/session_01/reduced/2024-01-01/soxs-stare/{expectedProductName}"
+
+
+def test_predict_product_path_adds_no_marker_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Organiser:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def session_list(self, silent: bool) -> tuple[str, list[str]]:
+            return "session_01", ["session_01"]
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr("soxspipe.commonutils.data_organiser", Organiser)
+
+    productPath, _ = toolkit.predict_product_path("20240102T030405_NOD_OBJ.sof", "soxs-nod")
+
+    assert productPath.endswith("/soxs-nod/20240102T030405_NOD_OBJ_SPECTRUM.fits")
 
 
 def test_add_recipe_logger_replaces_handlers_and_separates_messages(
@@ -308,9 +496,8 @@ def test_add_recipe_logger_replaces_handlers_and_separates_messages(
     errorText = (tmp_path / "nested" / "product_ERROR.log").read_text()
     assert "recipe failure" in errorText
     assert "excluded warning" not in errorText
-    for handler in tuple(logger.handlers):
-        handler.close()
-        logger.removeHandler(handler)
+    # DETACH FROM BOTH THE RECIPE LOGGER AND `py.warnings`, AS THE CALLERS DO
+    toolkit.remove_recipe_logger(logger)
 
 
 def test_max_filter_accepts_only_records_below_limit() -> None:
@@ -318,6 +505,13 @@ def test_max_filter_accepts_only_records_below_limit() -> None:
 
     assert filterObject.filter(logging.LogRecord("x", logging.INFO, "", 1, "", (), None)) is True
     assert filterObject.filter(logging.LogRecord("x", logging.WARNING, "", 1, "", (), None)) is None
+
+
+def test_max_filter_admits_every_record_from_the_logger_it_is_told_to_also_admit() -> None:
+    filterObject = toolkit.MaxFilter(logging.WARNING, alsoAdmit="py.warnings")
+
+    assert filterObject.filter(logging.LogRecord("py.warnings", logging.WARNING, "", 1, "", (), None)) is True
+    assert filterObject.filter(logging.LogRecord("other", logging.WARNING, "", 1, "", (), None)) is None
 
 
 def test_calibration_lamp_normalizes_and_concatenates_header_values(
@@ -482,6 +676,14 @@ def test_add_snr_efficiency_qcs_names_soxs_vis_orders_by_trace_number_and_band(l
 )
 def test_parse_order_join_key_returns_the_red_and_blue_orders(key: str, expected: tuple[int, int]) -> None:
     assert toolkit.parse_order_join_key(key) == expected
+
+
+@pytest.mark.parametrize(
+    ("red", "blue", "key"), [(11, 12, "11-12"), (4, 1, "4-1"), (np.int16(9), np.int64(10), "9-10")]
+)
+def test_order_join_key_builds_the_key_that_parse_order_join_key_reads(red: int, blue: int, key: str) -> None:
+    assert toolkit.order_join_key(red, blue) == key
+    assert toolkit.parse_order_join_key(toolkit.order_join_key(red, blue)) == (int(red), int(blue))
 
 
 @pytest.mark.parametrize("key", ["1112", "11-", "-12", "a-b", "1-2-3", "", "²-3"])

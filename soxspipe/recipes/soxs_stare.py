@@ -9,22 +9,43 @@ Date Created
 : February 28, 2022
 """
 
+from __future__ import annotations
+
 ################# GLOBAL IMPORTS ####################
 import os
 import re
 import sys
 from contextlib import closing
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils import detector_lookup, filenamer, subtract_sky
+from soxspipe.commonutils.on_target_frames import (
+    build_on_target_frames,
+    frames_named,
+)
 from soxspipe.commonutils.slit_illumination_qc import read_rotator_angle
+from soxspipe.commonutils.stare_mode import NOD_STARE_MARKER
 from soxspipe.commonutils.toolkit import (
+    concat_tables,
     generic_quality_checks,
     get_calibrations_path,
     spectroscopic_image_quality_checks,
     utcnow_string,
 )
+from soxspipe.commonutils.unusable_flat_pixels import (
+    flag_unusable_pixels,
+    neutralise_unusable_flat,
+    unusable_flat_pixel_mask,
+)
 
 from .base_recipe import base_recipe
+from .extraction_stacking import extraction_stacking
+from .nod_stare_stacking import nod_stare_stacking, reduction_inputs, response_inputs, stack_extraction
+
+if TYPE_CHECKING:
+    import numpy as np
+
+    from soxspipe.commonutils.slit_illumination import slit_illumination_result
 
 os.environ["TERM"] = "vt100"
 
@@ -37,8 +58,19 @@ NO_TRACE_STANDARD_MESSAGE = (
     "The spectrum is a robust boxcar extraction; check the pointing and conditions."
 )
 
+# THE ``ESO DPR TECH`` OF THE SCIENCE FRAMES OF A STARE SOF, AND OF A NODDING SOF REDUCED IN STARE MODE
+STARE_TECHNIQUE = "ECHELLE,SLIT,STARE"
+NODDING_TECHNIQUE = "ECHELLE,SLIT,NODDING"
 
-class soxs_stare(base_recipe):
+# THE FAILURE OF A NIR NODDING SOF REDUCED IN STARE MODE WITH NO MASTER DARK, WHICH NO A-B DIFFERENCE REMOVES (DY-2194)
+NIR_NOD_STARE_DARK_MESSAGE = (
+    "NIR nodding frames reduced in stare mode (`--stare` or `reduce-as-stare`) need a master dark (MASTER_DARK_NIR) in "
+    "the SOF, because no A-B difference removes the dark. Run `soxspipe prep --refresh` to add it to the NIR nod SOFs, "
+    "or reduce without `--stare`."
+)
+
+
+class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
     """
     *Reduce SOXS/Xshooter data taken in stare mode*
 
@@ -52,11 +84,21 @@ class soxs_stare(base_recipe):
     - ``command`` -- the command called to run the recipe
     - ``debug`` -- show debug plots. Default *False*
     - ``turnOffMP`` -- turn off multiprocessing. True or False. Default *False*. If True, multiprocessing will be turned off and the recipe will run in serial. This is useful for debugging.
+    - ``reduceNodAsStare`` -- reduce the frames of a nodding SOF with the stare algorithm (``--stare`` or the
+      ``reduce-as-stare`` setting). The recipe then reads the nodding frames, needs a master dark on the NIR arm and
+      marks its product file names with ``_STAREMODE``. Default *False*
 
 
 
     See `produce_product` method for usage.
     """
+
+    # TRUE WHEN THE FRAMES OF A NODDING SOF ARE REDUCED IN STARE MODE (DY-2194)
+    reduceNodAsStare = False
+
+    # THE SLIT RANGE OF EACH ORDER TO FIT THE MASTER FLAT'S SLIT PROFILE OVER, FROM THE SLIT-ILLUMINATION MEASUREMENT OF
+    # THE LAST FRAME (DY-2147)
+    slitIlluminationFitRanges = None
 
     # INITIALISATION
 
@@ -70,7 +112,9 @@ class soxs_stare(base_recipe):
         command=False,
         debug=False,
         turnOffMP=False,
+        reduceNodAsStare=False,
     ):
+        self.reduceNodAsStare = reduceNodAsStare
         # INHERIT INITIALISATION FROM  BASE_RECIPE
         super().__init__(
             log=log,
@@ -82,6 +126,9 @@ class soxs_stare(base_recipe):
             debug=debug,
             verbose=verbose,
             turnOffMP=turnOffMP,
+            # PASSED ONLY IN NOD MODE: THE CONSTRUCTOR-CONTRACT TEST (`test_recipe_contracts.py`) PINS THE EXACT
+            # KEYWORDS A NORMAL STARE RECIPE PASSES TO `base_recipe.__init__`
+            **({"productNameMarker": NOD_STARE_MARKER} if reduceNodAsStare else {}),
         )
         self.log = log
         log.debug("instantiating a new 'soxs_stare' object")
@@ -101,7 +148,7 @@ class soxs_stare(base_recipe):
 
         # GET A TEMPLATE FILENAME USED TO NAME PRODUCTS
         if self.sofName:
-            self.filenameTemplate = self.sofName + ".fits"
+            self.filenameTemplate = self.productStem + ".fits"
         else:
             # NO SET-OF-FILES NAME TO FALL BACK ON, SO NAME PRODUCTS FROM THE
             # OBJECT/STANDARD FRAME INSTEAD (DY-111 REVIEW FOLLOW-UP)
@@ -141,11 +188,12 @@ class soxs_stare(base_recipe):
         from astropy.nddata import CCDData
 
         kw = self.kw
+        technique = self._science_technique
         scienceFilters = [
-            {kw("DPR_TYPE"): "OBJECT", kw("DPR_TECH"): "ECHELLE,SLIT,STARE"},
-            {kw("DPR_TYPE"): "OBJECT,ASYNC", kw("DPR_TECH"): "ECHELLE,SLIT,STARE"},
-            {kw("DPR_TYPE"): "STD,FLUX", kw("DPR_TECH"): "ECHELLE,SLIT,STARE"},
-            {kw("DPR_TYPE"): "STD,TELLURIC", kw("DPR_TECH"): "ECHELLE,SLIT,STARE"},
+            {kw("DPR_TYPE"): "OBJECT", kw("DPR_TECH"): technique},
+            {kw("DPR_TYPE"): "OBJECT,ASYNC", kw("DPR_TECH"): technique},
+            {kw("DPR_TYPE"): "STD,FLUX", kw("DPR_TECH"): technique},
+            {kw("DPR_TYPE"): "STD,TELLURIC", kw("DPR_TECH"): technique},
         ]
 
         framePath = None
@@ -168,7 +216,36 @@ class soxs_stare(base_recipe):
         # SKIP LOADING THE UNCERTAINTY, MASK AND FLAGS EXTENSIONS
         frame = CCDData.read(framePath, hdu=0, unit=u.electron)
 
-        return filenamer(log=self.log, frame=frame, settings=self.settings)
+        templateStem, templateExtension = os.path.splitext(filenamer(log=self.log, frame=frame, settings=self.settings))
+        return f"{templateStem}{self.productNameMarker}{templateExtension}"
+
+    @property
+    def _science_technique(self):
+        """*the ``ESO DPR TECH`` of the science frames this recipe reads: nodding in stare mode, else stare*
+
+        **Return:**
+
+        - ``technique`` -- the technique string to filter the science frames on
+        """
+        return NODDING_TECHNIQUE if self.reduceNodAsStare else STARE_TECHNIQUE
+
+    def update_fits_keywords(self, frame, rawFrames=False):
+        """*update the fits keywords of a frame, and in stare mode record that it was reduced as a stare frame*
+
+        The ESO Phase 3 keywords are those of `base_recipe.update_fits_keywords`. In stare mode the technique of the
+        product is then ``ECHELLE,SLIT,STARE`` and the stare-mode keyword is True.
+
+        **Key Arguments:**
+
+        - ``frame`` -- the frame to update
+        - ``rawFrames`` -- limit the raw frames to be listed in the fits header to only these frames (list)
+        """
+        from soxspipe.commonutils.fits_headers import set_header_card
+
+        super().update_fits_keywords(frame=frame, rawFrames=rawFrames)
+        if self.reduceNodAsStare:
+            set_header_card(frame.header, self.kw("PRO_TECH"), STARE_TECHNIQUE)
+            set_header_card(frame.header, self.kw("PRO_STARE_MODE"), True)
 
     def _verify_and_announce_input_frames(self):
         """*verify the collected frames and report the result to the user*
@@ -208,6 +285,10 @@ class soxs_stare(base_recipe):
 
         if self.arm == "NIR":
             error = self._nir_input_frame_error(imageTypes, imageTech, arm)
+            # NO A-B DIFFERENCE REMOVES THE DARK OF NODDING FRAMES REDUCED IN STARE MODE, AND THE OFF-FRAME FALLBACK
+            # DOES NOT COUNT (DY-2194)
+            if not error and self.reduceNodAsStare and "MASTER_DARK_NIR" not in imageCat:
+                error = NIR_NOD_STARE_DARK_MESSAGE
         else:
             error = self._uvb_vis_input_frame_error(imageTypes, imageCat, arm)
 
@@ -357,8 +438,11 @@ class soxs_stare(base_recipe):
         self.subtractSky = self.recipeSettings["sky-subtraction"]["subtract_sky"]
 
         allObjectFrames, allObjectNames = self._read_stare_object_frames(kw)
+        self.objectFrameNames = allObjectNames
         # THE ATTACHED-ARC TEST MEASURES THE ARC FROM THE FIRST START AND LAST END OF THE BLOCK (DY-1666)
         self.scienceHeaders = [frame.header.copy() for frame in allObjectFrames]
+        # EVERY FRAME OF THE STACK IS ON TARGET. THE LIST IS BUILT NOW, BECAUSE THE PRODUCT WRITES SCRUB THE HEADERS
+        self.onTargetFrames = build_on_target_frames(self.scienceHeaders, allObjectNames, kw, self.arm, self.log)
 
         extractEach = self._should_extract_each_frame(allObjectFrames)
         alsoExtractEachStandard = self._also_extract_each_standard_frame(allObjectFrames)
@@ -505,13 +589,15 @@ class soxs_stare(base_recipe):
 
         # THE SKY-MODEL FALLBACK EDITS THE RECIPE SETTINGS IN PLACE, SO THE STACKED PASS RUNS ON A COPY AND THE
         # ORIGINAL IS RESTORED, UNTOUCHED, FOR THE PER-FRAME PASSES
-        recipeSettings, subtractSky = self.recipeSettings, self.subtractSky
+        recipeSettings, subtractSky, onTargetFrames = self.recipeSettings, self.subtractSky, self.onTargetFrames
         try:
             self.recipeSettings = copy.deepcopy(recipeSettings)
             productPath, stackedFailure = self._reduce_object_frames(allObjectFrames)
             stackedQc = self.report_output()
         finally:
             self.recipeSettings, self.subtractSky = recipeSettings, subtractSky
+            # THE STACKED PASS MAY HAVE LEFT FRAMES OUT, AND EACH FRAME PASS COUNTS ITS OWN
+            self.onTargetFrames = onTargetFrames
         self.qc, self.products = self._empty_qc_and_product_tables(pd)
 
         _, frameQc, frameFailure = self._extract_frames_on_their_own(allObjectFrames, allObjectNames)
@@ -540,26 +626,29 @@ class soxs_stare(base_recipe):
 
         import pandas as pd
 
-        sofName, filenameTemplate = self.sofName, self.filenameTemplate
+        sofName, filenameTemplate, onTargetFrames = self.sofName, self.filenameTemplate, self.onTargetFrames
         # THE SKY-MODEL FALLBACK EDITS THE RECIPE SETTINGS IN PLACE, SO EACH FRAME RUNS ON A COPY OF THE ORIGINAL,
         # WHICH IS RESTORED UNTOUCHED
         recipeSettings, subtractSky = self.recipeSettings, self.subtractSky
-        templateStem, templateExtension = os.path.splitext(filenameTemplate)
         qcTables = []
         productPath = None
         forceFailure = False
         try:
             for index, (frame, name) in enumerate(zip(allObjectFrames, allObjectNames, strict=True), start=1):
                 self.log.print(f"\n# EXTRACTING OBJECT FRAME {index} OF {len(allObjectFrames)} ({name}) ON ITS OWN")
+                # THE FRAME NUMBER GOES BEFORE THE MARKER: <SOF>_F<N>_STAREMODE
                 self.sofName = f"{sofName}_F{index}"
-                self.filenameTemplate = f"{templateStem}_F{index}{templateExtension}"
+                self.filenameTemplate = f"{self.productStem}.fits"
                 self.recipeSettings, self.subtractSky = copy.deepcopy(recipeSettings), subtractSky
-                productPath, frameFailure = self._reduce_object_frames([frame], rawFrames=[name])
+                # THE SPECTRUM OF THIS FRAME COUNTS THIS FRAME ONLY
+                self.onTargetFrames = None if onTargetFrames is None else frames_named(onTargetFrames, [name])
+                # THE `_F<N>` SPECTRUM OF ONE FRAME IS NOT THE FINAL ONE, SO IT STAYS TOPOCENTRIC (DY-2361)
+                productPath, frameFailure = self._reduce_object_frames([frame], rawFrames=[name], isFinal=False)
                 forceFailure = self._combine_failures(forceFailure, frameFailure)
                 qcTables.append(self.report_output())
                 self.qc, self.products = self._empty_qc_and_product_tables(pd)
         finally:
-            self.sofName, self.filenameTemplate = sofName, filenameTemplate
+            self.sofName, self.filenameTemplate, self.onTargetFrames = sofName, filenameTemplate, onTargetFrames
             self.recipeSettings, self.subtractSky = recipeSettings, subtractSky
 
         return productPath, self._concat_qc_tables(qcTables), forceFailure
@@ -586,14 +675,19 @@ class soxs_stare(base_recipe):
             return new
         return current or new
 
-    def _reduce_object_frames(self, allObjectFrames, rawFrames=False):
+    def _reduce_object_frames(self, allObjectFrames, rawFrames=False, *, isFinal=True):
         """*stack the object frames, then detrend, sky-subtract, extract and flux-calibrate the stack*
+
+        The frames of a nodding SOF reduced in stare mode are aligned along the slit before they are stacked, as the
+        object sits at two slit positions (see `_reduce_nod_frames_as_stare`). One frame is used as it is.
 
         **Key Arguments:**
 
         - ``allObjectFrames`` -- the object frames to stack; one frame is used as it is
         - ``rawFrames`` -- the raw file names the product header lists. Default *False* lists every raw frame of
           the SOF
+        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric.
+          Default *True*
 
         **Return:**
 
@@ -601,8 +695,8 @@ class soxs_stare(base_recipe):
         - ``forceFailure`` -- True when the response curve or a slit-edge spill fails the recipe, or the failure message
           when a standard star has no object trace
         """
-        arm = self.arm
-        kw = self.kw
+        if self.reduceNodAsStare and len(allObjectFrames) > 1:
+            return self._reduce_nod_frames_as_stare(allObjectFrames, rawFrames, isFinal=isFinal)
 
         combined_object_notflattened = self.clip_and_stack(
             frames=allObjectFrames,
@@ -610,8 +704,24 @@ class soxs_stare(base_recipe):
             ignore_input_masks=True,
             post_stack_clipping=False,
         )
-        self.dateObs = combined_object_notflattened.header[kw("DATE_OBS")]
+        return self._reduce_stacked_object(combined_object_notflattened, allObjectFrames, rawFrames, isFinal=isFinal)
 
+    def _read_reduction_inputs(self, kw, arm):
+        """*read the master bias, the dark and the master flat, and locate the calibration tables*
+
+        The master flat is False when the ``use_flat`` recipe setting is off.
+
+        **Key Arguments:**
+
+        - ``kw`` -- the keyword lookup
+        - ``arm`` -- the arm the frames were taken with
+
+        **Return:**
+
+        - ``inputs`` -- the ``reduction_inputs``: the master bias, the dark, the master flat, the order table path,
+          the dispersion map table path, the dispersion map image path and the response table path (False when none
+          was supplied)
+        """
         master_bias, dark, master_flat = self._read_calibration_frames(kw, arm)
         orderTablePath, dispMap, twoDMap, responseFunctionPath = self._locate_calibration_tables(kw, arm)
 
@@ -622,13 +732,83 @@ class soxs_stare(base_recipe):
             self.log.debug(f"produce_product: `if not self.recipeSettings['use_flat']: mas...` failed, continuing: {e}")
             master_flat = False
 
-        combined_object = self.detrend(
-            inputFrame=combined_object_notflattened,
-            master_bias=master_bias,
-            dark=dark,
-            master_flat=master_flat,
-            order_table=orderTablePath,
+        return reduction_inputs(master_bias, dark, master_flat, orderTablePath, dispMap, twoDMap, responseFunctionPath)
+
+    def _reduce_stacked_object(
+        self,
+        combined_object_notflattened: Any,
+        allObjectFrames: list[Any],
+        rawFrames: list[str] | bool = False,
+        *,
+        isFinal: bool = True,
+    ) -> tuple[str, bool | str]:
+        """*detrend, sky-subtract, extract and flux-calibrate the stack of the object frames*
+
+        **Key Arguments:**
+
+        - ``combined_object_notflattened`` -- the stack of the object frames, not flat-fielded
+        - ``allObjectFrames`` -- the object frames in the stack
+        - ``rawFrames`` -- the raw file names the product header lists. Default *False* lists every raw frame of
+          the SOF
+        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric.
+          Default *True*
+
+        **Return:**
+
+        - ``productPath`` -- the path to the product
+        - ``forceFailure`` -- True when the response curve or a slit-edge spill fails the recipe, or the failure message
+          when a standard star has no object trace
+        """
+        inputs = self._read_reduction_inputs(self.kw, self.arm)
+        extraction = self._extract_stack(combined_object_notflattened, allObjectFrames, rawFrames, inputs)
+        forceFailure = self._finish_extraction(
+            extraction, allObjectFrames, inputs.responseFunctionPath, isFinal=isFinal
         )
+        return extraction.productPath, forceFailure
+
+    def _extract_stack(
+        self,
+        combined_object_notflattened: Any,
+        allObjectFrames: list[Any],
+        rawFrames: list[str] | bool,
+        inputs: reduction_inputs,
+        detrended: Any = None,
+        uncoveredMask: np.ndarray | None = None,
+    ) -> stack_extraction:
+        """*detrend, sky-subtract and extract one stack, leaving flux calibration and the response curve undone*
+
+        **Key Arguments:**
+
+        - ``combined_object_notflattened`` -- the stack of the object frames, not flat-fielded
+        - ``allObjectFrames`` -- the object frames in the stack
+        - ``rawFrames`` -- the raw file names the product header lists, or *False* to list every raw frame of the SOF
+        - ``inputs`` -- the ``reduction_inputs`` of `_read_reduction_inputs`
+        - ``detrended`` -- the detrended (and flat-fielded) stack, when the frames were detrended before they were
+          stacked. Default *None* detrends ``combined_object_notflattened`` here
+        - ``uncoveredMask`` -- boolean image, True for a pixel that not every stacked frame covers. Default *None*
+
+        **Return:**
+
+        - ``extraction`` -- the ``stack_extraction``. A standard star that still needs a response curve carries the
+          ``response_inputs`` of its not-flattened extraction
+        """
+        kw = self.kw
+        master_bias, dark, master_flat, orderTablePath, dispMap, twoDMap, responseFunctionPath = inputs
+
+        self.dateObs = combined_object_notflattened.header[kw("DATE_OBS")]
+        # THE PRODUCTS OF THIS PASS ARE BUILT FROM THIS STACK (OR SINGLE FRAME), SO THEY CARRY ITS READ NOISE
+        self._record_science_read_noise_qc(combined_object_notflattened)
+
+        if detrended is None:
+            combined_object = self.detrend(
+                inputFrame=combined_object_notflattened,
+                master_bias=master_bias,
+                dark=dark,
+                master_flat=master_flat,
+                order_table=orderTablePath,
+            )
+        else:
+            combined_object = detrended
 
         # INJECT KEYWORDS INTO HEADER
         self.update_fits_keywords(frame=combined_object, rawFrames=rawFrames)
@@ -654,11 +834,14 @@ class soxs_stare(base_recipe):
         # THE SKY FIT TAKES THE FLAT ONLY WHEN THE FRAME WAS FLAT-FIELDED (DY-1517)
         skyMasterFlat = master_flat if master_flat is not False else None
         skymodelCCDData, skySubtractedCCDData, productPath = self._subtract_sky(
-            combined_object, twoDMap, dispMap, orderTablePath, excludeMask, skyMasterFlat
+            combined_object, twoDMap, dispMap, orderTablePath, excludeMask, skyMasterFlat, uncoveredMask
         )
 
         unflattenedSkySubtractedCCDData = self._unflatten_sky_subtracted_frame(
-            skySubtractedCCDData, master_flat, combined_object_notflattened, excludeMask
+            skySubtractedCCDData,
+            master_flat,
+            combined_object_notflattened,
+            self._join_exclude_masks(excludeMask, uncoveredMask),
         )
 
         from soxspipe.commonutils.toolkit import quicklook_image
@@ -687,58 +870,150 @@ class soxs_stare(base_recipe):
             qcTable=self.qc,
             productsTable=self.products,
             dispersionMap=dispMap,
-            sofName=self.sofName,
+            sofName=self.productStem,
             startNightDate=self.startNightDate,
             debug=self.debug,
             turnOffMP=self.turnOffMP,
             noTraceFallback=True,
             scienceHeaders=self.scienceHeaders,
             slitOffsetsArcsec=self.slitIlluminationOffsets,
+            readNoise=self._extraction_read_noise(skySubtractedCCDData),
+            onTargetFrames=self.onTargetFrames,
         )
         self.qc, self.products, mergedSpectumDF, orderJoins, extractionPath = optimalExtractor.extract()
-        slitEdgeSpill = bool(optimalExtractor.slitEdgeOrders)
-        extractionNotes = list(optimalExtractor.extractionNotes)
 
-        # CHECK IF FLUX CALIBRATION IS NEEDED
-        filePath_fluxcal = None
+        needsResponse = self.generateReponseCurve and not responseFunctionPath and not optimalExtractor.traceFallback
+        responseInputs = None
+        if needsResponse:
+            responseInputs = response_inputs(
+                unflattenedSkySubtractedCCDData, skymodelCCDData, twoDMap, dispMap, optimalExtractor.flatPassHandoff
+            )
+        return stack_extraction(
+            productPath=productPath,
+            combinedObject=combined_object,
+            mergedSpectrum=mergedSpectumDF,
+            orderJoins=orderJoins,
+            extractionPath=extractionPath,
+            responseInputs=responseInputs,
+            notFlatPath=None,
+            notFlatSpectrum=None,
+            traceFallback=optimalExtractor.traceFallback,
+            slitEdgeSpill=bool(optimalExtractor.slitEdgeOrders),
+            extractionNotes=list(optimalExtractor.extractionNotes),
+        )
 
+    def _finish_extraction(
+        self,
+        extraction: stack_extraction,
+        objectFrames: list[Any],
+        responseFunctionPath: str | bool,
+        *,
+        isFinal: bool = True,
+    ) -> bool | str:
+        """*flux-calibrate the extraction, or build the response curve of a standard, then write the ASCII and plots*
+
+        A response table flux-calibrates the spectrum. A standard star with no response table builds one from the
+        flat and not-flattened extractions, and a standard with no object trace fails instead. Updates ``self.qc`` and
+        ``self.products``.
+
+        **Key Arguments:**
+
+        - ``extraction`` -- the ``stack_extraction`` of `_extract_stack`, or of the combined positions of a nodding SOF
+        - ``objectFrames`` -- the raw object frames in the extraction; they must share one exposure time (DY-1714)
+        - ``responseFunctionPath`` -- the path to the response table, or False when there is none
+        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric.
+          Default *True*
+
+        **Return:**
+
+        - ``forceFailure`` -- True when the response curve or a slit-edge spill fails the recipe, or the failure message
+          when a standard star has no object trace
+        """
+        filePathFluxcal = None
         forceFailure = False
+        extractionNotes = list(extraction.extractionNotes)
+
         if responseFunctionPath:
-            filePath_fluxcal = self._flux_calibrate_spectrum(
-                responseFunctionPath, mergedSpectumDF, combined_object, allObjectFrames
+            filePathFluxcal = self._flux_calibrate_spectrum(
+                responseFunctionPath, extraction.mergedSpectrum, extraction.combinedObject, objectFrames
             )
 
-        elif self.generateReponseCurve and optimalExtractor.traceFallback:
+        elif self.generateReponseCurve and extraction.traceFallback:
             # A BOXCAR AT THE SLIT CENTRE IS NOT A STANDARD-STAR SPECTRUM TO FIT A RESPONSE CURVE TO
             self.log.error(NO_TRACE_STANDARD_MESSAGE)
             forceFailure = NO_TRACE_STANDARD_MESSAGE
             extractionNotes.append(("ERROR", NO_TRACE_STANDARD_MESSAGE))
 
         elif self.generateReponseCurve:
-            forceFailure = (
-                self._generate_response_curve(
-                    unflattenedSkySubtractedCCDData,
-                    skymodelCCDData,
-                    twoDMap,
-                    dispMap,
-                    extractionPath,
-                    orderJoins,
-                    optimalExtractor.flatPassHandoff,
-                    objectFrames=allObjectFrames,
-                )
-                or slitEdgeSpill
-            )
-            if slitEdgeSpill:
+            forceFailure = self._build_response(extraction, objectFrames) or extraction.slitEdgeSpill
+            if extraction.slitEdgeSpill:
                 self.log.error(
                     "The standard star spills over the slit edge, so this recipe and its response curve are flagged "
                     "as failed and will not be used to flux-calibrate other frames."
                 )
 
+        # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
+        if extraction.extractionPath:
+            self._barycentre_science_spectrum(extraction.extractionPath, isFinal=isFinal)
+        self._write_ascii_spectrum(extraction.extractionPath, bool(filePathFluxcal))
         self._plot_merged_spectrum_qcs(
-            mergedSpectumDF, orderJoins, filePath_fluxcal, extractionNotes, optimalExtractor.traceFallback
+            extraction.mergedSpectrum,
+            extraction.orderJoins,
+            filePathFluxcal,
+            extractionNotes,
+            extraction.traceFallback,
         )
 
-        return productPath, forceFailure
+        return forceFailure
+
+    def _build_response(self, extraction: stack_extraction, objectFrames: list[Any]) -> bool | str:
+        """*build the response curve of a standard from its flat and not-flattened extractions*
+
+        **Key Arguments:**
+
+        - ``extraction`` -- the ``stack_extraction``. Its ``responseInputs`` have the not-flattened extraction still to
+          run. Without them its ``notFlatPath`` is the not-flattened extraction already made
+        - ``objectFrames`` -- the raw standard-star frames in the extraction
+
+        **Return:**
+
+        - ``forceFailure`` -- the failure the response function reports
+        """
+        inputsOfResponse = extraction.responseInputs
+        if inputsOfResponse is None:
+            return self._compute_response(
+                extraction.extractionPath, extraction.notFlatPath, extraction.orderJoins, objectFrames
+            )
+        return self._generate_response_curve(
+            inputsOfResponse.unflattened,
+            inputsOfResponse.skyModel,
+            inputsOfResponse.twoDMap,
+            inputsOfResponse.dispMap,
+            extraction.extractionPath,
+            extraction.orderJoins,
+            inputsOfResponse.flatPass,
+            objectFrames=objectFrames,
+        )
+
+    def _write_ascii_spectrum(self, extractionPath, isFluxCalibrated):
+        """*write the ASCII spectrum of this pass from its* ``_SPECTRUM`` *table*
+
+        Updates ``self.products``. A pass with no flux calibration (no response product, a standard star, or a
+        failed flux calibration) writes the ASCII spectrum in counts.
+
+        **Key Arguments:**
+
+        - ``extractionPath`` -- the path to the spectrum table, or False when none was written
+        - ``isFluxCalibrated`` -- is the table at ``extractionPath`` the flux-calibrated spectrum? It sets the product
+          description
+        """
+        from soxspipe.commonutils.spectrum_ascii import write_ascii_spectrum_product
+
+        if not extractionPath:
+            return
+        self.products = write_ascii_spectrum_product(
+            extractionPath, isFluxCalibrated, self.products, self.recipeName, self.dateObs
+        )
 
     def _read_stare_object_frames(self, kw):
         """*read the science frames of the first stare input type that has any*
@@ -758,18 +1033,20 @@ class soxs_stare(base_recipe):
         """
         self.readStareFrames = False
 
+        technique = self._science_technique
+
         # OBJECT FRAMES
         allObjectFrames, allObjectNames = self._read_science_frames(
             [
-                {kw("DPR_TYPE"): "OBJECT", kw("DPR_TECH"): "ECHELLE,SLIT,STARE"},
-                {kw("DPR_TYPE"): "OBJECT,ASYNC", kw("DPR_TECH"): "ECHELLE,SLIT,STARE"},
+                {kw("DPR_TYPE"): "OBJECT", kw("DPR_TECH"): technique},
+                {kw("DPR_TYPE"): "OBJECT,ASYNC", kw("DPR_TECH"): technique},
             ]
         )
 
         # FLUX STD FRAMES
         if not len(allObjectFrames):
             allObjectFrames, allObjectNames = self._read_science_frames(
-                [{kw("DPR_TYPE"): "STD,FLUX", kw("DPR_TECH"): "ECHELLE,SLIT,STARE"}]
+                [{kw("DPR_TYPE"): "STD,FLUX", kw("DPR_TECH"): technique}]
             )
             if len(allObjectFrames):
                 self.generateReponseCurve = True
@@ -777,7 +1054,7 @@ class soxs_stare(base_recipe):
         # TELLURIC STD FRAMES
         if not len(allObjectFrames):
             allObjectFrames, allObjectNames = self._read_science_frames(
-                [{kw("DPR_TYPE"): "STD,TELLURIC", kw("DPR_TECH"): "ECHELLE,SLIT,STARE"}]
+                [{kw("DPR_TYPE"): "STD,TELLURIC", kw("DPR_TECH"): technique}]
             )
 
         self.readStareFrames = bool(len(allObjectFrames))
@@ -813,14 +1090,15 @@ class soxs_stare(base_recipe):
         - ``names`` -- their raw file names: the prepared file name without its `_pre` suffix
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         frames = []
         names = []
         for filters in filterList:
             for path in self.inputFrames.files_filtered(include_path=True, **filters):
                 frames.append(
-                    CCDData.read(
+                    read_ccd(
                         path,
                         hdu=0,
                         unit=u.electron,
@@ -926,6 +1204,8 @@ class soxs_stare(base_recipe):
     def _locate_calibration_tables(self, kw, arm):
         """*locate the order table, the dispersion map table and image, and the response table*
 
+        Sets ``self.dispMap``, the dispersion map table that the merged spectrum takes its wavelength accuracy from.
+
         **Key Arguments:**
 
         - ``kw`` -- the keyword lookup
@@ -942,9 +1222,10 @@ class soxs_stare(base_recipe):
         filterDict = {kw("PRO_CATG"): f"ORDER_TAB_{arm}"}
         orderTablePath = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
 
-        # FIND THE 2D MAP TABLE
+        # FIND THE 2D MAP TABLE. THE MERGED SPECTRUM TAKES ITS WAVELENGTH ACCURACY FROM IT (DY-2358)
         filterDict = {kw("PRO_CATG"): f"DISP_TAB_{arm}"}
         dispMap = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
+        self.dispMap = dispMap
 
         # FIND THE 2D MAP IMAGE
         filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
@@ -967,6 +1248,28 @@ class soxs_stare(base_recipe):
 
         return orderTablePath, dispMap, twoDMap, responseFunctionPath
 
+    @staticmethod
+    def _join_exclude_masks(excludeMask: np.ndarray | None, uncoveredMask: np.ndarray | None) -> np.ndarray | None:
+        """*the union of the slit-illumination exclude mask and the mask of the pixels not every frame covers*
+
+        **Key Arguments:**
+
+        - ``excludeMask`` -- boolean image, or *None* when the slit offset is not measured
+        - ``uncoveredMask`` -- boolean image, or *None* when every pixel is covered by every stacked frame
+
+        **Return:**
+
+        - ``excludeMask`` -- the other mask when one is None, else a new image that is True where either is. *None*
+          when both are None
+        """
+        import numpy as np
+
+        if uncoveredMask is None:
+            return excludeMask
+        if excludeMask is None:
+            return uncoveredMask
+        return np.asarray(excludeMask, dtype=bool) | np.asarray(uncoveredMask, dtype=bool)
+
     def _slit_illumination_exclude_mask(self, combined_object, master_flat, twoDMap, allObjectFrames):
         """*measure the slit offset of each order and return the mask of the slit ends to leave out of the sky model*
 
@@ -988,10 +1291,15 @@ class soxs_stare(base_recipe):
         from astropy.nddata import CCDData
 
         from soxspipe.commonutils.slit_illumination import measure_slit_illumination
-        from soxspipe.commonutils.slit_illumination_mask import exclude_mask_from_result, usable_offsets
+        from soxspipe.commonutils.slit_illumination_mask import (
+            exclude_mask_from_result,
+            flat_fit_ranges_from_result,
+            usable_offsets,
+        )
 
         # A RECIPE OBJECT SERVES EVERY FRAME OF A PER-FRAME RUN, SO NO FRAME KEEPS THE OFFSETS OF AN EARLIER ONE
         self.slitIlluminationOffsets = None
+        self.slitIlluminationFitRanges = {}
         illuminationSettings = self._slit_illumination_settings()
         if illuminationSettings is None:
             return None
@@ -1013,9 +1321,45 @@ class soxs_stare(base_recipe):
             partners=None,
         )
         self.slitIlluminationOffsets = usable_offsets(result.offsets)
+        self.slitIlluminationFitRanges = flat_fit_ranges_from_result(result)
+        self._warn_flat_fit_fallbacks(result)
         self._record_slit_illumination_qcs(result)
         self._write_slit_illumination_qc_plot(result)
         return exclude_mask_from_result(self.log, result, twoDMap, binx, biny, self.kw)
+
+    def _warn_flat_fit_fallbacks(self, result: slit_illumination_result) -> None:
+        """*log one message for each order whose flat-slit-gradient fit range uses a fallback offset (DY-1977)*
+
+        An order with no usable slit-illumination offset takes the median offset of the frame's usable orders, or an
+        offset of 0 and an extra inset when no order of the frame has one. The median fallback is routine and is logged
+        at INFO; the zero-offset fallback is logged as a warning. Nothing is logged when the ``flat-slit-gradient``
+        sky-subtraction setting is not ``True``, because the fit ranges are then not used.
+
+        **Key Arguments:**
+
+        - ``result`` -- the ``slit_illumination_result`` from ``measure_slit_illumination``
+        """
+        from soxspipe.commonutils.slit_illumination_mask import flat_fit_offsets
+        from soxspipe.commonutils.subtract_sky import FLAT_SLIT_GRADIENT_KEY
+
+        # A VALUE THAT IS NOT A BOOLEAN IS REFUSED BY subtract_sky, SO IT NEVER REACHES A FIT THAT USES THE RANGES
+        if self.recipeSettings.get("sky-subtraction", {}).get(FLAT_SLIT_GRADIENT_KEY) is not True:
+            return
+        for order, fitOffset in flat_fit_offsets(result).items():
+            if fitOffset.source == "measured" or order not in self.slitIlluminationFitRanges:
+                continue
+            offset = fitOffset.offset
+            if fitOffset.source == "median":
+                self.log.info(
+                    f"order {order}: no usable slit-illumination offset; the flat-slit-gradient fit range uses the "
+                    f"median offset of the frame's usable orders, {offset:+.3f} arcsec"
+                )
+            else:
+                self.log.warning(
+                    f"order {order}: no order of the frame has a usable slit-illumination offset; the "
+                    f"flat-slit-gradient fit range uses an offset of {offset:+.3f} arcsec, inset by a further "
+                    f"{fitOffset.extraInset:.2f} arcsec (max-order-scatter-arcsec)"
+                )
 
     def _slit_illumination_settings(self):
         """*the ``slit-illumination`` settings block, or None when the offset is not to be measured*
@@ -1122,7 +1466,16 @@ class soxs_stare(base_recipe):
             label="QC",
         )
 
-    def _subtract_sky(self, combined_object, twoDMap, dispMap, orderTablePath, excludeMask=None, masterFlat=None):
+    def _subtract_sky(
+        self,
+        combined_object: Any,
+        twoDMap: str,
+        dispMap: str,
+        orderTablePath: str,
+        excludeMask: np.ndarray | None = None,
+        masterFlat: Any = None,
+        uncoveredMask: np.ndarray | None = None,
+    ) -> tuple[Any, Any, str | None]:
         """*subtract the sky from the detrended frame, when sky subtraction is on, and write the sky products*
 
         Updates ``self.qc`` and ``self.products``. A sky subtraction that returns no model sets ``self.subtractSky``
@@ -1137,6 +1490,8 @@ class soxs_stare(base_recipe):
         - ``excludeMask`` -- boolean image, True for a pixel to leave out of the sky model. Default *None*
         - ``masterFlat`` -- the master flat the object frame was divided by, so the sky fit can weight by the
           flat-fielded noise and leave out the low-flat pixels. Default *None*, for a frame that was not flat-fielded
+        - ``uncoveredMask`` -- boolean image, True for a pixel that not every stacked frame covers. It is left out of
+          the sky model like ``excludeMask``, but does not switch off the slit-edge clip of its order. Default *None*
 
         **Return:**
 
@@ -1159,13 +1514,15 @@ class soxs_stare(base_recipe):
                 qcTable=self.qc,
                 productsTable=self.products,
                 dispMap=dispMap,
-                sofName=self.sofName,
+                sofName=self.productStem,
                 recipeName=self.recipeName,
                 startNightDate=self.startNightDate,
                 debug=self.debug,
                 excludeMask=excludeMask,
+                uncoveredMask=uncoveredMask,
                 masterFlat=masterFlat,
-                ron=None if self.readNoise is None else self.readNoise.skyFit,
+                ron=self._sky_fit_read_noise(combined_object),
+                flatFitRanges=self.slitIlluminationFitRanges,
             )
             (
                 skymodelCCDData,
@@ -1179,7 +1536,9 @@ class soxs_stare(base_recipe):
                 self.subtractSky = False
                 self.recipeSettings["sky-subtraction"]["subtract_sky"] = False
                 skymodelCCDData = False
-                skySubtractedCCDData = self._flag_excluded_pixels(combined_object, excludeMask)
+                skySubtractedCCDData = self._flag_excluded_pixels(
+                    combined_object, self._join_exclude_masks(excludeMask, uncoveredMask)
+                )
                 self.recipeSettings["horne-extraction-slit-length"] = 30.0
             else:
                 productPath = self._write_sky_products(
@@ -1211,7 +1570,9 @@ class soxs_stare(base_recipe):
                 )
         else:
             skymodelCCDData = False
-            skySubtractedCCDData = self._flag_excluded_pixels(combined_object, excludeMask)
+            skySubtractedCCDData = self._flag_excluded_pixels(
+                combined_object, self._join_exclude_masks(excludeMask, uncoveredMask)
+            )
 
         return skymodelCCDData, skySubtractedCCDData, productPath
 
@@ -1347,11 +1708,16 @@ class soxs_stare(base_recipe):
 
         if self.subtractSky:
             if master_flat:
-                unflattenedSkySubtractedCCDData = skySubtractedCCDData.multiply(master_flat)
+                # A FLAT PIXEL BELOW FLOAT32 EPSILON (ZERO AND NEGATIVE INCLUDED) OR NOT FINITE CANNOT BE MULTIPLIED
+                # BACK IN (DY-2279, DY-2440)
+                unusableFlat = unusable_flat_pixel_mask(master_flat.data)
+                neutralFlat = neutralise_unusable_flat(master_flat, unusableFlat)
+                unflattenedSkySubtractedCCDData = skySubtractedCCDData.multiply(neutralFlat)
                 # SCALE THE ERROR BACK BY THE FLAT; MULTIPLY WOULD COUNT THE FLAT'S OWN ERROR TWICE
                 unflattenedSkySubtractedCCDData.uncertainty = StdDevUncertainty(
-                    np.abs(master_flat.data) * skySubtractedCCDData.uncertainty.array
+                    np.abs(neutralFlat.data) * skySubtractedCCDData.uncertainty.array
                 )
+                unflattenedSkySubtractedCCDData = flag_unusable_pixels(unflattenedSkySubtractedCCDData, unusableFlat)
                 unflattenedSkySubtractedCCDData.header = skySubtractedCCDData.header
             else:
                 unflattenedSkySubtractedCCDData = skySubtractedCCDData
@@ -1375,9 +1741,8 @@ class soxs_stare(base_recipe):
 
         **Return:**
 
-        - ``filePath_fluxcal`` -- the path to the flux-calibrated spectrum
+        - ``filePathFluxcal`` -- the path to the flux-calibrated spectrum
         """
-        import pandas as pd
 
         from soxspipe.commonutils import flux_calibration
         from soxspipe.commonutils.sequence_airmass import mean_airmass, require_equal_exposure_times
@@ -1397,18 +1762,20 @@ class soxs_stare(base_recipe):
             exptime=combined_object.header.get(self.kw("EXPTIME")),
             extinctionPath=calibrationRootPath + "/" + detectorParams["extinction"],
             arm=self.arm,
-            header=combined_object.header,
+            # THE HEADER OF THE SPECTRUM CARRIES THE SUMMED EXPOSURE TIME. THE EXPTIME ABOVE IS THAT OF ONE FRAME
+            header=self._merged_spectrum_header(combined_object.header),
             recipeName=self.recipeName,
             startNightDate=self.startNightDate,
-            sofName=self.sofName,
+            sofName=self.productStem,
             debug=self.debug,
+            qc=self.qc,
         )
-        filePath_fluxcal, prod = fluxCalibrator.calibrate()
-        self.products = pd.concat([self.products, prod], ignore_index=True)
+        filePathFluxcal, prod = fluxCalibrator.calibrate()
+        self.products = concat_tables([self.products, prod], ignore_index=True)
         # self.qc, self.products, calibratedSpectrumDF, calibrationPath = fluxCalibrator.calibrate()
         self.log.print("# FLUX CALIBRATION COMPLETED\n")
 
-        return filePath_fluxcal
+        return filePathFluxcal
 
     def _generate_response_curve(
         self,
@@ -1443,6 +1810,30 @@ class soxs_stare(base_recipe):
 
         - ``forceFailure`` -- the failure the response function reports, which forces the recipe to fail
         """
+        extractionPath_notflat, _ = self._extract_not_flattened(
+            unflattenedSkySubtractedCCDData, skymodelCCDData, twoDMap, dispMap, flatPass
+        )
+        return self._compute_response(extractionPath, extractionPath_notflat, orderJoins, objectFrames)
+
+    def _extract_not_flattened(self, unflattenedSkySubtractedCCDData, skymodelCCDData, twoDMap, dispMap, flatPass=None):
+        """*extract the unflattened standard-star spectrum*
+
+        Updates ``self.qc`` and ``self.products``.
+
+        **Key Arguments:**
+
+        - ``unflattenedSkySubtractedCCDData`` -- the unflattened frame to extract
+        - ``skymodelCCDData`` -- the sky model, or False when no sky was subtracted
+        - ``twoDMap`` -- the path to the dispersion map image
+        - ``dispMap`` -- the path to the dispersion map table
+        - ``flatPass`` -- the flat-fielded extraction's ``FlatPassHandoff``, whose sky shifts this extraction applies
+          instead of tuning its own (DY-1680). Default *None*
+
+        **Return:**
+
+        - ``extractionPath_notflat`` -- the path to the not-flattened extraction
+        - ``mergedSpectrumDF`` -- the order-merged spectrum of the not-flattened extraction
+        """
         from soxspipe.commonutils import horne_extraction
 
         optimalExtractor = horne_extraction(
@@ -1457,19 +1848,42 @@ class soxs_stare(base_recipe):
             qcTable=self.qc,
             productsTable=self.products,
             dispersionMap=dispMap,
-            sofName=self.sofName,
+            sofName=self.productStem,
             startNightDate=self.startNightDate,
             debug=self.debug,
             notFlattened=True,
             turnOffMP=self.turnOffMP,
             scienceHeaders=self.scienceHeaders,
             flatPass=flatPass,
+            readNoise=self._extraction_read_noise(unflattenedSkySubtractedCCDData),
         )
-        self.qc, self.products, _, _, extractionPath_notflat = optimalExtractor.extract()
+        self.qc, self.products, mergedSpectrumDF, _, extractionPath_notflat = optimalExtractor.extract()
+        return extractionPath_notflat, mergedSpectrumDF
 
+    def _compute_response(self, extractionPath, extractionPath_notflat, orderJoins, objectFrames):
+        """*compute the response function from the flat-fielded and not-flattened extractions of a standard*
+
+        Updates ``self.qc`` and ``self.products``.
+
+        **Key Arguments:**
+
+        - ``extractionPath`` -- the path to the flat-fielded extraction of the standard
+        - ``extractionPath_notflat`` -- the path to the not-flattened extraction of the standard
+        - ``orderJoins`` -- the order joins of the flat-fielded extraction
+        - ``objectFrames`` -- the raw standard-star frames in the extraction; they must share one exposure time
+          (DY-1714), and the response uses their mean airmass, as flux calibration does (DY-1713)
+
+        **Return:**
+
+        - ``forceFailure`` -- the failure the response function reports, which forces the recipe to fail
+        """
         # GETTING THE RESPONSE
         from soxspipe.commonutils import response_function
-        from soxspipe.commonutils.sequence_airmass import mean_airmass, require_equal_exposure_times
+        from soxspipe.commonutils.sequence_airmass import (
+            mean_airmass,
+            one_frame_exposure_time,
+            require_equal_exposure_times,
+        )
 
         require_equal_exposure_times([frame.header for frame in objectFrames], self.kw)
         self.log.print("# CALCULATING RESPONSE FUNCTION\n")
@@ -1477,7 +1891,7 @@ class soxs_stare(base_recipe):
             log=self.log,
             settings=self.settings,
             recipeName=self.recipeName,
-            sofName=self.sofName,
+            sofName=self.productStem,
             stdExtractionPath=extractionPath,
             qcTable=self.qc,
             productsTable=self.products,
@@ -1485,13 +1899,15 @@ class soxs_stare(base_recipe):
             stdNotFlatExtractionPath=extractionPath_notflat,
             orderJoins=orderJoins,
             airmass=mean_airmass([frame.header for frame in objectFrames], self.kw, self.log),
+            # THE MERGED SPECTRUM HOLDS THE SUMMED EXPOSURE TIME OF THE FRAMES, THE COUNTS ARE FOR ONE OF THEM
+            exptime=one_frame_exposure_time([frame.header for frame in objectFrames], self.kw),
         )
         self.qc, self.products, forceFailure = response.get()
 
         return forceFailure
 
     def _plot_merged_spectrum_qcs(
-        self, mergedSpectumDF, orderJoins, filePath_fluxcal, extractionNotes=(), boxcarExtraction=False
+        self, mergedSpectumDF, orderJoins, filePathFluxcal, extractionNotes=(), boxcarExtraction=False
     ):
         """*plot the merged spectrum QC and, when the spectrum was flux calibrated, the calibrated one too*
 
@@ -1501,7 +1917,7 @@ class soxs_stare(base_recipe):
 
         - ``mergedSpectumDF`` -- the merged extracted spectrum
         - ``orderJoins`` -- the order joins of the extraction
-        - ``filePath_fluxcal`` -- the path to the flux-calibrated spectrum, or None when it was not calibrated
+        - ``filePathFluxcal`` -- the path to the flux-calibrated spectrum, or None when it was not calibrated
         - ``extractionNotes`` -- the ``(level, message)`` warnings and errors of the extraction, to print under
           both plots. Default *()*
         - ``boxcarExtraction`` -- title both plots as a robust boxcar extraction. Default *False*
@@ -1529,15 +1945,16 @@ class soxs_stare(base_recipe):
             boxcarExtraction=boxcarExtraction,
         )
 
-        if filePath_fluxcal:
+        if filePathFluxcal:
             from astropy import units as u
             from astropy.table import Table
 
-            fluxcal_spec = Table.read(filePath_fluxcal, format="fits")
+            from soxspipe.commonutils.spectrum_columns import calibrated_flux_column_name
+
+            fluxcal_spec = Table.read(filePathFluxcal, format="fits")
             fluxcal_spec["WAVE"] = fluxcal_spec["WAVE"] * u.nm
-            fluxcal_spec["FLUX_COUNTS"] = fluxcal_spec["FLUX_CALIBRATED"]  # BACK COMPATIBILITY WITH THE CODE
-            fluxcal_spec["SNR"] = mergedSpectumDF["SNR"]
-            fluxcal_spec["SKY_COUNTS"] = mergedSpectumDF["SKY_COUNTS"]
+            # THE PLOT DRAWS THE CALIBRATED FLUX FROM THE COUNTS COLUMN. SNR AND SKY_COUNTS ARE IN THE TABLE ALREADY
+            fluxcal_spec["FLUX_COUNTS"] = fluxcal_spec[calibrated_flux_column_name(fluxcal_spec.colnames)]
             self.products, filePath = plot_merged_spectrum_qc(
                 merged_orders=fluxcal_spec,
                 products=self.products,

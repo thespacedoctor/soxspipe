@@ -9,15 +9,21 @@ Date Created
 : February 27, 2024
 """
 
+from __future__ import annotations
+
 ################# GLOBAL IMPORTS ####################
-import math
 import os
 import sys
+from collections.abc import Sequence
 from contextlib import closing
 from types import MappingProxyType
+from typing import Any
 
-from soxspipe.commonutils import keyword_lookup
+from soxspipe.commonutils.offset_frames import SKY_TYPE
+from soxspipe.commonutils.on_target_frames import build_on_target_frames, frames_named, without_untraced_positions
+from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
 from soxspipe.commonutils.toolkit import (
+    concat_tables,
     generic_quality_checks,
     get_calibrations_path,
     spectroscopic_image_quality_checks,
@@ -25,63 +31,19 @@ from soxspipe.commonutils.toolkit import (
 )
 
 from .base_recipe import base_recipe
+from .extraction_stacking import extraction_stacking
 
 os.environ["TERM"] = "vt100"
 
 # TODO: WHEN COMBINING SPECTRA AT THE END, WE TAKE THE MEDIAN. IF WE USE SIGMA-CLIPPING FOLLOWED BY A MEAN
 # COMBINE, WE CAN REMOVE CRHS FOR DATA SETS WITH MORE THAN 1 AB CYCLE.
 
-# UP TO THIS MANY SPECTRA, THE MEDIAN IS THE MEAN, SO ITS VARIANCE IS SUM(VAR) / N**2
-MEDIAN_IS_MEAN_MAX_SPECTRA = 2
-# THE LARGE-N VARIANCE OF THE MEDIAN OF GAUSSIAN SAMPLES IS THIS FACTOR TIMES THE VARIANCE OF THEIR MEAN
-MEDIAN_VARIANCE_FACTOR = math.pi / 2
-
-
-def median_stack_variance(spectra):
-    """*the variance of the per-wavelength median of a set of stacked spectra*
-
-    A row contributes at its wavelength when it has a flux, as for the flux median, so N is counted per
-    wavelength. For N <= 2 the median is the mean and the variance is sum(var) / N**2. For larger N it is
-    (pi / 2) * mean(var) / N, the large-N variance of the median of Gaussian samples. The variance is NaN where
-    no row contributes, or where a contributing row has no variance.
-
-    **Key Arguments:**
-
-    - ``spectra`` -- the concatenated spectra (dataframe) with rounded ``WAVE``, ``FLUX_COUNTS`` and ``VARIANCE``
-
-    **Return:**
-
-    - ``variance`` -- the variance of the median at each ``WAVE`` (series indexed by ``WAVE``, sorted ascending)
-
-    **Usage:**
-
-    ```python
-    variance = median_stack_variance(mergedDataframe)
-    ```
-    """
-    import numpy as np
-    import pandas as pd
-
-    # WORK ON PLAIN FLOAT ARRAYS IN FRESH SERIES. COPYING THE FRAME CONSOLIDATES ITS ASTROPY QUANTITY COLUMNS,
-    # WHICH FAILS ON THEIR MIXED UNITS, AND CONCATENATED SPECTRA REPEAT INDEX LABELS, WHICH BREAKS ALIGNMENT
-    flux = np.asarray(spectra["FLUX_COUNTS"].to_numpy(), dtype=np.float64)
-    contributing = pd.Series(~np.isnan(flux))
-    variance = pd.Series(np.asarray(spectra["VARIANCE"].to_numpy(), dtype=np.float64)).where(contributing)
-    byWave = pd.Series(np.asarray(spectra["WAVE"].to_numpy(), dtype=np.float64))
-    contributorCount = contributing.groupby(byWave).sum()
-    hasMissingVariance = (contributing & variance.isna()).groupby(byWave).any()
-    varianceSum = variance.groupby(byWave).sum(min_count=1).mask(hasMissingVariance)
-    meanVariance = varianceSum / contributorCount**2
-    medianVariance = MEDIAN_VARIANCE_FACTOR * (varianceSum / contributorCount) / contributorCount
-    return meanVariance.where(contributorCount <= MEDIAN_IS_MEAN_MAX_SPECTRA, medianVariance)
-
-
 # THE SUFFIX OF THE SOF NAME THE PER-CYCLE INSPECTION PASS OF A STANDARD STAR RUNS UNDER (--no-stack, DY-1723). EVERY
 # PRODUCT AND QC NAME STARTS WITH THE SOF NAME, SO THIS KEEPS THE PASS'S PRODUCTS FROM OVERWRITING THE STACKED ONES
 CYCLE_INSPECTION_SUFFIX = "_CYCLES"
 
 
-class soxs_nod(base_recipe):
+class soxs_nod(extraction_stacking, base_recipe):
     """
     *Reduce SOXS/Xshooter data taken in nodding mode*
 
@@ -120,6 +82,18 @@ class soxs_nod(base_recipe):
 
     # THE UVB/VIS MASTER BIAS THAT TAKES THE BIAS PEDESTAL OUT OF THE A AND B ERRORS, OR False (DY-1390)
     masterBias = False
+
+    # THE HOST FEATURES FOUND IN THE A-B DIFFERENCES OF THE CURRENT PASS, OR None WHEN NO CHECK HAS RUN IN IT
+    # (DY-2193). AN IMMUTABLE DEFAULT, REBOUND (NEVER MUTATED) WHEN A CHECK RUNS
+    hostFeatures = None
+
+    # A NODDING FRAME TAKES NO DARK, AS A-B REMOVES IT, SO A MASTER DARK IN A NIR NOD SOF DOES NOT SET THE READ NOISE
+    # OR ADD TO THE SKY-FIT NOISE (DY-2335, DY-2341). THE STARE RECIPE KEEPS IT
+    usesMasterDarkReadNoise: bool = False
+
+    # EVERY FRAME OF THE SOF AS AN ENTRY, OFF FRAMES INCLUDED, OR None WHEN THE RECIPE HAS NOT BUILT THE LIST. THE
+    # ON-TARGET LIST OF A PASS IS A SELECTION OF IT (DY-2356)
+    onTargetCandidates = None
 
     def __init__(
         self,
@@ -224,9 +198,14 @@ class soxs_nod(base_recipe):
         isOffset = "offset" in self.recipeName
         recipe, frames = ("offset", "offset") if isOffset else ("nod", "nodding")
 
+        # A NIR NOD SOF MAY CARRY A MASTER DARK, WHICH ONLY THE STARE MODE USES (DY-2194). AN OFFSET SOF CARRIES NONE,
+        # BUT IT CARRIES THE SKY FRAMES OF THE OFFSET TEMPLATES (DY-2354)
+        allowedTypes = ["OBJECT", "LAMP,FLAT", "STD,FLUX", "STD,TELLURIC"]
+        allowedTypes.extend([SKY_TYPE] if isOffset else ["DARK"])
+
         if not error:
             for i in imageTypes:
-                if i not in ["OBJECT", "LAMP,FLAT", "STD,FLUX", "STD,TELLURIC"]:
+                if i not in allowedTypes:
                     error = (
                         f"Found a {i} file. Input frames for soxspipe {recipe} need to be an object/std {frames} "
                         f"frames, a dispersion map image (DISP_IMAGE_{arm}), a dispersion map table "
@@ -288,7 +267,9 @@ class soxs_nod(base_recipe):
                 "ECHELLE,SLIT",
                 "ECHELLE,MULTI-PINHOLE",
                 "ECHELLE,SLIT,OFFSET",
+                "ECHELLE,SLIT,GENOFFSET",
                 "ECHELLE,SLIT,NODDING",
+                "ECHELLE,SLIT,STARE",
             ]:
                 error = (
                     f"Found a {i} file. Input frames for soxspipe offset need to be an object/std offset "
@@ -321,6 +302,7 @@ class soxs_nod(base_recipe):
                 "ECHELLE,SLIT",
                 "ECHELLE,MULTI-PINHOLE",
                 "ECHELLE,SLIT,NODDING",
+                "ECHELLE,SLIT,STARE",
             ]:
                 error = (
                     f"Found a {i} file. Input frames for soxspipe nod need to be an object/std nodding "
@@ -363,6 +345,8 @@ class soxs_nod(base_recipe):
         allObjectFrames, allFilenames = self._read_nod_object_frames(kw)
         # THE ATTACHED-ARC TEST MEASURES THE ARC FROM THE FIRST START AND LAST END OF THE BLOCK (DY-1666)
         self.scienceHeaders = [frame.header.copy() for frame in allObjectFrames]
+        # EVERY A AND B FRAME IS ON TARGET. THE LIST IS BUILT NOW, BECAUSE THE PRODUCT WRITES SCRUB THE HEADERS
+        self._build_on_target_frames(allFilenames)
         master_flat, orderTablePath, responseFunctionPath = self._read_nod_calibration_inputs(kw, arm)
 
         quicklook_image(
@@ -406,6 +390,7 @@ class soxs_nod(base_recipe):
                 orderTablePath=orderTablePath,
                 master_flat=master_flat,
                 shiftAndAdd=shiftAndAdd,
+                frameNames=(allFrameANames, allFrameBNames),
             )
         else:
             stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
@@ -418,13 +403,16 @@ class soxs_nod(base_recipe):
             )
 
         # CHECK IF FLUX CALIBRATION IS REQUESTED
-        filePath_fluxcal = None
+        filePathFluxcal = None
         if responseFunctionPath:
-            filePath_fluxcal = self._flux_calibrate_nod_stack(
+            filePathFluxcal = self._flux_calibrate_nod_stack(
                 responseFunctionPath, stackedSpectrum, allFrameA, allFrameB
             )
 
-        self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePath_fluxcal)
+        # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
+        self._barycentre_science_spectrum()
+        self._write_ascii_spectrum(bool(filePathFluxcal))
+        self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
 
         qcTable = self.report_output()
         if cycleFrames:
@@ -434,6 +422,43 @@ class soxs_nod(base_recipe):
         self.log.debug("completed the ``produce_product`` method")
 
         return productPath, qcTable
+
+    def _build_on_target_frames(self, allFilenames: Sequence[str]) -> None:
+        """*list the frames the recipe read, and take every one of them as on target*
+
+        Sets ``self.onTargetCandidates`` and ``self.onTargetFrames``. A recipe with frames that are not on target
+        narrows ``onTargetFrames`` afterwards.
+
+        **Key Arguments:**
+
+        - ``allFilenames`` -- the file names of the frames, in the order of ``self.scienceHeaders``
+        """
+        self.onTargetCandidates = build_on_target_frames(self.scienceHeaders, allFilenames, self.kw, self.arm, self.log)
+        self.onTargetFrames = self.onTargetCandidates
+
+    def _leave_untraced_frames_out(
+        self, spectra: Sequence[Any], frameNames: Sequence[Sequence[str]], labels: Sequence[str]
+    ) -> None:
+        """*take the frames of a position that found no object trace out of the on-target list*
+
+        A position with no trace is not in the merged spectrum. Only its frames leave, with a warning that names
+        them (Dave, 2026-11-24). A spectrum of ``False`` means the pass made one extraction of the combined frame, so
+        no position is left out. Updates ``self.onTargetFrames``.
+
+        **Key Arguments:**
+
+        - ``spectra`` -- the order-merged spectrum of each position, *None* for a position with no trace
+        - ``frameNames`` -- the file names of the frames of each position, in the order of ``spectra``
+        - ``labels`` -- what each position's frames are called in the warning, in the order of ``spectra``: for
+          example ``A frame of cycle 2``
+        """
+        if self.onTargetFrames is None:
+            return
+        positions = [
+            (spectrum is not None, names, label)
+            for spectrum, names, label in zip(spectra, frameNames, labels, strict=True)
+        ]
+        self.onTargetFrames = without_untraced_positions(self.onTargetFrames, positions, self.log)
 
     def _should_align_and_stack(self):
         """*decide whether to align and stack the frames before extraction, or to extract each cycle on its own*
@@ -458,15 +483,6 @@ class soxs_nod(base_recipe):
                 )
             return True
         return isEnabled and not isOverridden
-
-    def _is_standard_star(self):
-        """*check whether the SOF is a standard star, whose SOF gives one response curve*
-
-        **Return:**
-
-        - ``isStandard`` -- True for a standard star
-        """
-        return bool(self.generateReponseCurve or "-std" in self.recipeName)
 
     def _copy_frames_for_cycle_pass(self, allFrameA, allFrameB, allFrameANames, allFrameBNames, shouldStack):
         """*keep the frames the per-cycle inspection pass of a stacked standard star will need*
@@ -533,7 +549,10 @@ class soxs_nod(base_recipe):
         import pandas as pd
 
         sofName, filenameTemplate, extractionNotes = self.sofName, self.filenameTemplate, self.extractionNotes
-        stackedTables = (self.qc, self.products)
+        stackedTables, stackedList = (self.qc, self.products), self.onTargetFrames
+        # THE STACKED PASS MAY HAVE LEFT FRAMES OUT. THIS PASS COUNTS ITS OWN CYCLES FROM THE FULL LIST
+        if self.onTargetCandidates is not None:
+            self.onTargetFrames = frames_named(self.onTargetCandidates, self._on_target_names(cycleFrames))
         templateStem, templateExtension = os.path.splitext(filenameTemplate)
         self.qc, self.products = self._empty_qc_and_product_tables(pd)
         self.extractionNotes = ()
@@ -546,11 +565,27 @@ class soxs_nod(base_recipe):
             isDone = True
         finally:
             self.sofName, self.filenameTemplate, self.extractionNotes = sofName, filenameTemplate, extractionNotes
+            self.onTargetFrames = stackedList
             # A PASS THAT FAILED MUST NOT TAKE THE QCS AND PRODUCTS OF THE STACKED PASS WITH IT
             if not isDone:
                 self.qc, self.products = stackedTables
         self.qc = self._concat_qc_tables([stackedQc, cycleQc])
         return self.qc
+
+    @staticmethod
+    def _on_target_names(cycleFrames: tuple[Any, ...]) -> list[str]:
+        """*the file names of the frames of the cycle pass that are on target: every A and B frame*
+
+        **Key Arguments:**
+
+        - ``cycleFrames`` -- the A frames, B frames and their file names, from `_copy_frames_for_cycle_pass`
+
+        **Return:**
+
+        - ``names`` -- the file names of the A and B frames
+        """
+        _, _, namesA, namesB = cycleFrames
+        return [*namesA, *namesB]
 
     def _inspect_each_cycle(self, cycleFrames, orderTablePath, master_flat):
         """*extract, plot and report each cycle on its own, without flux calibration or a response curve*
@@ -568,19 +603,41 @@ class soxs_nod(base_recipe):
         stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
             *cycleFrames, orderTablePath=orderTablePath, master_flat=master_flat
         )
+        self._write_ascii_spectrum(False)
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, None)
         return self.report_output()
+
+    def _write_ascii_spectrum(self, isFluxCalibrated):
+        """*write the ASCII spectrum of this pass from its* ``_SPECTRUM`` *table*
+
+        Updates ``self.products``. The table is the one `stack_extractions` wrote under the current filename
+        template, so the ``_CYCLES`` inspection pass finds its own. A flux calibration replaces it with the calibrated
+        table. A pass with no flux calibration (no response product, a standard star, or the ``_CYCLES`` pass) writes
+        the ASCII spectrum in counts.
+
+        **Key Arguments:**
+
+        - ``isFluxCalibrated`` -- is the stacked table the flux-calibrated spectrum? It sets the product description
+        """
+        from soxspipe.commonutils.spectrum_ascii import write_ascii_spectrum_product
+
+        spectrumPath = f"{self.productDir}/{self.filenameTemplate.replace('.fits', SPECTRUM_SUFFIX + '.fits')}"
+        self.products = write_ascii_spectrum_product(
+            spectrumPath, isFluxCalibrated, self.products, self.recipeName, self.dateObs
+        )
 
     def _aligns_each_order(self):
         """*decide whether each order of a frame gets its own slit shift*
 
-        Only SOXS VIS does. SOXS NIR and every X-Shooter arm get one shift per frame.
+        Only SOXS VIS does. SOXS NIR and every X-Shooter arm get one shift per frame. See `aligns_each_order`.
 
         **Return:**
 
         - ``isPerOrder`` -- True for SOXS VIS
         """
-        return self.inst.upper() == "SOXS" and self.arm.upper() == "VIS"
+        from soxspipe.commonutils.nod_frames import aligns_each_order
+
+        return aligns_each_order(self.inst, self.arm)
 
     def _align_ab_frames(self, allFrameA, allFrameB, allFrameANames, allFrameBNames):
         """*align the A frames to each other and the B frames to each other along the slit*
@@ -636,15 +693,94 @@ class soxs_nod(base_recipe):
         """
         from soxspipe.commonutils.nod_shift_and_add import horne_aperture_pixels
 
-        binx = biny = 1
-        try:
-            binx = int(frame.header[self.kw("WIN_BINX")])
-            biny = int(frame.header[self.kw("WIN_BINY")])
-        except (KeyError, TypeError, ValueError) as e:
-            self.log.debug(f"_horne_aperture_pixels: no usable binning in the header, so 1 by 1 is used: {e}")
+        binx, biny = self._frame_binning(frame)
         return horne_aperture_pixels(
             self.recipeSettings["horne-extraction-slit-length"], self.detectorParams["dispersion-axis"], binx, biny
         )
+
+    def _frame_binning(self, frame):
+        """*the binning of a frame, or 1 by 1 when its header has no usable binning*
+
+        **Key Arguments:**
+
+        - ``frame`` -- a frame whose header gives the binning
+
+        **Return:**
+
+        - ``binning`` -- the ``(binx, biny)`` binning
+        """
+        try:
+            return int(frame.header[self.kw("WIN_BINX")]), int(frame.header[self.kw("WIN_BINY")])
+        except (KeyError, TypeError, ValueError) as e:
+            self.log.debug(f"_frame_binning: no usable binning in the header, so 1 by 1 is used: {e}")
+            return 1, 1
+
+    def _check_host_contamination(self, difference):
+        """*look for host emission at the opposite nod position of an A-B difference (DY-2193)*
+
+        The features are added to ``self.hostFeatures``, which `_record_host_contamination` reads. The check is
+        information only: when it cannot run, the log says why and the reduction goes on. An offset run has no
+        opposite nod position, so it is not checked.
+
+        **Key Arguments:**
+
+        - ``difference`` -- the A-B difference before flat-fielding. The flat's fall-off at the slit edges would
+          otherwise give false traces there
+        """
+        from soxspipe.commonutils.nod_host_contamination import DEFAULT_SIGMA_LIMIT, find_host_contamination
+        from soxspipe.commonutils.slit_alignment import read_two_d_map_images
+        from soxspipe.commonutils.toolkit import get_skylines_dataframe
+
+        if "nod" not in self.recipeName:
+            return
+        # THE CHECK ONLY FLAGS THE PRODUCT, SO NO FAILURE OF IT MAY STOP THE REDUCTION
+        try:
+            features = find_host_contamination(
+                difference,
+                read_two_d_map_images(self.twoDMap, *self._frame_binning(difference), self.kw),
+                self._horne_aperture_pixels(difference),
+                sigmaLimit=float(self.recipeSettings.get("host-contamination-sigma", DEFAULT_SIGMA_LIMIT)),
+                skylineWavelengthsNm=get_skylines_dataframe(self.log, self.settings, self.arm)["WAVELENGTH"].to_numpy(),
+                log=self.log,
+            )
+        except Exception as e:
+            self.log.warning(f"The check for host emission at the opposite nod position could not run: {e}")
+            return
+        self.hostFeatures = (*(self.hostFeatures or ()), *features)
+
+    def _record_host_contamination(self, dateFrame):
+        """*record the host features of the pass as a QC, and warn with their wavelengths when there are any*
+
+        The QC is information only and has no acceptable range, so it never fails the recipe. Nothing is recorded
+        when no check ran in the pass. ``self.hostFeatures`` is reset, so the next pass starts clean. Updates
+        ``self.qc`` and ``self.extractionNotes``.
+
+        **Key Arguments:**
+
+        - ``dateFrame`` -- the frame whose observation date is recorded against the QC
+        """
+        from soxspipe.commonutils.extraction_notes import format_extraction_notes
+        from soxspipe.commonutils.nod_host_contamination import host_contamination_message, merge_host_features
+
+        if self.hostFeatures is None:
+            return
+        merged = merge_host_features(self.hostFeatures)
+        self.hostFeatures = None
+        self.add_qc(
+            qcName="NOD HOST CONTAM",
+            qcValue=len(merged),
+            qcComment="Narrow features at the opposite nod position the object does not explain (host emission)",
+            reductionDateUtc=utcnow_string(),
+            qcUnit=None,
+            toHeader=True,
+            obsDateUtc=dateFrame.header[self.kw("DATE_OBS")],
+        )
+        message = host_contamination_message(merged)
+        if message is None:
+            return
+        self.log.warning(message)
+        notes = [note for note in format_extraction_notes([("WARNING", message)]) if note not in self.extractionNotes]
+        self.extractionNotes = (*self.extractionNotes, *notes)
 
     def _record_nod_combination(self, shiftAndAdd, obsDateUtc):
         """*record in the QC table whether the nod pair was combined, and how many shifts were median-filled*
@@ -766,7 +902,8 @@ class soxs_nod(base_recipe):
         - ``allFilenames`` -- the frames' file names, with the ``_pre`` suffix removed
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         # OBJECT/STANDARD FRAMES
         types = ["OBJECT", "STD,FLUX", "STD,TELLURIC"]
@@ -779,7 +916,7 @@ class soxs_nod(base_recipe):
                     self.recipeName += "-std"
                     self.recipeSettings = self.get_recipe_settings()
                     self.productDir = self.productDir.replace("soxs-nod", "soxs-nod-std")
-                singleFrame = CCDData.read(
+                singleFrame = read_ccd(
                     i,
                     hdu=0,
                     unit=u.electron,
@@ -814,14 +951,15 @@ class soxs_nod(base_recipe):
         - ``responseFunctionPath`` -- the path to the response table, or False when none was supplied
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         master_flat = False
 
         # UVB/VIS/NIR FLAT
         add_filters = {kw("PRO_CATG"): "MASTER_FLAT_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            master_flat = CCDData.read(
+            master_flat = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -877,7 +1015,8 @@ class soxs_nod(base_recipe):
         - ``masterBias`` -- the master bias, or False on NIR or when the SOF names none
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         if arm.upper() not in ("UVB", "VIS"):
             return False
@@ -885,7 +1024,7 @@ class soxs_nod(base_recipe):
         masterBias = False
         add_filters = {kw("PRO_CATG"): f"MASTER_BIAS_{arm}"}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            masterBias = CCDData.read(
+            masterBias = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -906,6 +1045,8 @@ class soxs_nod(base_recipe):
     def _split_ab_frames(self, allObjectFrames, allFilenames, kw):
         """*split the science frames into A and B frames by the sign of their cumulative nodding offset*
 
+        See `split_ab_frames`.
+
         **Key Arguments:**
 
         - ``allObjectFrames`` -- the science frames
@@ -917,49 +1058,14 @@ class soxs_nod(base_recipe):
         - ``allFrameA``, ``allFrameB``, ``allFrameAOffsets``, ``allFrameBOffsets``, ``allFrameANames``,
           ``allFrameBNames`` -- the A and B frames, their offsets and their file names
         """
-        # DIVIDING IN A AND B SEQUENCES
-        (
-            allFrameA,
-            allFrameB,
-            allFrameAOffsets,
-            allFrameBOffsets,
-            allFrameANames,
-            allFrameBNames,
-        ) = (
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-        )
+        from soxspipe.commonutils.nod_frames import split_ab_frames
 
-        # CUMOFF Y IS THE OFFSET IN THE Y DIRECTION OF THE NODDING SEQUENCE. POSITIVE A, NEGATIVE B
-        for frame, filename in zip(allObjectFrames, allFilenames, strict=False):
-            # offset = frame.header[kw(f"NOD_CUMULATIVE_OFFSET{self.axisA.upper()}")]
-            offset = frame.header[kw("NOD_CUMULATIVE_OFFSETY")]
-            if offset == 0:
-                pass
-            if offset > 0:
-                allFrameAOffsets.append(offset)
-                allFrameA.append(frame)
-                allFrameANames.append(filename)
-            else:
-                allFrameBOffsets.append(offset)
-                allFrameB.append(frame)
-                allFrameBNames.append(filename)
-
-        return (
-            allFrameA,
-            allFrameB,
-            allFrameAOffsets,
-            allFrameBOffsets,
-            allFrameANames,
-            allFrameBNames,
-        )
+        return split_ab_frames(allObjectFrames, allFilenames, kw)
 
     def _check_ab_balance(self, allFrameAOffsets, allFrameBOffsets):
         """*refuse an unbalanced or A-less set of nodding frames and announce the cycles to process*
+
+        See `check_ab_balance`.
 
         **Key Arguments:**
 
@@ -970,36 +1076,16 @@ class soxs_nod(base_recipe):
 
         - ``uniqueOffsets`` -- the distinct A-frame offsets
         """
-        uniqueOffsets = list(set(allFrameAOffsets))
+        from soxspipe.commonutils.nod_frames import check_ab_balance
 
-        if len(allFrameAOffsets) != len(allFrameBOffsets):
-            error = f"Found {len(allFrameAOffsets)} A frames and {len(allFrameBOffsets)} B frames. The number of A and B frames must be the same for nodding reductions."
-            self.log.error(
-                f"Found {len(allFrameAOffsets)} A frames and {len(allFrameBOffsets)} B frames. The number of A and B frames must be the same for nodding reductions."
-            )
-            raise Exception(error)
-
-        if len(uniqueOffsets) == 0:
-            error = "Did not find frames with a positive offset. Please check the `NOD_CUMULATIVE_OFFSETY` header keyword in the providing nodding frames."
-            self.log.error(
-                "Did not find frames with a positive offset. Please check the `NOD_CUMULATIVE_OFFSETY` header keyword in the providing nodding frames."
-            )
-            raise Exception(error)
-
-        s = "S" if len(uniqueOffsets) > 1 else ""
-        self.log.print(
-            f"# PROCESSING {len(allFrameAOffsets)} AB NODDING CYCLES WITH {len(uniqueOffsets)} UNIQUE "
-            f"PAIR{s} OF OFFSET LOCATIONS"
-        )
-
-        return uniqueOffsets
+        return check_ab_balance(self.log, allFrameAOffsets, allFrameBOffsets)
 
     def _reduce_each_nodding_cycle(
         self, allFrameA, allFrameB, allFrameANames, allFrameBNames, orderTablePath, master_flat
     ):
         """*extract each AB cycle on its own and stack the extractions*
 
-        Sorts ``allFrameA`` and ``allFrameB`` in place by observation date.
+        Pairs the A frames and the B frames in order of observation date, each with its file name.
 
         **Key Arguments:**
 
@@ -1021,10 +1107,11 @@ class soxs_nod(base_recipe):
         allSpectrumB = []
         orderJoins = None
         sequenceCount = 1
+        cycleRons = ()
         # SORT FRAMEA AND FRAMEB LOOPING AT THEIR MJDOBS KEYWORD IN THE HEADER IN ORDER TO THE CLOSEST A AND B
         # FRAMES IN TIME
-        allFrameA.sort(key=lambda x: x.header["MJD-OBS"])
-        allFrameB.sort(key=lambda x: x.header["MJD-OBS"])
+        allFrameA, allFrameANames = self._sorted_with_their_names(allFrameA, allFrameANames)
+        allFrameB, allFrameBNames = self._sorted_with_their_names(allFrameB, allFrameBNames)
 
         for frameA, frameB, frameAName, frameBName in zip(
             allFrameA, allFrameB, allFrameANames, allFrameBNames, strict=False
@@ -1062,20 +1149,13 @@ class soxs_nod(base_recipe):
                 frameA.write(filePathA, overwrite=True, checksum=True)
                 frameB.write(filePathB, overwrite=True, checksum=True)
 
-            rawFrames = []
-            if "ARCFILE" in frameA.header:
-                rawFrames.append(frameA.header["ARCFILE"])
-                rawFrames.append(frameB.header["ARCFILE"])
-            elif "ORIGFILE" in frameA.header:
-                rawFrames.append(frameA.header["ORIGFILE"])
-                rawFrames.append(frameB.header["ORIGFILE"])
-            else:
-                rawFrames.append(frameAName)
-                rawFrames.append(frameBName)
+            # THE RAW-FRAME FILTER MATCHES THE SOF FILE NAMES, NOT THE ARCFILE OF THE FRAME HEADERS
+            rawFrames = [frameAName, frameBName]
 
             # INJECT KEYWORDS INTO HEADER
             self.update_fits_keywords(frame=frameA, rawFrames=rawFrames)
             self.update_fits_keywords(frame=frameB, rawFrames=rawFrames)
+            cycleRons = (*cycleRons, self._difference_read_noise(frameA, frameB))
 
             masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
@@ -1090,6 +1170,11 @@ class soxs_nod(base_recipe):
             # A CYCLE WITH NO OBJECT TRACE REPORTS NO ORDER JOINS, SO KEEP THE LATEST ONES AN EARLIER CYCLE FOUND
             if cycleJoins is not None:
                 orderJoins = cycleJoins
+            self._leave_untraced_frames_out(
+                (mergedSpectrumDF_A, mergedSpectrumDF_B),
+                ([frameAName], [frameBName]),
+                (f"A frame of cycle {sequenceCount}", f"B frame of cycle {sequenceCount}"),
+            )
             if sequenceCount == 1:
                 allSpectrumA = mergedSpectrumDF_A
                 allSpectrumB = mergedSpectrumDF_B
@@ -1098,9 +1183,29 @@ class soxs_nod(base_recipe):
                 allSpectrumB = self._append_spectrum(allSpectrumB, mergedSpectrumDF_B)
 
             sequenceCount += 1
+        self._record_host_contamination(allFrameA[0])
+        # THE STACKED SPECTRUM IS BUILT FROM ALL THE CYCLES, SO IT CARRIES THEIR ROOT MEAN SQUARE READ NOISE
+        self._record_cycle_read_noise(cycleRons)
         stackedSpectrum, extractionPath = self.stack_extractions([allSpectrumA, allSpectrumB], orderJoins=orderJoins)
 
         return stackedSpectrum, orderJoins
+
+    @staticmethod
+    def _sorted_with_their_names(frames: Sequence[Any], names: Sequence[str]) -> tuple[list[Any], list[str]]:
+        """*sort frames by observation time, and their file names with them*
+
+        **Key Arguments:**
+
+        - ``frames`` -- the frames
+        - ``names`` -- the frames' file names, in the same order
+
+        **Return:**
+
+        - ``frames`` -- the frames, earliest first, as a new list
+        - ``names`` -- their file names, in the same order, as a new list
+        """
+        order = sorted(range(len(frames)), key=lambda index: frames[index].header["MJD-OBS"])
+        return [frames[index] for index in order], [names[index] for index in order]
 
     @staticmethod
     def _append_spectrum(spectra, newSpectrum):
@@ -1120,7 +1225,15 @@ class soxs_nod(base_recipe):
         found = [spectrum for spectrum in (spectra, newSpectrum) if spectrum is not None]
         return pd.concat(found) if found else None
 
-    def _reduce_stacked_ab_pair(self, allFrameA, allFrameB, orderTablePath, master_flat, shiftAndAdd=None):
+    def _reduce_stacked_ab_pair(
+        self,
+        allFrameA: Sequence[Any],
+        allFrameB: Sequence[Any],
+        orderTablePath: str,
+        master_flat: Any,
+        shiftAndAdd: Any = None,
+        frameNames: tuple[Sequence[str], Sequence[str]] = ((), ()),
+    ):
         """*stack the A and B frames, extract the pair, and build a response curve when requested*
 
         With a ``shiftAndAdd`` plan, the B-A difference is shifted onto the A-B difference and the two are averaged,
@@ -1133,6 +1246,8 @@ class soxs_nod(base_recipe):
         - ``orderTablePath`` -- the path to the order table
         - ``master_flat`` -- the master flat, or False
         - ``shiftAndAdd`` -- the ``shift_and_add_plan`` that combines the two differences, or *None*. Default *None*
+        - ``frameNames`` -- the file names of the A frames and of the B frames, which identify them in the on-target
+          list. Default ``((), ())`` leaves no frame out of it
 
         **Return:**
 
@@ -1172,13 +1287,21 @@ class soxs_nod(base_recipe):
             masterFlat=masterFlat,
             shiftAndAdd=shiftAndAdd,
         )
+        self._record_host_contamination(aFrame)
+        self._leave_untraced_frames_out(
+            (mergedSpectrumDF_A, mergedSpectrumDF_B), frameNames, ("stacked A frames", "stacked B frames")
+        )
         stackedSpectrum, extractionPath = self.stack_extractions(
             self._spectra_to_stack(mergedSpectrumDF_A, mergedSpectrumDF_B), orderJoins=orderJoins
         )
 
         if self.generateReponseCurve:
             from soxspipe.commonutils import response_function
-            from soxspipe.commonutils.sequence_airmass import mean_airmass, require_equal_exposure_times
+            from soxspipe.commonutils.sequence_airmass import (
+                mean_airmass,
+                one_frame_exposure_time,
+                require_equal_exposure_times,
+            )
 
             require_equal_exposure_times([frame.header for frame in allFrameA + allFrameB], self.kw)
             mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
@@ -1209,6 +1332,8 @@ class soxs_nod(base_recipe):
                 stdNotFlatExtractionPath=extractionPath_notflat,
                 orderJoins=orderJoins,
                 airmass=mean_airmass([frame.header for frame in allFrameA + allFrameB], self.kw, self.log),
+                # THE MERGED SPECTRUM HOLDS THE SUMMED EXPOSURE TIME OF THE FRAMES, THE COUNTS ARE FOR ONE OF THEM
+                exptime=one_frame_exposure_time([frame.header for frame in (*allFrameA, *allFrameB)], self.kw),
             )
             self.qc, self.products, forceFailure = response.get()
 
@@ -1245,9 +1370,8 @@ class soxs_nod(base_recipe):
 
         **Return:**
 
-        - ``filePath_fluxcal`` -- the path to the flux-calibrated spectrum
+        - ``filePathFluxcal`` -- the path to the flux-calibrated spectrum
         """
-        import pandas as pd
 
         calibrationRootPath = get_calibrations_path(log=self.log, settings=self.settings)
         from soxspipe.commonutils.flux_calibration import flux_calibration
@@ -1265,26 +1389,27 @@ class soxs_nod(base_recipe):
             exptime=allFrameA[0].header.get(self.kw("EXPTIME")),
             extinctionPath=calibrationRootPath + "/" + self.detectorParams["extinction"],
             arm=self.arm,
-            header=allFrameA[0].header,
+            header=self._merged_spectrum_header(),
             recipeName=self.recipeName,
             startNightDate=self.startNightDate,
             sofName=self.sofName,
             debug=self.debug,
+            qc=self.qc,
         )
-        filePath_fluxcal, products = fluxCalibrator.calibrate()
-        self.products = pd.concat([self.products, products], ignore_index=True)
+        filePathFluxcal, products = fluxCalibrator.calibrate()
+        self.products = concat_tables([self.products, products], ignore_index=True)
         self.log.print("# FLUX CALIBRATION COMPLETED\n")
 
-        return filePath_fluxcal
+        return filePathFluxcal
 
-    def _plot_nod_stacked_spectrum_qcs(self, stackedSpectrum, orderJoins, filePath_fluxcal):
+    def _plot_nod_stacked_spectrum_qcs(self, stackedSpectrum, orderJoins, filePathFluxcal):
         """*plot the merged-spectrum QC, and the flux-calibrated one when there is one*
 
         **Key Arguments:**
 
         - ``stackedSpectrum`` -- the stacked extraction
         - ``orderJoins`` -- the order joins
-        - ``filePath_fluxcal`` -- the path to the flux-calibrated spectrum, or None
+        - ``filePathFluxcal`` -- the path to the flux-calibrated spectrum, or None
         """
         from soxspipe.commonutils.toolkit import plot_merged_spectrum_qc
 
@@ -1306,15 +1431,16 @@ class soxs_nod(base_recipe):
             extractionNotes=list(self.extractionNotes),
         )
 
-        if filePath_fluxcal:
+        if filePathFluxcal:
             from astropy import units as u
             from astropy.table import Table
 
-            fluxcal_spec = Table.read(filePath_fluxcal, format="fits")
+            from soxspipe.commonutils.spectrum_columns import calibrated_flux_column_name
+
+            fluxcal_spec = Table.read(filePathFluxcal, format="fits")
             fluxcal_spec["WAVE"] = fluxcal_spec["WAVE"] * u.nm
-            fluxcal_spec["FLUX_COUNTS"] = fluxcal_spec["FLUX_CALIBRATED"]  # BACK COMPATIBILITY WITH THE CODE
-            # ADD THE SNR COLUMN AND COPY VALUES FROM STACKEDSPECTRUM
-            fluxcal_spec["SNR"] = stackedSpectrum["SNR"]
+            # THE PLOT DRAWS THE CALIBRATED FLUX FROM THE COUNTS COLUMN. THE TABLE CARRIES ITS OWN SNR
+            fluxcal_spec["FLUX_COUNTS"] = fluxcal_spec[calibrated_flux_column_name(fluxcal_spec.colnames)]
 
             self.products, filePath = plot_merged_spectrum_qc(
                 merged_orders=fluxcal_spec,
@@ -1382,6 +1508,8 @@ class soxs_nod(base_recipe):
         self.log.debug("starting the ``process_single_ab_nodding_cycle`` method")
 
         A_minus_B_notflattened, B_minus_A_notflattened = self._difference_cycle_frames(aFrame, bFrame)
+        # THE PRODUCTS OF THIS CYCLE ARE BUILT FROM THE DIFFERENCE, SO THEY CARRY ITS READ NOISE
+        self._record_science_read_noise_qc(A_minus_B_notflattened)
 
         self._write_cycle_difference_frames(
             A_minus_B_notflattened, B_minus_A_notflattened, locationSetIndex, notFlattened
@@ -1404,6 +1532,9 @@ class soxs_nod(base_recipe):
             masterFlat=masterFlat,
             orderTablePath=orderTablePath,
         )
+
+        if not notFlattened:
+            self._check_host_contamination(A_minus_B_notflattened)
 
         combinedFrames = self._combined_cycle_frames(
             A_minus_B, B_minus_A, A_minus_B_notflattened, combinedNotFlattened, (aFrame, bFrame), shiftAndAdd
@@ -1470,6 +1601,9 @@ class soxs_nod(base_recipe):
         - ``A_minus_B_notflattened`` -- the A-B difference, carrying the A header
         - ``B_minus_A_notflattened`` -- the B-A difference carrying the B header, or False outside nodding mode
         """
+        from soxspipe.commonutils.fits_headers import set_header_card
+        from soxspipe.commonutils.read_noise import SCIENCE_RON_CARD
+
         aOperand, bOperand = aFrame, bFrame
         if self.masterBias is not False:
             aOperand = self._remove_bias_pedestal_from_uncertainty(aFrame, self.masterBias)
@@ -1481,14 +1615,53 @@ class soxs_nod(base_recipe):
         if "nod" in self.recipeName:
             B_minus_A_notflattened = bOperand.subtract(aOperand)
 
-        # REAPPLYING HEADERS
+        # REAPPLYING HEADERS. THE DIFFERENCE HAS THE READ NOISE OF BOTH FRAMES, ON A COPY SO THE FRAMES KEEP THEIR OWN
         hdr_A = aFrame.header
         hdr_B = bFrame.header
+        differenceRon = self._difference_read_noise(aFrame, bFrame)
+        if differenceRon is not None:
+            hdr_A, hdr_B = hdr_A.copy(), hdr_B.copy()
+            for header in (hdr_A, hdr_B):
+                set_header_card(
+                    header, SCIENCE_RON_CARD, differenceRon, "[e-] RON of the science frame, from its prescan"
+                )
         A_minus_B_notflattened.header = hdr_A
         if "nod" in self.recipeName:
             B_minus_A_notflattened.header = hdr_B
 
         return A_minus_B_notflattened, B_minus_A_notflattened
+
+    def _record_cycle_read_noise(self, cycleRons: Sequence[float | None]) -> None:
+        """*record the root mean square of the read noises of the cycle differences as the ``SCI RON`` QC*
+
+        **Key Arguments:**
+
+        - ``cycleRons`` -- the read noise (e-) of the difference of each cycle, *None* for a cycle with no prescan value
+        """
+        from soxspipe.commonutils.read_noise import rms_read_noise
+
+        measured = [ron for ron in cycleRons if ron is not None]
+        if measured:
+            self._set_science_read_noise_qc(rms_read_noise(measured))
+
+    def _difference_read_noise(self, aFrame: Any, bFrame: Any) -> float | None:
+        """*the read noise (e-) of the difference of two frames: the quadrature sum of their read noises*
+
+        **Key Arguments:**
+
+        - ``aFrame`` -- the frame taken at the A location (or the ON frame)
+        - ``bFrame`` -- the frame taken at the B location (or the OFF frame)
+
+        **Return:**
+
+        - ``ron`` -- ``sqrt(rA**2 + rB**2)``. A frame with no prescan value counts at the read noise of the reduction.
+          *None* when neither frame has one
+        """
+        import math
+
+        if self._prescan_read_noise_of(aFrame) is None and self._prescan_read_noise_of(bFrame) is None:
+            return None
+        return math.hypot(self._frame_read_noise(aFrame), self._frame_read_noise(bFrame))
 
     def _combine_cycle_differences(self, abDifference, baDifference, shiftAndAdd):
         """*average the A-B difference with the B-A difference shifted onto it along the slit*
@@ -1859,6 +2032,9 @@ class soxs_nod(base_recipe):
             turnOffMP=self.turnOffMP,
             scienceHeaders=self.scienceHeaders,
             flatPass=self.flatPassHandoffs.get(extractionKey) if notFlattened else None,
+            # THE "SKY" OF A NOD OR OFFSET DIFFERENCE IS THE OTHER NOD FRAME, SO THERE IS NO SKY MODEL TO CARRY
+            carrySkyCounts=False,
+            readNoise=self._extraction_read_noise(skySubtractedFrame),
         )
         self.qc, theseProducts, mergedSpectrumDF, orderJoins, _ = optimalExtractor.extract()
         if not notFlattened:
@@ -1894,170 +2070,3 @@ class soxs_nod(base_recipe):
             if note not in self.extractionNotes
         ]
         self.extractionNotes = (*self.extractionNotes, *newNotes)
-
-    def stack_extractions(self, dataFrameList, notFlattened=False, orderJoins=None):
-        """*merge individual AB cycles into a master extraction*
-
-        **Key Arguments:**
-
-        - ``dataFrameList`` -- a list of order-merged spectrum dataframes
-        - ``notFlattened`` -- if True, the extraction was performed on non-flattened data and the products
-          are written with a ``_NOTFLAT`` suffix. Default *False*
-        - ``orderJoins`` -- the order joins the extraction reported. Default *None*
-
-        **Return:**
-
-        - ``stackedSpectrum`` -- the combined spectrum, as an astropy table
-        - ``filePath`` -- the path the combined spectrum was written to
-
-        **Usage:**
-
-        ```python
-        stackedSpectrum, filePath = soxs_nod.stack_extractions(
-            [mergedSpectrumDF_A, mergedSpectrumDF_B], orderJoins=orderJoins)
-        ```
-        """
-        self.log.debug("starting the ``stack_extractions`` method")
-
-        import numpy as np
-        import pandas as pd
-        from astropy import units as u
-        from astropy.table import Table
-        from specutils import Spectrum1D
-
-        from soxspipe.commonutils.phase3 import write_fits_table_to_disk
-        from soxspipe.commonutils.toolkit import (
-            add_snr_efficiency_qcs,
-        )
-
-        postfix = "_NOTFLAT" if notFlattened else ""
-
-        # AN EXTRACTION THAT FOUND NO OBJECT TRACE RETURNS NO SPECTRUM, AND WITH NONE TO STACK THERE IS NO PRODUCT
-        if all(spectrum is None for spectrum in dataFrameList):
-            where = (
-                "in the offset frame of any cycle"
-                if "offset" in self.recipeName
-                else "in either nod position of any nodding cycle"
-            )
-            error = (
-                f"No object trace was found {where}, so there is no extracted spectrum to stack. "
-                "Please check that the object is in the slit and bright enough to be traced."
-            )
-            self.log.error(error)
-            raise Exception(error)
-
-        # MERGE THE PANDAS DATAFRAMES MERDGED_ORDERS_A AND MERGEDSPECTRUMDF_B INTO A SINGLE DATAFRAME, THEN
-        # GROUP BY WAVE AND TAKE THE MEDIAN OF EACH COLUMN
-
-        merged_dataframe = pd.concat(dataFrameList)
-        # BEFORE GROUPING, WE NEED TO TRUNCATE THE WAVELENGTH TO THE 4 DIGITS
-        merged_dataframe["WAVE"] = merged_dataframe["WAVE"].apply(lambda x: round(float(x.value), 4))
-        groupedDataframe = merged_dataframe.groupby(by="WAVE", as_index=False).median()
-        # THE FLUX IS THE MEDIAN, BUT THE MEDIAN OF THE INPUT VARIANCES IS THE ERROR OF ONE SPECTRUM, NOT OF THE STACK
-        # KEEP THE EXTRACTION'S FLOAT32 VARIANCE COLUMN TYPE; INTEGER OR FLOAT64 INPUT GIVES FLOAT64
-        varianceType = np.promote_types(np.asarray(merged_dataframe["VARIANCE"].to_numpy()).dtype, np.float32)
-        groupedDataframe["VARIANCE"] = (
-            groupedDataframe["WAVE"].map(median_stack_variance(merged_dataframe)).astype(varianceType)
-        )
-
-        self.filenameTemplate = self.sofName + ".fits"
-
-        # PREPARING THE HEADER
-        kw = keyword_lookup(log=self.log, settings=self.settings).get
-
-        # SELECTING HEADER A_MINUS_B (IS THIS THE SAME?)
-        self.update_fits_keywords(frame=self.masterHeaderFrame)
-        header = self.masterHeaderFrame.header
-
-        header["HIERARCH " + kw("PRO_TYPE")] = "REDUCED"
-        header["HIERARCH " + kw("PRO_CATG")] = f"SCI_SLIT_FLUX_{self.arm}".upper()
-
-        flux_orig = groupedDataframe["FLUX_COUNTS"].values * u.electron
-        # THE RESULT IS UNUSED, BUT BUILDING IT VALIDATES THE GROUPED FLUX AND WAVELENGTH ARRAYS AGAINST EACH
-        # OTHER AND RAISES WHEN THEY DISAGREE. DELETING IT WOULD REMOVE THAT CHECK.
-        spectrum_orig = Spectrum1D(  # noqa: F841
-            flux=flux_orig,
-            spectral_axis=groupedDataframe["WAVE"].values * u.nm,
-            bin_specification="center",
-        )
-
-        groupedDataframe["SNR"] = groupedDataframe["FLUX_COUNTS"].values / np.sqrt(groupedDataframe["VARIANCE"].values)
-
-        # groupedDataframe = calculate_rolling_snr(dataframe=groupedDataframe, flux_column="FLUX_COUNTS", window_size=300)
-
-        # groupedDataframe['signal'] = groupedDataframe['FLUX_COUNTS'].rolling(
-        #     window=15, center=True).median().fillna(method='bfill').fillna(method='ffill').values
-        # groupedDataframe['normalised_flux'] = groupedDataframe['FLUX_COUNTS'] / \
-        #     groupedDataframe['signal']
-
-        # PREPARING THE HDU
-        for col, decimals in [
-            ("WAVE", 2),
-            ("FLUX_COUNTS", 3),
-            ("SNR", 2),
-            ("FLUX_DENSITY_COUNTS", 3),
-        ]:
-            # ONLY A NOT-FLATTENED STACK HAS A FLUX DENSITY COLUMN (DY-1622)
-            if col not in groupedDataframe.columns:
-                continue
-            # `decimals` IS BOUND IN A DEFAULT ARGUMENT SO THE LAMBDA CANNOT SEE A LATER LOOP VALUE. `.apply`
-            # CALLS IT WITHIN THE SAME ITERATION, SO THIS CHANGES NOTHING; IT ONLY MAKES THAT EXPLICIT.
-            groupedDataframe[col] = groupedDataframe[col].apply(lambda x, decimals=decimals: round(float(x), decimals))
-        stackedSpectrum = Table.from_pandas(groupedDataframe, index=False)
-
-        self.utcnow = utcnow_string()
-        self.dateObs = header[kw("DATE_OBS")]
-
-        self.qc = add_snr_efficiency_qcs(
-            log=self.log,
-            spectrumDF=groupedDataframe,
-            qcTable=self.qc,
-            orderJoins=orderJoins,
-            recipeName=self.recipeName,
-            dateObs=self.dateObs,
-            arm=self.arm,
-        )
-
-        # WRITE PRODUCT TO DISK
-        filename = self.filenameTemplate.replace(".fits", "_EXTRACTED_MERGED" + postfix + ".fits")
-        filePath = f"{self.productDir}/{filename}"
-
-        write_fits_table_to_disk(
-            log=self.log,
-            settings=self.settings,
-            header=header,
-            tables=[stackedSpectrum],
-            filePath=filePath,
-            qc=self.qc,
-        )
-
-        # SAVE THE TABLE STACKEDSPECTRUM TO DISK IN ASCII FORMAT
-        asciiFilename = self.filenameTemplate.replace(".fits", "_EXTRACTED_MERGED" + postfix + ".txt")
-        asciiFilePath = f"{self.productDir}/{asciiFilename}"
-        stackedSpectrum2 = stackedSpectrum.copy()
-        stackedSpectrum2["WAVE"] = stackedSpectrum2["WAVE"] * 10
-        stackedSpectrum2["WAVE"].format = "{:.2f}"  # CONVERTING TO ANGSTROMS
-        stackedSpectrum2.write(asciiFilePath, format="ascii", overwrite=True)
-
-        self.add_product(
-            productLabel="EXTRACTED_MERGED_TABLE",
-            fileName=filename,
-            filePath=filePath,
-            productDesc="Table of the extracted source in each order. All nodding cycles combined.",
-            reductionDateUtc=self.utcnow,
-            fileType="FITS",
-            label="PROD",
-        )
-
-        self.add_product(
-            productLabel="EXTRACTED_MERGED_ASCII",
-            fileName=asciiFilename,
-            filePath=asciiFilePath,
-            productDesc="Ascii version of extracted source spectrum",
-            reductionDateUtc=self.utcnow,
-            fileType="TXT",
-            label="PROD",
-        )
-
-        self.log.debug("completed the ``stack_extractions`` method")
-        return stackedSpectrum, filePath

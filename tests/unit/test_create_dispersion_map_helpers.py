@@ -41,6 +41,8 @@ def _mapper(log: object) -> create_dispersion_map:
     mapper.dateObs = "2024-01-01T00:00:00"
     mapper.arm = "VIS"
     mapper.inst = "SOXS"
+    # THE DISPERSION AXIS OF THE VIS DETECTOR; THE REAL CLASS SETS IT FROM THE DETECTOR PARAMETERS
+    mapper.axisA = "x"
     return mapper
 
 
@@ -472,8 +474,12 @@ def test_multipinhole_shift_corrects_the_axis_with_the_larger_end_shift(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Outside SOXS VIS, a material slit-end displacement is removed from every selected line."""
+    """For X-Shooter, a material slit-end displacement is removed from every selected line.
+
+    SOXS NIR used this rule too until DY-1717; it now takes the slit-centred rule (test_multipinhole_big_shift.py).
+    """
     mapper = _mapper(log)
+    mapper.inst = "XSH"
     mapper.arm = "NIR"
     mapper.axisA = "x"
     mapper.axisB = "y"
@@ -484,6 +490,7 @@ def test_multipinhole_shift_corrects_the_axis_with_the_larger_end_shift(
             "x_diff": [-0.8] * 25 + [0.1] * 25,
             "y_diff": [0.0] * 50,
             "detector_x_shifted": np.arange(50.0),
+            "detector_y_shifted": np.arange(50.0),
         }
     )
     mapper._find_cluster_center_with_fallback = lambda x, y, fallback: (
@@ -499,6 +506,7 @@ def test_multipinhole_shift_corrects_the_axis_with_the_larger_end_shift(
     )
 
     np.testing.assert_allclose(result["detector_x_shifted"], np.arange(50.0) + 0.8)
+    np.testing.assert_allclose(result["detector_y_shifted"], np.arange(50.0))
 
 
 def test_straighten_mph_sets_projects_points_without_mutating_input(log: object) -> None:
@@ -789,8 +797,9 @@ def test_output_filenames_derive_line_list_names_from_frame(
 def test_multipinhole_shift_corrects_larger_first_iteration_offset(
     log: object,
 ) -> None:
-    """Outside SOXS VIS, the larger end shift is applied (SOXS VIS is covered by test_multipinhole_big_shift.py)."""
+    """For X-Shooter, the larger end shift is applied (SOXS is covered by test_multipinhole_big_shift.py, DY-1717)."""
     mapper = _mapper(log)
+    mapper.inst = "XSH"
     mapper.arm = "NIR"
     mapper.axisA = "x"
     mapper.axisB = "y"
@@ -801,6 +810,7 @@ def test_multipinhole_shift_corrects_larger_first_iteration_offset(
             "x_diff": [1.0] * 25 + [0.2] * 25,
             "y_diff": [0.0] * 50,
             "detector_x_shifted": [20.0] * 50,
+            "detector_y_shifted": [30.0] * 50,
         }
     )
     mapper._find_cluster_center_with_fallback = lambda xData, yData, fallbackMedian: (float(xData.iloc[0]), 0.0)
@@ -813,6 +823,7 @@ def test_multipinhole_shift_corrects_larger_first_iteration_offset(
     )
 
     np.testing.assert_array_equal(result["detector_x_shifted"], [19.0] * 50)
+    np.testing.assert_array_equal(result["detector_y_shifted"], [30.0] * 50)
 
 
 @pytest.mark.parametrize("includeClipped", [False, True])
@@ -913,8 +924,10 @@ def test_calculate_residuals_returns_analytic_pixel_scale_and_resolution(
     assert {"fit_x_high", "fit_y_high", "fit_x_low", "fit_y_low"}.isdisjoint(table.columns)
     np.testing.assert_allclose(table["R_slit"], [0.0, 0.0])
     np.testing.assert_allclose(table["fwhm_slit_px"], [0.0, 0.0])
-    assert len(mapper.qc.index) == 38
+    assert len(mapper.qc.index) == 40
     assert set(mapper.qc["qc_name"]) >= {
+        "WAVE RMS",
+        "WAVE NLINES",
         "XY RES MEDIAN",
         "XY RES MEDIAN O1",
         "FWHM PIN MEDIAN O1",

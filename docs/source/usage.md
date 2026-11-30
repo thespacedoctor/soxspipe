@@ -12,6 +12,7 @@
         soxspipe session ((ls|new|<sessionId>)|new <sessionId>)
         soxspipe list (ob|sof) [<workspaceDirectory> -s <pathToSettingsFile>]
         soxspipe raw sof <sofFile> [<workspaceDirectory> -s <pathToSettingsFile>]
+        soxspipe check-phase3 <file>...
         soxspipe [-Vxd] mdark <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile>]
         soxspipe [-Vxd] mbias <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile>]
         soxspipe [-Vxd] disp_solution <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --poly=<ooww>]
@@ -19,7 +20,7 @@
         soxspipe [-Vxd] mflat <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile>]
         soxspipe [-Vxd] spat_solution <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --poly=<oowwss>]
         soxspipe [-Vxd] (stare|stare_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
-        soxspipe [-Vxd] (nod|nod_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
+        soxspipe [-Vxd] (nod|nod_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack --stare]
         soxspipe [-Vxd] offset <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
         soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]
     
@@ -33,6 +34,7 @@
         reduce all                             reduce all of the data in a workspace.
         reduce sof                             reduce a single science object SOF file.
         raw sof                                export all the raw frames needed to reduce a science object SOF file to a directory called `exported` in the current working directory.
+        check-phase3                           check ESO Phase 3 products against the standard; exits 1 if any file fails
     
         mbias                                  the master bias recipe
         mdark                                  the master dark recipe
@@ -60,57 +62,16 @@
         -o, --output <outputDirectory>         the output directory for the recipe product
         -p, --prep                             prepare a workspace before reducing data
         -q, --quitOnFail                       stop the pipeline if a recipe fails
-        -r, --refresh                          trigger a complete refresh the workspace during preparation (back up the database to `backups/`, rebuild it keeping its QC history and the pass/fail status of each unchanged SOF, and do a complete prepare)
+        -r, --refresh                          full refresh, backing up the database and restoring QC history and SOF status
         -s, --settings <pathToSettingsFile>    the settings file
         -v, --version                          show version
         -V, --verbose                          more verbose output
         -w, --watch                            watch the workspace and reduce new raw data as it is added (similar to 'watch' mode but runs in the foreground)
         -x, --overwrite                        overwrite existing products
         --no-stack                             extract each frame or cycle on its own, not stacked (use -x to redo a SOF)
+        --stare                                reduce nodding frames in stare mode (nod and nod_std only)
         --poly=<ORDERS>                        polynomial degrees (overrides parameters found in setting file). oowwss = order_x,order_y,wavelength_x,wavelength_y,slit_x,slit_y e.g. 345435. od = order,dispersion-axis
         --vlt                                  only use this flag if setting up a workspace on a VLT environment workstation
     
 
 ```
-
-## Refresh a workspace
-
-Use `soxspipe prep --refresh` to rebuild the workspace database from the raw frames. This section is for people who run `soxspipe prep` on an existing workspace.
-
-The same rebuild starts by itself when `soxspipe prep` finds a workspace database that will not open.
-
-### What is kept
-
-Before the database is deleted, `soxspipe` saves it to the `backups/` directory in the workspace root. If the database cannot be saved, `soxspipe prep` leaves it in place, rebuilds nothing, and exits with status 1.
-
-After the rebuild, `soxspipe` restores two things from the backup:
-
-- The `quality_control` rows.
-- The pass/fail status of each SOF (set-of-files) file, for every session directory in the workspace, not only the current session.
-
-The QC acceptable-range checks run again after each restore. A restored `fail` status changes to `pass` if the QC rows for that product are now in range.
-
-### When a status is restored
-
-A status is restored only when both of these are true:
-
-- The SOF name exists in the rebuilt database.
-- The SOF holds the same set of files before and after the rebuild.
-
-If the set of files is different, the status is not restored and the SOF is queued for reduction again. A SOF that exists only in the backup is dropped. The backup file keeps its status.
-
-### Summary lines
-
-`soxspipe prep` prints one line for each session. For example:
-
-```text
-session 'science': 212 statuses restored, 2 changed (frames differ, requeued), 3 dropped (product no longer exists)
-```
-
-When the changed count or the dropped count is more than zero, the line ends with `; the previous statuses are kept in <backup path>`.
-
-### Limits
-
-- The restore is best effort. If `soxspipe` cannot read the backup, it prints a warning that names the backup file, leaves the status columns empty, and continues. It does not ask you anything.
-- For a session that is not the current session, `soxspipe` compares the SOF against the SOF map that it rebuilt for the current session.
-- The `error_message` column is not restored.

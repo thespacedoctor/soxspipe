@@ -48,16 +48,32 @@ Where $V_{0}$ is the square of the readout noise of the detector, $f_{\lambda}$ 
 Cosmic rays and uncorrected deviant pixels are removed from the extraction by comparing their value with a certain threshold. In particular, for each pixel $i$ in the extraction window the quantity
 
 $$
-\frac{(D_{i}^{\lambda} - P_{i}{\lambda} f_{\lambda} - S_{i}{\lambda})^2}{V_{i}^{\lambda}}
+\frac{(D_{i}^{\lambda} - P_{i}^{\lambda} f_{\lambda} - S_{i}^{\lambda})^2}{V_{i}^{\lambda}}
 $$
 
-is computed. The extraction does not include pixels for which this quantity exceeds the `horne-extraction-profile-global-clipping-sigma`. 
+is computed. Here $D - S$ is the sky-subtracted flux, and $V$ is the rectified variance from the error extension, not the model variance above. The profile-fraction check below is applied after this clip.
+
+In each wavelength column, the pixel with the largest value is removed from the optimal flux if the value is more than the square of `horne-extraction-residual-clipping-sigma` (default 5). Then $f_{\lambda}$ is computed again from the remaining pixels, and the step repeats until no pixel passes the limit, for at most 5 passes. The boxcar fluxes keep the removed pixels. If cosmic rays hit most of the profile in one column, for example the two brightest rows of a short slit, the clip cannot tell them from the object and can remove clean pixels instead.
+
+In NIR columns with no object, the stated variance is larger than the scatter of the rectified pixels, so the default limit removes fewer noise pixels than a limit of 5 standard deviations of the real noise. On 10 VIS and NIR stare, nod and offset frames, the clip mostly removes positive spikes in faint orders. In bright columns it also removes pixels where the fitted profile does not match the data, and the order median flux of a bright order changes by 0.7% or less.
+
+The utility does not clip cosmic rays before it fits the profile. Before the fit, it masks only the pixels with a non-finite flux and the pixels flagged in the bad-pixel mask. The residual clip described above rejects the cosmic rays, on any slit length.
 
 The final flux for each cross-dispersion slice is a weighted sum, as reported in {cite:t}`horne1986`, with the bad pixels and outliers accounted for. Note, if more than 3 bad/outlying pixels are found within a cross-dispersion slice, then the slice is ignored.
 
+The weighted sum needs the unmasked pixels of a slice to hold a useful part of the object profile. The profile is normalised so that it sums to 1 over the slit. If the sum of the profile over the unmasked pixels of a slice is less than `horne-extraction-minimum-profile-fraction`, the slice gets no optimal flux and is removed from the extracted orders table. Without this check, a slice whose object pixels are all masked keeps a finite flux of millions of counts with a variance of 10¹² or more, because both sums of the weighted sum are then tiny but not zero.
+
+The default is 0.05, set in each stare, nod and offset recipe block of the settings file. A settings file without the key uses 0.05, and 0 keeps every slice. The value must be at least 0 and less than 1.
+
+On 10 recorded VIS and NIR stare, nod and offset frames, the lowest unmasked profile fraction of an ordinary slice is 0.12 (NIR) and 0.32 (VIS). Every slice below 0.05 has a variance at least 99 times the median variance of the slices around it. The default is therefore 2.4 times below the lowest ordinary NIR slice.
+
 ### 3 Tuning the wavelength solution to the sky lines
 
-The dispersion map is made from daytime calibration frames. At night, flexure moves the spectra on the detector by a small amount. After extraction, the utility corrects for this order by order. It matches the sky lines in each extracted order to the catalogue of sky lines, measures the offset of every matched line, clips the outliers, and adds the median offset to the wavelength solution of the order. Each order gets a `SKY SHIFT O<N>` QC (in nm) and a `SKY SHIFT O<N> PX` QC (the same shift in detector pixels along the dispersion axis).
+The dispersion map is made from daytime calibration frames. At night, flexure moves the spectra on the detector by a small amount. After extraction, the utility corrects for this order by order. It matches the sky lines in each extracted order to the catalogue of sky lines, measures the offset of every matched line, clips the outliers, and adds the median offset to the wavelength solution of the order. Each order gets a `SKY SHIFT O<N>` QC (in nm), a `SKY SHIFT O<N> PX` QC (the same shift in detector pixels along the dispersion axis), and a `SKY SHIFT O<N> SRC` QC (where the shift came from). A SOXS VIS order also gets a `SKY SHIFT O<N> ERR` QC (the uncertainty of the shift).
+
+#### Switching the tuning off
+
+Set `tune-wavelength-to-skylines: False` in the recipe block of the settings file (for example `soxs-stare`) to keep the arc wavelength solution as it is. The default is `True`. A settings file without the key tunes. When the tuning is switched off, the utility prints a line in the log, adds a note to the QC plot, and writes the `SKY TUNING` QC as `skipped: switched off`. No `SKY SHIFT` QCs are written, but a SOXS VIS frame still gets the `SKY SHIFT O<N> ERR` QCs (see "Uncertainty of the sky shift"). Any value other than `True` or `False` stops the recipe with an error.
 
 #### Attached arc: no tuning
 
@@ -68,17 +84,48 @@ For SOXS, the utility skips this step when the arc is attached to the science ex
 
 The science exposures are all the raw science frames of the observation block: one frame for a single stare frame, or every frame of a nod, offset, or stacked stare sequence. Each exposure starts at `MJD-OBS`. It ends `ESO DET SEQ1 EXPTIME` seconds later when the frame has that keyword (NIR, where `EXPTIME` is one DIT and not the whole exposure), and `EXPTIME` seconds later when it does not (VIS). A frame with no usable rotator angle, start time or exposure time is never attached.
 
-The wavelength solution of an attached arc is accurate enough that the tuning only adds noise. The utility prints the arc offsets, adds a note to the QC plot, and writes the `SKY TUNING` QC (`skylines`, or `skipped: attached arc`). No `SKY SHIFT` QCs are written when the step is skipped. X-Shooter is always tuned.
+The wavelength solution of an attached arc is accurate enough that the tuning only adds noise. The utility prints the arc offsets, adds a note to the QC plot, and writes the `SKY TUNING` QC (`skylines`, or `skipped: attached arc`). No `SKY SHIFT` QCs are written when the step is skipped, but a SOXS VIS or NIR frame still gets the `SKY SHIFT O<N> ERR` QCs. X-Shooter is always tuned, unless the tuning is switched off.
+
+#### Uncertainty of the sky shift: `SKY SHIFT O<N> ERR` and `SPEC_SYE`
+
+For a SOXS VIS or NIR spectrum, every order gets a `SKY SHIFT O<N> ERR` QC (in nm). It is the uncertainty of the shift that the tuning applied to the order. The formula depends on where the shift came from. This is the `SKY SHIFT O<N> SRC` value, which the utility reads and does not work out again from the shift values.
+
+| Shift of the order | `SKY SHIFT O<N> ERR` |
+| --- | --- |
+| Measured from the sky lines (`measured`: the VIS i order, and the VIS r order when it is not predicted) | The standard error of the median of the kept sky-line offsets: the scatter of the offsets (nm) times 1.2533, divided by the square root of the number of kept lines |
+| r order predicted from i (`model`, `predicted`) | The rms of the r-from-i model (`rms_px` of `r-from-i-transfer`, 0.364 px) times the dispersion of the order |
+| r order measured and predicted (`model`, `combined`) | The uncertainty of the inverse-variance combination of the measured shift and the prediction, times the dispersion |
+| u and g orders from the transfer model (`model`) | The leave-one-night-out rms of the model (`rms_px` of `ug-wavelength-transfer`: 0.96 px for u and 1.14 px for g) times the dispersion of the order. The rms comes from arcs only |
+| NIR order of the pixel fit with an offset of its own (`model`, `own-offset`; an order of `own-correction-orders`) | The standard error of that offset (px) times the dispersion of the order. The fit computes it to decide how much of the offset the order keeps |
+| NIR order in the velocity fit (`model`; every order except those of `own-correction-orders`, including an order with no sky lines) | The rms of the kept sky lines of the velocity orders about the velocity, in px on each line's own pixel scale, times the dispersion of the order, with no square root of the number of lines. This is the scatter of the fit that set the shift. It is not the pooled `SKY FIT RMS PX`, which also counts the lines of the pixel orders |
+| Every other NIR order of the pixel fit: an order of `own-correction-orders` without an offset of its own (`model`, `global`), an order that keeps its own measured shift (`measured`, `own-seed`), and every order after the velocity fit alone fell back | `SKY FIT RMS PX` times the dispersion of the order, with no square root of the number of lines. An `own-seed` order does not get the standard error of the median of its own lines |
+| NIR order tuned without the global fit (`skylines-per-order` after a fallback, or `global-fit` switched off) | `untuned` in `sky-shift-uncertainty-nm`, because no `SKY FIT RMS PX` exists. A global fit that is rejected because its rms is too large records no `SKY FIT RMS PX` either, so its orders get the `untuned` value too, and the rms of the rejected fit is not used |
+| No shift applied (`none`), and every order when the tuning is switched off | `untuned` in `sky-shift-uncertainty-nm` of the detector parameters of the arm |
+| Every order when an arc is attached | VIS: `attached-arc` in `sky-shift-uncertainty-nm`. NIR: the `untuned` value, because the NIR detector parameters have no `attached-arc` value (none was measured), and the log has one info line that says so |
+
+The dispersion is the absolute value of the signed dispersion of the order (nm/px). The QC is rounded to 5 decimals. A nod or offset recipe extracts more than once (each nod position, each cycle), and the QC table keeps the largest value of each order over those extractions.
+
+The merged spectrum gets `SPEC_SYE`, the largest `SKY SHIFT O<N> ERR` of its orders, for both arms. In the VIS arm the g order usually sets it, so the gap in the u and g validation shows in the header. A NIR frame with an attached arc has the `untuned` value in every order, so its `SPEC_SYE` is that value. A spectrum with no `SKY SHIFT O<N> ERR` QC, for example one from an arm whose detector parameters have no `untuned` value, has no `SPEC_SYE`, and the recipe log has one warning for it. `SPEC_SYE` is recommended, not mandatory, in the ESO Phase 3 standard, so `soxspipe check-phase3` gives a warning for a spectrum without it. The checker fails a negative `SPEC_SYE`.
+
+#### SOXS NIR: one velocity across the orders
+
+For SOXS NIR, the utility does not tune each order alone. It matches the sky lines of all orders to the catalogue and fits them together, so that an order with few lines takes the shift that its neighbours give it. The shift of a frame is a velocity, not a motion of the detector. Each row of an order is moved by $\Delta\lambda = \lambda \, v(\lambda)$. The velocity $v$ is one polynomial in wavelength that is the same for all orders, so two orders that overlap in wavelength get the same correction at the same wavelength, whatever their pixel scales. The polynomial has the degree `velocity-deg` (default 1). The fit works in pixels, so each line counts by its own pixel scale. It clips lines that are more than `clip-sigma` robust standard deviations from the fit.
+
+The orders in `own-correction-orders` (default `[10, 11]`) are not part of the velocity fit. These orders have an arc solution that sits several pixels from the others. They keep a correction in pixels: a polynomial in the order number (`order-deg`) and in the position along the order (`along-order-deg`), fitted to the lines of all orders, plus an offset of their own and, when they have `slope-min-lines` lines or more that span half the order, a slope of their own. An order that is not in the frame is ignored. An empty list puts every order on the velocity.
+
+The settings are in the `sky-tuning` block of the NIR part of each SOXS stare, nod, and offset recipe block. A `sky-tuning` block without a key uses the default. If the pixel fit has fewer than 10 matched lines, is rank-deficient, or scatters by more than 0.6 px after the fit, the utility does not use the global fit. It prints the reason, tunes each order alone, and writes the `SKY TUNING` QC as `skylines-per-order`. If only the velocity fit fails for one of these reasons, the utility prints the reason and every order, orders 10 and 11 included, takes the pixel correction, which is the correction of the releases before the velocity fit. The QC stays `skylines-global`.
+
+The `SKY SHIFT O<N>` QC of an order in the velocity fit is $\lambda v(\lambda)$ at the centre of the order, in nm. `SKY SHIFT O<N> PX` is the same shift as detector motion, using the signed dispersion of the order. `SKY FIT RMS PX` and `SKY FIT NLINES` count the lines of the velocity fit and of the pixel fit together.
 
 #### VIS r and i orders: sky-line signal-to-noise gate
 
 On a faint sky, the sky lines of a SOXS VIS order are too weak to centre, and the median shift of the matched lines is then a noise value. For each order that the utility measures from its own sky lines (the SOXS VIS r and i orders), it first computes the signal-to-noise ratio (SNR) of every catalogue calibration line in the `skyFlux` column, at the position the arc solution gives for the line:
 
 $$
-\mathrm{SNR}_{line} = \frac{\max(F_{\pm 4}) - \mathrm{median}(F_{\pm 25})}{\sqrt{\mathrm{median}(F_{\pm 25}) + \sigma_{RON}^{2}}}
+\mathrm{SNR}_{line} = \frac{\max(F_{\pm 4}) - \mathrm{median}(F_{\pm 25})}{\sqrt{\left(\mathrm{median}(F_{\pm 25}) + \sigma_{RON}^{2}\right) / \mathrm{NDIT}}}
 $$
 
-$F_{\pm 4}$ is the sky flux within 4 samples of the line position, and $F_{\pm 25}$ is the sky flux within 25 samples. $\sigma_{RON}$ is the read noise of the detector. The SNR values of the lines add in quadrature to give the combined SNR of the order.
+$F_{\pm 4}$ is the sky flux within 4 samples of the line position, and $F_{\pm 25}$ is the sky flux within 25 samples. NDIT is the number of integrations that the frame averages (`ESO DET NDIT`, 1 when the card is missing), so the SNR is √NDIT times the SNR of a one-integration frame. $\sigma_{RON}$ is the read noise of one integration that the recipe resolved for the frame. For SOXS NIR it comes from the sample-count table (see [prepare frames](prepare_frames.md)). The SNR values of the lines add in quadrature to give the combined SNR of the order.
 
 If the combined SNR is below `MIN_SKY_LINE_SNR` (5.4), the utility does not apply the shift of the order. The log has an info line like "order 4: sky-line SNR 4.7 (min 5.4); no shift applied". The same check decides whether the i shift can drive the r prediction, and whether the r and i shifts can drive the u and g model. Every SOXS VIS order measured from its own sky lines gets a `SKY LINE SNR O<N>` QC.
 
@@ -117,14 +164,112 @@ If a guard fails, the recipe does not fail. The u and g orders keep their calibr
 
 On eight well-attached VIS stare frames from 2026 June and July, the model gave an rms error against the shift measured on an attached arc of 1.03 px (u) and 1.11 px (g). With no correction, the rms error was 1.54 px and 1.51 px. The rms of the Balmer line cores in g went from 0.080 nm to 0.068 nm. The output of the `soxs_stare`, `soxs_stare_std`, `soxs_nod`, `soxs_nod_std` and `soxs_offset` recipes for VIS u and g is therefore different from earlier versions.
 
+#### Rotator flexure: `SKY FLEX PRED PX` and `SKY FLEX RESID PX`
+
+The spectra move on the detector with the angle of the derotator (`ESO ADA ABSROT`). Daytime arcs are taken with the derotator parked at 0 degrees, so a night frame at another angle sits at a different place than its arc solution says. One harmonic in the angle describes the shift of the sky lines against a daytime arc:
+
+$$
+F(\theta) = c + a\cos\theta + b\sin\theta
+$$
+
+$F$ is in detector pixels along the dispersion axis. A positive value means the features moved to larger pixel numbers. This is the same sign as `SKY SHIFT O<N> PX`. The shift of a science frame against its arc is $F(\theta_{sci}) - F(\theta_{arc})$. A daytime arc has no usable `ESO ADA ABSROT`, and its reference is 0, not $F(0^\circ)$, because the curve is measured against the daytime arcs.
+
+The coefficients $c$, $a$ (`cos`) and $b$ (`sin`) are in the `rotator-flexure-model` block of `soxs_detector_parameters.yaml`, with the rms of the prediction (`rms_px`) and where they came from:
+
+| Arm | Curve | $c$ (px) | $a$ (px) | $b$ (px) | `rms_px` (px) |
+| --- | ----- | -------- | -------- | -------- | ------------- |
+| SOXS VIS | order 1 (r) | 0.213 | -0.796 | -1.485 | 0.45 |
+| SOXS VIS | order 4 (i) | 0.55 | -1.115 | -1.446 | 0.56 |
+| SOXS NIR | one curve for every order | -3.17 | 2.64 | 2.09 | 0.70 |
+
+The VIS curves are fitted to 61 multi-pinhole arcs. The NIR curve is fitted to 5 night arcs and 29 science frames together. No frame covers a rotator angle of -180 to -100 degrees, where the NIR curve predicts -5.7 to -6.5 px. This is an extrapolation. The VIS u and g orders have no curve: the `ug-wavelength-transfer` model covers them. X-Shooter has no `rotator-flexure-model` block, so nothing changes there.
+
+For each frame, the utility writes two QCs:
+
+- `SKY FLEX PRED PX` is the shift that the model predicts for the frame.
+- `SKY FLEX RESID PX` is the shift that the sky lines gave minus the prediction. For SOXS VIS, the sky shift is `SKY SHIFT O4 PX`, the i order. For SOXS NIR, it is the median of the `SKY SHIFT O<N> PX` values of the orders fitted to their sky lines, counted once for each sky line.
+
+The utility logs a warning when the absolute value of `SKY FLEX RESID PX` is more than 2 px. This is about 3 times the rms of the model. It can mean a wrong sky-line match, or a frame that is off the curve. The QC has no acceptable range, so it never fails a recipe. It changes no wavelength: the products have the same data with and without it.
+
+The utility writes no flexure QC, and logs one info line, when the frame has no usable `ESO ADA ABSROT` (a daytime frame, or the placeholder of 0 for both `ESO ADA ABSROT` and `ESO TEL PARANG START`), when no order has a shift measured from its sky lines, or when the model has no curve for the order. It writes no flexure QC and logs no info line when the tuning is skipped (attached arc, or `tune-wavelength-to-skylines: False`) or when `apply-flexure-model` is `False`. A nod or offset recipe extracts more than once. The QC table always holds the values of the last extraction: if the last extraction makes no check, the cards of the earlier one are removed.
+
+Set `apply-flexure-model: False` in the recipe block of the settings file to switch the model off. The default is `True`. A settings file without the key uses the model. Any value other than `True` or `False` raises an error. The `soxspipe prep` command adds the key to a session settings file that lacks it.
+
 ### 4 Merging of spectral orders
 
 The spectrum is extracted on each order separately. When all orders are extracted, they are merged together in a single spectrum. Since regions of different orders overlap in the wavelength space, they are first rectified on a common, equally spaced wavelength grid in order to merge together. Flux during resampling is conserved. 
 
+Before the merge resamples, it drops each pixel whose variance is more than 1 000 000 times the median variance of the 101 pixels around it. A pixel like this has almost no information, but resampling by linear interpolation would still carry its flux into the merged spectrum. The pixel is removed from the flux, variance, and sky columns. The extracted orders table keeps it. The merge writes the number of dropped pixels to the log. Set `merge-variance-clip-factor` in the recipe block of the settings file to change the factor. A settings file without the key uses 1 000 000, and `inf` switches the mask off. The value must be a number above 1. On the recorded VIS and NIR extractions, sky-line pixels reach 560 000 times the local median at most, so they are kept.
+
+#### The `QUAL` column
+
+The merged spectrum of a SOXS arm has a `QUAL` column of integers. 0 means a good bin. The bits add up when a bin has more than one reason.
+
+| Bit | Value | Meaning |
+|-----|-------|---------|
+| 1 | 1 | No data: no pixel overlaps the bin (for example the gap between two orders), or the variance clip left out every pixel that overlaps it. Flux and `ERR_COUNTS` are 0 and `SNR` is NaN. |
+| 2 | 2 | A pixel that contributes to the bin was masked (bad pixel) or rejected (cosmic ray) in its slice. |
+| 4 | 4 | The slit edge cuts the object in a slice that contributes to the bin. |
+
+A bin that loses only some of its pixels to the variance clip keeps the others and gets no bit 1. Bits 2 and 4 come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. The merge adds no row and drops no row. Bit 8 (stacks that rejected frames) is not set yet.
+
+The flux calibration keeps a bin with bit 1 at flux 0 and `ERR` 0, and a stack leaves such a bin out of its median and variance. A bin that has bit 1 in every frame of the stack keeps its row with bit 1.
 
 
 
 
+
+
+### 5 Telluric-line shift of the star (QC only)
+
+After the sky-line tuning, the utility measures how far the telluric absorption lines of the star are from their catalogue wavelengths. It reports the result as QC values. It does not change any wavelength.
+
+The sky fills the slit evenly, so the tuning makes the wavelength scale right for light that enters at the centre of the slit. The telluric lines are carried by the star, so they enter the slit where the star is. The shift of the telluric lines is therefore the centring offset of the star across the slit width, plus any error that the sky-line tuning left. In a narrow slit the centring part is close to 0, so a narrow-slit value measures the tuning error only. In a 5 arcsec slit the star can sit up to about 1 Å from the slit centre.
+
+The utility uses the sky-tuned orders of the flattened extraction, before the orders are merged, before the flux calibration and before any barycentric correction. The not-flattened extraction measures nothing.
+
+The line list is `telluric_lines.fits` in the static calibrations. It holds telluric absorption lines from the HITRAN database (H₂O and O₂), in air wavelengths, for these bands:
+
+| Arm | Band | Lines in the list |
+| --- | --- | --- |
+| VIS | O₂ B (686 to 697 nm) | 9 |
+| NIR | H₂O (920 to 980 nm) | 35 |
+| NIR | H₂O (1110 to 1160 nm) | 19 |
+| NIR | H₂O (1400 to 1500 nm) | 9 |
+| NIR | H₂O (1750 to 1850 nm) | 12 |
+
+The H₂O band at 920 to 980 nm is in the NIR list because the VIS arm ends at 850 nm and the NIR orders 20 and 21 cover this band. The list has no O₂ A band and no CO₂ band. The H₂O band at 714 to 735 nm is built, but at the resolving powers of the build no line passed the selection, so it is dropped from the list. One list serves every slit width.
+
+In practice the VIS measurement works for bright standards only. The VIS list has one band, so a VIS spectrum needs at least 5 usable lines in the O₂ B band. On the VIS standard of 2026-01-16 (signal-to-noise ratio 154) the measurement uses 8 lines. A faint VIS spectrum, for example a science object with a signal-to-noise ratio near 3, reads `not measured`.
+
+The list is built by `tools/build_telluric_lines.py`. The script fetches the lines with the `hapi` module from hitran.org, models each band, runs the fit of this utility on the model, and keeps the lines that give a stable centre. A line is kept only if the fit works in every model and the line is neither too shallow nor saturated. The fitted centre of the line must also stay at one place when the resolving power and the water column change. A line that fails this is blended with a neighbour. Of two kept lines that are very close, only the stronger stays. The script drops each band that has fewer than 5 lines left. The models run from the lowest resolving power of each arm up to a resolving power of 5000. The lowest resolving power of an arm is the lowest measured value of its nominal resolving power per slit (`SPEC_RES`): the `SLIT1.5` value, 2811 for VIS and 3462 for NIR. The `SLIT5.0` value is derived from `SLIT1.0`, not measured, and is not used. At the `SLIT5.0` values, and at a resolving power of 1500, no line passes the selection in any band, because the fit cannot follow a line that wide.
+
+The header of the `TELLURIC_LINES` extension of `telluric_lines.fits` records the settings of the build as `HIERARCH` cards: the temperature, the pressure, the airmass and the column of H₂O and of O₂ of the model, the factors on the H₂O column, the resolving powers of each arm, the limits on the line depth, the largest move of the fitted centre, the largest offset from the HITRAN wavelength, the distance below which two features are one, the fewest lines of a band and the bands that were dropped. Read the values there. This page does not repeat them.
+
+The `WAVELENGTH` column of the list (nm, air) is the fitted centre of the model line, which is what the fit returns on the model. The `LINE_NM` column is the HITRAN wavelength of the line in air. The two differ for a line that has a close neighbour. The star is compared with `WAVELENGTH`, so a blend does not bias the shift.
+
+To rebuild the list, run the script with the interpreter of the `soxspipe` environment. Put the repository and a copy of the `hapi` package on `PYTHONPATH`. Do not install `hapi` into the environment. The script docstring has the full usage.
+
+```bash
+PYTHONPATH=/path/to/soxspipe:/path/to/dir/with/hapi \
+    python tools/build_telluric_lines.py --cache /path/to/hitran/cache \
+    --lowest-r-vis 2811 --lowest-r-nir 3462 \
+    --out soxspipe/resources/static_calibrations/soxs/telluric_lines.fits
+```
+
+The script prints the number of lines of each band and the bands that it dropped.
+
+For each line in an order, the utility fits a Gaussian absorption line on a straight continuum in a window of ±2.5 times the width of a line at a resolving power of 4000. The shift of the line is the fitted centre minus the catalogue wavelength. A fit is rejected when the centre or the width reaches the edge of its allowed range, when the line is shallower than 3 percent, or when the shift is more than 3 Å. When two orders overlap, the fit with the smaller centroid error is used.
+
+A band counts as measured when it has at least 5 lines with a centroid error below 0.3 Å. A value from one measured band is accepted, so there is no minimum number of bands. `TELL SHIFT ERR` and the per-band values show how far to trust it. Any other band is reported as `not measured`. The values are:
+
+- `TELL SHIFT` (nm): the median shift of all lines in the measured bands.
+- `TELL SHIFT ERR` (nm): 1.4826 times the median absolute deviation of the line shifts, divided by √N.
+- `TELL NLINES`: the number of lines used.
+
+These three QCs always go to the header of the products. The QC table also holds `TELL SHIFT <band>`, `TELL SHIFT ERR <band>` and `TELL NLINES <band>` for each band. When no band is measured, `TELL SHIFT` and `TELL SHIFT ERR` read `not measured` and `TELL NLINES` is 0, as `SKY TUNING` reads when it is switched off. A nod or offset recipe keeps one set of these QCs for each extraction, and the last one wins, as `SKY SHIFT` does. The values have no acceptable range and never fail a recipe. A QC plot (`TELLURIC_SHIFT_QC_PLOT`) shows the shift of each line against wavelength, coloured by band, with the median marked.
+
+Set `measure-telluric-shift: False` in the recipe block of the settings file to switch the measurement off. The default is `True`. A settings file without the key measures. Any value other than `True` or `False` logs a warning, and the utility measures as if the value were `True`. An error inside the measurement is logged as a warning and the recipe goes on. A missing or malformed line list is logged as an error and the recipe also goes on. X-Shooter has no telluric line list, so it measures nothing.
 
 ### Utility API
 

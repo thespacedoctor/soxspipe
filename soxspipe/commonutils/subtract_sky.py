@@ -9,22 +9,36 @@ Date Created
 : April 14, 2022
 """
 
+from __future__ import annotations
+
 import contextlib
 import math
 import numbers
 import os
 import sys
+from collections.abc import Mapping
 from datetime import datetime
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils import detector_lookup, keyword_lookup
 from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
 from soxspipe.commonutils.toolkit import quicklook_image, twoD_disp_map_image_to_dataframe
 
+if TYPE_CHECKING:
+    import numpy as np
+    import pandas as pd
+    from astropy.nddata import CCDData
+
 os.environ["TERM"] = "vt100"
 
 # FITPACK RETURNS ier >= 10 (10, 30, 50 ...) WHEN THE FIT FAILED OR THE KNOT VECTOR IS INVALID
 POOR_FITPACK_IER = 10
+
+# THE VALUE OF THE flagged_sky_line COLUMN FOR A PIXEL NO SKY LINE OR PEAK FLAG HAS REACHED. THE COLUMN HOLDS ONLY
+# STRINGS: THIS, "line", "peak", "rise", "fall" AND "node" (DY-2280)
+SKY_LINE_NOT_FLAGGED = "none"
 
 # THE SIGMA LIMIT AND THE MAXIMUM NUMBER OF CLIP-AND-REFIT PASSES OF THE ORDER-END ANCHOR LINE FITS (DY-593)
 ANCHOR_CLIP_SIGMA = 3
@@ -59,6 +73,10 @@ RETRY_SIGMA_STEP = 0.1
 MIN_CLIP_SIGMA = 1.5
 # ROUND EACH RETRY SIGMA SO REPEATED 0.1 STEPS DO NOT DRIFT PAST THE FLOOR
 RETRY_SIGMA_DECIMALS = 6
+# A RETRY RUNS ONLY WHEN THE CLIP REMOVED FEWER PIXELS THAN THIS FRACTION OF WHAT GAUSSIAN SKY NOISE ALONE LOSES AT THE
+# SAME SIGMA LIMIT AND PERCENTILE. AT OR ABOVE IT THE CLIP ALREADY REMOVES NOISE, AND A LOWER LIMIT WOULD ONLY CUT THE
+# UPPER TAIL OF THE SKY AND LOWER THE SKY MODEL (DY-2081)
+RETRY_NOISE_SHARE_FRACTION = 0.5
 
 # A PIXEL WHOSE MASTER FLAT IS BELOW THIS FRACTION OF THE 95TH PERCENTILE OF ITS ORDER'S FLAT IS OUT OF BAND (DY-1517)
 LOW_FLAT_FRACTION = 0.02
@@ -68,15 +86,20 @@ LOW_FLAT_REFERENCE_PERCENTILE = 95
 # THE OBJECT-WING CORRECTION SETTINGS USED WHEN A WORKSPACE'S SETTINGS PREDATE THEM (DY-1279)
 DEFAULT_OBJECT_WING_CORRECTION = True
 DEFAULT_OBJECT_WING_MIN_LEAK_SIGMA = 0.03
-# THE ARMS THAT REFIT THE SKY FOR A SLIT TILT WHEN A WORKSPACE'S SETTINGS PREDATE THE slit_tilt_refit KEY (DY-2065):
-# NONE, UNTIL THE REAL-DATA A/B IS RULED ON
-SLIT_TILT_REFIT_ARMS = frozenset()
-SLIT_TILT_REFIT_KEY = "slit_tilt_refit"
-# THE SMALLEST FALL IN THE SKY-PIXEL CHI2 FOR WHICH A SLIT-TILT REFIT IS KEPT. TWO FREE COEFFICIENTS LOWER THE CHI2 BY
-# ABOUT 2 BY CHANCE, SO 25 (5 SIGMA) KEEPS ONLY A MEASURED TILT
-MIN_SLIT_TILT_CHI2_DECREASE = 25.0
 # THE SMALLEST SKY LEVEL (E-) THE OBJECT-WING LOG LINE REPORTS THE LEAK AS A SHARE OF
 MIN_LOGGED_SKY_LEVEL = 1e-9
+
+# THE SKY-SUBTRACTION SETTINGS OF THE HOST-LINE MASK (DY-2242). A WORKSPACE KEEPS ITS OWN COPY OF THE YAML, SO A MISSING
+# KEY TAKES THE DEFAULT IN host_line_mask AND DEFAULT_HOST_LINE_MASK
+HOST_LINE_MASK_KEY = "host-line-mask"
+HOST_LINE_SIGMA_KEY = "host-line-sigma"
+HOST_LINE_CONTRAST_KEY = "host-line-min-slit-contrast"
+HOST_LINE_PADDING_KEY = "host-line-padding-pixels"
+DEFAULT_HOST_LINE_MASK = True
+# THE QC THAT COUNTS THE HOST-LINE WINDOWS LEFT OUT OF THE SKY FIT
+HOST_LINE_QC_NAME = "SKY HOST LINES MASKED"
+HOST_REDSHIFT_QC_NAME = "SKY HOST REDSHIFT"
+HOST_INFERRED_QC_NAME = "SKY HOST LINES INFERRED"
 
 # THE ARMS THAT RESTORE SKYLINE CORES OUTSIDE THE OBJECT WHEN A WORKSPACE'S SETTINGS PREDATE THE
 # restore_skyline_cores_outside_object KEY (DY-1972). THE DEFAULT LIVES HERE BECAUSE A WORKSPACE KEEPS ITS OWN COPY
@@ -100,9 +123,16 @@ SKYLINE_SIGMA = 3.0
 # THE NUMBER OF SAMPLES EITHER SIDE OF A LINE SAMPLE THAT THE LINE MASK IS GROWN BY, TO TAKE IN THE LINE WINGS
 SKYLINE_DILATE_SAMPLES = 50
 
+# THE SKY-SUBTRACTION SETTING THAT TAKES THE ALONG-SLIT ILLUMINATION OF THE SKY FROM THE MASTER FLAT (DY-2147). A
+# MISSING KEY MEANS FALSE, SO A WORKSPACE WHOSE SETTINGS PREDATE IT IS UNCHANGED
+FLAT_SLIT_GRADIENT_KEY = "flat-slit-gradient"
+
 # THE ARMS THAT INFLATE THE SKY-SUBTRACTED ERRORS BY THE SKY-RESIDUAL SCATTER WHEN A WORKSPACE'S SETTINGS PREDATE THE
-# sky_error_inflation KEY (DY-1973). THE DEFAULT LIVES HERE BECAUSE A WORKSPACE KEEPS ITS OWN COPY OF THE YAML
+# sky_error_inflation KEY (DY-1973). THE DEFAULT LIVES HERE BECAUSE A WORKSPACE KEEPS ITS OWN COPY OF THE YAML. THE
+# SOXS-ONLY ARMS ARE ON FOR SOXS ALONE: SOXS VIS IS ON AS A STOPGAP FOR THE LOW VIS ERRS PLANE (DY-2436), WHICH IS
+# MEASURED ON SOXS ONLY, SO X-SHOOTER VIS STAYS OFF. REVISIT IT WHEN THE DY-2437 PRESCAN READ-NOISE FIX LANDS
 ERROR_INFLATION_ARMS = frozenset({"NIR"})
+ERROR_INFLATION_SOXS_ONLY_ARMS = frozenset({"VIS"})
 ERROR_INFLATION_KEY = "sky_error_inflation"
 # THE SAMPLES OF THE ROLLING WINDOW (SORTED BY WAVELENGTH) THAT MEASURES THE SCATTER OF THE SKY-FIT RESIDUALS (DY-1973).
 # A NIR ORDER HAS ABOUT 35 SLIT PIXELS PER COLUMN, SO 100 SAMPLES SPAN ABOUT 3 COLUMNS, THE WIDTH OF A SKYLINE. A WIDER
@@ -113,6 +143,31 @@ ERROR_INFLATION_WINDOW = 100
 ERROR_INFLATION_STEPS = 4
 # THE FEWEST FINITE RESIDUALS THAT GIVE A SCATTER; WITH FEWER THE ERRORS ARE NOT INFLATED
 ERROR_INFLATION_MIN_SAMPLES = 30
+
+
+def _is_number(value):
+    """*True for a real number that is not a boolean, Python or NumPy*"""
+    import numpy as np
+
+    return isinstance(value, numbers.Real) and not isinstance(value, bool | np.bool_)
+
+
+def _gaussian_clip_share(sigmaLimit, quantile):
+    """*the share of Gaussian noise that the rolling-percentile clip removes*
+
+    **Key Arguments:**
+
+    - ``sigmaLimit`` -- the sigma limit of the clip, in standard deviations above the smoothed percentile
+    - ``quantile`` -- the percentile (0 to 1) the rolling window smooths the flux to
+
+    **Return:**
+
+    - ``share`` -- the fraction of pure Gaussian noise above the percentile plus the sigma limit
+    """
+    from statistics import NormalDist
+
+    normal = NormalDist()
+    return 1.0 - normal.cdf(normal.inv_cdf(quantile) + sigmaLimit)
 
 
 def _sliding_mean(values, window):
@@ -270,21 +325,45 @@ def _object_wing_log_line(order, estimate):
     **Key Arguments:**
 
     - ``order`` -- the order number
-    - ``estimate`` -- the ``object_wing_estimate`` the correction used
+    - ``estimate`` -- the ``object_wing_estimate`` the correction used. A count of its wavelength chunks that took the
+      whole-order profile is added when it is not 0, and a thermal order says it used the single profile (DY-2079).
+      The line gives the sky-to-core ratio S/G, scales the removed share of the object flux by the wing weight, and
+      says when the order is only partly corrected inside the sky-to-core taper (DY-2453)
 
     **Return:**
 
     - ``line`` -- the message, framed by newlines because the fit's progress line erases the line above it
     """
+    from soxspipe.commonutils.object_wing_model import (
+        SINGLE_PROFILE_MIN_WAVELENGTH_NM,
+        SKY_TO_CORE_TAPER_END,
+        SKY_TO_CORE_TAPER_START,
+    )
+
     skyText = ""
     # A SKY AT OR BELOW ZERO HAS NO SHARE TO REPORT (DY-1975)
     if estimate.skyLevel > MIN_LOGGED_SKY_LEVEL:
         skyText = f" ({estimate.biasLevel / estimate.skyLevel * 100:0.0f}% OF THE SKY)"
-    loss = estimate.slitLossFraction
+    loss = estimate.slitLossFraction * estimate.wingWeight
     lossText = f"ABOUT {loss * 100:0.2f}%" if math.isfinite(loss) else "AN UNKNOWN SHARE"
+    nFallback = sum(chunk.isFallback for chunk in estimate.chunks)
+    chunkText = (
+        f" ({nFallback} OF {len(estimate.chunks)} WAVELENGTH CHUNKS USE THE WHOLE-ORDER PROFILE)" if nFallback else ""
+    )
+    if estimate.isThermalSingleProfile:
+        chunkText = (
+            f" (THERMAL ORDER ABOVE {SINGLE_PROFILE_MIN_WAVELENGTH_NM:g} nm, SO IT USED THE SINGLE WHOLE-ORDER PROFILE)"
+        )
+    ratio = estimate.skyToCoreRatio
+    ratioText = f"S/G {ratio:0.3g}" if math.isfinite(ratio) else "S/G UNMEASURED"
+    if estimate.wingWeight < 1:
+        ratioText = (
+            f"PARTIAL CORRECTION: {ratioText} IS INSIDE THE TAPER {SKY_TO_CORE_TAPER_START:g} TO "
+            f"{SKY_TO_CORE_TAPER_END:g}, SO THE WING MODEL HAS WEIGHT {estimate.wingWeight:0.3f}"
+        )
     return (
         f"\n\tORDER {order}: OBJECT-WING CORRECTION - THE FIRST SKY MODEL CARRIED {estimate.biasLevel:0.1f} e- OF "
-        f"OBJECT LIGHT{skyText}, REMOVING {lossText} OF THE OBJECT FLUX\n"
+        f"OBJECT LIGHT{skyText}, REMOVING {lossText} OF THE OBJECT FLUX ({ratioText}){chunkText}\n"
     )
 
 
@@ -317,10 +396,19 @@ class subtract_sky:
       The sky fit then weights each pixel by its flat-fielded noise and leaves out the pixels where the flat is low
       (not finite, not positive, or below ``LOW_FLAT_FRACTION`` of the 95th percentile of the flat of their order),
       as for ``excludeMask``. Default *None*, which applies no flat
+    - ``flatFitRanges`` -- ``{order: (lower, upper)}``, the slit range in arcsec of each order over which the
+      ``flat-slit-gradient`` setting fits the master flat's slit profile, and outside which the fitted ratio is held
+      at its value at the nearest limit (``slit_illumination_mask.flat_fit_ranges_from_result``). Default *None*,
+      which gives no order a range, so the ratio is 1
     - ``ron`` -- the read noise (e-) of the sky-fit noise model, a plain float. Pass it when the frame's own header
       value is not the noise left in the frame, e.g. the single-frame read noise scaled by ``sqrt(1 + 1/N)`` for the
       master bias subtracted from it. A value that is not a finite, positive number falls back to the detector default.
       Default *None*, which uses the frame's read-noise header value, else the detector default
+      The noise model also divides by the NDIT of the frame (``ESO DET NDIT``, 1 when the card is missing), because
+      the frame is the mean of NDIT integrations (DY-2323)
+    - ``uncoveredMask`` -- boolean image, the shape of ``objectFrame``, True for a pixel that not every frame of the
+      stack covers (DY-2290). It is left out of the sky model and comes out flagged, like an ``excludeMask`` pixel,
+      but it does not switch off the slit-edge clip of its order, as it trims one end of the slit only. Default *None*
 
     **Usage:**
 
@@ -349,26 +437,41 @@ class subtract_sky:
 
     # ORDERS THE EXCLUDE MASK COVERS; SET BY __init__ WHEN A MASK IS GIVEN
     maskedOrders = frozenset()
+    # THE FULL SLIT RANGE AND THE TRIMMED ENDS OF EACH ORDER THE UNCOVERED MASK TRIMS; SET BY __init__ (DY-2290)
+    coverageEdges = MappingProxyType({})
+    # THE SLIT RANGE OF EACH ORDER TO FIT THE MASTER FLAT'S SLIT PROFILE OVER; SET BY __init__ WHEN RANGES ARE GIVEN
+    flatFitRanges = None
+    # THE NUMBER OF INTEGRATIONS THE OBJECT FRAME AVERAGES; SET BY __init__ (DY-2323)
+    ndit = 1
+    # THE MERGED WINDOWS OF THE HOST EMISSION LINES LEFT OUT OF THE SKY FIT; SET BY _fit_sky_to_orders (DY-2242)
+    hostLineWindows = ()
+    # THE REDSHIFT INFERRED FROM THE DETECTED WINDOWS, AND THE COMPANION WINDOWS IT ADDED, SET WITH hostLineWindows
+    hostRedshift = None
+    hostInferredWindows = ()
 
     def __init__(
         self,
-        log,
-        settings,
-        recipeSettings,
-        objectFrame,
-        twoDMap,
-        qcTable,
-        productsTable,
-        dispMap=False,
-        sofName=False,
-        recipeName="soxs-stare",
-        startNightDate="",
-        debug=False,
-        debugInfo=False,
-        excludeMask=None,
-        masterFlat=None,
-        ron=None,
-    ):
+        log: Any,
+        settings: dict[str, Any],
+        recipeSettings: dict[str, Any],
+        objectFrame: CCDData,
+        twoDMap: str,
+        qcTable: pd.DataFrame,
+        productsTable: pd.DataFrame,
+        dispMap: str | bool = False,
+        sofName: str | bool = False,
+        recipeName: str = "soxs-stare",
+        startNightDate: str = "",
+        debug: bool = False,
+        debugInfo: str | bool = False,
+        excludeMask: np.ndarray | None = None,
+        masterFlat: CCDData | None = None,
+        ron: float | None = None,
+        flatFitRanges: Mapping[int, tuple[float, float]] | None = None,
+        uncoveredMask: np.ndarray | None = None,
+    ) -> None:
+        from soxspipe.commonutils.ndit import read_ndit
+
         self.log = log
         log.debug("instantiating a new 'subtract_sky' object")
         self.settings = settings
@@ -383,17 +486,21 @@ class subtract_sky:
         self.startNightDate = startNightDate
         self.debug = debug
         self.debugInfo = debugInfo
+        self.flatFitRanges = dict(flatFitRanges) if flatFitRanges else {}
 
         # KEYWORD LOOKUP OBJECT - LOOKUP KEYWORD FROM DICTIONARY IN RESOURCES
         # FOLDER
         self.kw = keyword_lookup(log=self.log, settings=self.settings).get
         kw = self.kw
         self.arm = objectFrame.header[kw("SEQ_ARM")]
-        self.inst = objectFrame.header[kw("INSTRUME")]
 
         # DETECTOR PARAMETERS LOOKUP OBJECT
         self.detectorParams = detector_lookup(log=log, settings=settings).get(self.arm)
         dp = self.detectorParams
+        # CHECK THE FLAT-GRADIENT k TABLE ONCE, SO A BAD ENTRY FAILS BEFORE ANY ORDER IS FITTED (DY-2150)
+        from soxspipe.commonutils.flat_slit_gradient import load_gradient_scales
+
+        self.gradientScales = load_gradient_scales(self.detectorParams)
 
         # UNPACK THE 2D DISP IMAGE MAP AND THE OBJECT IMAGE TO GIVE A
         # DATA FRAME CONTAINING ONE ROW FOR EACH PIXEL WITH COLUMNS X, Y, FLUX, WAVELENGTH, SLIT-POSITION, ORDER
@@ -413,7 +520,9 @@ class subtract_sky:
             self.mapDF = self.mapDF.loc[(self.mapDF["order"] > 12)]
 
         # PIXELS LEFT OUT OF THE SKY MODEL (DY-1280, DY-1517); subtract FLAGS AND ZERO-FILLS THEM AS NO-MODEL PIXELS
-        self.mapDF, self.maskedOrders = self._leave_out_excluded_pixels(self.mapDF, excludeMask, masterFlat)
+        self.mapDF, self.maskedOrders, self.coverageEdges = self._leave_out_excluded_pixels(
+            self.mapDF, excludeMask, masterFlat, uncoveredMask
+        )
 
         quicklook_image(
             log=self.log,
@@ -465,9 +574,57 @@ class subtract_sky:
         # (DY-1282, DY-1458)
         ronValue = ron if ron is not None else self.objectFrame.header.get(kw("RON"))
         self.ron = self._read_noise(ronValue, dp["ron"], self.log)
+
+        # THE FRAME IS THE MEAN OF NDIT INTEGRATIONS, SO THE NOISE MODEL OF THE FIT DIVIDES BY NDIT (DY-2323)
+        self.ndit = read_ndit(self.objectFrame.header, kw, self.log)
         return
 
-    def _leave_out_excluded_pixels(self, mapDF, excludeMask, masterFlat):
+    def _coverage_edges(
+        self, mapDF: pd.DataFrame, excludeImage: np.ndarray | None, uncoveredImage: np.ndarray
+    ) -> Mapping[int, tuple[float, float, bool, bool]]:
+        """*the slit range of each order the uncovered mask trims, and which of its ends the mask trimmed*
+
+        The edge clip of such an order is sized from this range and applies at the ends the mask did not trim, the true
+        slit ends. The range is that of the rows the other exclusions leave, as the edge clip of an untrimmed order
+        measures it. An end is trimmed when the row at that end of the range is uncovered.
+
+        **Key Arguments:**
+
+        - ``mapDF`` -- the dispersion map dataframe, with integer ``x`` and ``y`` pixel columns
+        - ``excludeImage`` -- boolean image of the pixels the exclude mask and the low-flat test leave out, or None
+        - ``uncoveredImage`` -- boolean image, True for a pixel that not every stacked frame covers
+
+        **Return:**
+
+        - ``edges`` -- a read-only ``{order: (lowest slit position, highest slit position, is the low end trimmed, is
+          the high end trimmed)}`` for each order with an uncovered pixel among the rows that stay
+        """
+        import numpy as np
+
+        rows, columns = mapDF["y"].to_numpy(dtype=int), mapDF["x"].to_numpy(dtype=int)
+        isKept = np.ones(len(mapDF), dtype=bool) if excludeImage is None else ~excludeImage[rows, columns]
+        isUncovered = uncoveredImage[rows, columns]
+        edges = {}
+        for order in mapDF.loc[isKept & isUncovered, "order"].unique().tolist():
+            isOrderRow = (mapDF["order"] == order).to_numpy() & isKept
+            slit = mapDF.loc[isOrderRow, "slit_position"].to_numpy(dtype=float)
+            lowest, highest = float(slit.min()), float(slit.max())
+            isOrderUncovered = isUncovered[isOrderRow]
+            edges[order] = (
+                lowest,
+                highest,
+                bool(isOrderUncovered[slit == lowest].any()),
+                bool(isOrderUncovered[slit == highest].any()),
+            )
+        return MappingProxyType(edges)
+
+    def _leave_out_excluded_pixels(
+        self,
+        mapDF: pd.DataFrame,
+        excludeMask: np.ndarray | None,
+        masterFlat: Any,
+        uncoveredMask: np.ndarray | None = None,
+    ) -> tuple[pd.DataFrame, frozenset[int], Mapping[int, tuple[float, float, bool, bool]]]:
         """*the map without the pixels left out of the sky model, and with the master flat of each pixel*
 
         **Key Arguments:**
@@ -476,23 +633,34 @@ class subtract_sky:
         - ``excludeMask`` -- boolean image, True for a pixel to leave out of the sky model, or None
         - ``masterFlat`` -- CCDData object, the master flat, or None. The map then gets a ``flat`` column and the
           low-flat pixels are left out with those of ``excludeMask``
+        - ``uncoveredMask`` -- boolean image, True for a pixel that not every stacked frame covers, or None. These
+          pixels are left out too, but they do not put their order in ``maskedOrders``, as they trim one end of the
+          slit only. Default *None*
 
         **Return:**
 
         - ``keptMapDF`` -- a new dataframe holding the rows of ``mapDF`` that stay in the sky model
+        - ``maskedOrders`` -- the orders ``excludeMask`` covers
+        - ``coverageEdges`` -- the orders ``uncoveredMask`` trims, with their slit range and trimmed ends (see
+          `_coverage_edges`). Empty when ``uncoveredMask`` is None
         """
         maskedOrders = frozenset()
         if excludeMask is not None:
-            isExcluded = self._exclude_image(excludeMask)
-            isRowExcluded = isExcluded[mapDF["y"].to_numpy(dtype=int), mapDF["x"].to_numpy(dtype=int)]
+            excludeMask = self._exclude_image(excludeMask)
+            isRowExcluded = excludeMask[mapDF["y"].to_numpy(dtype=int), mapDF["x"].to_numpy(dtype=int)]
             maskedOrders = frozenset(mapDF.loc[isRowExcluded, "order"].unique().tolist())
         if masterFlat is not None:
             mapDF = self._add_flat_column(mapDF, masterFlat)
             lowFlatImage = self._low_flat_pixels(mapDF)
-            excludeMask = lowFlatImage if excludeMask is None else lowFlatImage | self._exclude_image(excludeMask)
+            excludeMask = lowFlatImage if excludeMask is None else lowFlatImage | excludeMask
+        coverageEdges = MappingProxyType({})
+        if uncoveredMask is not None:
+            uncoveredImage = self._exclude_image(uncoveredMask)
+            coverageEdges = self._coverage_edges(mapDF, excludeMask, uncoveredImage)
+            excludeMask = uncoveredImage if excludeMask is None else excludeMask | uncoveredImage
         if excludeMask is None:
-            return mapDF, maskedOrders
-        return self._drop_excluded_pixels(mapDF, excludeMask), maskedOrders
+            return mapDF, maskedOrders, coverageEdges
+        return self._drop_excluded_pixels(mapDF, excludeMask), maskedOrders, coverageEdges
 
     def _exclude_image(self, excludeMask):
         """*the exclude mask as a boolean image, checked against the shape of the object frame*
@@ -631,6 +799,9 @@ class subtract_sky:
         # THE BSPLINE ORDER TO FIT SKY WITH
         self.bspline_order = self.recipeSettings["sky-subtraction"]["bspline_order"]
 
+        # A SETTING THAT IS NOT TRUE OR FALSE STOPS THE RUN BEFORE ANY ORDER IS FITTED
+        self._flat_slit_gradient_enabled()
+
         # SELECT A SINGLE ORDER TO GENERATE QC PLOTS FOR
         self.qcPlotOrder = int(np.median(uniqueOrders)) - 1
         # uniqueOrders = [qcPlotOrder]
@@ -656,11 +827,15 @@ class subtract_sky:
             else:
                 clipSlitEdge = self.recipeSettings["sky-subtraction"]["clip-slit-edge-fraction"]
 
+            # AN ORDER THE UNCOVERED MASK TRIMS IS EDGE CLIPPED AT ITS TRUE SLIT ENDS ONLY (DY-2290)
+            coverageKwargs = {"coverageEdges": self.coverageEdges[o]} if o in self.coverageEdges else {}
+
             # MASK OUTLYING PIXELS (imageMapOrderWithObject) AND ALSO THEN THE OBJECT PIXELS (imageMapOrderSkyOnly)
             clippedOrder = self.get_over_sampled_sky_from_order(
                 imageMapOrder,
                 clipBPs=True,
                 clipSlitEdge=clipSlitEdge,
+                **coverageKwargs,
             )
             if clippedOrder is None:
                 skippedOrders.append(imageMapOrder)
@@ -681,6 +856,7 @@ class subtract_sky:
         self.log.print("\n  ## FITTING SKY-FLUX WITH A BSPLINE (WAVELENGTH)\n")
 
         allimageMapOrder, alltck, allKnots = self._fit_sky_to_orders(allimageMapOrder)
+        self._record_host_line_windows()
 
         # READ THE SETTING BEFORE ANY ORDER IS WRITTEN, SO A BAD VALUE RAISES WHETHER OR NOT ANY ORDER IS INFLATED
         isInflatingErrors = self._error_inflation_enabled()
@@ -794,8 +970,9 @@ class subtract_sky:
         import numpy as np
 
         isWingCorrectionOn, minLeakSigma, minSkySigma = self._object_wing_settings()
-        # WORKSPACE SETTINGS ARE COPIED ONCE AT SETUP, SO AN OLDER WORKSPACE HAS NO SLIT-TILT KEY
-        isSlitTiltRefitOn = self._arm_default_flag(SLIT_TILT_REFIT_KEY, SLIT_TILT_REFIT_ARMS)
+
+        # THE HOST LINES ARE FLAGGED BEFORE THE FIRST FIT, SO THE OBJECT-WING REFIT'S COPY CARRIES THE FLAGS
+        self._mask_host_lines(allimageMapOrder)
 
         # NOTE MULTIPROCESSING THIS BLOCK RESULTS IN SLOWER PERFORMANCE
         fittedOrders = []
@@ -806,14 +983,10 @@ class subtract_sky:
         totalKnots = 0
         for imageMapOrder in allimageMapOrder:
             # THE FIT SORTS AND WRITES COLUMNS IN PLACE, SO THE REFIT STARTS FROM A COPY OF THE CLIPPED ORDER
-            preFitOrder = imageMapOrder.copy() if (isWingCorrectionOn or isSlitTiltRefitOn) else None
-            firstFitResult = self.fit_bspline_curve_to_sky(imageMapOrder)
-            fitResult = firstFitResult
+            preFitOrder = imageMapOrder.copy() if isWingCorrectionOn else None
+            fitResult = self.fit_bspline_curve_to_sky(imageMapOrder)
             if isWingCorrectionOn:
                 fitResult = self._refit_without_object_wings(preFitOrder, fitResult, minLeakSigma, minSkySigma)
-            if isSlitTiltRefitOn:
-                wingSettings = (minLeakSigma, minSkySigma) if isWingCorrectionOn else None
-                fitResult = self._refit_with_slit_tilt(preFitOrder, firstFitResult, fitResult, wingSettings)
             imageMapOrder, tck, knots, flux_error_ratio, residualFloor = fitResult
             totalKnots += len(knots)
             fittedOrders.append(imageMapOrder)
@@ -834,85 +1007,207 @@ class subtract_sky:
         )
         return fittedOrders, alltck, allKnots
 
-    def _refit_with_slit_tilt(self, preFitOrder, firstFitResult, baselineResult, wingSettings):
-        """*fit the map's slit tilt from an order's skylines and refit the sky on the corrected wavelengths (DY-2065)*
-
-        The residual of the first fit is regressed onto the slit position times the sky model's wavelength derivative
-        (``slit_tilt_model``), over every pixel not clipped as an edge, bad pixel or object. The sky is refitted with
-        each pixel at its corrected wavelength, and then the object-wing correction runs on that refit when it is on.
-        The result is kept only when it lowers the chi2 of those pixels by at least ``MIN_SLIT_TILT_CHI2_DECREASE``
-        against the baseline, the fit the order gets with the refit off. A kept result carries the map wavelengths, so
-        the steps after the sky fit see the same wavelengths with the refit on or off; its spline and knots stay on the
-        corrected wavelengths, so a QC plot of the spline against the map wavelengths is slightly blurred.
-
-        **Key Arguments:**
-
-        - ``preFitOrder`` -- copy of the clipped order dataframe taken before the first fit
-        - ``firstFitResult`` -- the tuple returned by ``fit_bspline_curve_to_sky`` for the first fit
-        - ``baselineResult`` -- the fit tuple the order gets with the refit off
-        - ``wingSettings`` -- ``(minLeakSigma, minSkySigma)`` when the object-wing correction is on, else None
+    def _host_line_settings(self):
+        """*the host-line mask switch, limits and padding, with defaults for older workspace settings (DY-2242)*
 
         **Return:**
 
-        - ``fitResult`` -- ``baselineResult`` unless the refit lowers the chi2, else the refit's tuple
+        - ``isOn`` -- True when host emission lines are left out of the sky fit
+        - ``sigmaLimit`` -- the significance a seed bin of a line needs
+        - ``minSlitContrast`` -- the share of the peak excess that must vary along the slit, between 0 and 1
+        - ``paddingLines`` -- detector lines added to each end of a window, a whole number of 0 or more
+
+        **Raises:**
+
+        - ``ValueError`` -- if the switch is not True or False, or a limit is out of range, naming the key
         """
-        import numpy as np
-
-        from soxspipe.commonutils.slit_tilt_model import corrected_wavelength, estimate_slit_tilt
-
-        firstFit, tck = firstFitResult[0], firstFitResult[1]
-        order = int(preFitOrder["order"].values[0])
-        # THE FIT SORTED ITS ORDER BY WAVELENGTH; THE INDEX STILL MATCHES THE COPY TAKEN BEFORE IT. THE FIT'S RESIDUAL
-        # CLIPPING REMOVES THE SKYLINE FLANKS A TILT MISPLACES, SO THE TILT IS MEASURED ON EVERY SKY PIXEL INSTEAD
-        clipFlags = firstFit[["flagged_edge_clipped", "flagged_bad_pixel_clipped", "flagged_object_clipped"]]
-        isSky = ~clipFlags.reindex(preFitOrder.index, fill_value=True).any(axis=1).to_numpy(dtype=bool)
-        wavelength = preFitOrder["wavelength"].to_numpy(dtype=float)
-        slitPosition = preFitOrder["slit_position"].to_numpy(dtype=float)
-        error = preFitOrder["error"].to_numpy(dtype=float)
-        # THE CHI2 IS SCORED ON THE PIXELS THE TILT CAN BE MEASURED ON: A ZERO OR NON-FINITE ERROR HAS NO WEIGHT
-        isSky &= np.isfinite(error) & (error > 0)
-        try:
-            estimate = estimate_slit_tilt(
-                wavelength,
-                slitPosition,
-                preFitOrder["flux"].to_numpy(dtype=float),
-                firstFit["sky_model"].reindex(preFitOrder.index).to_numpy(dtype=float),
-                _evaluate_sky_spline(wavelength, tck, derivative=True),
-                error,
-                isSky,
-            )
-        except ValueError as exc:
-            self.log.warning(f"order {order}: the slit-tilt refit was skipped, so the fit without it is kept ({exc})")
-            return baselineResult
-
-        refitInput = preFitOrder.copy()
-        refitInput["wavelength"] = corrected_wavelength(estimate, wavelength, slitPosition)
-        try:
-            refitResult = self.fit_bspline_curve_to_sky(refitInput.copy())
-        except ValueError as exc:
-            self.log.warning(f"order {order}: the slit-tilt refit failed, so the fit without it is kept ({exc})")
-            return baselineResult
-        if wingSettings is not None:
-            refitResult = self._refit_without_object_wings(refitInput, refitResult, *wingSettings)
-
-        def sky_chi2(fit):
-            # BOTH FITS ARE SCORED ON THE SAME SKY PIXELS
-            residual = (preFitOrder["flux"] - fit["sky_model"].reindex(preFitOrder.index)) / preFitOrder["error"]
-            return float(np.nansum(residual.to_numpy(dtype=float)[isSky] ** 2))
-
-        baselineChi2, refitChi2 = sky_chi2(baselineResult[0]), sky_chi2(refitResult[0])
-        if not baselineChi2 - refitChi2 >= MIN_SLIT_TILT_CHI2_DECREASE:
-            self.log.print(
-                f"\n\tORDER {order}: SLIT-TILT REFIT NOT KEPT - CHI2 {baselineChi2:0.0f} TO {refitChi2:0.0f}\n"
-            )
-            return baselineResult
-        refitOrder = refitResult[0]
-        refitOrder["wavelength"] = preFitOrder["wavelength"].reindex(refitOrder.index)
-        self.log.print(
-            f"\n\tORDER {order}: SLIT-TILT REFIT C0 {estimate.c0:0.3e}, C1 {estimate.c1:0.3e} NM/ARCSEC, "
-            f"CHI2 {baselineChi2:0.0f} TO {refitChi2:0.0f}\n"
+        from soxspipe.commonutils.host_line_mask import (
+            DEFAULT_MIN_SLIT_CONTRAST,
+            DEFAULT_PADDING_LINES,
+            DEFAULT_SIGMA_LIMIT,
         )
-        return refitResult
+
+        skySettings = self.recipeSettings["sky-subtraction"]
+        isOn = skySettings.get(HOST_LINE_MASK_KEY, DEFAULT_HOST_LINE_MASK)
+        if not isinstance(isOn, bool):
+            raise ValueError(f"the sky-subtraction setting {HOST_LINE_MASK_KEY} must be True or False, got {isOn!r}")
+        sigmaLimit = skySettings.get(HOST_LINE_SIGMA_KEY, DEFAULT_SIGMA_LIMIT)
+        if not (_is_number(sigmaLimit) and math.isfinite(sigmaLimit) and sigmaLimit > 0):
+            raise ValueError(
+                f"the sky-subtraction setting {HOST_LINE_SIGMA_KEY} must be a number > 0, got {sigmaLimit!r}"
+            )
+        minSlitContrast = skySettings.get(HOST_LINE_CONTRAST_KEY, DEFAULT_MIN_SLIT_CONTRAST)
+        if not (_is_number(minSlitContrast) and 0 <= minSlitContrast <= 1):
+            raise ValueError(
+                f"the sky-subtraction setting {HOST_LINE_CONTRAST_KEY} must be a number from 0 to 1, "
+                f"got {minSlitContrast!r}"
+            )
+        paddingLines = skySettings.get(HOST_LINE_PADDING_KEY, DEFAULT_PADDING_LINES)
+        if not (isinstance(paddingLines, int) and not isinstance(paddingLines, bool) and paddingLines >= 0):
+            raise ValueError(
+                f"the sky-subtraction setting {HOST_LINE_PADDING_KEY} must be a whole number >= 0, got {paddingLines!r}"
+            )
+        return isOn, float(sigmaLimit), float(minSlitContrast), paddingLines
+
+    def _mask_host_lines(self, allimageMapOrder):
+        """*flag the pixels of host emission lines that fill the slit, so the sky fit leaves them out (DY-2242)*
+
+        The stare sky model is constant along the slit, so a host line that fills the slit is taken into it and then
+        subtracted from the object. The windows of the lines are found without a redshift (``host_line_mask``) and
+        every pixel of the order inside a window is flagged as clipped before the fit. The spline drops the knots that
+        have no samples and interpolates the sky across the window. When two or more windows agree on one redshift,
+        the weaker companion lines of the host that the detection cannot find on their own (such as [NII] 6548) get
+        windows too. A frame with no window is not touched, so its products are those of a run with the mask switched
+        off. The detection only flags pixels: when it cannot run, the log says why and the sky is fitted as before.
+        Sets ``self.hostLineWindows``, ``self.hostRedshift`` and ``self.hostInferredWindows`` (the companion windows
+        that are new, that is, that touch no detected window of any order).
+
+        **Key Arguments:**
+
+        - ``allimageMapOrder`` -- list of clipped order dataframes, flagged in place
+        """
+        from soxspipe.commonutils.host_line_mask import host_line_pixel_mask, new_windows
+        from soxspipe.commonutils.nod_host_contamination import merge_host_features
+
+        self.hostLineWindows = ()
+        self.hostRedshift = None
+        self.hostInferredWindows = ()
+        isOn, sigmaLimit, minSlitContrast, paddingLines = self._host_line_settings()
+        if not isOn:
+            return
+        try:
+            detected, added, redshift = self._find_host_line_windows(
+                allimageMapOrder, sigmaLimit, minSlitContrast, paddingLines
+            )
+        except Exception as e:
+            self.log.warning(
+                f"The search for host emission lines could not run, so none is left out of the sky fit: {e}",
+                exc_info=True,
+            )
+            return
+
+        for imageMapOrder, windows, extra in zip(allimageMapOrder, detected, added, strict=True):
+            if windows or extra:
+                isInWindow = host_line_pixel_mask(imageMapOrder["wavelength"].to_numpy(dtype=float), (*windows, *extra))
+                imageMapOrder.loc[isInWindow, "flagged_all_clipped"] = True
+        allDetected = [window for windows in detected for window in windows]
+        allAdded = merge_host_features(window for windows in added for window in windows)
+        self.hostLineWindows = merge_host_features([*allDetected, *allAdded])
+        self.hostRedshift = redshift
+        self.hostInferredWindows = new_windows(allAdded, allDetected)
+        self._log_host_line_windows()
+
+    def _find_host_line_windows(self, allimageMapOrder, sigmaLimit, minSlitContrast, paddingLines):
+        """*the detected windows and the companion windows of each order, and the inferred redshift*
+
+        A line list that cannot be read is logged with its traceback, and the detected windows are kept without a
+        redshift.
+
+        **Key Arguments:**
+
+        - ``allimageMapOrder`` -- list of clipped order dataframes
+        - ``sigmaLimit`` -- the ``host-line-sigma`` setting
+        - ``minSlitContrast`` -- the ``host-line-min-slit-contrast`` setting
+        - ``paddingLines`` -- the ``host-line-padding-pixels`` setting
+
+        **Return:**
+
+        - ``detected`` -- a tuple of the detected windows of each order
+        - ``added`` -- a tuple of the companion windows of each order, all empty when no redshift is inferred
+        - ``redshift`` -- the ``host_redshift`` inferred from the detected windows, or *None*
+        """
+        from soxspipe.commonutils.host_line_mask import (
+            companion_windows,
+            find_host_line_windows,
+            infer_host_redshift,
+            load_host_lines,
+        )
+        from soxspipe.commonutils.toolkit import get_skylines_dataframe
+
+        skylines = get_skylines_dataframe(self.log, self.settings, self.arm, minBrightnessVIS=0, minBrightnessNIR=0)[
+            "WAVELENGTH"
+        ].to_numpy(dtype=float)
+        detected = tuple(
+            find_host_line_windows(imageMapOrder, skylines, sigmaLimit, minSlitContrast, paddingLines)
+            for imageMapOrder in allimageMapOrder
+        )
+        try:
+            restLines = load_host_lines()
+        except ValueError as e:
+            self.log.warning(
+                f"The host emission line list could not be read, so no host redshift is inferred: {e}", exc_info=True
+            )
+            return detected, tuple(() for _ in detected), None
+        redshift = infer_host_redshift([window for windows in detected for window in windows], restLines)
+        if redshift is None:
+            return detected, tuple(() for _ in detected), None
+        added = tuple(
+            companion_windows(imageMapOrder, windows, redshift, restLines, skylines)
+            for imageMapOrder, windows in zip(allimageMapOrder, detected, strict=True)
+        )
+        return detected, added, redshift
+
+    def _log_host_line_windows(self):
+        """*print the host-line windows left out of the sky fit, and the redshift and new companions, if any*"""
+        if not self.hostLineWindows:
+            return
+        ranges = ", ".join(f"{w.wavelengthMinNm:0.2f}-{w.wavelengthMaxNm:0.2f} nm" for w in self.hostLineWindows)
+        self.log.print(
+            f"\n\t{len(self.hostLineWindows)} HOST EMISSION LINE WINDOW(S) LEFT OUT OF THE SKY FIT, "
+            f"THE SKY IS INTERPOLATED ACROSS THEM: {ranges}\n"
+        )
+        if self.hostRedshift is None:
+            return
+        added = ", ".join(f"{w.wavelengthMinNm:0.2f}-{w.wavelengthMaxNm:0.2f} nm" for w in self.hostInferredWindows)
+        self.log.print(
+            f"\n\tHOST REDSHIFT {self.hostRedshift.z:0.4f} FROM {self.hostRedshift.nWindows} DETECTED WINDOW(S) "
+            f"({', '.join(self.hostRedshift.lineNames)}). {len(self.hostInferredWindows)} COMPANION WINDOW(S) ADDED: "
+            f"{added or 'NONE IN THE ORDERS'}\n"
+        )
+
+    def _record_host_line_windows(self):
+        """*record the host-line windows left out of the sky fit as QCs, when there are any (DY-2242)*
+
+        The QCs are information only and have no acceptable range. ``SKY HOST LINES MASKED`` counts every merged window.
+        When a redshift was inferred, ``SKY HOST REDSHIFT`` and ``SKY HOST LINES INFERRED`` (the companion windows) are
+        added. A frame with no window gets no row, so its QC table is that of a run with the mask switched off. Updates
+        ``self.qc``.
+        """
+        from soxspipe.commonutils.toolkit import append_qc, utcnow_string
+
+        if not self.hostLineWindows:
+            return
+        rows = [
+            (
+                HOST_LINE_QC_NAME,
+                len(self.hostLineWindows),
+                "Host emission lines that fill the slit, left out of the sky fit (wavelength windows)",
+            )
+        ]
+        if self.hostRedshift is not None:
+            rows.append(
+                (HOST_REDSHIFT_QC_NAME, self.hostRedshift.z, "Host redshift inferred from the detected windows")
+            )
+            rows.append(
+                (
+                    HOST_INFERRED_QC_NAME,
+                    len(self.hostInferredWindows),
+                    "Companion host-line windows added at the inferred redshift",
+                )
+            )
+        reductionDateUtc = utcnow_string()
+        for qcName, qcValue, qcComment in rows:
+            self.qc = append_qc(
+                self.qc,
+                recipeName=self.recipeName,
+                qcName=qcName,
+                qcValue=qcValue,
+                qcComment=qcComment,
+                obsDateUtc=self.dateObs,
+                reductionDateUtc=reductionDateUtc,
+                qcUnit=None,
+                toHeader=True,
+            )
 
     def _object_wing_settings(self):
         """*the object-wing correction switch and leak gate, with defaults for older workspace settings (DY-1279)*
@@ -997,8 +1292,9 @@ class subtract_sky:
         )
         order = int(preFitOrder["order"].values[0])
         if not estimate.isCorrected:
-            # A CROWDED-SLIT OR FAINT-SKY SKIP COULD BE MISTAKEN FOR A MISSED CORRECTION, SO IT IS PRINTED
-            if estimate.isCrowdedSlit or estimate.isSkyBelowNoise:
+            # A CROWDED-SLIT, FAINT-SKY OR HIGH SKY-TO-CORE SKIP COULD BE MISTAKEN FOR A MISSED CORRECTION, SO IT IS
+            # PRINTED
+            if estimate.isCrowdedSlit or estimate.isSkyBelowNoise or estimate.isSkyToCoreHigh:
                 self.log.print(f"\n\tORDER {order}: NO OBJECT-WING CORRECTION - {estimate.reason.upper()}\n")
             else:
                 self.log.debug(f"order {order}: no object-wing correction ({estimate.reason})")
@@ -1020,7 +1316,13 @@ class subtract_sky:
         self.log.print(_object_wing_log_line(order, estimate))
         return (refitOrder, *rest)
 
-    def get_over_sampled_sky_from_order(self, imageMapOrder, clipBPs=True, clipSlitEdge=False):
+    def get_over_sampled_sky_from_order(
+        self,
+        imageMapOrder: pd.DataFrame,
+        clipBPs: bool = True,
+        clipSlitEdge: float | bool = False,
+        coverageEdges: tuple[float, float, bool, bool] | None = None,
+    ) -> pd.DataFrame | None:
         """*unpack the over sampled sky from an order*
 
         **Key Arguments:**
@@ -1028,6 +1330,9 @@ class subtract_sky:
         - ``imageMapOrder`` -- single order dataframe from object image and 2D map
         - ``clipBPs`` -- clip bad-pixels? Default *True*
         - ``clipSlitEdge`` -- clip the slit edges. Percentage of slit width to clip. Default *False*
+        - ``coverageEdges`` -- for an order the uncovered mask trims, its full slit range and trimmed ends, from
+          `_coverage_edges`. The edge clip is then sized from the full range and applies at the ends not trimmed.
+          Default *None*, for the range of ``imageMapOrder`` and both ends
 
         **Return:**
 
@@ -1056,10 +1361,14 @@ class subtract_sky:
 
         # ASSIGN ORDER-EDGE PIXELS A 'clipped' FLAG
         if clipSlitEdge:
-            slitRange = imageMapOrder["slit_position"].max() - imageMapOrder["slit_position"].min()
-            clipSlitEdge *= slitRange
-            mask = (imageMapOrder["slit_position"] > imageMapOrder["slit_position"].max() - clipSlitEdge) | (
-                imageMapOrder["slit_position"] < imageMapOrder["slit_position"].min() + clipSlitEdge
+            lowest, highest = imageMapOrder["slit_position"].min(), imageMapOrder["slit_position"].max()
+            isLowTrimmed = isHighTrimmed = False
+            if coverageEdges is not None:
+                lowest, highest, isLowTrimmed, isHighTrimmed = coverageEdges
+            clipSlitEdge *= highest - lowest
+            slit = imageMapOrder["slit_position"]
+            mask = ((slit > highest - clipSlitEdge) & (not isHighTrimmed)) | (
+                (slit < lowest + clipSlitEdge) & (not isLowTrimmed)
             )
             imageMapOrder.loc[mask, "flagged_edge_clipped"] = True
             imageMapOrder.loc[mask, "flagged_all_clipped"] = True
@@ -1666,6 +1975,8 @@ class subtract_sky:
 
         The rolling windows run in wavelength order.
         For finite, distinct wavelengths, the result does not depend on the row order of the input (DY-1528).
+        A VIS order with under 5% of its pixels clipped after 5 iterations retries with a lower limit.
+        It does not retry when the clip already removes ``RETRY_NOISE_SHARE_FRACTION`` of the Gaussian noise share.
 
         **Return:**
 
@@ -1704,6 +2015,8 @@ class subtract_sky:
 
         allPixels = len(imageMapOrderDF.index)
         order = imageMapOrderDF["order"].values[0]
+        # THE PIXELS THE EDGE AND BAD-PIXEL FLAGS LEAVE FOR THE CLIP TO JUDGE
+        judgedPixels = int((~imageMapOrderDF["flagged_all_clipped"].astype(bool)).sum())
 
         iteration = 0
         quantile = 0.3
@@ -1795,7 +2108,11 @@ class subtract_sky:
                     )
                     return None
                 retrySigma = round(sigma_clip_limit - RETRY_SIGMA_STEP, RETRY_SIGMA_DECIMALS)
-                if retrySigma < MIN_CLIP_SIGMA:
+                noiseClipped = _gaussian_clip_share(sigma_clip_limit, quantile) * judgedPixels
+                if totalClipped >= RETRY_NOISE_SHARE_FRACTION * noiseClipped:
+                    # THE CLIP ALREADY REMOVES ABOUT HALF WHAT SKY NOISE WOULD: A LOWER LIMIT CUTS THE NOISE TAIL
+                    self.log.debug(f"ORDER {order}: CLIPPING REMOVES THE SKY NOISE TAIL - NOT RETRYING")
+                elif retrySigma < MIN_CLIP_SIGMA:
                     self.log.warning(
                         f"ORDER {order}: OBJECT CLIPPING IS AT OR BELOW THE MINIMUM SIGMA LIMIT OF {MIN_CLIP_SIGMA} "
                         "WITH UNDER 5% OF PIXELS CLIPPED - NOT RETRYING"
@@ -1895,15 +2212,16 @@ class subtract_sky:
         return float(getattr(defaultRon, "value", defaultRon))
 
     @staticmethod
-    def _inverse_noise_weights(skyModel, ron, flat=None):
+    def _inverse_noise_weights(skyModel, ron, flat=None, ndit: int = 1):
         """*return the B-spline sky-fit weights, 1/σ, from a noise model of the sky (DY-1282)*
 
-        σ² = max(skyModel, 0) + ron². The weights come from a model of the sky, never from the
-        measured flux, so they do not correlate with the noise in each pixel and cannot bias the fit.
+        σ² = (max(skyModel, 0) + ron²) / NDIT, because the frame is the mean of NDIT integrations of ``ron``
+        each (DY-2323). The weights come from a model of the sky, never from the measured flux, so they do not
+        correlate with the noise in each pixel and cannot bias the fit.
 
         The fit runs on flat-fielded flux. A pixel with master flat ``f`` collected ``f`` times the sky in
-        electrons, so its σ² = (max(skyModel, 0) · f + ron²) / f² and its weight is
-        f / sqrt(max(skyModel, 0) · f + ron²). A low flat therefore gives a low weight (DY-1517).
+        electrons, so its σ² = (max(skyModel, 0) · f + ron²) / (f² · NDIT) and its weight is
+        sqrt(NDIT) · f / sqrt(max(skyModel, 0) · f + ron²). A low flat therefore gives a low weight (DY-1517).
 
         **Key Arguments:**
 
@@ -1911,6 +2229,8 @@ class subtract_sky:
         - ``ron`` -- the detector read noise (e-), finite and positive
         - ``flat`` -- array of master flat values, one per pixel. A flat that is not finite and positive gives a
           weight of 0. Default *None*, which applies no flat
+        - ``ndit`` -- the number of integrations the frame averages (``ndit.read_ndit``). NDIT 1 gives the
+          weights of the model without NDIT, bit for bit. Default *1*
 
         **Return:**
 
@@ -1918,14 +2238,54 @@ class subtract_sky:
         """
         import numpy as np
 
+        from soxspipe.commonutils.ndit import scale_by_sqrt_ndit
+
         skyModel = np.nan_to_num(np.asarray(skyModel, dtype=float), nan=0.0, posinf=np.inf, neginf=0.0)
         positiveSky = np.clip(skyModel, 0.0, None)
         if flat is None:
-            return 1.0 / np.sqrt(positiveSky + ron**2)
-        flat = np.asarray(flat, dtype=float)
-        isUsable = np.isfinite(flat) & (flat > 0)
-        usableFlat = np.where(isUsable, flat, 1.0)
-        return np.where(isUsable, usableFlat / np.sqrt(positiveSky * usableFlat + ron**2), 0.0)
+            weights = 1.0 / np.sqrt(positiveSky + ron**2)
+        else:
+            flat = np.asarray(flat, dtype=float)
+            isUsable = np.isfinite(flat) & (flat > 0)
+            usableFlat = np.where(isUsable, flat, 1.0)
+            weights = np.where(isUsable, usableFlat / np.sqrt(positiveSky * usableFlat + ron**2), 0.0)
+        return scale_by_sqrt_ndit(weights, ndit)
+
+    @staticmethod
+    def _raw_flux_sky(imageMapOrder, tck):
+        """*the sky of a fitted spline in the raw-flux units of the pixels, spline × ``slit_normalisation_ratio``*
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- order dataframe with ``wavelength`` and ``slit_normalisation_ratio`` columns
+        - ``tck`` -- a spline fitted to ``flux / slit_normalisation_ratio``
+
+        **Return:**
+
+        - ``rawSky`` -- numpy array of the model sky, one value per pixel
+        """
+        spline = _evaluate_sky_spline(imageMapOrder["wavelength"].to_numpy(), tck)
+        return spline * imageMapOrder["slit_normalisation_ratio"].to_numpy(dtype=float)
+
+    def _fit_weights(self, imageMapOrder, rawSky):
+        """*return the B-spline sky-fit weights of the fitted data, ``flux / slit_normalisation_ratio`` (DY-2152)*
+
+        The noise model gives the weight of a pixel in raw-flux units. The fitted value is the flux divided by the
+        ratio ``r``, so its noise is σ / r and its weight is ``r`` times the noise-model weight. With ``r`` = 1 the
+        weights are the noise-model weights.
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- order dataframe with a ``slit_normalisation_ratio`` column and, when the map carries
+          one, ``flat``
+        - ``rawSky`` -- array of model sky values in raw-flux units, one per pixel; never the measured flux (DY-1282)
+
+        **Return:**
+
+        - ``weights`` -- numpy array of finite, non-negative weights, one per pixel
+        """
+        noiseWeights = self._inverse_noise_weights(rawSky, self.ron, self._flat_values(imageMapOrder), ndit=self.ndit)
+        return noiseWeights * imageMapOrder["slit_normalisation_ratio"].to_numpy(dtype=float)
 
     @staticmethod
     def _flat_values(imageMapOrder):
@@ -1999,6 +2359,9 @@ class subtract_sky:
         knots do not yet resolve, is left for knot insertion; an isolated outlier is flagged.
         The noise model is the one that weights the fit (DY-1282), σ² = max(sky, 0) + RON², with the sky taken as
         the model plus that local median residual. Once the knots resolve the sky, the local residual is near zero.
+        The model and the residual are in the fitted space, ``flux / slit_normalisation_ratio``, so the noise model
+        is given that sky times the ratio (raw-flux units) and its noise is divided by the ratio: the clip noise is
+        1 / ``_fit_weights`` (DY-2152). With a ratio of 1 this is the noise of the sky itself.
         Where the neighbouring residuals scatter more than the noise model (a misfit that varies along the slit),
         their robust (MAD) scatter is used instead, so the clip does not hide that misfit from knot insertion.
         Flagged pixels get ``flagged_bspline_clipped`` and ``flagged_all_clipped`` (DY-1281).
@@ -2030,7 +2393,8 @@ class subtract_sky:
         localScatter = np.full(residual.shape, np.nan)
         localScatter[isUnclipped] = MAD_TO_SIGMA * localMad.to_numpy()
         # THE NOISE OF THE LOCAL SKY, NOT OF A MODEL THAT MAY NOT YET RESOLVE A SKYLINE
-        noise = 1.0 / self._inverse_noise_weights(model + localResidual, self.ron, self._flat_values(imageMapOrder))
+        ratio = imageMapOrder["slit_normalisation_ratio"].to_numpy(dtype=float)
+        noise = 1.0 / self._fit_weights(imageMapOrder, (model + localResidual) * ratio)
         # A MISFIT THAT VARIES ALONG THE SLIT (E.G. A SMALL WAVELENGTH ERROR ON A SKYLINE FLANK) SCATTERS THE
         # NEIGHBOURS TOO; THE CLIP NEVER CUTS INSIDE THAT SCATTER, AND NEVER INSIDE THE NOISE MODEL
         noise = np.fmax(noise, localScatter)
@@ -2073,11 +2437,7 @@ class subtract_sky:
         refits = 0
         while notYetRefit.any():
             # THE WEIGHTS OF THIS REFIT COME FROM THE FIT BEFORE IT, AS IN EVERY FIT (DY-1282)
-            imageMapOrder["weights"] = self._inverse_noise_weights(
-                _evaluate_sky_spline(imageMapOrder["wavelength"].to_numpy(), tck),
-                self.ron,
-                self._flat_values(imageMapOrder),
-            )
+            imageMapOrder["weights"] = self._fit_weights(imageMapOrder, self._raw_flux_sky(imageMapOrder, tck))
             mask_all_clipped = imageMapOrder["flagged_all_clipped"].astype(bool)
             if int((~mask_all_clipped).sum()) <= self.bspline_order:
                 ier, msg = POOR_FITPACK_IER, "too few unclipped pixels left to fit"
@@ -2165,11 +2525,12 @@ class subtract_sky:
         data[mask] = np.interp(np.flatnonzero(mask), np.flatnonzero(~mask), data[~mask])
         imageMapOrder["residual_windowed_std"] = data
 
-        # THE FIRST FIT IS WEIGHTED BY THE ROLLING-PERCENTILE SKY; EACH LATER FIT BY THE PREVIOUS FIT (DY-1282)
+        # THE FIRST FIT IS WEIGHTED BY THE ROLLING-PERCENTILE SKY; EACH LATER FIT BY THE PREVIOUS FIT (DY-1282).
+        # noiseModelSky IS ALWAYS THE RAW-FLUX SKY: THE PERCENTILE-SMOOTHED FLUX FIRST, THE SPLINE TIMES THE RATIO AFTER
         noiseModelSky = self._fill_nans_by_interpolation(imageMapOrder["flux_percentile_smoothed"].values)
 
-        # NO SLIT-ILLUMINATION CORRECTION IS APPLIED, SO THE RATIO IS A CONSTANT 1
-        imageMapOrder["slit_normalisation_ratio"] = 1
+        # THE RATIO IS 1 UNLESS THE FLAT-DERIVED ALONG-SLIT ILLUMINATION IS ON (DY-2147)
+        imageMapOrder["slit_normalisation_ratio"] = self._slit_normalisation_ratio(imageMapOrder)
 
         # FOR WEIGHTED BSPLINES WE ONLY NEED *INTERIOR* KNOTS (DON'T GO BEYOND RANGE OF DATA)
         # CAN'T HAVE MORE KNOTS THAN DATA POINTS
@@ -2235,10 +2596,8 @@ class subtract_sky:
             iterationCount += 1
 
             if tck_previous is not None:
-                noiseModelSky = _evaluate_sky_spline(imageMapOrder["wavelength"].values, tck_previous)
-            imageMapOrder["weights"] = self._inverse_noise_weights(
-                noiseModelSky, self.ron, self._flat_values(imageMapOrder)
-            )
+                noiseModelSky = self._raw_flux_sky(imageMapOrder, tck_previous)
+            imageMapOrder["weights"] = self._fit_weights(imageMapOrder, noiseModelSky)
 
             goodWl, goodFlux, goodWeights = self._spline_fit_samples(imageMapOrder, mask_all_clipped, starterKnots)
 
@@ -2345,13 +2704,8 @@ class subtract_sky:
             if iterationCount > 0:
                 imageMapOrder, residualFloor = self.determine_residual_floor(imageMapOrder, tck, iterationCount)
             else:
-                # COMPUTE NORMALISED ABSOLUTE RESIDUALS (flux - bspline model) / error
-                imageMapOrder.loc[~mask_all_clipped, "sky_residuals"] = imageMapOrder.loc[
-                    ~mask_all_clipped, "flux"
-                ].values - _evaluate_sky_spline(imageMapOrder.loc[~mask_all_clipped, "wavelength"].values, tck)
-                imageMapOrder.loc[~mask_all_clipped, "sky_residuals"] = (
-                    imageMapOrder.loc[~mask_all_clipped, "sky_residuals"].abs()
-                    / imageMapOrder.loc[~mask_all_clipped, "error"]
+                imageMapOrder.loc[~mask_all_clipped, "sky_residuals"] = self._normalised_abs_residuals(
+                    imageMapOrder, ~mask_all_clipped, tck
                 )
 
             if iterationCount >= 5:
@@ -3186,6 +3540,7 @@ class subtract_sky:
                     df.loc[notClippedOrObjectMask, "flux_percentile_smoothed"].to_numpy(dtype=float),
                     self.ron,
                     self._flat_values(df.loc[notClippedOrObjectMask]),
+                    ndit=self.ndit,
                 )
             )
 
@@ -3212,27 +3567,36 @@ class subtract_sky:
         self.log.debug("completed the ``clip_object_slit_positions`` method")
         return order_dataframes
 
-    def _arm_default_flag(self, key, defaultArms):
+    def _arm_default_flag(self, key, defaultArms, soxsOnlyArms=frozenset()):
         """*a boolean sky-subtraction setting, with a default by arm for a workspace whose settings predate the key*
 
         **Key Arguments:**
 
         - ``key`` -- the name of the ``sky-subtraction`` setting
         - ``defaultArms`` -- the arms (upper case) for which the setting is True when the key is absent
+        - ``soxsOnlyArms`` -- more arms for which it is True when the key is absent and the ``instrument`` setting is
+          ``soxs`` (``soxs`` when that setting is absent too)
 
         **Return:**
 
         - ``isOn`` -- the value of the setting
-            - the value must be a bool: any other value (a quoted ``"False"``, a number, null) raises a ``ValueError``
-            - when the key is absent it is True for the arms in ``defaultArms`` and False for the rest
+            - the value must be a bool (or a numpy bool): any other value (a quoted ``"False"``, a number, null)
+              raises a ``ValueError``
+            - when the key is absent it is True for the arms in ``defaultArms``, for the arms in ``soxsOnlyArms``
+              when the instrument is SOXS, and False for the rest
         """
+        import numpy as np
+
         skySettings = self.recipeSettings["sky-subtraction"]
         if key not in skySettings:
-            return self.arm.upper() in defaultArms
+            arm = self.arm.upper()
+            if arm in defaultArms:
+                return True
+            return arm in soxsOnlyArms and str(self.settings.get("instrument", "soxs")).lower() == "soxs"
         isOn = skySettings[key]
-        if not isinstance(isOn, bool):
+        if not isinstance(isOn, (bool, np.bool_)):
             raise ValueError(f"the sky-subtraction setting `{key}` must be true or false, not {isOn!r}")
-        return isOn
+        return bool(isOn)
 
     def _restore_skyline_cores_enabled(self):
         """*whether skyline cores outside the object are restored to the sky fit (DY-1972)*
@@ -3250,9 +3614,56 @@ class subtract_sky:
         **Return:**
 
         - ``isOn`` -- the ``sky_error_inflation`` sky-subtraction setting, True by default for the arms in
-          ``ERROR_INFLATION_ARMS`` (NIR). See ``_arm_default_flag``
+          ``ERROR_INFLATION_ARMS`` (NIR) and, for SOXS only, ``ERROR_INFLATION_SOXS_ONLY_ARMS`` (VIS). See
+          ``_arm_default_flag``
         """
-        return self._arm_default_flag(ERROR_INFLATION_KEY, ERROR_INFLATION_ARMS)
+        return self._arm_default_flag(ERROR_INFLATION_KEY, ERROR_INFLATION_ARMS, ERROR_INFLATION_SOXS_ONLY_ARMS)
+
+    def _flat_slit_gradient_enabled(self):
+        """*whether the along-slit illumination of the sky is taken from the master flat (DY-2147)*
+
+        **Return:**
+
+        - ``isOn`` -- the ``flat-slit-gradient`` sky-subtraction setting, False when the key is absent. See
+          ``_arm_default_flag``
+        """
+        return self._arm_default_flag(FLAT_SLIT_GRADIENT_KEY, frozenset())
+
+    def _slit_normalisation_ratio(self, imageMapOrder):
+        """*the along-slit illumination ratio of each pixel of an order, the sky fit's ``slit_normalisation_ratio``*
+
+        The fit divides the flux by this ratio and multiplies its sky model by it. With ``flat-slit-gradient`` off it
+        is 1. With it on, it is ``1 / P(s)`` from the master flat (see ``flat_slit_ratio``), normalised to mean 1
+        over the pixels the fit uses, and 1 again, with the reason logged, for an order that has no master flat or
+        no kept slit range. The gradient of P(s) is first scaled by the factor k of the order, from the
+        ``flat-slit-gradient-scale`` table of the arm's detector parameters, loaded once in ``__init__`` (see
+        ``load_gradient_scales``, DY-2150).
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- single order dataframe sorted by wavelength, with ``order``, ``slit_position`` and
+          ``flagged_all_clipped`` columns and, when the map carries one, ``flat``
+
+        **Return:**
+
+        - ``ratio`` -- the scalar 1 when the setting is off, else a numpy array with one value per row
+        """
+        if not self._flat_slit_gradient_enabled():
+            return 1
+
+        from soxspipe.commonutils.flat_slit_gradient import UNSCALED, flat_slit_ratio
+
+        order = int(imageMapOrder["order"].values[0])
+        return flat_slit_ratio(
+            self.log,
+            order,
+            self._flat_values(imageMapOrder),
+            imageMapOrder["slit_position"].to_numpy(dtype=float),
+            imageMapOrder["wavelength"].to_numpy(dtype=float),
+            (self.flatFitRanges or {}).get(order),
+            ~imageMapOrder["flagged_all_clipped"].to_numpy(dtype=bool),
+            gradientScale=self.gradientScales.get(order, UNSCALED),
+        )
 
     def _inflate_order_errors(self, imageMapOrderDF, skySubtractedCCDData):
         """*multiply the uncertainty of every pixel of an order by the local scatter of its sky-fit residuals (DY-1973)*
@@ -3328,6 +3739,29 @@ class subtract_sky:
         imageMapOrderDF.loc[isReleased, "flagged_object_clipped"] = False
         self._rebuild_all_clipped_flag(imageMapOrderDF)
 
+    @staticmethod
+    def _normalised_abs_residuals(imageMapOrder, isUsed, tck):
+        """*the absolute residuals of the sky spline in noise units, in the space the spline was fitted in*
+
+        The spline is fitted to ``flux / slit_normalisation_ratio``, so the residual is that minus the spline, and its
+        noise is ``error / slit_normalisation_ratio`` (DY-2147). With a ratio of 1 this is ``|flux - spline| / error``.
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- order dataframe with ``flux``, ``error``, ``wavelength`` and ``slit_normalisation_ratio``
+        - ``isUsed`` -- boolean series, True for the pixels to measure
+        - ``tck`` -- the fitted spline
+
+        **Return:**
+
+        - ``residuals`` -- series of the absolute residuals of the used pixels. Infinite where the error is 0
+        """
+        used = imageMapOrder.loc[isUsed]
+        spline = _evaluate_sky_spline(used["wavelength"].values, tck)
+        # A FRAME THAT NO FIT HAS GIVEN A RATIO YET IS IN THE SPACE OF THE DATA
+        ratio = used["slit_normalisation_ratio"] if "slit_normalisation_ratio" in used.columns else 1
+        return (used["flux"] / ratio - spline).abs() / (used["error"] / ratio)
+
     def determine_residual_floor(self, imageMapOrder, tck, iteration):
         """*determine residual floor and flag sky-lines*
 
@@ -3365,16 +3799,12 @@ class subtract_sky:
         imageMapOrder["sky_residuals"] = np.nan
         imageMapOrder["sky_residuals_clipped"] = False
         if "flagged_sky_line" not in imageMapOrder.columns:
-            imageMapOrder["flagged_sky_line"] = False
+            imageMapOrder["flagged_sky_line"] = SKY_LINE_NOT_FLAGGED
 
         mask_unclipped = imageMapOrder["flagged_all_clipped"] == False
 
-        # COMPUTE NORMALISED ABSOLUTE RESIDUALS (flux - bspline model) / error
-        imageMapOrder.loc[mask_unclipped, "sky_residuals"] = imageMapOrder.loc[
-            mask_unclipped, "flux"
-        ].values - _evaluate_sky_spline(imageMapOrder.loc[mask_unclipped, "wavelength"].values, tck)
-        imageMapOrder.loc[mask_unclipped, "sky_residuals"] = (
-            imageMapOrder.loc[mask_unclipped, "sky_residuals"].abs() / imageMapOrder.loc[mask_unclipped, "error"]
+        imageMapOrder.loc[mask_unclipped, "sky_residuals"] = self._normalised_abs_residuals(
+            imageMapOrder, mask_unclipped, tck
         )
         # INF ARISES WHEN ERROR == 0 (NO DARK SUBTRACTION); REPLACE WITH 1 TO AVOID MASKING GOOD PIXELS
         # RESTRICTED TO sky_residuals SO NO OTHER COLUMN (E.G. THE FIT WEIGHTS) IS REWRITTEN (DY-1253)
@@ -3433,10 +3863,13 @@ class subtract_sky:
         imageMapOrder.loc[mask_unclipped & mask_skyline, "flagged_sky_line"] = "line"
 
         # FLAG HIGH-FLUX PEAKS THAT WEREN'T CAUGHT BY THE RESIDUAL CRITERION
-        mask_non_skyline = imageMapOrder["flagged_sky_line"] == False
-        sky_flux = imageMapOrder.loc[mask_unclipped & mask_unnoisy, "flux"].values
+        mask_non_skyline = imageMapOrder["flagged_sky_line"] == SKY_LINE_NOT_FLAGGED
+        # THE FLUX IS TAKEN IN THE SPACE THE SPLINE WAS FITTED IN, SO A SLIT GRADIENT DOES NOT MAKE ONE END A PEAK
+        # (DY-2147)
+        fitSpaceFlux = imageMapOrder["flux"] / imageMapOrder.get("slit_normalisation_ratio", 1)
+        sky_flux = fitSpaceFlux[mask_unclipped & mask_unnoisy].values
         sky_flux_threshold = np.median(sky_flux) + 1.5 * sky_flux.std()
-        mask_high_flux = imageMapOrder["flux"] > sky_flux_threshold
+        mask_high_flux = fitSpaceFlux > sky_flux_threshold
         imageMapOrder.loc[
             mask_unclipped & mask_unnoisy & mask_non_skyline & mask_high_flux,
             "flagged_sky_line",
@@ -3540,7 +3973,7 @@ class subtract_sky:
 
         if tck:
             mask_noisy = imageMapOrder["flagged_noisy_region"] == True
-            mask_nonSkyline = imageMapOrder["flagged_sky_line"] == False
+            mask_nonSkyline = imageMapOrder["flagged_sky_line"] == SKY_LINE_NOT_FLAGGED
             mask_skyline = imageMapOrder["flagged_sky_line"].isin(["rise", "fall", "line"])
             mask_skynode = imageMapOrder["flagged_sky_line"].isin(["node"])
             mask_bspline_clipped = imageMapOrder["flagged_bspline_clipped"] == True

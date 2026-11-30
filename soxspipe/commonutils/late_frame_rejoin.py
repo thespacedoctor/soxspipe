@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """
-*Find the sets a late-arriving raw frame belongs to, reset them so they are reduced again, and keep their SOF names*
+*Find the sets a late frame belongs to and the sets built from them, reset them, and keep their names*
 
 Author
 : David Young
@@ -18,10 +18,11 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
+from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
-# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers: THE PACKAGE `__init__` IMPORT ORDER IS
-# LOAD-BEARING, AND THIS MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
+# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers AND offset_frames (WHICH IMPORTS NONE): THE PACKAGE
+# `__init__` IMPORT ORDER IS LOAD-BEARING, AND THIS MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
 
 # THESE TECHNIQUES ARE GROUPED ONE EXPOSURE AT A TIME, SO A LATE FRAME NEVER JOINS AN EXISTING SET. STARE FRAMES
 # ARE GROUPED BY OB SINCE DY-1611, SO A LATE STARE FRAME REJOINS ITS OB'S SET
@@ -101,8 +102,16 @@ def find_rejoined_sofs(
 
     techPlaceholders = _placeholders(len(PER_EXPOSURE_TECHS))
     obTechPlaceholders = _placeholders(len(OB_GROUPED_TECHS))
+    offsetTechPlaceholders = _placeholders(len(OFFSET_TECHNIQUES))
+    # AN OFFSET SKY FRAME IS GROUPED WITH THE FRAMES OF ITS RUN, SO IT TAKES THE RUN'S DPR TYPE (SEE
+    # `get_raw_frames_and_groups`); `offset_run_match_sql` HOLDS THE RULE THAT TIES IT TO THAT RUN
+    runMatch = offset_run_match_sql("r", "run")
     # TABLE NAME CANNOT BE BOUND; CHECKED BY validate_sql_identifier ABOVE
-    sqlQuery = f"""SELECT r.*, s.sof AS member_sof
+    sqlQuery = f"""SELECT r.*, s.sof AS member_sof,
+        CASE WHEN r.`eso dpr type` = ? AND COALESCE(r.`eso dpr tech`, '') IN ({offsetTechPlaceholders})
+            THEN (SELECT run.`eso dpr type` FROM raw_frames_valid AS run
+                  WHERE run.`eso dpr type` != ? AND {runMatch} LIMIT 1)
+        END AS offset_run_type
         FROM raw_frames_valid r
         LEFT JOIN (SELECT DISTINCT sof, filepath FROM {sofMapTable}) s ON s.filepath = r.filepath
         WHERE COALESCE(r.`eso dpr tech`, '--') NOT IN ({techPlaceholders})
@@ -114,7 +123,12 @@ def find_rejoined_sofs(
                 WHERE processed = 0 AND `eso tpl start` IS NOT NULL
             )
         );"""  # noqa: S608
-    frames = pd.read_sql(sqlQuery, con=connection, params=PER_EXPOSURE_TECHS + OB_GROUPED_TECHS)
+    frames = pd.read_sql(
+        sqlQuery,
+        con=connection,
+        params=(SKY_TYPE, *OFFSET_TECHNIQUES, SKY_TYPE, *PER_EXPOSURE_TECHS, *OB_GROUPED_TECHS),
+    )
+    frames = frames.assign(**{"eso dpr type": frames["offset_run_type"].fillna(frames["eso dpr type"])})
     # OB-GROUPED FRAMES SHARE ONE TEMPLATE KEY, SO ANY TEMPLATE RUN OF THE OB MATCHES
     frames = frames.assign(
         rejoin_template=frames["eso tpl start"].where(~frames["eso dpr tech"].isin(OB_GROUPED_TECHS), "")
@@ -271,12 +285,12 @@ def status_columns(connection: sqlite3.Connection) -> list[str]:
 def reset_rejoined_sofs(
     connection: sqlite3.Connection,
     sofMapTable: str,
-    rejoined: Mapping[str, SetClaim],
+    sofsToReset: Mapping[str, SetClaim],
     workspaceRoot: str | os.PathLike,
     validateOwnedPath: Callable[[Path, Path, str], Path],
     log: logging.Logger,
 ) -> list[Path]:
-    """*queue rejoined SOFs to be grouped and reduced again*
+    """*queue rejoined SOFs, and the SOFs built from them, to be grouped and reduced again*
 
     Marks each SOF's products incomplete with this session's status and `set_first_file` cleared, frees its raw
     frames to be grouped again, and drops its rows from the SOF map and the raw frame sets. The `product_frames`
@@ -287,7 +301,7 @@ def reset_rejoined_sofs(
 
     - ``connection`` -- open connection to the workspace database
     - ``sofMapTable`` -- the current session's `sof_map_<id>` table
-    - ``rejoined`` -- the result of `find_rejoined_sofs`
+    - ``sofsToReset`` -- the SOFs to queue: the result of `find_rejoined_sofs`, with the result of `find_consumer_sofs`
     - ``workspaceRoot`` -- the workspace root; no file outside it is deleted
     - ``validateOwnedPath`` -- `data_organiser._validate_owned_path`, passed in to avoid a circular import
     - ``log`` -- logger
@@ -297,12 +311,12 @@ def reset_rejoined_sofs(
     - ``stalePaths`` -- the validated product and `_ERROR.log` paths to delete once the changes are committed
     """
     sofMapTable = validate_sql_identifier(sofMapTable, "sof map table name")
-    sofs = sorted(rejoined)
+    sofs = sorted(sofsToReset)
     if not sofs:
         return []
 
     _clear_product_state(connection, sofMapTable, sofs)
-    filepaths = sorted({filepath for _, members in rejoined.values() for filepath in members})
+    filepaths = sorted({filepath for _, members in sofsToReset.values() for filepath in members})
     for chunk in _chunks(filepaths):
         # `_placeholders` IS ALWAYS LITERAL `?` MARKS; THE VALUES ARE BOUND
         connection.execute(
@@ -440,6 +454,12 @@ def pin_rejoined_sof_names(rawGroups, rejoined: Mapping[str, SetClaim]):
     return pinnedGroups
 
 
+def _format_summary(sofs: Iterable[str], description: str) -> str:
+    """*return the one-line message that counts the SOFs, says what happened to them, and names them in order*"""
+    names = sorted(sofs)
+    return f"{len(names)} SOF(S) {description}: {', '.join(names)}"
+
+
 def format_rejoin_summary(sofs: Iterable[str]) -> str:
     """*return the one-line message naming the SOFs that were regrouped*
 
@@ -451,5 +471,87 @@ def format_rejoin_summary(sofs: Iterable[str]) -> str:
 
     - ``summary`` -- the message
     """
-    names = sorted(sofs)
-    return f"{len(names)} SOF(S) GAINED LATE-ARRIVING FRAMES AND WILL BE REDUCED AGAIN: {', '.join(names)}"
+    return _format_summary(sofs, "GAINED LATE-ARRIVING FRAMES AND WILL BE REDUCED AGAIN")
+
+
+def _product_filepaths(connection: sqlite3.Connection, sofs: Sequence[str]) -> list[str]:
+    """*read the filepaths of the products that each SOF in ``sofs`` makes, leaving out placeholder rows*"""
+    filepaths: set[str] = set()
+    for chunk in _chunks(sofs):
+        # `_placeholders` IS ALWAYS LITERAL `?` MARKS; THE VALUES ARE BOUND
+        sqlQuery = (
+            f"SELECT DISTINCT filepath FROM product_frames WHERE sof IN ({_placeholders(len(chunk))}) "  # noqa: S608
+            "AND filepath IS NOT NULL AND file != ?;"
+        )
+        filepaths.update(row[0] for row in connection.execute(sqlQuery, (*chunk, PLACEHOLDER_PRODUCT_FILE)))
+    return sorted(filepaths)
+
+
+def _sofs_that_list(connection: sqlite3.Connection, sofMapTable: str, filepaths: Sequence[str]) -> set[str]:
+    """*read the SOFs of one session's SOF map that list any of ``filepaths`` as an input*"""
+    sofs: set[str] = set()
+    for chunk in _chunks(filepaths):
+        # TABLE NAME CANNOT BE BOUND; CHECKED BY validate_sql_identifier BY THE CALLER. THE VALUES ARE BOUND
+        sqlQuery = (
+            f"SELECT DISTINCT sof FROM {sofMapTable} "  # noqa: S608
+            f"WHERE sof IS NOT NULL AND filepath IN ({_placeholders(len(chunk))});"
+        )
+        sofs.update(row[0] for row in connection.execute(sqlQuery, tuple(chunk)))
+    return sofs
+
+
+def find_consumer_sofs(
+    connection: sqlite3.Connection, sofMapTable: str, rootSofs: Iterable[str], log: logging.Logger
+) -> dict[str, SetClaim]:
+    """*find every SOF that took a product of ``rootSofs`` as an input, directly or through other products*
+
+    A consumer lists the product of the SOF it takes in its own rows of the session's SOF map. The search repeats for
+    the products of each consumer found, until no new consumer turns up. Only the session that owns ``sofMapTable``
+    is searched. A consumer with no raw frame in the map, or with no row in `product_frames` to name its recipe, is
+    left out and logged as a warning, because it cannot be grouped again.
+
+    **Key Arguments:**
+
+    - ``connection`` -- open connection to the workspace database
+    - ``sofMapTable`` -- the current session's `sof_map_<id>` table, or a copy of it taken before the build dropped
+      the SOFs that use a failed product (checked again by `validate_sql_identifier`)
+    - ``rootSofs`` -- the SOF names to start from, for example the result of `find_rejoined_sofs`; they are never
+      returned
+    - ``log`` -- logger
+
+    **Return:**
+
+    - ``consumers`` -- SOF name to (recipe, frozenset of the raw frame filepaths the SOF holds), sorted by name
+    """
+    sofMapTable = validate_sql_identifier(sofMapTable, "sof map table name")
+    roots = set(rootSofs)
+    found: set[str] = set()
+    frontier = sorted(roots)
+    while frontier:
+        consumers = _sofs_that_list(connection, sofMapTable, _product_filepaths(connection, frontier)) - roots - found
+        found |= consumers
+        frontier = sorted(consumers)
+    if not found:
+        return {}
+
+    members = read_set_members(connection, sofMapTable)
+    for sof in sorted(found - members.keys()):
+        log.warning(
+            f"late_frame_rejoin: `{sof}` uses a product that will be rebuilt, but it has no raw frame in the SOF map "
+            "or no row in `product_frames`, so it was not queued again"
+        )
+    return {sof: members[sof] for sof in sorted(found) if sof in members}
+
+
+def format_requeue_summary(sofs: Iterable[str]) -> str:
+    """*return the one-line message naming the SOFs that are reduced again because a product they use was rebuilt*
+
+    **Key Arguments:**
+
+    - ``sofs`` -- the names of the consumer SOFs that were queued again
+
+    **Return:**
+
+    - ``summary`` -- the message
+    """
+    return _format_summary(sofs, "USE A PRODUCT THAT WILL BE REBUILT AND WILL BE REDUCED AGAIN")

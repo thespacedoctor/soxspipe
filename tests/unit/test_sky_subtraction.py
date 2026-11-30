@@ -12,7 +12,7 @@ from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 from scipy.interpolate import splrep
 
-from soxspipe.commonutils.subtract_sky import _sliding_mean, subtract_sky
+from soxspipe.commonutils.subtract_sky import SKY_LINE_NOT_FLAGGED, _sliding_mean, subtract_sky
 from tests.factories import instrument_header
 
 pytestmark = pytest.mark.unit
@@ -169,6 +169,8 @@ def test_subtract_runs_one_order_workflow_and_returns_finite_product_frames(
             "aggressive_object_masking": False,
             # THE FIT STAGES ARE STUBBED, SO THE OBJECT-WING REFIT (DY-1279) HAS NO CLIPPING COLUMNS TO READ
             "object_wing_correction": False,
+            # THE FIT STAGES ARE STUBBED, SO THE ERROR INFLATION (DY-1973) HAS NO CLIPPING COLUMNS TO READ
+            "sky_error_inflation": False,
             "sky_model_qc_plot": False,
         }
     }
@@ -225,6 +227,8 @@ def test_subtract_records_order_and_frame_qc_products_when_requested(
             "aggressive_object_masking": False,
             # THE FIT STAGES ARE STUBBED, SO THE OBJECT-WING REFIT (DY-1279) HAS NO CLIPPING COLUMNS TO READ
             "object_wing_correction": False,
+            # THE FIT STAGES ARE STUBBED, SO THE ERROR INFLATION (DY-1973) HAS NO CLIPPING COLUMNS TO READ
+            "sky_error_inflation": False,
             "sky_model_qc_plot": True,
         }
     }
@@ -493,7 +497,7 @@ def test_residual_floor_normalises_errors_and_flags_local_excess(
     assert result.loc[5, "sky_residuals"] == 1.0
     assert np.isfinite(result["sky_residuals"]).all()
     assert result.loc[10, "flagged_sky_line"] == "line"
-    assert result.loc[0, "flagged_sky_line"] == False
+    assert result.loc[0, "flagged_sky_line"] == SKY_LINE_NOT_FLAGGED
     assert not result["flagged_noisy_region"].any()
 
 
@@ -636,6 +640,8 @@ def test_subtract_assembles_modelled_order_and_optionally_registers_qc_plot(
             "aggressive_object_masking": False,
             # THE FIT STAGES ARE STUBBED, SO THE OBJECT-WING REFIT (DY-1279) HAS NO CLIPPING COLUMNS TO READ
             "object_wing_correction": False,
+            # THE FIT STAGES ARE STUBBED, SO THE ERROR INFLATION (DY-1973) HAS NO CLIPPING COLUMNS TO READ
+            "sky_error_inflation": False,
             "bspline_order": 3,
             "clip-slit-edge-fraction": 0.1,
             "sky_model_qc_plot": writeQCPlot,
@@ -749,6 +755,8 @@ def _one_order_subtractor(log: object) -> subtract_sky:
             "aggressive_object_masking": False,
             # THE FIT STAGES ARE STUBBED, SO THE OBJECT-WING REFIT (DY-1279) HAS NO CLIPPING COLUMNS TO READ
             "object_wing_correction": False,
+            # THE FIT STAGES ARE STUBBED, SO THE ERROR INFLATION (DY-1973) HAS NO CLIPPING COLUMNS TO READ
+            "sky_error_inflation": False,
             "sky_model_qc_plot": False,
         }
     }

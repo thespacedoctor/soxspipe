@@ -9,11 +9,13 @@ Date Created
 : January 22, 2020
 """
 
-################# GLOBAL IMPORTS ####################
+from __future__ import annotations
 
+################# GLOBAL IMPORTS ####################
 import os
 import sqlite3
 import sys
+from typing import Any
 
 from soxspipe.commonutils import detector_lookup, filenamer, keyword_lookup, subtract_background
 from soxspipe.commonutils.scratch import (
@@ -30,11 +32,20 @@ from soxspipe.commonutils.scratch import (
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from soxspipe.commonutils.sqlite_dataframe_writer import write_dataframe_to_sqlite
 
+# THE `_STD_` RULE THAT NAMES A STANDARD-STAR SOF. ANOTHER LEAF MODULE, WITH NO IMPORTS AT MODULE LEVEL
+from soxspipe.commonutils.stare_mode import is_standard_input
+
 # THE "CALLER DID NOT PASS THIS KEYWORD" SENTINEL USED BY THE add_qc AND
 # add_product DELEGATORS BELOW. IMPORTED FROM `toolkit` RATHER THAN REDEFINED
 # HERE SO THE DELEGATORS FORWARD THE SAME OBJECT `append_qc` AND
 # `append_product` TEST FOR, AND SO A CALLER MAY PASS `OMITTED` EXPLICITLY.
-from soxspipe.commonutils.toolkit import OMITTED
+from soxspipe.commonutils.toolkit import OMITTED, PREPARED_FRAME_KEYWORD
+from soxspipe.commonutils.unusable_flat_pixels import (
+    flag_unusable_pixels,
+    neutralise_unusable_flat,
+    unusable_flat_pixel_mask,
+)
+from soxspipe.commonutils.workspace_paths import expand_workspace_root
 
 os.environ["TERM"] = "vt100"
 
@@ -66,6 +77,10 @@ def _image_stats(dat):
     return (dat.min(), dat.max(), dat.mean(), dat.std())
 
 
+class RecipeProductExistsError(FileExistsError):
+    """A recipe refused to run because its product, or the error log of an earlier failed run, is already in place."""
+
+
 class base_recipe:
     """
     The base recipe class which all other recipes inherit
@@ -81,6 +96,7 @@ class base_recipe:
     - ``command`` -- the command called to run the recipe
     - ``debug`` -- debug mode. True or False. Default *False*
     - ``turnOffMP`` -- turn off multiprocessing. True or False. Default *False*
+    - ``productNameMarker`` -- a marker the product file names carry after the SOF name. Default "" (no marker)
 
 
     **Usage**
@@ -95,6 +111,17 @@ class base_recipe:
     defaultRon = None
     # THE COSMIC-RAY MASK PRODUCT WRITTEN BY FRAME PREPARATION, WAITING TO BE REGISTERED BY THE FIRST `report_output`
     cosmicRayProduct = None
+    # A MARKER THE PRODUCT FILE NAMES CARRY AFTER THE SOF NAME, SO TWO REDUCTIONS OF ONE SOF NEVER SHARE A FILE NAME
+    # (DY-2194). DATABASE AND QC KEYS KEEP THE BARE SOF NAME. A CLASS ATTRIBUTE, SO A RECIPE OBJECT BUILT WITHOUT
+    # `__init__` HAS ONE TOO
+    productNameMarker = ""
+    # THE ARM OF THE INPUT FRAMES, SET WHEN THEY ARE VERIFIED. A CLASS ATTRIBUTE, SO A RECIPE OBJECT BUILT WITHOUT
+    # `__init__` READS AS NO ARM (DY-2322)
+    arm = None
+    # WHETHER A NIR RECIPE SUBTRACTS THE MASTER DARK IN THE SOF. A SOXS RECIPE THEN ADDS THE DARK'S NOISE TO ITS SKY
+    # FIT (THE READ NOISE ITSELF COMES FROM THE FRAME'S NDSAMPLES, DY-2341); AN X-SHOOTER RECIPE TAKES ITS READ NOISE
+    # FROM THE DARK. A NODDING RECIPE SETS IT FALSE, AS A-B REMOVES THE DARK (DY-2335)
+    usesMasterDarkReadNoise: bool = True
 
     def __init__(
         self,
@@ -107,14 +134,18 @@ class base_recipe:
         command=False,
         debug=False,
         turnOffMP=False,
+        productNameMarker="",
     ):
         import tempfile
 
         import matplotlib
         import pandas as pd
 
+        from soxspipe.commonutils.toolkit import ignore_expected_library_warnings
+
         log.debug("instantiating a new '__init__' object")
         self.recipeName = recipeName
+        self.productNameMarker = productNameMarker
         # Merge before any constructor work reads settings.  Keep the merge
         # non-mutating so callers can safely reuse their input dictionary.
         settings = {**self._advanced_settings(), **settings}
@@ -130,7 +161,10 @@ class base_recipe:
 
         self.darkDetrendWarningIssued2 = False
 
-        if isinstance(inputFrames, str) and "_STD_" in inputFrames:
+        # EVERY REDUCTION PATH BUILDS A RECIPE, INCLUDING SPAWNED WORKERS, WHICH DO NOT INHERIT THE PARENT'S FILTERS
+        ignore_expected_library_warnings()
+
+        if is_standard_input(inputFrames):
             self.recipeName = self.recipeName.replace("soxs-nod", "soxs-nod-std")
             self.recipeName = self.recipeName.replace("soxs-stare", "soxs-stare-std")
             self.recipeName = self.recipeName.replace("soxs-offset", "soxs-offset-std")
@@ -160,14 +194,11 @@ class base_recipe:
         register_scratch_directory(self.outDir)
 
         # FIND THE CURRENT SESSION
-        from os.path import expanduser
-
-        home = expanduser("~")
         from soxspipe.commonutils import data_organiser
 
         do = data_organiser(
             log=self.log,
-            rootDir=self.settings["workspace-root-dir"].replace("~", home),
+            rootDir=expand_workspace_root(self.settings["workspace-root-dir"]),
             dbConnect=False,
         )
         self.currentSession, allSessions = do.session_list(silent=True)
@@ -177,7 +208,7 @@ class base_recipe:
         self.conn = None
         self.status = None
         if not self.turnOffMP:
-            self._open_session_database(home)
+            self._open_session_database()
 
         # DATAFRAMES TO COLLECT QCs AND PRODUCTS
         self.qc, self.products = self._empty_qc_and_product_tables(pd)
@@ -202,6 +233,16 @@ class base_recipe:
         self.generateReponseCurve = False
 
         return
+
+    @property
+    def productStem(self) -> str:  # noqa: N802
+        """*the stem of every product file name: the SOF name followed by the product-name marker*
+
+        **Return:**
+
+        - ``productStem`` -- the SOF name and the marker
+        """
+        return f"{self.sofName}{self.productNameMarker}"
 
     @property
     def runSerially(self) -> bool:  # noqa: N802
@@ -244,7 +285,7 @@ class base_recipe:
 
         Sets ``self.sofName``, ``self.productPath``, ``self.startNightDate`` and
         ``self.log``. A product or an error log already in place raises
-        ``FileExistsError`` unless ``overwrite`` is set. That refusal applies to
+        ``RecipeProductExistsError`` (a ``FileExistsError``) unless ``overwrite`` is set. That refusal applies to
         a ``.sof`` input only.
 
         A list of frame paths or a directory has no ``.sof`` name to read, so
@@ -263,7 +304,12 @@ class base_recipe:
         # CHECK IF PRODUCT ALREADY EXISTS
         if inputFrames and not isinstance(inputFrames, list) and inputFrames.split(".")[-1].lower() == "sof":
             self.sofName = os.path.basename(inputFrames).replace(".sof", "")
-            self.productPath, self.startNightDate = toolkit.predict_product_path(inputFrames, self.recipeName)
+            self.productPath, self.startNightDate = toolkit.predict_product_path(
+                inputFrames,
+                self.recipeName,
+                self.productNameMarker,
+                outputDir=self.settings["workspace-root-dir"],
+            )
             errorLog = os.path.splitext(self.productPath)[0] + "_ERROR.log"
             basename = os.path.basename(self.productPath)
 
@@ -272,7 +318,7 @@ class base_recipe:
                     print(
                         f"This recipe previously failed (see `{basename}`). To rerun the recipe, run the recipe command with the overwrite flag (-x)."
                     )
-                raise FileExistsError(
+                raise RecipeProductExistsError(
                     f"This recipe previously failed (see `{basename}`). To rerun the recipe, run the recipe command with the overwrite flag (-x)."
                 )
             if not overwrite and self._complete_product_exists(log):
@@ -281,7 +327,7 @@ class base_recipe:
                     print(
                         f"The product of this recipe already exists: `{basename}`. To overwrite this product, rerun the pipeline command with the overwrite flag (-x)."
                     )
-                raise FileExistsError(
+                raise RecipeProductExistsError(
                     f"The product of this recipe already exists: `{basename}`. To overwrite this product, rerun the pipeline command with the overwrite flag (-x)."
                 )
 
@@ -296,21 +342,18 @@ class base_recipe:
 
         return
 
-    def _open_session_database(self, home):
+    def _open_session_database(self):
         """*open the workspace database and mark this recipe as failed until it completes*
-
-        **Key Arguments:**
-
-        - ``home`` -- the user's home directory, used to expand the workspace path
 
         Sets ``self.conn`` and ``self.status``. The stored status is set to
         'fail' up front, so a recipe that crashes leaves a failure behind
-        rather than its previous result.
+        rather than its previous result. If that write errors, the connection
+        is closed and a ``RuntimeError`` stops the recipe (DY-2263).
         """
-        import sqlite3 as sql
+        from soxspipe.commonutils.workspace_database import connect_workspace_database
 
         if self.currentSession and self.sofName:
-            self.sessionDb = self.settings["workspace-root-dir"].replace("~", home) + "/soxspipe.db"
+            self.sessionDb = expand_workspace_root(self.settings["workspace-root-dir"]) + "/soxspipe.db"
 
             def dict_factory(cursor, row):
                 d = {}
@@ -318,17 +361,7 @@ class base_recipe:
                     d[col[0]] = row[idx]
                 return d
 
-            self.conn = sql.connect(
-                self.sessionDb,
-                check_same_thread=False,
-                timeout=300,
-                autocommit=True,
-            )
-            c = self.conn.cursor()
-            c.execute("PRAGMA busy_timeout = 100000")
-            c.execute("PRAGMA synchronous = OFF")
-
-            self.conn.row_factory = dict_factory
+            self.conn = connect_workspace_database(self.sessionDb, rowFactory=dict_factory)
 
         # SET RECIPE TO 'FAIL' AND SWITCH TO 'PASS' ONLY IF RECIPE COMPLETES
         if self.conn:
@@ -343,17 +376,51 @@ class base_recipe:
             statusColumn = validate_sql_identifier(f"status_{self.currentSession}", "session status column")
             sqlQuery = f"select {statusColumn} as status from product_frames where sof = ?"  # noqa: S608
             c.execute(sqlQuery, (f"{self.sofName}.sof",))
-            try:
-                self.status = c.fetchone()["status"]
-                sqlQuery = f"update product_frames set {statusColumn} = 'fail' where sof = ?"  # noqa: S608
-                c.execute(sqlQuery, (f"{self.sofName}.sof",))
-            except (sqlite3.Error, TypeError) as e:
-                self.log.warning(f"__init__: `self.status = c.fetchone()['status']` failed, continuing: {e}")
+            row = c.fetchone()
+            if row is None:
+                # NO ROW FOR THIS SOF, SO NO EARLIER STATUS CAN GO STALE
+                self.log.warning(
+                    f"__init__: `self.status = c.fetchone()['status']` failed, continuing: "
+                    f"no product_frames row for `{self.sofName}.sof`"
+                )
                 self.status = None
+            else:
+                self.status = row["status"]
+                self._write_start_of_run_fail_status(c, statusColumn)
 
             c.close()
 
         return
+
+    def _write_start_of_run_fail_status(self, cursor: sqlite3.Cursor, statusColumn: str) -> None:
+        """*write* ``fail`` *to this recipe's product row, and stop the recipe if the write errors*
+
+        **Key Arguments:**
+
+        - ``cursor`` -- a cursor on the open workspace database
+        - ``statusColumn`` -- the validated name of the session status column
+
+        A recipe that ran on without the write could crash before ``clean_up`` and leave the ``pass`` of an
+        earlier run in place, so downstream recipes would trust a product that the last run did not finish. The
+        connection is closed before the error is raised, and the write is not retried: the connection
+        already waits for the busy timeout (DY-2263).
+        """
+        sofFile = f"{self.sofName}.sof"
+        sqlQuery = f"update product_frames set {statusColumn} = 'fail' where sof = ?"  # noqa: S608
+        try:
+            cursor.execute(sqlQuery, (sofFile,))
+        except sqlite3.Error as e:
+            from contextlib import suppress
+
+            # BEST-EFFORT CLEANUP, SO A FAILING CLOSE CANNOT HIDE THE WRITE ERROR
+            with suppress(sqlite3.Error):
+                cursor.close()
+            with suppress(sqlite3.Error):
+                self.conn.close()
+            raise RuntimeError(
+                f"The recipe could not write the `fail` status for `{sofFile}` to the workspace database "
+                f"and was stopped, because a crash would leave the status of an earlier run in place: {e}"
+            ) from e
 
     def _advanced_settings(self):
         """*read the advanced settings shipped with the package*
@@ -445,15 +512,14 @@ class base_recipe:
         self.log.debug("starting the ``_prepare_single_frame`` method")
 
         import logging
-        import warnings
 
         import ccdproc
         from astropy import units as u
 
         from soxspipe.commonutils import toolkit
-        from soxspipe.commonutils.fits_headers import read_ccd
+        from soxspipe.commonutils.fits_headers import read_ccd, set_header_card
+        from soxspipe.commonutils.read_noise import SCIENCE_RON_CARD
 
-        warnings.filterwarnings(action="ignore")
         logging.captureWarnings(True)
 
         kw = self.kw
@@ -486,20 +552,26 @@ class base_recipe:
                 self.log.info(f"{filepath} is a FITS Binary Table")
                 return filepath
 
-        # CHECK THE NUMBER OF EXTENSIONS IS ONLY 1 AND "SXSPRE" DOES NOT
+        # CHECK THE NUMBER OF EXTENSIONS IS ONLY 1 AND THE PREPARED-FRAME MARKER DOES NOT
         # EXIST. i.e. THIS IS A RAW UNTOUCHED FRAME
-        if len(frame.to_hdu()) > 1 or "SXSPRE" in frame.header:
+        if len(frame.to_hdu()) > 1 or PREPARED_FRAME_KEYWORD in frame.header:
             return filepath
 
         # MANIPULATE XSH DATA
         frame = self.xsh2soxs(frame)
+        # THE PRESCAN IS TRIMMED AWAY, SO ITS NOISE IS MEASURED FIRST
+        prescanRon = self._measure_prescan_read_noise(frame, filepath)
         frame = self._trim_frame(frame)
 
         # CORRECT FOR GAIN - CONVERT DATA FROM ADU TO ELECTRONS
         frame = ccdproc.gain_correct(frame, dp["gain"], add_keyword=None)
         toolkit.frame_to_32(frame)
 
-        frame = self._add_uncertainty_map(frame)
+        frame = self._add_uncertainty_map(frame, readNoise=prescanRon)
+        if prescanRon is not None:
+            set_header_card(
+                frame.header, SCIENCE_RON_CARD, prescanRon, "[e-] RON of the science frame, from its prescan"
+            )
 
         frame.mask = self._bad_pixel_mask(frame)
 
@@ -529,37 +601,48 @@ class base_recipe:
         self.log.debug("completed the ``_prepare_single_frame`` method")
         return filePath
 
-    def _add_uncertainty_map(self, frame):
+    def _add_uncertainty_map(self, frame, readNoise=None):
         """*add the uncertainty extension to a gain-corrected frame*
 
         **Key Arguments:**
 
         - ``frame`` -- the gain-corrected frame (CCDData object)
+        - ``readNoise`` -- the read noise (e-) of this frame, measured from its prescan. Default *None*, for the
+          read noise of the reduction (``self.detectorParams["ron"]``)
 
         **Return:**
 
         - ``frame`` -- the frame with its uncertainty extension populated
 
         A bias frame's uncertainty is the readnoise alone. Every other frame
-        also carries the photon noise of its own counts.
+        also carries the photon noise of its own counts. A frame that is the
+        mean of NDIT integrations has its variance divided by NDIT (DY-2317).
         """
         import ccdproc
         import numpy as np
+        from astropy import units as u
 
         from soxspipe.commonutils import toolkit
+        from soxspipe.commonutils.ndit import read_ndit
 
         kw = self.kw
         dp = self.detectorParams
+        ron = dp["ron"] if readNoise is None else readNoise * u.electron
 
         # GENERATE UNCERTAINTY MAP AS EXTENSION
         if frame.header[kw("DPR_TYPE")] == "BIAS":
             # ERROR IS ONLY FROM READNOISE FOR BIAS FRAMES
-            errorMap = np.ones_like(frame.data).astype(np.float32) * dp["ron"].astype(np.float32)
+            errorMap = np.ones_like(frame.data).astype(np.float32) * ron.astype(np.float32)
             # errorMap = StdDevUncertainty(errorMap)
             frame.uncertainty = errorMap.astype(np.float32)
         else:
             # GENERATE UNCERTAINTY MAP AS EXTENSION
-            frame = ccdproc.create_deviation(frame, readnoise=dp["ron"], disregard_nan=True, add_keyword=None)
+            frame = ccdproc.create_deviation(frame, readnoise=ron, disregard_nan=True, add_keyword=None)
+
+        # A RAW NIR FILE IS THE MEAN OF ITS NDIT INTEGRATIONS, SO BOTH THE POISSON AND THE READ-NOISE TERMS SCALE
+        ndit = read_ndit(frame.header, kw, self.log)
+        if ndit > 1:
+            frame.uncertainty.array = frame.uncertainty.array / np.float32(np.sqrt(ndit))
         toolkit.frame_to_32(frame)
 
         return frame
@@ -745,7 +828,7 @@ class base_recipe:
 
         # OBSERVATION ORDER, NOT THE ORDER THE FRAMES WERE LISTED IN, SO THE EXTENSIONS ARE ALWAYS IN THE SAME ORDER
         entries = sorted(self.cosmicRayMasks, key=cosmic_ray_entry_order)
-        filename = f"{self.sofName}_LACOSMIC_MASK.fits"
+        filename = f"{self.productStem}_LACOSMIC_MASK.fits"
         filePath = os.path.join(self.qcDir, filename)
         cosmic_ray_mask_hdulist(entries).writeto(filePath, overwrite=True)
 
@@ -811,6 +894,7 @@ class base_recipe:
             fits_frame_stem,
             is_fits_frame,
         )
+        from soxspipe.commonutils.fits_headers import set_header_card
 
         if save:
             outDir = self.workspaceRootPath
@@ -818,10 +902,7 @@ class base_recipe:
             outDir = self.outDir
 
         # INJECT THE PRE KEYWORD
-        frame.header["SXSPRE"] = (
-            toolkit.utcnow_string(microseconds=True),
-            "UTC timestamp",
-        )
+        set_header_card(frame.header, PREPARED_FRAME_KEYWORD, toolkit.utcnow_string(microseconds=True), "UTC timestamp")
 
         # RECURSIVELY CREATE MISSING DIRECTORIES
         if not os.path.exists(outDir):
@@ -1285,6 +1366,8 @@ class base_recipe:
         import numpy as np
         from astropy import units as u
 
+        from soxspipe.commonutils.read_noise import in_electrons
+
         kw = self.kw
 
         def is_missing(value: object) -> bool:
@@ -1299,7 +1382,7 @@ class base_recipe:
         ]
         # UNIQUE VALUES IN ORDER OF FIRST APPEARANCE
         ron = list(dict.fromkeys(rawRon))
-        self.defaultRon = float(getattr(self.detectorParams["ron"], "value", self.detectorParams["ron"]))
+        self.defaultRon = in_electrons(self.detectorParams["ron"])
         self.rawHeaderRon = float(ron[0]) if len(ron) and ron[0] else None
 
         # MIXED NOISE
@@ -1320,15 +1403,18 @@ class base_recipe:
         return
 
     def _apply_measured_read_noise(self):
-        """*replace the nominal read noise with the one measured on the master frame the SOF names*
+        """*set the read noise from the sample count of the SOXS NIR frames, or the master frame the SOF names*
 
-        UVB and VIS frames use the master bias (``MASTER_BIAS_<arm>``); NIR frames use the master dark
-        (``MASTER_DARK_NIR``). A UVB/VIS SOF never takes its read noise from a master dark. Without that master frame
-        in the SOF, or for any other arm, the nominal read noise stays. Otherwise ``self.detectorParams["ron"]`` is set
-        to the single-frame read noise, which the prepared uncertainty and the bias-pedestal correction use. The master
-        frame's noise reaches a detrended frame through ``ccdproc.subtract_bias`` or ``ccdproc.subtract_dark``, so it
-        is not added here. The sky-subtraction noise model has no such propagation; ``self.readNoise.skyFit`` holds
-        the value it needs (DY-1458, DY-1581).
+        A SOXS NIR recipe looks the read noise up from the ``ESO DET NDSAMPLES`` of its own raw frames, with or
+        without a master dark in the SOF, through ``_apply_ndsamples_read_noise`` (DY-2341). Every other case takes
+        it from a master frame: UVB and VIS frames from the master bias (``MASTER_BIAS_<arm>``), X-Shooter NIR
+        frames from the master dark (``MASTER_DARK_NIR``). A UVB/VIS SOF never takes its read noise from a master
+        dark, and neither does an X-Shooter NIR recipe with ``usesMasterDarkReadNoise`` False (the nodding recipe,
+        DY-2335). Without that master frame in the SOF, the nominal read noise stays. Otherwise
+        ``self.detectorParams["ron"]`` is set to the single-frame read noise, which the prepared uncertainty and the
+        bias-pedestal correction use. The master frame's noise reaches a detrended frame through
+        ``ccdproc.subtract_bias`` or ``ccdproc.subtract_dark``, so it is not added here. The sky-subtraction noise
+        model has no such propagation; ``self.readNoise.skyFit`` holds the value it needs (DY-1458, DY-1581).
         """
         from astropy import units as u
         from astropy.io import fits
@@ -1336,24 +1422,19 @@ class base_recipe:
         from soxspipe.commonutils.read_noise import SOURCE_MASTER_BIAS, SOURCE_MASTER_DARK, resolve_read_noise
 
         arm = self.arm.upper()
+        if arm == "NIR" and self.settings.get("instrument", "soxs") == "soxs":
+            self._apply_ndsamples_read_noise()
+            return
         if arm in ("UVB", "VIS"):
             masterCatg, masterLabel, masterPlural = f"MASTER_BIAS_{arm}", SOURCE_MASTER_BIAS, "master biases"
-        elif arm == "NIR":
+        elif arm == "NIR" and self.usesMasterDarkReadNoise:
             masterCatg, masterLabel, masterPlural = "MASTER_DARK_NIR", SOURCE_MASTER_DARK, "master darks"
         else:
             return
 
-        masterPaths = self.inputFrames.files_filtered(include_path=True, **{self.kw("PRO_CATG"): masterCatg})
-        if not len(masterPaths):
+        masterPath = self._select_master_frame(masterCatg, masterPlural)
+        if masterPath is None:
             return
-
-        # SORT SO THE CHOICE DOES NOT DEPEND ON DIRECTORY ORDER
-        masterPath = sorted(masterPaths)[-1]
-        if len(masterPaths) > 1:
-            self.log.warning(
-                f"The SOF names {len(masterPaths)} {masterPlural}; the read noise is taken from "
-                f"{os.path.basename(masterPath)}."
-            )
 
         try:
             masterHeader = fits.getheader(masterPath)
@@ -1364,7 +1445,95 @@ class base_recipe:
         self.readNoise = resolve_read_noise(
             masterHeader, self.rawHeaderRon, self.defaultRon, self.kw, self.log, masterLabel=masterLabel
         )
+        # THE MASTER DARK'S QC RAW RON IS TAKEN AS THE NOISE OF ONE INTEGRATION. A MASTER BUILT FROM NDIT > 1 DARKS
+        # (X-SHOOTER NIR ONLY; EVERY SOXS DARK IS NDIT 1) WOULD NEED IT SCALED BY SQRT(NDIT) OF THE MASTER
+        # (DY-2317, DY-2322)
         self.detectorParams["ron"] = self.readNoise.singleFrame * u.electron
+
+        return
+
+    def _extraction_read_noise(self, frame: Any = None) -> float:
+        """*the read noise of one integration (e-) that the Horne extraction uses for its sky-line signal-to-noise*
+
+        **Key Arguments:**
+
+        - ``frame`` -- the frame the extraction works on. Default *None*
+
+        **Return:**
+
+        - ``readNoise`` -- the prescan read noise of the frame when it has one (DY-2437). Otherwise the ``ron`` of
+          the recipe's detector parameters, which the read-noise lookup (the ``ESO DET NDSAMPLES`` table for SOXS NIR)
+          has set, as a plain float (DY-2323)
+        """
+        from soxspipe.commonutils.read_noise import in_electrons
+
+        if frame is not None:
+            return self._frame_read_noise(frame)
+        return in_electrons(self.detectorParams["ron"])
+
+    def _select_master_frame(self, masterCatg, masterPlural):
+        """*pick the master frame of a product category from the SOF, warning when it names several*
+
+        **Key Arguments:**
+
+        - ``masterCatg`` -- the ``PRO_CATG`` of the master frame, e.g. ``MASTER_DARK_NIR``
+        - ``masterPlural`` -- what several of them are called in the warning
+
+        **Return:**
+
+        - ``masterPath`` -- the path of the last master frame by name, so the choice does not depend on directory
+          order, or *None* when the SOF names none
+        """
+        masterPaths = self.inputFrames.files_filtered(include_path=True, **{self.kw("PRO_CATG"): masterCatg})
+        if not len(masterPaths):
+            return None
+
+        masterPath = sorted(masterPaths)[-1]
+        if len(masterPaths) > 1:
+            self.log.warning(
+                f"The SOF names {len(masterPaths)} {masterPlural}; the read noise is taken from "
+                f"{os.path.basename(masterPath)}."
+            )
+        return masterPath
+
+    def _apply_ndsamples_read_noise(self):
+        """*set the SOXS NIR read noise from the up-the-ramp sample count of the raw frames (DY-2341)*
+
+        ``self.detectorParams["ron"]`` is the table value at the ``ESO DET NDSAMPLES`` of the raw frames, whether or
+        not the SOF names a master dark; the dark's ``QC RAW RON`` sets nothing. ``self.readNoise.skyFit`` adds the
+        noise of the master dark that the recipe subtracts. A nodding recipe (``usesMasterDarkReadNoise`` False)
+        subtracts none, as A-B removes it, so its sky fit is the frame's own read noise. A SOF with no raw frame
+        keeps the detector read noise.
+        """
+        import numpy as np
+        from astropy import units as u
+
+        from soxspipe.commonutils.read_noise import resolve_nir_read_noise
+
+        kw = self.kw
+        summary = self.inputFrames.summary
+        # A SETTINGS FILE WITH ITS OWN summary-keys HAS NO SAMPLE-COUNT COLUMN: EVERY FRAME THEN HAS NO CARD
+        counts = summary[kw("DET_NDSAMPLES")] if kw("DET_NDSAMPLES") in summary.colnames else [None] * len(summary)
+        rawFrames = [
+            (os.path.basename(str(name)), None if count is None or count is np.ma.masked else count)
+            for name, catg, count in zip(summary["file"], summary[kw("PRO_CATG")], counts, strict=True)
+            if catg is None or catg is np.ma.masked
+        ]
+        masterPath = None
+        if self.usesMasterDarkReadNoise:
+            masterPath = self._select_master_frame("MASTER_DARK_NIR", "master darks")
+
+        self.readNoise = resolve_nir_read_noise(
+            rawFrames,
+            masterPath,
+            self.detectorParams["read-noise-by-ndsamples"],
+            self.defaultRon,
+            self.workspaceRootPath,
+            kw,
+            self.log,
+        )
+        if self.readNoise is not None:
+            self.detectorParams["ron"] = self.readNoise.singleFrame * u.electron
 
         return
 
@@ -1520,6 +1689,142 @@ class base_recipe:
         self.log.debug("completed the ``xsh2soxs`` method")
         return frame
 
+    def _measure_prescan_read_noise(self, frame: Any, filepath: Any) -> float | None:
+        """*measure the read noise of a raw science frame from its prescan (DY-2437)*
+
+        Only a UVB or VIS science frame of a science recipe is measured (see ``uses_prescan_read_noise``). Calibration
+        frames in the SOF keep the read noise of the reduction. The frame must still be untrimmed. A frame whose prescan
+        cannot be measured keeps the read noise of the reduction too, with a warning.
+
+        **Key Arguments:**
+
+        - ``frame`` -- the raw, untrimmed frame in ADU (CCDData object)
+        - ``filepath`` -- the path of the raw frame, or the frame itself, for the log
+
+        **Return:**
+
+        - ``ron`` -- the read noise (e-) of the frame, or *None* when the frame is not measured or cannot be
+        """
+        from soxspipe.commonutils.prescan_read_noise import (
+            PRESCAN_KEY,
+            measure_prescan_read_noise,
+            uses_prescan_read_noise,
+        )
+        from soxspipe.commonutils.read_noise import in_electrons
+
+        dp = self.detectorParams
+        dprType = frame.header.get(self.kw("DPR_TYPE"))
+        if not uses_prescan_read_noise(self.arm, self.recipeName, dp, dprType):
+            return None
+
+        name = os.path.basename(filepath) if isinstance(filepath, str) else "a frame"
+        baselineRon = in_electrons(dp["ron"])
+        try:
+            ron = measure_prescan_read_noise(frame.data, dp[PRESCAN_KEY], dp["binning"], dp["gain"])
+        except ValueError as e:
+            self.log.warning(
+                f"The read noise of {name} cannot be measured from its prescan: {e}. "
+                f"The frame takes the read noise of the reduction, {baselineRon:0.2f} e-."
+            )
+            return None
+
+        self.log.info(f"The prescan read noise of {name} is {ron:0.2f} e- (the reduction's is {baselineRon:0.2f} e-).")
+        return ron
+
+    @staticmethod
+    def _prescan_read_noise_of(frame: Any) -> float | None:
+        """*the prescan read noise (e-) in the header of a frame or stack, or None without a usable one*
+
+        The card holds anything ``float()`` accepts, except a boolean, that is a finite number above zero.
+        The card is only ever written for a frame the science gate passed, so it needs no second check. The gate
+        reads the DPR type, which the first product write scrubs from the frame header.
+        """
+        import math
+
+        from soxspipe.commonutils.read_noise import SCIENCE_RON_CARD
+
+        header = getattr(frame, "header", None)
+        value = None if header is None else header.get(SCIENCE_RON_CARD)
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            ron = float(value)
+        except (TypeError, ValueError):
+            return None
+        return ron if math.isfinite(ron) and ron > 0 else None
+
+    def _frame_read_noise(self, frame: Any) -> float:
+        """*the read noise (e-) of a frame: its prescan value in the header, else the read noise of the reduction*
+
+        **Key Arguments:**
+
+        - ``frame`` -- a prepared frame, or a stack of them (CCDData object)
+
+        **Return:**
+
+        - ``ron`` -- the ``QC SCI RON`` of the frame header, or ``self.detectorParams["ron"]`` without one
+        """
+        from soxspipe.commonutils.read_noise import in_electrons
+
+        ron = self._prescan_read_noise_of(frame)
+        if ron is not None:
+            return ron
+        return in_electrons(self.detectorParams["ron"])
+
+    def _sky_fit_read_noise(self, frame: Any) -> float | None:
+        """*the read noise (e-) the sky-fit noise model uses for a frame with the master bias subtracted*
+
+        A frame with a prescan read noise adds the noise of the master bias in quadrature (``science_sky_fit_ron``).
+        Any other frame uses what the master bias gave the reduction (``self.readNoise.skyFit``).
+
+        **Key Arguments:**
+
+        - ``frame`` -- the detrended frame (CCDData object)
+
+        **Return:**
+
+        - ``ron`` -- the read noise (e-), or *None* when the reduction has none, so that the frame header gives it
+        """
+        from soxspipe.commonutils.read_noise import science_sky_fit_ron
+
+        ron = self._prescan_read_noise_of(frame)
+        if ron is not None:
+            return science_sky_fit_ron(ron, self.readNoise)
+        return None if self.readNoise is None else self.readNoise.skyFit
+
+    def _record_science_read_noise_qc(self, frame: Any) -> None:
+        """*record the prescan read noise of a frame as the ``SCI RON`` QC, written to the product headers*
+
+        A pass records the value of the frame (or stack, or difference) its products are built from, before it writes
+        them, and replaces the row of an earlier pass. A frame with no prescan read noise records nothing.
+
+        **Key Arguments:**
+
+        - ``frame`` -- the frame the pass reduces (CCDData object)
+        """
+        ron = self._prescan_read_noise_of(frame)
+        if ron is not None:
+            self._set_science_read_noise_qc(ron)
+
+    def _set_science_read_noise_qc(self, ron: float) -> None:
+        """*record a read noise (e-) as the ``SCI RON`` QC, replacing the row of an earlier pass*
+
+        **Key Arguments:**
+
+        - ``ron`` -- the read noise (e-)
+        """
+        from soxspipe.commonutils import toolkit
+
+        self.qc = self.qc[self.qc["qc_name"] != "SCI RON"]
+        self.add_qc(
+            qcName="SCI RON",
+            qcValue=ron,
+            qcComment="[e-] RON of the science frame, from its prescan",
+            qcUnit="electrons",
+            reductionDateUtc=toolkit.utcnow_string(),
+            toHeader=True,
+        )
+
     def _trim_frame(self, frame):
         """*return frame with pre-scan and overscan regions removed*
 
@@ -1535,22 +1840,11 @@ class base_recipe:
 
         import ccdproc
 
+        from soxspipe.commonutils.prescan_read_noise import binned_window
+
         dp = self.detectorParams
 
-        rs, re, cs, ce = (
-            dp["science-pixels"]["rows"]["start"],
-            dp["science-pixels"]["rows"]["end"],
-            dp["science-pixels"]["columns"]["start"],
-            dp["science-pixels"]["columns"]["end"],
-        )
-
-        binning = dp["binning"]
-        if binning[0] > 1:
-            rs = int(rs / binning[0])
-            re = int(re / binning[0])
-        if binning[1] > 1:
-            cs = int(cs / binning[1])
-            ce = int(ce / binning[1])
+        rs, re, cs, ce = binned_window(dp["science-pixels"], dp["binning"])
 
         trimmed_frame = ccdproc.trim_image(frame[rs:re, cs:ce], add_keyword=None)
 
@@ -1602,7 +1896,7 @@ class base_recipe:
         frame.header = sort_keywords(log=self.log, header=frame.header)
 
         if not filename and self.sofName:
-            filename = self.sofName + ".fits"
+            filename = self.productStem + ".fits"
         if not filename:
             filename = filenamer(log=self.log, frame=frame, settings=self.settings)
 
@@ -1790,6 +2084,36 @@ class base_recipe:
         # DATA IN THE FRAMES STILL GIVES A NAN MEAN THERE
         combiner.data_arr.mask = np.ma.getmaskarray(combiner.data_arr) & ~combinedMask
 
+    def _stacked_header(self, ccds: list[Any]) -> Any:
+        """*the header of a stack: that of the first frame, with the read noise of the whole stack (DY-2437)*
+
+        A stack of science frames carries the root mean square of their prescan read noises (``QC SCI RON``), the
+        read noise of the mean. A frame with no prescan value counts at the read noise of the reduction. Without a
+        prescan value in any frame the first header is returned as it is, as before.
+
+        **Key Arguments:**
+
+        - ``ccds`` -- the frames that were stacked (CCDData objects)
+
+        **Return:**
+
+        - ``header`` -- the header of the stack. A copy when it carries a new read noise, so frame 1 keeps its own
+        """
+        from soxspipe.commonutils.fits_headers import set_header_card
+        from soxspipe.commonutils.read_noise import SCIENCE_RON_CARD, rms_read_noise
+
+        header = ccds[0].header
+        if all(self._prescan_read_noise_of(ccd) is None for ccd in ccds):
+            return header
+        header = header.copy()
+        set_header_card(
+            header,
+            SCIENCE_RON_CARD,
+            rms_read_noise([self._frame_read_noise(ccd) for ccd in ccds]),
+            "[e-] RON of the science frame, from its prescan",
+        )
+        return header
+
     def _mean_combine_frames(self, combiner, ccds, combinedMask):
         """*mean combine the clipped frames, and combine their error maps the same way*
 
@@ -1802,6 +2126,11 @@ class base_recipe:
         **Return:**
 
         - ``combined_frame`` -- the combined frame, with its uncertainty map attached
+
+        The error map is the mean of the frames' errors over the square root of the number of frames that contributed
+        at the pixel. For frames with different errors this is a little below the quadrature sum (by 5 % for errors
+        of 4 and 8), which would be ``sqrt(sum(errors**2)) / N``. The mean is kept: it is what every stacked
+        calibration product has used, and a quadrature sum would move them all.
 
         **Usage:**
 
@@ -1933,7 +2262,7 @@ class base_recipe:
 
         # MASSIVE FUDGE - NEED TO CORRECTLY WRITE THE HEADER FOR COMBINED
         # IMAGES
-        combined_frame.header = ccds[0].header
+        combined_frame.header = self._stacked_header(ccds)
         try:
             combined_frame.wcs = ccds[0].wcs
         except (AttributeError, IndexError) as e:
@@ -2068,7 +2397,7 @@ class base_recipe:
         background = subtract_background(
             log=self.log,
             frame=processedFrame,
-            sofName=self.sofName,
+            sofName=self.productStem,
             recipeName=self.recipeName,
             orderTable=order_table,
             settings=self.settings,
@@ -2125,7 +2454,7 @@ class base_recipe:
         if frame.uncertainty is None:
             return frame
 
-        ronValue = float(getattr(self.detectorParams["ron"], "value", self.detectorParams["ron"]))
+        ronValue = self._frame_read_noise(frame)
         rawCounts = np.asarray(frame.data, dtype=np.float64)
         biasCounts = np.asarray(master_bias.data, dtype=np.float64)
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -2228,7 +2557,16 @@ class base_recipe:
             utcnow = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")  # noqa: F841
 
         if master_flat != False:  # noqa: E712
-            processedFrame = ccdproc.flat_correct(processedFrame, master_flat, norm_value=1.0, add_keyword=None)
+            # A FLAT PIXEL BELOW FLOAT32 EPSILON (ZERO AND NEGATIVE INCLUDED) OR NOT FINITE CANNOT FLAT-FIELD THE
+            # FRAME (DY-2279, DY-2440)
+            unusableFlat = unusable_flat_pixel_mask(master_flat.data)
+            processedFrame = ccdproc.flat_correct(
+                processedFrame,
+                neutralise_unusable_flat(master_flat, unusableFlat),
+                norm_value=1.0,
+                add_keyword=None,
+            )
+            processedFrame = flag_unusable_pixels(processedFrame, unusableFlat)
             toolkit.frame_to_32(processedFrame)
 
         self.log.debug("completed the ``detrend`` method")
@@ -2451,13 +2789,16 @@ class base_recipe:
         return
 
     def _measure_raw_frame_ron(self):
-        """*measure the read-out noise in a single raw frame, from the first two input frames*
+        """*measure the read-out noise in a single raw frame*
 
-        The noise is measured on the difference of the first two input frames,
-        so any fixed pattern the frames share cancels. The mask returned
-        alongside it is the mask of that difference and is needed by the caller
-        to measure the master frame against the same pixels. At least two input
-        frames are required.
+        The mask returned alongside the noise is the mask of the difference of the first two input frames and is
+        needed by the caller to measure the master frame against the same pixels. At least two input frames are
+        required.
+
+        UVB and VIS (bias) noise is the clipped standard deviation of the difference of the first two input
+        frames, so any fixed pattern the frames share cancels. NIR (dark) noise is measured by
+        ``_measure_nir_dark_ron``, because the first two NIR darks carry a heavy tail and a first frame that is
+        still settling.
 
         **Return:**
 
@@ -2470,26 +2811,89 @@ class base_recipe:
         rawRon, combinedMask = self._measure_raw_frame_ron()
         ```
         """
-        import math
         from itertools import islice
+
+        ccds = self.inputFrames.ccds(
+            ccd_kwargs={
+                "hdu_uncertainty": "ERRS",
+                "hdu_mask": "QUAL",
+                "hdu_flags": "FLAGS",
+                "key_uncertainty_type": "UTYPE",
+            }
+        )
+
+        if self.arm == "NIR":
+            return self._measure_nir_dark_ron(ccds)
+
+        # ONLY THE FIRST TWO RAW FRAMES ARE NEEDED, SO NO MORE ARE LOADED
+        raw_one, raw_two = islice(ccds, 2)
+        return self._first_pair_ron(raw_one, raw_two)
+
+    def _cross_check_nir_dark_ron(self, rawRon, header):
+        """*warn when a SOXS NIR master dark's measured read noise is far from the table value at its sample count*
+
+        The measured ``QC RAW RON`` is a QC value only; it never sets the read noise (DY-2341). It is compared with
+        the table value at the dark's own ``ESO DET NDSAMPLES``, and a warning is logged when they differ by more than
+        ``DARK_RON_TABLE_TOLERANCE`` (20%) of the table value. X-Shooter and the UVB and VIS arms are not checked, and
+        neither is a dark whose sample count the table cannot serve.
+
+        **Key Arguments:**
+
+        - ``rawRon`` -- the read noise (e-) measured from the raw darks
+        - ``header`` -- the header of the master dark
+
+        **Usage:**
+
+        ```python
+        self._cross_check_nir_dark_ron(rawRon, frame.header)
+        ```
+        """
+        from soxspipe.commonutils.read_noise import DARK_RON_TABLE_TOLERANCE, table_read_noise
+
+        if self.arm != "NIR" or self.settings.get("instrument", "soxs") != "soxs":
+            return
+
+        ndsamples = header.get(self.kw("DET_NDSAMPLES"))
+        tableRon = table_read_noise(ndsamples, self.detectorParams["read-noise-by-ndsamples"])
+        if tableRon is None:
+            self.log.info(
+                f"The master dark has no usable {self.kw('DET_NDSAMPLES')}; its QC RAW RON is not cross-checked."
+            )
+            return
+
+        deviation = abs(rawRon - tableRon) / tableRon
+        if deviation > DARK_RON_TABLE_TOLERANCE:
+            self.log.warning(
+                f"The master dark QC RAW RON of {rawRon:0.2f} e- is {deviation:.0%} from the table value of "
+                f"{tableRon:0.2f} e- at {int(ndsamples)} samples (limit {DARK_RON_TABLE_TOLERANCE:.0%}). "
+                "The read noise of the reduction does not use it; check the raw darks."
+            )
+
+    def _first_pair_ron(self, raw_one, raw_two):
+        """*measure the read-out noise and the bad-pixel mask from the difference of two raw frames*
+
+        **Key Arguments:**
+
+        - ``raw_one`` -- the first raw frame (CCDData object)
+        - ``raw_two`` -- the second raw frame (CCDData object)
+
+        **Return:**
+
+        - ``rawRon`` -- the clipped standard deviation of the difference, divided by the square root of two (e-)
+        - ``combinedMask`` -- the bad-pixel mask of the sigma-clipped frame difference
+
+        **Usage:**
+
+        ```python
+        rawRon, combinedMask = self._first_pair_ron(raw_one, raw_two)
+        ```
+        """
+        import math
 
         import numpy as np
         from astropy.stats import sigma_clip
 
         from soxspipe.commonutils import toolkit
-
-        # ONLY THE FIRST TWO RAW FRAMES ARE NEEDED, SO NO MORE ARE LOADED
-        raw_one, raw_two = islice(
-            self.inputFrames.ccds(
-                ccd_kwargs={
-                    "hdu_uncertainty": "ERRS",
-                    "hdu_mask": "QUAL",
-                    "hdu_flags": "FLAGS",
-                    "key_uncertainty_type": "UTYPE",
-                }
-            ),
-            2,
-        )
 
         # SINGLE FRAME RON
         raw_diff = raw_one.subtract(raw_two)
@@ -2518,6 +2922,62 @@ class base_recipe:
         # ACCOUNT FOR EXTRA NOISE ADDED FROM SUBTRACTING FRAMES
         return dstd / math.sqrt(2), combinedMask
 
+    def _measure_nir_dark_ron(self, ccds):
+        """*measure the NIR read-out noise as a robust median over consecutive raw-dark pairs*
+
+        The noise of a pair is the MAD sigma of the difference of two consecutive raw darks, divided by the square
+        root of two. The result is the median of the pair noises. The first dark is still settling, so with three
+        or more darks it is left out of the pairs; with two darks the one pair is used. A pair with no spread (a
+        fully masked difference or identical darks) is left out of the median. The darks are read one at a time, so
+        only the previous dark is held in memory. The returned mask is that of the difference of the first two
+        darks, as for the bias, so the master noise is measured against the same pixels.
+
+        A ValueError is raised when no pair gives a usable noise, for example with a single dark.
+
+        **Key Arguments:**
+
+        - ``ccds`` -- the raw dark frames (CCDData objects), in order, as an iterable that is read once
+
+        **Return:**
+
+        - ``rawRon`` -- raw read-out-noise in electrons
+        - ``combinedMask`` -- the bad-pixel mask of the sigma-clipped difference of the first two darks
+
+        **Usage:**
+
+        ```python
+        rawRon, combinedMask = self._measure_nir_dark_ron(ccds)
+        ```
+        """
+        import math
+
+        import numpy as np
+        from astropy.stats import mad_std
+
+        combinedMask = None
+        pairRons = []
+        previous = None
+        for frame in ccds:
+            if previous is not None:
+                if combinedMask is None:
+                    _firstPairRon, combinedMask = self._first_pair_ron(previous, frame)
+                # MASKED ARITHMETIC TAKES THE UNION OF THE TWO MASKS
+                difference = np.ma.array(frame.data, mask=frame.mask, dtype=np.float64) - np.ma.array(
+                    previous.data, mask=previous.mask, dtype=np.float64
+                )
+                # A FULLY MASKED OR NaN DIFFERENCE GIVES 0.0, OR A MASKED CONSTANT ON SOME ASTROPY
+                # VERSIONS (FILLED AS NaN HERE); BOTH ARE DROPPED BELOW
+                pairSigma = float(np.ma.filled(mad_std(difference, ignore_nan=True), np.nan))
+                pairRons.append(pairSigma / math.sqrt(2))
+            previous = frame
+
+        # THE FIRST DARK IS STILL SETTLING, SO PAIR 1-2 IS USED ONLY WHEN IT IS THE ONLY PAIR
+        usedRons = [ron for ron in (pairRons[1:] or pairRons) if np.isfinite(ron) and ron > 0]
+        if not usedRons:
+            message = "The raw input frames appear to be corrupted. Cannot calculate the read-out noise. Please check the raw frames."  # noqa: E501
+            raise ValueError(message)
+        return float(np.median(usedRons)), combinedMask
+
     def qc_ron(
         self,
         frameType=False,
@@ -2527,9 +2987,13 @@ class base_recipe:
     ):
         """*calculate the read-out-noise from bias/dark frames*
 
-        The raw read-out-noise is measured on the difference of the first two raw
-        frames, so fixed pattern noise cancels. With fewer than two raw frames it
-        cannot be measured, and no ``RAW RON`` QC is recorded.
+        For UVB and VIS bias frames the raw read-out-noise is measured on the difference
+        of the first two raw frames, so fixed pattern noise cancels. For NIR dark frames
+        it is the median, over consecutive raw-frame pairs, of the MAD sigma of the pair
+        difference divided by the square root of two, with the first frame skipped when
+        there are at least three. The ``MASTER RON`` mask is that of the frame 1-2
+        difference in both cases. With fewer than two raw frames the raw noise cannot be
+        measured, and no ``RAW RON`` QC is recorded.
 
         **Key Arguments:**
 
@@ -2664,12 +3128,9 @@ class base_recipe:
             maskedDataArray = np.ma.array(frame.data, mask=frame.mask)
             medianFlux = np.ma.median(maskedDataArray)
 
-        # THE VALUE IS UNREAD, BUT THE EXPTIME LOOKUP RAISES KeyError FOR A FRAME
-        # WITHOUT THAT KEYWORD. DELETING THE ASSIGNMENT WOULD REMOVE THAT FAILURE,
-        # WHICH IS PINNED BY test_base_recipe_lint_characterization.py.
-        fluxRange = (np.nanpercentile(frame.data, 95) - np.nanpercentile(frame.data, 5)) / frame.header[  # noqa: F841
-            self.kw("EXPTIME")
-        ]
+        # THE EXPTIME LOOKUP RAISES KeyError FOR A FRAME WITHOUT THAT KEYWORD.
+        # THE LINT CHARACTERIZATION TEST PINS THAT FAILURE.
+        _ = frame.header[self.kw("EXPTIME")]
 
         utcnow = toolkit.utcnow_string()
 
@@ -2753,8 +3214,23 @@ class base_recipe:
         ```
         """
         import math
+        import re
+
+        from soxspipe.commonutils.fits_headers import set_header_card
 
         kw = self.kw
+
+        # A HEADER STAMPED BEFORE KEEPS ITS RECORDS, AND A SHORTER LIST WOULD LEAVE THE LAST ONES OF THE OLD LIST
+        for keyword in [key for key in frame.header if re.fullmatch(r"ESO PRO REC1 RAW\d+ (NAME|CATG)", key)]:
+            del frame.header[keyword]
+
+        if rawFrames:
+            unmatched = [name for name in rawFrames if name not in set(tableData["filename"].values)]
+            if unmatched:
+                self.log.warning(
+                    f"No raw frame of this recipe has the name {', '.join(unmatched)}, so the product header does "
+                    "not list it in ESO PRO REC1 RAWi."
+                )
 
         iterator = 1
         for f, t, z in zip(
@@ -2768,8 +3244,8 @@ class base_recipe:
                 valueLen = 80 - len(f"ESO PRO REC1 RAW{iterator} NAME" + "HIERARCH  = '")
                 if len(f) > valueLen:
                     self.log.warning(f"The filename {f} has been trucated to {f[:valueLen]} in the FITS header")
-                frame.header[f"ESO PRO REC1 RAW{iterator} NAME"] = f[:valueLen]
-                frame.header[f"ESO PRO REC1 RAW{iterator} CATG"] = t
+                set_header_card(frame.header, f"ESO PRO REC1 RAW{iterator} NAME", f[:valueLen])
+                set_header_card(frame.header, f"ESO PRO REC1 RAW{iterator} CATG", t)
                 iterator += 1
         return
 
@@ -2794,6 +3270,8 @@ class base_recipe:
 
         from astropy.utils.data import compute_hash
 
+        from soxspipe.commonutils.fits_headers import set_header_card
+
         kw = self.kw
 
         iterator = 1
@@ -2808,9 +3286,9 @@ class base_recipe:
                 valueLen = 80 - len(f"ESO PRO REC1 CAL{iterator} NAME" + "HIERARCH  = '")
                 # if len(f) > valueLen:
                 #     self.log.warning(f"The filename {f} has been trucated to {f[:valueLen]} in the FITS header")
-                frame.header[f"ESO PRO REC1 CAL{iterator} NAME"] = f[:valueLen]
-                frame.header[f"ESO PRO REC1 CAL{iterator} CATG"] = c
-                frame.header[f"ESO PRO REC1 CAL{iterator} DATAMD5"] = compute_hash(p)
+                set_header_card(frame.header, f"ESO PRO REC1 CAL{iterator} NAME", f[:valueLen])
+                set_header_card(frame.header, f"ESO PRO REC1 CAL{iterator} CATG", c)
+                set_header_card(frame.header, f"ESO PRO REC1 CAL{iterator} DATAMD5", compute_hash(p))
                 iterator += 1
         return
 
@@ -2818,7 +3296,8 @@ class base_recipe:
         """*record the recipe's own settings in the product header*
 
         Arm-specific settings and the QC ranges are skipped; a nested settings
-        block is flattened into one record per inner key.
+        block is flattened into one record per inner key, and an inner value that is still a mapping is left out with
+        a debug line. A list value is written as its items joined by commas.
 
         **Key Arguments:**
 
@@ -2830,23 +3309,27 @@ class base_recipe:
         self._stamp_recipe_parameter_records(frame)
         ```
         """
+        from collections.abc import Mapping
+
+        from soxspipe.commonutils.fits_headers import set_header_card
+
+        def card_value(value):
+            return ", ".join(map(str, value)).strip() if isinstance(value, list) else value
+
         iterator = 1
         for k, v in self.recipeSettings.items():
             if k.lower() in ["uvb", "vis", "nir", "qc-acceptable-ranges"]:
                 continue
 
-            if not isinstance(v, dict):
-                if isinstance(v, list):
-                    v = ", ".join(map(str, v)).strip()
-
-                frame.header[f"ESO PRO REC1 PARAM{iterator} NAME"] = k[:40]
-                frame.header[f"ESO PRO REC1 PARAM{iterator} VALUE"] = v
+            records = v.items() if isinstance(v, dict) else [(k, v)]
+            for name, value in records:
+                # A HEADER CARD HOLDS NO MAPPING, SO A BLOCK NESTED DEEPER THAN ONE LEVEL IS LEFT OUT (DY-2473)
+                if isinstance(value, Mapping):
+                    self.log.debug(f"the setting `{k}/{name}` is a nested block, so no parameter record is stamped")
+                    continue
+                set_header_card(frame.header, f"ESO PRO REC1 PARAM{iterator} NAME", str(name)[:40])
+                set_header_card(frame.header, f"ESO PRO REC1 PARAM{iterator} VALUE", card_value(value))
                 iterator += 1
-            else:
-                for k2, v2 in v.items():
-                    frame.header[f"ESO PRO REC1 PARAM{iterator} NAME"] = k2[:40]
-                    frame.header[f"ESO PRO REC1 PARAM{iterator} VALUE"] = v2
-                    iterator += 1
         return
 
     def update_fits_keywords(self, frame, rawFrames=False):
@@ -2872,7 +3355,8 @@ class base_recipe:
         """
         self.log.debug("starting the ``update_fits_keywords`` method")
 
-        import soxspipe.__version__ as version
+        from soxspipe.commonutils.fits_headers import set_header_card
+        from soxspipe.commonutils.phase3 import pipe_id
 
         arm = self.arm
         kw = self.kw
@@ -2882,13 +3366,14 @@ class base_recipe:
         if "FLAT" in imageType:
             imageType = "FLAT"
 
-        frame.header[kw("SEQ_ARM").upper()] = arm
-        frame.header[kw("PRO_TYPE").upper()] = "REDUCED"
+        set_header_card(frame.header, kw("SEQ_ARM").upper(), arm)
+        set_header_card(frame.header, kw("PRO_TYPE").upper(), "REDUCED")
 
         # PROD CATG
         if imageType in ["BIAS", "DARK", "FLAT"]:
-            frame.header[kw("PRO_CATG")] = f"MASTER_{imageType}_{arm}".replace("QLAMP", "LAMP").replace("DLAMP", "LAMP")
-            frame.header[kw("PRO_TECH")] = "IMAGE"
+            productCategory = f"MASTER_{imageType}_{arm}".replace("QLAMP", "LAMP").replace("DLAMP", "LAMP")
+            set_header_card(frame.header, kw("PRO_CATG"), productCategory)
+            set_header_card(frame.header, kw("PRO_TECH"), "IMAGE")
 
         # SPEC FORMAT TO PANDAS DATAFRAME
         tableData = self.rawFrames.to_pandas()
@@ -2901,11 +3386,11 @@ class base_recipe:
         self._stamp_recipe_parameter_records(frame)
 
         # SOXSPIPE VERSION
-        frame.header["ESO PRO REC1 PIPE ID"] = f"soxspipe/v{version}"
+        set_header_card(frame.header, "ESO PRO REC1 PIPE ID", pipe_id())
 
         # RECIPE
         if self.recipeName:
-            frame.header["ESO PRO REC1 ID"] = self.recipeName
+            set_header_card(frame.header, "ESO PRO REC1 ID", self.recipeName)
 
         # from tabulate import tabulate
         # print(tabulate(tableData, headers='keys', tablefmt='github'))

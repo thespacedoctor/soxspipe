@@ -9,19 +9,34 @@ lit edges and m is a margin. This module is pure numpy and returns new objects w
 
 import math
 from numbers import Real
+from typing import NamedTuple
 
 import numpy as np
 
-from soxspipe.commonutils.slit_illumination import STATUS_BORROWED, STATUS_FITTED, _read_disp_map
+from soxspipe.commonutils.slit_illumination import (
+    STATUS_BORROWED,
+    STATUS_FITTED,
+    _read_disp_map,
+    slit_illumination_result,
+)
 from soxspipe.commonutils.slit_illumination_profiles import in_order_pixels
 
 __all__ = [
+    "FLAT_FIT_CLEARANCE_ARCSEC",
+    "fit_offset",
+    "flat_fit_offsets",
+    "flat_fit_ranges_from_result",
     "exclude_mask_from_result",
     "kept_slit_range",
     "overlap_exclude_mask",
     "usable_flat_edges",
     "usable_offsets",
 ]
+
+
+# THE SLIT-END ROLL-OFF OF THE SOXS NIR MASTER FLAT REACHES THIS FAR (ARCSEC) INSIDE ITS LIT EDGE (DY-1958), SO A FIT OF
+# THE FLAT'S SLIT PROFILE STARTS NO NEARER THE EDGE (DY-2147). THE SHIPPED OVERLAP MARGIN IS THE SAME DISTANCE
+FLAT_FIT_CLEARANCE_ARCSEC = 0.45
 
 
 def usable_offsets(offsets):
@@ -65,6 +80,90 @@ def kept_slit_range(lower, upper, offset, marginArcsec):
     ```
     """
     return max(lower, lower + offset) + marginArcsec, min(upper, upper + offset) - marginArcsec
+
+
+class fit_offset(NamedTuple):
+    """The slit offset (arcsec) of one order's flat fit range, the extra inset (arcsec) at each end, and the source."""
+
+    offset: float
+    extraInset: float
+    source: str
+
+
+def flat_fit_offsets(result: slit_illumination_result) -> dict[int, fit_offset]:
+    """*the slit offset, the extra inset and where they came from, for every order with finite flat edges*
+
+    An order with a usable offset (fitted or borrowed, and finite) has its own. Any other order takes the median offset
+    of the frame's usable orders. A frame with no usable order takes an offset of 0 and an extra inset of
+    ``result.maxOffsetErrArcsec`` at each end, because the offset is then unknown to that much (DY-1977).
+
+    **Key Arguments:**
+
+    - ``result`` -- the ``slit_illumination_result`` from ``measure_slit_illumination``
+
+    **Return:**
+
+    - ``fitOffsets`` -- ``{order: fit_offset(offset, extraInset, source)}``, where ``source`` is ``"measured"``,
+      ``"median"`` or ``"zero"``. Empty when the result holds no flat edges
+
+    **Caveat:**
+
+    The median over the usable orders assumes that every order shifts along the slit by the same sign and size. That
+    holds for the SOXS NIR orders, where the rule is used. It does not hold for the VIS r and i orders, which move with
+    opposite signs, so do not use the median for VIS without reworking it (DY-1977).
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.slit_illumination_mask import flat_fit_offsets
+    fitOffsets = flat_fit_offsets(result)
+    ```
+    """
+    usable = usable_offsets(result.offsets)
+    if usable:
+        fallback = fit_offset(float(np.median(list(usable.values()))), 0.0, "median")
+    else:
+        fallback = fit_offset(0.0, float(result.maxOffsetErrArcsec), "zero")
+    return {
+        order: fit_offset(usable[order], 0.0, "measured") if order in usable else fallback
+        for order in usable_flat_edges(result.flatEdges)
+    }
+
+
+def flat_fit_ranges_from_result(result):
+    """*the slit range of every order over which to fit the master flat's slit profile, from a measurement*
+
+    The both-lit range of the order (``kept_slit_range``) for its offset (``flat_fit_offsets``), inset at each end by
+    what the overlap margin leaves short of ``FLAT_FIT_CLEARANCE_ARCSEC``, so the fit stays that far from the flat's lit
+    edge whatever overlap margin the workspace settings hold. A workspace that kept the older 0.3 arcsec margin is inset
+    by 0.15 arcsec, and one with the shipped 0.45 arcsec is not inset. A frame with no usable offset is inset by a
+    further ``max-order-scatter-arcsec`` at each end. An order whose range is empty is left out.
+
+    **Key Arguments:**
+
+    - ``result`` -- the ``slit_illumination_result`` from ``measure_slit_illumination``
+
+    **Return:**
+
+    - ``fitRanges`` -- ``{order: (lower, upper)}`` in arcsec. Empty if the result holds no flat edges
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.slit_illumination_mask import flat_fit_ranges_from_result
+    fitRanges = flat_fit_ranges_from_result(result)
+    ```
+    """
+    inset = max(0.0, FLAT_FIT_CLEARANCE_ARCSEC - result.overlapMarginArcsec)
+    edges = usable_flat_edges(result.flatEdges)
+    fitRanges = {}
+    for order, fitOffset in flat_fit_offsets(result).items():
+        keepLower, keepUpper = kept_slit_range(*edges[order], fitOffset.offset, result.overlapMarginArcsec)
+        fitLower, fitUpper = keepLower + inset, keepUpper - inset
+        fitLower, fitUpper = fitLower + fitOffset.extraInset, fitUpper - fitOffset.extraInset
+        if fitLower < fitUpper:
+            fitRanges[order] = (fitLower, fitUpper)
+    return fitRanges
 
 
 def overlap_exclude_mask(log, slit, orderMap, flatEdges, offsets, marginArcsec):

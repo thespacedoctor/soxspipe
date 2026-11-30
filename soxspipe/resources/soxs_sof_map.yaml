@@ -128,10 +128,10 @@ flux_standard_stare:
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,STARE
-        eso pro catg: OBJECT_TAB
+        eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
-            to: _EXTRACTED_MERGED.fits
+            to: _SPECTRUM.fits
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,STARE
@@ -158,10 +158,10 @@ telluric_standard_stare:
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,STARE
-        eso pro catg: OBJECT_TAB
+        eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
-            to: _EXTRACTED_MERGED.fits
+            to: _SPECTRUM.fits
 flux_standard_nodding:
   recipe: nod_std
   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
@@ -176,14 +176,20 @@ flux_standard_nodding:
     NIR:
       - mflat
       - spat_solution
+  # THE NIR DARK IS OPTIONAL: NOD MODE IGNORES IT (NO SUBTRACTION, AND NO READ NOISE FROM IT, AS A-B REMOVES THE DARK),
+  # AND THE STARE MODE OF A NOD SOF (--stare, reduce-as-stare) NEEDS IT (DY-2335).
+  # THE SOF STAYS COMPLETE AND REDUCIBLE IN NOD MODE WHEN NO MATCHING MASTER DARK EXISTS
+  optional calibrations:
+    NIR:
+      - mdark
   products: 
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,NODDING
-        eso pro catg: OBJECT_TAB
+        eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
-            to: _EXTRACTED_MERGED.fits
+            to: _SPECTRUM.fits
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,NODDING
@@ -205,17 +211,23 @@ telluric_standard_nodding:
     NIR:
       - mflat
       - spat_solution
+  # THE NIR DARK IS OPTIONAL: NOD MODE IGNORES IT (NO SUBTRACTION, AND NO READ NOISE FROM IT, AS A-B REMOVES THE DARK),
+  # AND THE STARE MODE OF A NOD SOF (--stare, reduce-as-stare) NEEDS IT (DY-2335).
+  # THE SOF STAYS COMPLETE AND REDUCIBLE IN NOD MODE WHEN NO MATCHING MASTER DARK EXISTS
+  optional calibrations:
+    NIR:
+      - mdark
   products: 
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,NODDING
-        eso pro catg: OBJECT_TAB
+        eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
-            to: _EXTRACTED_MERGED.fits
+            to: _SPECTRUM.fits
 flux_standard_offset:
   recipe: offset_std
-  eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
+  eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
   eso dpr type: 
     STD,FLUX:
     STD:
@@ -231,10 +243,10 @@ flux_standard_offset:
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,OFFSET
-        eso pro catg: OBJECT_TAB
+        eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
-            to: _EXTRACTED_MERGED.fits
+            to: _SPECTRUM.fits
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,OFFSET
@@ -244,7 +256,7 @@ flux_standard_offset:
             to: _RESP.fits
 telluric_standard_offset:
   recipe: offset_std
-  eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
+  eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
   eso dpr type: 
     STD,TELLURIC:
     STD,SKY:
@@ -260,10 +272,10 @@ telluric_standard_offset:
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,OFFSET
-        eso pro catg: OBJECT_TAB
+        eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
-            to: _EXTRACTED_MERGED.fits
+            to: _SPECTRUM.fits
 science_stare:
   recipe: stare_obj
   eso dpr tech: ["ECHELLE,SLIT,STARE"]
@@ -285,10 +297,10 @@ science_stare:
     - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,STARE
-        eso pro catg: OBJECT_TAB
+        eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
-            to: _EXTRACTED_MERGED.fits
+            to: _SPECTRUM.fits
 science_nodding:
   recipe: nod_obj
   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
@@ -305,17 +317,23 @@ science_nodding:
       - mflat
       - spat_solution
       - std_flux
+  # THE NIR DARK IS OPTIONAL: NOD MODE IGNORES IT (NO SUBTRACTION, AND NO READ NOISE FROM IT, AS A-B REMOVES THE DARK),
+  # AND THE STARE MODE OF A NOD SOF (--stare, reduce-as-stare) NEEDS IT (DY-2335).
+  # THE SOF STAYS COMPLETE AND REDUCIBLE IN NOD MODE WHEN NO MATCHING MASTER DARK EXISTS
+  optional calibrations:
+    NIR:
+      - mdark
   products: 
   - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,NODDING
-        eso pro catg: OBJECT_TAB
+        eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
-            to: _EXTRACTED_MERGED.fits
+            to: _SPECTRUM.fits
 science_offset:
   recipe: offset_obj
-  eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
+  eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
   eso dpr type: 
     OBJECT:
     OBJECT,ASYNC:
@@ -333,7 +351,7 @@ science_offset:
   - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,OFFSET
-        eso pro catg: OBJECT_TAB
+        eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
-            to: _EXTRACTED_MERGED.fits
+            to: _SPECTRUM.fits

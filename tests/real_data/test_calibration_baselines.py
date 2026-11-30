@@ -81,6 +81,83 @@ of 94478855, the commit before DY-1989, the NIR standard-star response moved by 
 less and its `EFF MEDIAN` and `SNR MEDIAN` by 0.26% or less. Against their centres the
 largest move is -1.2%, at the extrapolated 2020 nm point, 0.24 of its band. All stay inside
 their bands and were left as they are.
+
+Seven NIR entries were re-recorded on 2026-11-20 from six bit-identical CI runs
+(44753125473, 44753130854, 44753135752, 44753140806, 44753145774 and 44753149843)
+of the DY-2322 branch at 3695bd00. The gate had not run since v0.19.1, and develop
+b117894e already failed the same checks (runs 44756130842, 44756135404 and 44756140818).
+One gate run per merge into develop since then named each cause (DY-2325):
+
+- NIR dispersion solution `XY RES MEDIAN` fell from 0.25505 to 0.2334 (2025-05-14) and from
+  0.29097 to 0.2664 (2025-11-28), and `DETLINES NUM` from 611 to 605 and from 603 to 597,
+  all at the rebuilt NIR O10 line tables (DY-1970).
+- NIR spatial solution `XY RES MEDIAN` fell from 0.15177 to 0.13957 (2025-05-14) and from
+  0.15931 to 0.13778 (2025-11-28). The Ritz wavelengths of the NIR multi-pinhole lines
+  (DY-2084) gave 92% and 66% of the fall, and DY-1970 the rest.
+- NIR standard-star `SNR MEDIAN` went from 70.14 to 99.22. It fell from 70.26 to 62.47 at
+  the DY-2194 merge: the data organiser began adding the 15 s master dark to the SOF, and the
+  nod recipe took its read noise (12.91 e- against the nominal 7.3 e-), which raised the error
+  by 10% with the flux unchanged. The NDIT error model raised it by 1.413, the square root of its
+  NDIT of 2 (DY-2317), and the read noise from the median dark pair to 90.08 (DY-2322). The nod
+  recipe no longer takes the dark's read noise, which reverses the DY-2194 fall and gives 99.22
+  (DY-2335, gate run 44808884027).
+
+Since v0.19.1 the NIR response moved by 0.6% or less and both `EFF MEDIAN` values by 0.1%
+or less. Against its centre the 2020 nm response point is now 1.7% low, 0.35 of its band.
+All stay inside their bands and were left as they are.
+
+The NIR standard-star `SNR MEDIAN` was re-recorded on 2026-11-20 from six bit-identical CI runs (44837121586,
+44837124961, 44837128846, 44837131758, 44837134615 and 44837138301) of the
+DY-2341 branch at e5776edb. It fell from 99.22 to 98.73 (-0.49%). The 150 s standard has 96 up-the-ramp samples, so
+its read noise is now 7.59 e- from the NDSAMPLES table, not the nominal 7.3 e-. Develop run 44829384479 gave 99.22, so
+the move is DY-2341's. The NIR response moved by 0.014% or less and was left as it is.
+
+The four dispersion solution entries were re-recorded on 2026-11-27 from six bit-identical CI runs
+(45996048991, 45996053912, 45996065538, 45996069891, 45996074178 and 45996078465) of the DY-2441 branch on
+develop 17286ad6. Gate run 45993387529 of 2c169e33 was green, and one gate run per merge into
+develop since then named each cause (DY-2441):
+
+- Arc-line detection measures from the first guess and rejects ambiguous stamps (DY-2207). `DETLINES NUM` fell from
+  605 to 594 and from 597 to 583 on NIR (2025-05-14 and 2025-11-28), and from 127 to 121 and from 126 to 123 on VIS
+  (2025-08-31 and 2025-09-01). `XY RES MEDIAN` went from 0.2334 to 0.22989 and from 0.2664 to 0.26025 on NIR, from
+  0.23581 to 0.21701 on VIS 2025-08-31, and rose from 0.19831 to 0.21022 on VIS 2025-09-01. `GOODLINES FRAC` fell by
+  0.015 to 0.031.
+- The Ar II 2002.881 set left order 10 of the NIR single-pinhole table (DY-2448): `DETLINES NUM` -1 on both NIR arcs.
+- The NIST Ritz wavelengths and the 7 DY-2084 set removals in the NIR single-pinhole table (DY-2172): `DETLINES NUM`
+  -7 on both NIR arcs, `XY RES MEDIAN` from 0.22989 to 0.19957 and from 0.26025 to 0.24295, and `GOODLINES FRAC` from
+  0.821538 to 0.793157 and from 0.823077 to 0.800933.
+
+DY-1717, DY-2173, DY-2171, DY-2170, DY-1928, DY-2424 and DY-2358 did not move them.
+
+17 NIR entries were re-recorded on 2026-11-30 for the order 11 and 12 Hg I 1692.090 nm wavelength and the removed
+order 11 Ne I 1716.194 nm set in both NIR pinhole line tables (DY-2484). All of them use one method: new centre = old
+centre x (branch value / develop value), the two values from one local run of develop 52288ba0 and one of the branch
+on the CI raw data (two runs of each side agreed on every value). The ratio takes out the offset between a Mac and CI
+and leaves each earlier drift of develop in place, so a value that already failed on develop still fails. A value the
+change did not move was left as it is. The centres are provisional: six CI runs of the branch must confirm them. The
+old centre, the ratio and the new centre of each:
+
+- DSOL 2025-05-14 `XY RES MEDIAN`: 0.19957 x 1.005145 = 0.20060
+- DSOL 2025-11-28 `XY RES MEDIAN`: 0.24295 x 1.005683 = 0.24433
+- DSOL 2025-11-28 `GOODLINES FRAC`: 0.800933 x 0.998059 = 0.799378
+- MFLAT 2025-05-14 `INNER ORDER PIX MEAN`: 0.921 x 1.001085 = 0.922
+- MFLAT 2025-05-14 `ORDEXP50`: 6382.758 x 1.000245 = 6384.32
+- MFLAT 2025-11-28 `INNER ORDER PIX MEAN`: 0.935 x 1.001070 = 0.936
+- MFLAT 2025-11-28 `ORDEXP50`: 12719.765 x 0.998995 = 12707.0
+- SSOL 2025-05-14 `XY RES MEDIAN`: 0.13957 x 1.012610 = 0.14133
+- SSOL 2025-05-14 `GOODLINES FRAC`: 0.5529 x 0.988913 = 0.5468
+- SSOL 2025-11-28 `XY RES MEDIAN`: 0.13778 x 0.970201 = 0.13367
+- SSOL 2025-11-28 `GOODLINES FRAC`: 0.467116 x 0.997847 = 0.466110
+- nod standard 2025-11-28 `SNR MEDIAN`: 98.73 x 1.000306 = 98.76
+- nod standard 2025-11-28 response median: 2.3624028979488e-16 x 0.999071 = 2.36021e-16
+- nod standard 2025-11-28 response at 1050 nm: 2.966543301877743e-16 x 0.997392 = 2.95881e-16
+- nod standard 2025-11-28 response at 1250 nm: 2.813704561775645e-16 x 1.000120 = 2.81404e-16
+- nod standard 2025-11-28 response at 1650 nm: 1.8297532492538825e-16 x 1.001132 = 1.83182e-16
+- nod standard 2025-11-28 response at 2020 nm: 1.0080307076018144e-16 x 1.001039 = 1.00908e-16
+
+The NIR nod standard `EFF MEDIAN` and `SNR MEDIAN`, and the NIR spatial solution 2025-05-14 `XY RES MEDIAN`, already
+fail on develop for earlier merges (DY-2348, DY-2376): the same local run of develop reads 0.1073, 130.91 and 0.13164
+against the old 0.1181, 98.73 and 0.13957. The scaling leaves those failures as they are; they stay with DY-2376.
 """
 
 from __future__ import annotations
@@ -218,36 +295,40 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-disp-solution",
         sofName="20250514T121150_NIR_3_DSOL_PINHOLE_15_0S_SOXS.sof",
         values={
-            "XY RES MEDIAN": level(0.25505),
-            "GOODLINES FRAC": fraction(0.835616),
-            "DETLINES NUM": count(611),
+            # 0.25505 AND 611 UNTIL 2026-11-20 (DY-1970); 0.2334, 0.835616 AND 605 UNTIL 2026-11-27 (DY-2441)
+            "XY RES MEDIAN": level(0.20060),
+            "GOODLINES FRAC": fraction(0.793157),
+            "DETLINES NUM": count(586),
         },
     ),
     QcBaseline(
         recipe="soxs-disp-solution",
         sofName="20250831T030313_VIS_1X1_1_DSOL_PINHOLE_30_0S_SOXS.sof",
         values={
-            "XY RES MEDIAN": level(0.23581),
-            "GOODLINES FRAC": fraction(0.931298),
-            "DETLINES NUM": count(127),
+            # 0.23581, 0.931298 AND 127 UNTIL 2026-11-27 (DY-2441)
+            "XY RES MEDIAN": level(0.21701),
+            "GOODLINES FRAC": fraction(0.900763),
+            "DETLINES NUM": count(121),
         },
     ),
     QcBaseline(
         recipe="soxs-disp-solution",
         sofName="20250901T105805_VIS_1X1_1_DSOL_PINHOLE_30_0S_SOXS.sof",
         values={
-            "XY RES MEDIAN": level(0.19831),
-            "GOODLINES FRAC": fraction(0.931298),
-            "DETLINES NUM": count(126),
+            # 0.19831, 0.931298 AND 126 UNTIL 2026-11-27 (DY-2441)
+            "XY RES MEDIAN": level(0.21022),
+            "GOODLINES FRAC": fraction(0.908397),
+            "DETLINES NUM": count(123),
         },
     ),
     QcBaseline(
         recipe="soxs-disp-solution",
         sofName="20251128T122146_NIR_3_DSOL_PINHOLE_15_0S_SOXS.sof",
         values={
-            "XY RES MEDIAN": level(0.29097),
-            "GOODLINES FRAC": fraction(0.838661),
-            "DETLINES NUM": count(603),
+            # 0.29097 AND 603 UNTIL 2026-11-20 (DY-1970); 0.2664, 0.838661 AND 597 UNTIL 2026-11-27 (DY-2441)
+            "XY RES MEDIAN": level(0.24433),
+            "GOODLINES FRAC": fraction(0.799378),
+            "DETLINES NUM": count(575),
         },
     ),
     QcBaseline(
@@ -288,10 +369,10 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-mflat",
         sofName="20250514T085927_NIR_3_MFLAT_QTH_SLIT1_0_3_75S_SOXS.sof",
         values={
-            "INNER ORDER PIX MEAN": level(0.921),
+            "INNER ORDER PIX MEAN": level(0.922),
             "COLDPIX FRAC": fraction(0.008368),
             "N LOW SENS": count(0),
-            "ORDEXP50": level(6382.758),
+            "ORDEXP50": level(6384.32),
         },
     ),
     QcBaseline(
@@ -316,18 +397,19 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-mflat",
         sofName="20251128T114919_NIR_3_MFLAT_QTH_SLIT1_5_2_5S_SOXS.sof",
         values={
-            "INNER ORDER PIX MEAN": level(0.935),
+            "INNER ORDER PIX MEAN": level(0.936),
             "COLDPIX FRAC": fraction(0.008151),
             "N LOW SENS": count(0),
-            "ORDEXP50": level(12719.765),
+            "ORDEXP50": level(12707.0),
         },
     ),
     QcBaseline(
         recipe="soxs-spat-solution",
         sofName="20250514T121227_NIR_3_SSOL_MULTPIN_15_0S_SOXS.sof",
         values={
-            "XY RES MEDIAN": level(0.15177),
-            "GOODLINES FRAC": fraction(0.5529),
+            # 0.15177 UNTIL 2026-11-20 (DY-2084, DY-1970)
+            "XY RES MEDIAN": level(0.14133),
+            "GOODLINES FRAC": fraction(0.5468),
             "PINHOLE COUNT MIN": count(9),
         },
     ),
@@ -344,8 +426,9 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-spat-solution",
         sofName="20251128T122217_NIR_3_SSOL_MULTPIN_15_0S_SOXS.sof",
         values={
-            "XY RES MEDIAN": level(0.15931),
-            "GOODLINES FRAC": fraction(0.467116),
+            # 0.15931 UNTIL 2026-11-20 (DY-2084, DY-1970)
+            "XY RES MEDIAN": level(0.13367),
+            "GOODLINES FRAC": fraction(0.466110),
             "PINHOLE COUNT MIN": count(9),
         },
     ),
@@ -365,7 +448,8 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         sofName="20251128T030328_NIR_3_NOD_STD_FLUX_SLIT5_0_150_0S_SOXS.sof",
         values={
             "EFF MEDIAN": level(0.1181),
-            "SNR MEDIAN": level(70.14),
+            # 70.14 UNTIL 2026-11-20 (DY-2194, DY-2317, DY-2322); 99.22 UNTIL DY-2341
+            "SNR MEDIAN": level(98.76),
             "N ORDERS": count(15),
         },
     ),
@@ -387,14 +471,14 @@ RESPONSE_BASELINES: tuple[ResponseBaseline, ...] = (
         sofName="20251128T030328_NIR_3_NOD_STD_FLUX_SLIT5_0_150_0S_SOXS.sof",
         gridStart=1000.0,
         gridStop=1800.0,
-        median=level(2.3624028979488e-16),
+        median=level(2.36021e-16),
         points={
-            1050.0: level(2.966543301877743e-16),
-            1250.0: level(2.813704561775645e-16),
-            1650.0: level(1.8297532492538825e-16),
+            1050.0: level(2.95881e-16),
+            1250.0: level(2.81404e-16),
+            1650.0: level(1.83182e-16),
             # EXTRAPOLATED, MASKED-REGION GUARD: 2020 NM LIES INSIDE A DY-1647 K-BAND TELLURIC
             # MASK, SO NO DATA CONSTRAIN THE CURVE HERE (DY-1712)
-            2020.0: level(1.0080307076018144e-16),
+            2020.0: level(1.00908e-16),
         },
     ),
 )

@@ -10,11 +10,12 @@ import pandas as pd
 import pytest
 from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
-from astropy.table import MaskedColumn, Table
 
 from soxspipe.commonutils import keyword_lookup
 from soxspipe.recipes import base_recipe
 from tests.factories import StubInputFrames, instrument_header, noise_frame_pair, pipeline_settings, qc_row, qc_table
+from tests.factories.keyword_recipes import keyword_recipe as _keyword_recipe
+from tests.factories.keyword_recipes import raw_frame_table_with_calibration as _raw_frame_table
 
 pytestmark = pytest.mark.unit
 
@@ -290,34 +291,68 @@ def test_measure_raw_frame_ron_reads_only_the_first_two_frames(log: Any) -> None
     assert consumed == [0, 1]
 
 
-def _keyword_recipe(tmp_path: Path, log: Any, rawFrames: Table) -> base_recipe:
-    recipe = base_recipe.__new__(base_recipe)
-    recipe.log = log
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.kw = keyword_lookup(log=log, settings=recipe.settings).get
-    recipe.arm = "VIS"
-    recipe.imageType = "BIAS"
-    recipe.detectorParams = {}
-    recipe.recipeName = "soxs-mbias"
-    recipe.rawFrames = rawFrames
-    return recipe
+def test_a_list_inside_a_settings_block_is_stamped_as_one_comma_separated_record(tmp_path: Path, log: Any) -> None:
+    """The NIR ``sky-tuning`` block holds a list (``own-correction-orders``), which a header card cannot."""
+    # ARRANGE
+    calibrationPath = tmp_path / "master_bias.fits"
+    calibrationPath.write_bytes(b"synthetic calibration payload")
+    recipe = _keyword_recipe(tmp_path, log, _raw_frame_table(tmp_path, calibrationPath))
+    recipe.recipeSettings = {"sky-tuning": {"global-fit": True, "own-correction-orders": [10, 11]}}
+    frame = CCDData(np.zeros((2, 2)), unit=u.electron, meta=instrument_header())
+
+    # ACT
+    recipe.update_fits_keywords(frame)
+
+    # ASSERT
+    header = frame.header
+    assert header["ESO PRO REC1 PARAM2 NAME"] == "own-correction-orders"
+    assert header["ESO PRO REC1 PARAM2 VALUE"] == "10, 11"
 
 
-def _raw_frame_table(tmp_path: Path, calibrationPath: Path) -> Table:
-    """Return a raw-frame summary carrying one raw and one calibration row."""
-    # A RAW ROW IS ONE WHOSE PRO TYPE IS MISSING, WHICH REACHES PANDAS AS NaN
-    proType = MaskedColumn(["", "REDUCED"], name="ESO PRO TYPE", mask=[True, False])
-    return Table(
-        {
-            "filename": ["raw_one_pre.fits", "master_bias.fits"],
-            "file": [str(tmp_path / "raw_one.fits"), str(calibrationPath)],
-            "TYPE": ["BIAS", "MASTER_BIAS"],
-            "ARM": ["VIS", "VIS"],
-            "ESO PRO TYPE": proType,
-            "ESO PRO CATG": ["", "MASTER_BIAS_VIS"],
-        },
-        masked=True,
-    )
+def test_a_record_that_is_still_a_mapping_after_the_flatten_is_skipped_with_a_debug_line(
+    tmp_path: Path, log: Any
+) -> None:
+    """A header card holds no mapping, so a block nested two levels deep keeps its scalar records only (DY-2473)."""
+    # ARRANGE
+    calibrationPath = tmp_path / "master_bias.fits"
+    calibrationPath.write_bytes(b"synthetic calibration payload")
+    recipe = _keyword_recipe(tmp_path, log, _raw_frame_table(tmp_path, calibrationPath))
+    recipe.recipeSettings = {
+        "first": 7,
+        "block": {"scalar": True, "keyed-by-number": {13: {"a": 1.5}}, "listed": [1, 2]},
+    }
+    frame = CCDData(np.zeros((2, 2)), unit=u.electron, meta=instrument_header())
+
+    # ACT
+    recipe.update_fits_keywords(frame)
+
+    # ASSERT
+    header = frame.header
+    stamped = {
+        header[f"ESO PRO REC1 PARAM{n} NAME"]: header[f"ESO PRO REC1 PARAM{n} VALUE"]
+        for n in range(1, 10)
+        if f"ESO PRO REC1 PARAM{n} NAME" in header
+    }
+    assert stamped == {"first": 7, "scalar": True, "listed": "1, 2"}
+    skipped = [text for level, text in log.messages if level == "debug" and "keyed-by-number" in text]
+    assert len(skipped) == 1
+
+
+def test_a_parameter_record_named_by_a_number_is_stamped_under_its_text(tmp_path: Path, log: Any) -> None:
+    """A one-level block keyed by order number stamps ``13`` as a name, not a crash (DY-2473)."""
+    # ARRANGE
+    calibrationPath = tmp_path / "master_bias.fits"
+    calibrationPath.write_bytes(b"synthetic calibration payload")
+    recipe = _keyword_recipe(tmp_path, log, _raw_frame_table(tmp_path, calibrationPath))
+    recipe.recipeSettings = {"by-order": {13: 0.04}}
+    frame = CCDData(np.zeros((2, 2)), unit=u.electron, meta=instrument_header())
+
+    # ACT
+    recipe.update_fits_keywords(frame)
+
+    # ASSERT
+    assert frame.header["ESO PRO REC1 PARAM1 NAME"] == "13"
+    assert frame.header["ESO PRO REC1 PARAM1 VALUE"] == 0.04
 
 
 def test_update_fits_keywords_stamps_raw_calibration_and_parameter_records(

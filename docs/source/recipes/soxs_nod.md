@@ -71,6 +71,54 @@ The `--no-stack` option sets `stack_before_extraction` to `False` for one run. I
 
 Note a boxcar extraction is also preformed alongside the Horne extraction. Use the `horne-extraction-slit-length` to control the size of the aperture used to preform the boxcar extraction on the object trace.
 
+### Reduce the frames in stare mode (`--stare`)
+
+Extended emission that is longer than the throw leaves a false feature in the A-B difference (see the host contamination check below). To avoid the subtraction, you can reduce the frames of a nodding SOF with the stare algorithm. Use the `--stare` option of `soxspipe nod` and `soxspipe nod_std` for one run. Set `reduce-as-stare: True` in the `soxs-nod` block (science) or the `soxs-nod-std` block (standard stars) of the settings file for `soxspipe reduce`. The option overrides the setting. The `reduce` command has no `--stare` option. The `soxs_offset` recipe has no stare mode.
+
+```bash
+soxspipe nod sof/20251212T045200_VIS_1X1_1_NOD_OBJ_SLIT1_0_1800_0S_SOXS_AT2025aggl.sof --stare
+```
+
+In stare mode, the `soxs_stare` recipe reduces the SOF, with these differences from a stare SOF:
+
+1. It reads the frames with the technique `ECHELLE,SLIT,NODDING`.
+2. It uses the `soxs-stare` settings, or the `soxs-stare-std` settings for a standard star. The `soxs-nod` settings do not apply, except `reduce-as-stare`. The recipe writes its files to the `soxs-stare` or `soxs-stare-std` directory.
+3. It detrends each frame with the master bias (UVB and VIS) or the master dark (NIR), and subtracts the scattered light. It does not flat-field yet.
+4. It aligns the A frames to each other and the B frames to each other along the slit, with the same method as the nod mode. It does not shift the B frames onto the A frames. The object is at two slit positions, and a shift of the B frames would leave a part of the slit that only the A frames cover. The sky changes between the A and B exposures, so the sky residual would step at the edge of that part, and the step looks like a second source.
+5. It flat-fields each frame, because the flat is fixed on the detector. It then stacks the A frames and the B frames apart, so there are two stacks. A pixel that the alignment flagged as off the slit in a frame does not enter its stack. A pixel that not every frame of a stack covers, after the small alignment shifts, is left out of the sky model and the extraction of that stack and is flagged in the products.
+6. It models and subtracts the sky of each stack, and extracts the object with the Horne method from each stack, over the full slit. Each stack has its own sky model.
+7. It combines the two extractions as the nod mode combines its cycles: it groups the spectra by wavelength and takes the median. For two spectra the median is the mean. It then flux-calibrates the combined spectrum. For a standard star, it makes the response curve from the combined spectrum. These last steps are those of the [`soxs_stare`](soxs_stare.md) recipe.
+
+If the recipe finds no object trace in one nod position, it logs a warning and uses the extraction of the other position alone. The warning is also on the QC plots. The `EXTRACT METHOD` QC is then `optimal`. If it finds no trace in either position, the recipe stops with an error, as in nod mode. A stack of 2 frames cannot reject cosmic rays: a SOF with 2 A frames and 2 B frames gives two stacks of 2 frames.
+
+The number of A frames and B frames must be the same. If it is not, the recipe stops with an error, as in nod mode. With `--no-stack`, the recipe reduces each frame on its own and does not align frames.
+
+On the NIR arm, a SOF reduced in stare mode needs a master dark (`MASTER_DARK_NIR`). The data organiser adds a matching master dark to the NIR nodding SOFs when one exists (see [the data organiser](../data_organiser_and_reducer/data_organiser.md)). Nod mode ignores the dark: it does not subtract it, because the A-B subtraction already removes the dark, and the NIR read noise does not use the `QC RAW RON` of the dark. In both modes the single-frame read noise comes from the `ESO DET NDSAMPLES` of the raw frames (see [prepare frames](../utils/prepare_frames.md)). Stare mode subtracts the dark and adds the noise of the dark to the sky fit (see [subtract sky](../utils/subtract_sky.md)). A NIR stare-mode run without it stops before the reduction, with an error that says how to add the dark.
+
+The recipe writes the product files with the marker `_STAREMODE` after the SOF name, for example `<sof name>_STAREMODE_SPECTRUM.fits` and `<sof name>_STAREMODE_RESP.fits`. The sky products and the extraction of each nod position carry the position before the marker, for example `<sof name>_A_STAREMODE_SKYSUB.fits` and `<sof name>_B_STAREMODE_SKYSUB.fits`. The products of the combined spectrum have no position. With `--no-stack`, the name of frame N is `<sof name>_F<N>_STAREMODE_...`. The headers of the products have `ESO PRO TECH` set to `ECHELLE,SLIT,STARE` and `ESO PRO STARE MODE` set to `T`. The data organiser does not predict these products. A later SOF does not use them, so a science SOF still uses the response curve of the nod-mode reduction of its standard star. The files of an earlier nod-mode reduction of the SOF stay as they are. The stare-mode run writes the status of the SOF (pass or fail) to the database, so it replaces the status of an earlier nod-mode run of the same SOF.
+
+### Host contamination check
+
+The recipe checks each nod pass for extended emission, for example light from a host galaxy. The check is for information only. It does not change the spectrum and it never makes the recipe fail.
+
+Extended emission that is longer than the throw is not removed by the A-B subtraction. It appears in both nod positions at different places on the slit, and the subtraction leaves a false feature in the spectrum.
+
+The check works on the A-B difference of each pass before flat-fielding, for every order. The flat-field fall-off at the slit edges gives false traces. The check does these steps:
+
+1. It finds the positive trace and the negative trace. They are the slit positions with the most extreme median flux.
+2. It subtracts the median of each detector line outside both trace apertures. This removes the sky residual that is flat along the slit and is left when the sky changes between the nods.
+3. It sums each trace over an aperture of `horne-extraction-slit-length` pixels for each detector line. The sum is the median of the pixels times their number, so a cosmic ray of 1 or 2 pixels hardly changes it.
+4. It models the negative trace as the positive trace times one constant ratio.
+5. It counts the narrow features. A feature is a run of at least 2 detector lines where both the residual (the negative trace plus the ratio times the positive trace) and the negative trace itself are above `host-contamination-sigma` times the local noise (default 5).
+
+The local noise is the larger of the propagated error and a running median absolute deviation over 51 detector lines. The check first removes a running median of 51 detector lines. It does not search within 8 detector lines of a catalogue skyline, or in the 25 detector lines at each end of an order. Features within 0.2 nm across orders and cycles count once.
+
+The number of features is the `NOD HOST CONTAM` QC. If the QC is above 0, the recipe logs a warning with the wavelength ranges, and the same warning is printed under the merged-spectrum QC plot. If the check cannot run, the recipe logs a warning and does not write the QC.
+
+The check runs in the `soxs_nod` and `soxs_nod_std` recipes. It does not run in the `soxs_offset` recipe.
+
+**Limitation:** a host that is symmetric about the object leaves no residual at the negative trace. The check does not see this case.
+
 ## Output
 
 :::{include} output/soxs_nod.inc

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import logging
 import shutil
 import sqlite3
 from pathlib import Path
@@ -130,13 +129,6 @@ def test_a_recipe_turning_sky_subtraction_off_does_not_turn_it_off_for_the_next_
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "DY-1703 (DY-37 W3): a saved _pre frame is written to the workspace root and the next prep indexes it as raw"
-    ),
-)
 def test_a_saved_prepared_frame_is_not_indexed_as_a_raw_frame(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -184,11 +176,6 @@ def test_a_saved_prepared_frame_is_not_indexed_as_a_raw_frame(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="DY-1702 (DY-37 W1): data_organiser.prepare builds ./raw paths relative to the cwd, not rootDir",
-)
 def test_prepare_through_the_api_files_frames_inside_the_workspace_whatever_the_cwd(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -233,11 +220,11 @@ def _product_recipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, truncate
         fullSize = productPath.stat().st_size
         with open(productPath, "r+b") as handle:
             handle.truncate(fullSize // 2)
-    monkeypatch.setattr(toolkit, "predict_product_path", lambda *_: (str(productPath), "2024-01-01"))
+    monkeypatch.setattr(toolkit, "predict_product_path", lambda *_, **__: (str(productPath), "2024-01-01"))
     monkeypatch.setattr(toolkit, "add_recipe_logger", lambda receivedLog, _: receivedLog)
     recipe = base_recipe.__new__(base_recipe)
     recipe.recipeName = "soxs-mbias"
-    recipe.settings = {}
+    recipe.settings = {"workspace-root-dir": "./"}
     return recipe, productPath
 
 
@@ -310,7 +297,7 @@ def test_a_recipe_that_never_reached_clean_up_is_not_marked_pass_by_the_qc_range
     recipe.sofName = "A"
     recipe.settings = {"workspace-root-dir": str(tmp_path)}
     recipe.conn = None
-    recipe._open_session_database(home=str(tmp_path))
+    recipe._open_session_database()
     # THE RECIPE WRITES ITS (PASSING) QC ROWS, THEN THE PROCESS IS KILLED BEFORE clean_up
     recipe.conn.execute(
         "insert into quality_control values ('soxs-mflat', 'A.sof', 'FLUX MEDIAN', '1.0', null, null, 'pass', '-1')"
@@ -459,58 +446,3 @@ def test_the_serial_reducer_removes_scratch_left_by_an_interrupted_recipe(
 
     # ASSERT
     assert not orphan.exists()
-
-
-# ---------------------------------------------------------------------------
-# S2: A FINISHED RECIPE'S LOG HANDLERS STAY ON THE SHARED LOGGER
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "DY-1704 (DY-37 S2): clean_up leaves the recipe log handlers on the shared logger; later errors "
-        "hit its _ERROR.log"
-    ),
-)
-def test_a_later_error_does_not_land_in_a_finished_recipes_error_log(tmp_path: Path) -> None:
-    """Pin S2: clean_up must detach and close the recipe's file handlers.
-
-    The pin expects ``clean_up`` itself to detach them. If the fix lands in the reducer instead, move the pin there.
-    """
-    # ARRANGE: AN UNREGISTERED LOGGER, SO NOTHING IS LEFT IN THE GLOBAL LOGGER REGISTRY
-    sharedLog = logging.Logger("dy37-s2", level=logging.DEBUG)
-    productPath = tmp_path / "A" / "A.fits"
-    productPath.parent.mkdir()
-    try:
-        recipe = base_recipe.__new__(base_recipe)
-        recipe.log = toolkit.add_recipe_logger(sharedLog, str(productPath))
-        recipe.qc = pd.DataFrame({"qc_flag": ["pass"], "qc_name": ["RON"]})
-        recipe.status = None
-        recipe.conn = None
-        recipe.settings = {"workspace-root-dir": str(tmp_path)}
-        recipe.outDir = str(tmp_path / "tmp" / "intermediate")
-        Path(recipe.outDir).mkdir(parents=True)
-        recipeHandlers = list(recipe.log.handlers)
-        if not any(isinstance(handler, logging.FileHandler) for handler in recipeHandlers):
-            pytest.fail("add_recipe_logger attached no file handlers")
-        recipe.clean_up()
-
-        # ACT: THE REDUCER LOGS THE NEXT RECIPE'S FAILURE ON THE SAME LOGGER
-        sharedLog.error("Recipe failed with the following error: a later recipe")
-        stillAttached = [handler.get_name() for handler in recipeHandlers if handler in sharedLog.handlers]
-        stillOpen = [
-            handler.get_name()
-            for handler in recipeHandlers
-            if isinstance(handler, logging.FileHandler) and handler.stream is not None
-        ]
-    finally:
-        for handler in list(sharedLog.handlers):
-            handler.close()
-            sharedLog.removeHandler(handler)
-
-    # ASSERT
-    assert not stillAttached, f"clean_up left the recipe handlers on the shared logger: {stillAttached}"
-    assert not stillOpen, f"clean_up left the recipe file handlers open: {stillOpen}"
-    assert not (tmp_path / "A" / "A_ERROR.log").exists()

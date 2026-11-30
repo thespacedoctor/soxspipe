@@ -12,9 +12,12 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from soxspipe.commonutils.offset_frames import OffsetClassificationError
 from soxspipe.recipes import soxs_nod, soxs_offset, soxs_stare
 from soxspipe.recipes.soxs_offset import STACKED_LOCATION_SET
+from tests.factories.offset_frames import fixed_sky_run
 from tests.factories import (
+    grid_point_nm,
     pipeline_settings,
     product_table,
     qc_row,
@@ -24,6 +27,16 @@ from tests.factories import (
 )
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(autouse=True)
+def stubbed_ascii_spectrum(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the ASCII writer off the synthetic extraction paths, which name no FITS file on disk."""
+    monkeypatch.setattr(
+        import_module("soxspipe.commonutils.spectrum_ascii"),
+        "write_ascii_spectrum_product",
+        lambda spectrumPath, isFluxCalibrated, products, *_: products,
+    )
 
 
 @dataclass
@@ -55,7 +68,8 @@ class RouteCollection:
 
 
 def _route(**filters: object) -> frozenset[tuple[str, object]]:
-    return frozenset(filters.items())
+    """Return the key of a route, naming each filter by the header keyword the recipe's keyword lookup gives it."""
+    return frozenset((_keyword(alias), value) for alias, value in filters.items())
 
 
 def _write_prepared_frame(
@@ -85,9 +99,21 @@ def _keyword(keyword: str) -> str:
         "NOD_CUMULATIVE_OFFSETY": "ESO SEQ CUMOFF Y",
         "OFFSET_RA": "HIERARCH ESO SEQ FIXOFF RA",
         "OFFSET_DEC": "HIERARCH ESO SEQ FIXOFF DEC",
+        "NOD_JITTER_BOX": "ESO SEQ JITTER WIDTH",
+        "TPL_START": "ESO TPL START",
+        "TPL_EXPNO": "ESO TPL EXPNO",
+        "DPR_TECH": "ESO DPR TECH",
+        "DPR_TYPE": "ESO DPR TYPE",
         "AIRMASS_START": "ESO TEL AIRM START",
         "AIRMASS_END": "ESO TEL AIRM END",
         "SEQ_EXPTIME": "ESO DET SEQ1 EXPTIME",
+        "MJDOBS": "MJD-OBS",
+        "OBS_ID": "ESO OBS ID",
+        "OBS_PROG_ID": "ESO OBS PROG ID",
+        "DET_DIT": "ESO DET SEQ1 DIT",
+        "DET_NDIT": "ESO DET NDIT",
+        "TEL_TARG_ALPHA": "ESO TEL TARG ALPHA",
+        "TEL_TARG_DELTA": "ESO TEL TARG DELTA",
     }.get(keyword, keyword)
 
 
@@ -124,7 +150,7 @@ def _configure_nodding_recipe(
     recipe.arm = "VIS"
     recipe.inst = "SOXS"
     recipe.kw = _keyword
-    recipe.detectorParams = {}
+    recipe.detectorParams = {"ron": 3.0}
     recipe.inputFrames = RouteCollection(routes)
     recipe.recipeName = "soxs-offset" if "OFFSET" in technique else "soxs-nod"
     recipe.recipeSettings = {"use_flat": False}
@@ -171,7 +197,7 @@ def _record_nodding_passes(recipe: Any, monkeypatch: pytest.MonkeyPatch, tmpPath
     def recording_stack(*args: object, **kwargs: object) -> tuple[Any, str]:
         seen["stack"].append(recipe.sofName)
         stacked, _ = stack(*args, **kwargs)
-        return stacked, str(tmpPath / f"{recipe.sofName}_EXTRACTED_MERGED.fits")
+        return stacked, str(tmpPath / f"{recipe.sofName}_SPECTRUM.fits")
 
     def recording_report() -> pd.DataFrame:
         seen["report"].append(recipe.sofName)
@@ -212,6 +238,7 @@ def _patch_nodding_collaborators(
         "clean_up": [],
         "align": [],
         "align_plot": [],
+        "ascii": [],
     }
     spectrum = pd.DataFrame({"WAVE": [500.0], "SNR": [20.0]})
     extractionQc = qc_row(
@@ -266,6 +293,17 @@ def _patch_nodding_collaborators(
         recipe,
         "stack_extractions",
         fake_stack_extractions,
+    )
+
+    def fake_write_ascii(spectrumPath: str, isFluxCalibrated: bool, products: pd.DataFrame, *_: object) -> pd.DataFrame:
+        # THE CALLS SO FAR ARE KEPT APART, SO THE SEQUENCE OTHER TESTS PIN DOES NOT GAIN AN ENTRY
+        captured["ascii"].append(
+            {"spectrum": spectrumPath, "isFluxCalibrated": isFluxCalibrated, "callsBefore": list(calls)}
+        )
+        return products
+
+    monkeypatch.setattr(
+        import_module("soxspipe.commonutils.spectrum_ascii"), "write_ascii_spectrum_product", fake_write_ascii
     )
     slitAlignment = import_module("soxspipe.commonutils.slit_alignment")
     alignmentQc = import_module("soxspipe.commonutils.slit_alignment_qc")
@@ -367,6 +405,7 @@ def test_nod_cycle_extracts_both_difference_frames_without_flattening(
 
     recipe = soxs_nod.__new__(soxs_nod)
     recipe.log = log
+    recipe.detectorParams = {"ron": 3.0}
     recipe.recipeName = "soxs-nod"
     recipe.sofName = "SYNTHETIC"
     recipe.debug = False
@@ -418,6 +457,8 @@ def test_nod_cycle_extracts_both_difference_frames_without_flattening(
     )
 
     assert len(calls) == 2
+    # A NOD DIFFERENCE HAS NO SKY MODEL, SO THE MERGED SPECTRUM CARRIES NO SKY_COUNTS COLUMN (DY-1361)
+    assert [call["carrySkyCounts"] for call in calls] == [False, False]
     assert calls[0]["skySubtractedFrame"].data[0, 0] == pytest.approx(aFrame.data[0, 0] - bFrame.data[0, 0])
     assert calls[1]["skySubtractedFrame"].data[0, 0] == pytest.approx(bFrame.data[0, 0] - aFrame.data[0, 0])
     assert spectrumA["WAVE"].tolist() == [500.0]
@@ -425,7 +466,7 @@ def test_nod_cycle_extracts_both_difference_frames_without_flattening(
     assert joins == {"10-11": 1}
 
 
-def test_nod_stack_extractions_writes_merged_fits_and_ascii_products(
+def test_nod_stack_extractions_writes_the_merged_fits_and_leaves_the_ascii_to_the_recipe(
     log: Any,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -439,6 +480,7 @@ def test_nod_stack_extractions_writes_merged_fits_and_ascii_products(
     recipe = soxs_nod.__new__(soxs_nod)
     recipe.log = log
     recipe.arm = "VIS"
+    recipe.detectorParams = {"ron": 3.0, "log-wavelength-step-kms": 17.83}
     recipe.recipeName = "soxs-nod"
     recipe.sofName = "SYNTHETIC"
     recipe.settings = pipeline_settings(tmp_path)
@@ -454,17 +496,17 @@ def test_nod_stack_extractions_writes_merged_fits_and_ascii_products(
     )
     first = pd.DataFrame(
         {
-            "WAVE": [500.12344 * u.nm, 501.0 * u.nm],
+            "WAVE": [grid_point_nm(500.12344) * u.nm, grid_point_nm(501.0) * u.nm],
             "FLUX_COUNTS": [9.0, 16.0],
-            "VARIANCE": [9.0, 4.0],
+            "ERR_COUNTS": [3.0, 2.0],
             "FLUX_DENSITY_COUNTS": [1.0, 2.0],
         }
     )
     second = pd.DataFrame(
         {
-            "WAVE": [500.12345 * u.nm, 501.0 * u.nm],
+            "WAVE": [grid_point_nm(500.12345) * u.nm, grid_point_nm(501.0) * u.nm],
             "FLUX_COUNTS": [15.0, 20.0],
-            "VARIANCE": [9.0, 4.0],
+            "ERR_COUNTS": [3.0, 2.0],
             "FLUX_DENSITY_COUNTS": [3.0, 4.0],
         }
     )
@@ -472,14 +514,11 @@ def test_nod_stack_extractions_writes_merged_fits_and_ascii_products(
     stacked, fitsPath = recipe.stack_extractions([first, second], orderJoins={"10-11": 1})
 
     assert Path(fitsPath).is_file()
-    assert Path(fitsPath.replace(".fits", ".txt")).is_file()
+    assert not Path(fitsPath.replace(".fits", ".txt")).exists()
     assert stacked["FLUX_COUNTS"].tolist() == [12.0, 18.0]
     # TWO SPECTRA: THE VARIANCE IS SUM(VAR) / 4, SO SNR IS 12 / SQRT(4.5) AND 18 / SQRT(2) (DY-1675)
     assert stacked["SNR"].tolist() == [5.66, 12.73]
-    assert recipe.products["product_label"].tolist() == [
-        "EXTRACTED_MERGED_TABLE",
-        "EXTRACTED_MERGED_ASCII",
-    ]
+    assert recipe.products["product_label"].tolist() == ["SPECTRUM_TABLE"]
     with fits.open(fitsPath) as hdus:
         assert hdus[0].header["ESO PRO CATG"] == "SCI_SLIT_FLUX_VIS"
 
@@ -569,22 +608,9 @@ def test_offset_success_returns_extraction_and_records_qc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A balanced ON/OFF pair returns its path and complete extraction QC."""
-    frameOn = _write_prepared_frame(
-        tmp_path / "offset-on.fits",
-        seed=43,
-        headerOverrides={
-            "HIERARCH ESO SEQ FIXOFF RA": -2.0,
-            "HIERARCH ESO SEQ FIXOFF DEC": 0.0,
-        },
-    )
-    frameOff = _write_prepared_frame(
-        tmp_path / "offset-off.fits",
-        seed=44,
-        headerOverrides={
-            "HIERARCH ESO SEQ FIXOFF RA": 0.0,
-            "HIERARCH ESO SEQ FIXOFF DEC": 0.0,
-        },
-    )
+    onHeader, offHeader = fixed_sky_run([(0.0, 0.0), (20.0, 20.0)])
+    frameOn = _write_prepared_frame(tmp_path / "offset-on.fits", seed=43, headerOverrides=onHeader)
+    frameOff = _write_prepared_frame(tmp_path / "offset-off.fits", seed=44, headerOverrides=offHeader)
     recipe = soxs_offset.__new__(soxs_offset)
     _configure_nodding_recipe(
         recipe,
@@ -626,8 +652,8 @@ def test_offset_success_returns_extraction_and_records_qc(
         "soxs_offset",
         "soxs_offset",
     ]
-    assert captured["stack"][0]["frames"][0].header["HIERARCH ESO SEQ FIXOFF RA"] == -2.0
-    assert captured["stack"][1]["frames"][0].header["HIERARCH ESO SEQ FIXOFF RA"] == 0.0
+    assert captured["stack"][0]["frames"][0].header["ESO TPL EXPNO"] == 1
+    assert captured["stack"][1]["frames"][0].header["ESO TPL EXPNO"] == 2
     extractArgs = captured["extract_cycle"][0]
     assert extractArgs["aFrame"] is captured["keywords"][0]["frame"]
     assert extractArgs["bFrame"] is captured["keywords"][1]["frame"]
@@ -645,18 +671,14 @@ def test_offset_success_returns_extraction_and_records_qc(
     assert captured["clean_up"] == [{"forceFail": False}]
 
 
-def test_offset_multiple_locations_extracts_each_pair_before_final_stack(
+def test_offset_two_cycles_extract_each_pair_before_final_stack(
     log: Any,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With `stack_before_extraction` off, distinct offset locations retain one directional extraction per pair."""
-    headers = [
-        {"HIERARCH ESO SEQ FIXOFF RA": -3.0, "HIERARCH ESO SEQ FIXOFF DEC": 1.0},
-        {"HIERARCH ESO SEQ FIXOFF RA": -4.0, "HIERARCH ESO SEQ FIXOFF DEC": 2.0},
-        {"HIERARCH ESO SEQ FIXOFF RA": 0.0, "HIERARCH ESO SEQ FIXOFF DEC": 1.0},
-        {"HIERARCH ESO SEQ FIXOFF RA": 0.0, "HIERARCH ESO SEQ FIXOFF DEC": 2.0},
-    ]
+    """With `stack_before_extraction` off, each ON/OFF cycle gets its own extraction before the final stack."""
+    # TWO ON FRAMES, JITTERED BY 0.3 ARCSEC, THEN TWO OFF FRAMES: TWO ON/OFF PAIRS
+    headers = fixed_sky_run([(0.0, 0.0), (0.0, 0.3), (20.0, 19.7), (0.0, 0.1)])
     paths = [
         _write_prepared_frame(
             tmp_path / f"offset-{index}.fits",
@@ -703,28 +725,23 @@ def test_offset_multiple_locations_extracts_each_pair_before_final_stack(
 
 
 @pytest.mark.parametrize(
-    ("recipeClass", "technique", "offsets", "message"),
+    ("recipeClass", "technique", "offsets", "errorType", "message"),
     [
         (
             soxs_nod,
             "ECHELLE,SLIT,NODDING",
             [{"ESO SEQ CUMOFF Y": 3.0}, {"ESO SEQ CUMOFF Y": 2.0}],
+            Exception,
             "Found 2 A frames and 0 B frames. The number of A and B frames must be the same for nodding reductions.",
         ),
         (
             soxs_offset,
             "ECHELLE,SLIT,OFFSET",
-            [
-                {
-                    "HIERARCH ESO SEQ FIXOFF RA": -2.0,
-                    "HIERARCH ESO SEQ FIXOFF DEC": 0.0,
-                },
-                {
-                    "HIERARCH ESO SEQ FIXOFF RA": -1.0,
-                    "HIERARCH ESO SEQ FIXOFF DEC": 0.0,
-                },
-            ],
-            "Found 2 ON frames and 0 OFF frames. The number of ON and OFF frames must be the same for offset reductions.",
+            # TWO FRAMES AT THE OBJECT POSITION AND NONE AT THE SKY POSITION: 2 ON FRAMES AND 0 OFF FRAMES
+            fixed_sky_run([(0.0, 0.0), (0.0, 0.1)]),
+            OffsetClassificationError,
+            "The template run that started at 2025-05-14T04:00:00 has 2 ON frames and no OFF frame. "
+            "An offset reduction needs sky frames. Use soxs-stare for data taken without a sky position.",
         ),
     ],
 )
@@ -735,6 +752,7 @@ def test_unbalanced_observing_inventory_fails_with_counts(
     recipeClass: type[Any],
     technique: str,
     offsets: list[dict[str, object]],
+    errorType: type[Exception],
     message: str,
 ) -> None:
     """Unbalanced observing inventories fail before scientific processing."""
@@ -760,7 +778,7 @@ def test_unbalanced_observing_inventory_fails_with_counts(
     with pytest.raises(Exception) as error:
         recipe.produce_product()
 
-    assert type(error.value) is Exception
+    assert type(error.value) is errorType
     assert str(error.value) == message
 
 
@@ -782,7 +800,7 @@ def test_stare_success_returns_last_sky_path_and_records_products(
     recipe.log = log
     recipe.arm = "VIS"
     recipe.kw = _keyword
-    recipe.detectorParams = {}
+    recipe.detectorParams = {"ron": 3.0}
     recipe.inputFrames = RouteCollection(
         {
             _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [str(objectPath)],
@@ -1122,7 +1140,7 @@ def test_stare_uses_flux_standard_frames_when_object_frames_are_absent(
     recipe.log = log
     recipe.arm = "VIS"
     recipe.kw = _keyword
-    recipe.detectorParams = {}
+    recipe.detectorParams = {"ron": 3.0}
     recipe.inputFrames = RouteCollection(
         {
             _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [],
@@ -1176,7 +1194,7 @@ def test_stare_selects_supported_non_object_fallbacks(
     recipe.log = log
     recipe.arm = "VIS"
     recipe.kw = _keyword
-    recipe.detectorParams = {}
+    recipe.detectorParams = {"ron": 3.0}
     routes = {
         _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [],
         _route(DPR_TYPE="OBJECT,ASYNC", DPR_TECH="ECHELLE,SLIT,STARE"): [],
@@ -1220,7 +1238,7 @@ def _stare_standard_recipe(
     recipe.log = log
     recipe.arm = "VIS"
     recipe.kw = _keyword
-    recipe.detectorParams = {}
+    recipe.detectorParams = {"ron": 3.0}
     recipe.inputFrames = RouteCollection(
         {
             _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [],
@@ -1468,13 +1486,13 @@ def test_stare_flux_calibrates_an_extracted_spectrum_when_response_exists(
         },
     )
     responsePath = response_product_fits(tmp_path / "RESP_TAB_VIS.fits")
-    fluxPath = tmp_path / "OBJECT_VIS_FLUXCAL.fits"
-    Table({"WAVE": [500.0], "FLUX_CALIBRATED": [2.5]}).write(fluxPath)
+    # THE CALIBRATOR OVERWRITES THE SPECTRUM TABLE THE EXTRACTOR WROTE, AND ADDS NO PRODUCT ROW (DY-2346)
+    spectrumPath = tmp_path / "extracted.fits"
     recipe = soxs_stare.__new__(soxs_stare)
     recipe.log = log
     recipe.arm = "VIS"
     recipe.kw = _keyword
-    recipe.detectorParams = {}
+    recipe.detectorParams = {"ron": 3.0}
     recipe.inputFrames = RouteCollection(
         {
             _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [str(objectPath)],
@@ -1534,7 +1552,8 @@ def test_stare_flux_calibrates_an_extracted_spectrum_when_response_exists(
 
         def calibrate(self) -> tuple[str, pd.DataFrame]:
             calls.append("calibrate")
-            return str(fluxPath), _empty_products()
+            Table({"WAVE": [500.0], "FLUX": [2.5]}).write(spectrumPath, overwrite=True)
+            return str(spectrumPath), _empty_products()
 
     commonutils = import_module("soxspipe.commonutils")
     stareModule = import_module("soxspipe.recipes.soxs_stare")
@@ -1558,6 +1577,13 @@ def test_stare_flux_calibrates_an_extracted_spectrum_when_response_exists(
 
     monkeypatch.setattr(toolkit, "plot_merged_spectrum_qc", fake_plot)
 
+    asciiCalls: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        import_module("soxspipe.commonutils.spectrum_ascii"),
+        "write_ascii_spectrum_product",
+        lambda path, isFluxCalibrated, products, *_: asciiCalls.append((path, isFluxCalibrated)) or products,
+    )
+
     productPath, returnedQc = recipe.produce_product()
 
     assert productPath is None
@@ -1574,6 +1600,8 @@ def test_stare_flux_calibrates_an_extracted_spectrum_when_response_exists(
         "clean_up:False",
     ]
     assert plotNotes == [["WARNING: Order skipped: 7"]] * 2
+    # THE ASCII SPECTRUM IS WRITTEN ONCE FROM THE EXTRACTION'S OWN PATH, WHICH THE CALIBRATOR OVERWROTE
+    assert asciiCalls == [(str(tmp_path / "extracted.fits"), True)]
 
 
 def _cycle_recipe(
@@ -1590,6 +1618,7 @@ def _cycle_recipe(
     nodModule = import_module("soxspipe.recipes.soxs_nod")
     recipe = recipeClass.__new__(recipeClass)
     recipe.log = log
+    recipe.detectorParams = {"ron": 3.0}
     recipe.recipeName = recipeName
     recipe.sofName = "SYNTHETIC"
     recipe.debug = False
@@ -1734,7 +1763,7 @@ def test_nod_and_offset_merged_plots_both_receive_the_collected_notes(
     from astropy.table import Table
 
     fluxPath = tmp_path / "FLUXCAL.fits"
-    Table({"WAVE": [500.0], "FLUX_CALIBRATED": [2.5]}).write(fluxPath)
+    Table({"WAVE": [500.0], "FLUX": [2.5]}).write(fluxPath)
     recipe = recipeClass.__new__(recipeClass)
     recipe.log = log
     recipe.products = _empty_products()
@@ -1767,7 +1796,7 @@ def test_stare_merged_plots_receive_the_extractors_notes(
     from astropy.table import Table
 
     fluxPath = tmp_path / "FLUXCAL.fits"
-    Table({"WAVE": [500.0], "FLUX_CALIBRATED": [2.5]}).write(fluxPath)
+    Table({"WAVE": [500.0], "FLUX": [2.5]}).write(fluxPath)
     recipe = soxs_stare.__new__(soxs_stare)
     recipe.log = log
     recipe.products = _empty_products()

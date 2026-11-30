@@ -9,6 +9,7 @@
 | `stack_before_extraction` | `True`: stack (sigma-clipped mean) all object frames of the SOF, then detrend, subtract the sky and extract once. `False`: reduce and extract each object frame on its own. Flux-standard frames are always stacked first. The `--no-stack` command-line option sets this to `False` for one run | bool | settings file | [`clip_and_stack`](../utils/clip_and_stack.md) |
 | `use_flat`                                          | divide image by master flat frame                                                                           | bool  | settings file | -                                                  |
 | `subtract_background`                               | fit and subtract the intra-order background light                                                           | bool  | settings file | -                                                  |
+| `tune-wavelength-to-skylines` | tune the wavelength solution to the sky lines in the extracted spectrum. `False` keeps the arc solution as it is. If the key is missing, the tuning runs | bool | settings file | [`horne_extraction`](../utils/horne_extraction.md) |
 | `use_lacosmic` | use la cosmic to remove CRHs before extraction | bool | settings file | - |
 | `stacked_clipping_sigma`                            | the sigma clipping limit used when stacking frames into a composite frame                                   | float | settings file | [`clip_and_stack`](../utils/clip_and_stack.md)     |
 | `stacked_clipping_iterations`                       | the maximum sigma-clipping iterations used when stacking frames into a composite frame                      | int   | settings file | [`clip_and_stack`](../utils/clip_and_stack.md)     |
@@ -36,6 +37,7 @@
 | `slit-illumination: continuum-min-chunks-per-bin` | fewest chunks that a slit bin of the continuum profile needs (whole number, at least 2) | int | settings file | [`subtract_sky`](../utils/subtract_sky.md) |
 | `slit-illumination: continuum-object-mask-arcsec` | bins within this distance of the object are left out of the continuum profile (arcsec) | float | settings file | [`subtract_sky`](../utils/subtract_sky.md) |
 | `slit-illumination: continuum-halves-max-diff-arcsec` | largest difference between the offsets of the blue and red halves of an order that still accepts its continuum offset (arcsec) | float | settings file | [`subtract_sky`](../utils/subtract_sky.md) |
+| `sky-subtraction: flat-slit-gradient` | take the along-slit illumination of the sky from the slit profile of the master flat, so the sky model follows the gradient that the lamp leaves in the flat-fielded frame. `True` for SOXS NIR, `False` for SOXS VIS and X-Shooter. If the key is missing, it is `False`. It needs `slit-illumination: measure-offset` to be `True` | bool | settings file | [`subtract_sky`](../utils/subtract_sky.md) |
 | `response: max_iteration` | maximum number of clipping iterations of the response spline fit | int | settings file | [`response_function`](../utils/response_function.md) |
 
 

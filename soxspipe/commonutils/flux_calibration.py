@@ -9,10 +9,32 @@ Date Created
 : July 28, 2023
 """
 
+from __future__ import annotations
+
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from soxspipe.commonutils.background_flux import background_counts
+from soxspipe.commonutils.qual_bits import QUAL_COLUMN, no_data_mask
+from soxspipe.commonutils.spectrum_columns import (
+    BACKGROUND_COLUMN,
+    ERR_COLUMN,
+    FLUX_COLUMN,
+    XSH_ERR_COLUMN,
+    XSH_FLUX_COLUMN,
+    error_counts,
+    is_soxs_instrument,
+    require_error_column,
+)
+from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 os.environ["TERM"] = "vt100"
+
+# THE COLUMN OF THE EXTRACTED SPECTRUM THE FLUX CALIBRATION CARRIES WHEN THE SPECTRUM HAS IT
+OPTIONAL_SPECTRUM_COLUMNS = ("SKY_COUNTS",)
 
 
 def _calculate_flux_calibration(
@@ -23,6 +45,81 @@ def _calculate_flux_calibration(
 ) -> Any:
     """Return calibrated flux values from the pipeline calibration factors."""
     return counts / exposureTime * extinctionFactors * responseFactors * 10**-17
+
+
+def _require_spectrum_columns(spectrum: Any, isSoxs: bool) -> str:
+    """Raise a ValueError that names the columns of the extracted spectrum the flux calibration needs and lacks.
+
+    The spectrum needs the error column of its instrument, ``ERR_COUNTS`` for SOXS or ``VARIANCE`` for X-Shooter. A
+    spectrum with the error column of the other layout is refused with an error that says so, not calibrated under
+    the wrong names.
+
+    **Return:**
+
+    - ``errorName`` -- the name of the error column of the spectrum
+    """
+    errorName = require_error_column(spectrum.columns, isSoxs)
+    needed = ("WAVE", "FLUX_COUNTS", errorName, "SNR")
+    missing = [name for name in needed if name not in spectrum.columns]
+    if missing:
+        raise ValueError(
+            f"The extracted spectrum is missing the column(s) {', '.join(missing)}, so it cannot be flux calibrated; "
+            f"it needs {', '.join(needed)}."
+        )
+    return errorName
+
+
+def _column_values(spectrum: Any, name: str, dtype: Any = None) -> Any:
+    """Return a column as a plain array, with masked cells set to NaN.
+
+    ``np.asarray`` on an astropy ``MaskedColumn`` returns the data under the mask, which holds fill values. A masked
+    cell is missing data, so it becomes NaN in a floating-point column. Other columns are returned as they are.
+    """
+    import numpy as np
+
+    column = spectrum[name]
+    if np.ma.isMaskedArray(column):
+        column = np.ma.asarray(column) if dtype is None else np.ma.asarray(column, dtype=dtype)
+        if column.dtype.kind == "f":
+            return column.filled(np.nan)
+    return np.asarray(column, dtype=dtype)
+
+
+def _flux_calibrated_columns(
+    spectrum: Any,
+    fluxCalibrated: Any,
+    errorCalibrated: Any,
+    isSoxs: bool,
+    errorName: str,
+    backgroundCalibrated: Any = None,
+) -> dict[str, Any]:
+    """Return the columns of the flux-calibrated table, in order.
+
+    A SOXS spectrum gives ``FLUX`` and ``ERR``, then ``BGFLUX`` when ``backgroundCalibrated`` is given, then the counts
+    and their error (``FLUX_COUNTS`` and ``ERR_COUNTS``), the sky and the SNR of the extracted spectrum unchanged, so
+    the sky stays in electrons per pixel. An X-Shooter spectrum, which has ``VARIANCE`` in place of ``ERR_COUNTS``,
+    keeps its older ``FLUX_CALIBRATED`` and ``ERR_CALIBRATED`` names and its ``VARIANCE``, and has no ``BGFLUX``. The
+    instrument sets the names. ``SKY_COUNTS`` is carried only when the spectrum has it: the nod and offset recipes
+    extract no sky model.
+    """
+    import numpy as np
+
+    columns = {
+        "WAVE": _column_values(spectrum, "WAVE", float),
+        FLUX_COLUMN if isSoxs else XSH_FLUX_COLUMN: np.asarray(fluxCalibrated, dtype=float),
+        ERR_COLUMN if isSoxs else XSH_ERR_COLUMN: np.asarray(errorCalibrated, dtype=float),
+    }
+    if backgroundCalibrated is not None:
+        columns[BACKGROUND_COLUMN] = np.asarray(backgroundCalibrated, dtype=float)
+    columns["FLUX_COUNTS"] = _column_values(spectrum, "FLUX_COUNTS")
+    columns[errorName] = _column_values(spectrum, errorName)
+    for name in OPTIONAL_SPECTRUM_COLUMNS:
+        if name in spectrum.columns:
+            columns[name] = _column_values(spectrum, name)
+    columns["SNR"] = _column_values(spectrum, "SNR")
+    if QUAL_COLUMN in spectrum.columns:
+        columns[QUAL_COLUMN] = np.asarray(spectrum[QUAL_COLUMN], dtype=np.int32)
+    return columns
 
 
 def _response_factors_from_table(wavelengths: Any, tableWave: Any, tableResponse: Any) -> Any:
@@ -101,6 +198,7 @@ class flux_calibration:
     - ``responseFunction`` -- the instrument response function.
     - ``extractedSpectrum`` -- the extracted science spectrum
     - ``settings`` -- the settings dictionary
+    - ``qc`` -- the QC table whose ``to_header`` rows are written to the header of the spectrum table. Default *None*
 
     **Usage:**
 
@@ -141,8 +239,11 @@ class flux_calibration:
         startNightDate="",
         sofName="",
         debug=False,
+        qc: pd.DataFrame | None = None,
     ):
         self.log = log
+        # THE CALIBRATED TABLE REPLACES THE ``_SPECTRUM`` FILE THE EXTRACTION WROTE WITH THE QC CARDS, SO IT KEEPS THEM
+        self.qc = qc
         log.debug("instantiating a new 'flux_calibration' object")
         self.settings = settings
         self.responseFunction = responseFunction
@@ -178,9 +279,19 @@ class flux_calibration:
         """
         *flux calibrate the science spectrum*
 
+        The calibrated spectrum is written to ``<SOF stem>_SPECTRUM.fits``. That file already holds the counts the
+        extraction wrote, so the calibrated table replaces it and carries the same columns plus the calibrated ones:
+        ``FLUX`` and ``ERR``, in front of ``FLUX_COUNTS`` and ``ERR_COUNTS``. ``ERR`` is ``ERR_COUNTS`` through exactly
+        the factors of ``FLUX``. A stare spectrum, which carries a sky model and whose extraction recorded the width of
+        its aperture in the QC table, also gets ``BGFLUX`` after ``ERR``: the sky times the aperture width, in
+        electrons, through the same factors as ``FLUX`` (see ``background_counts``). The width is read from the QC table
+        that ``horne_extraction`` wrote, so the recipe must pass the same ``qc`` object on to the calibration. An
+        X-Shooter spectrum, which has ``VARIANCE``, keeps ``FLUX_CALIBRATED``, ``ERR_CALIBRATED`` and ``VARIANCE``.
+
         **Return:**
 
-        - ``flux_calibration``
+        - ``filePath`` -- the path to the spectrum table
+        - ``products`` -- the products this step adds. It adds none, because the extraction registered the file
 
         **Usage:**
 
@@ -200,13 +311,17 @@ class flux_calibration:
         import copy
         from contextlib import suppress
 
+        import numpy as np
         import pandas as pd
 
-        from soxspipe.commonutils.phase3 import write_fits_table_to_disk
+        from soxspipe.commonutils.fits_headers import set_header_card
+        from soxspipe.commonutils.phase3 import PER_ARM_MODE, with_flux_calibration_cards, write_fits_table_to_disk
         from soxspipe.commonutils.response_basis import counts_per_unbinned_pixel, dispersion_binning
         from soxspipe.commonutils.toolkit import extinction_correction_factor
 
         flux_calibration = None
+        isSoxs = is_soxs_instrument(self.settings.get("instrument", "soxs") if self.settings else "soxs")
+        errorName = _require_spectrum_columns(self.extractedSpectrum, isSoxs)
 
         self.log.debug("completed the ``calibrate`` method")
         # STEP TO DO:
@@ -228,19 +343,35 @@ class flux_calibration:
         responseFactors = load_response_factors(self.responseFunction, self.extractedSpectrum["WAVE"], self.log)
 
         # THE RESPONSE SCALES FLAT-FIELDED ELECTRONS PER UNBINNED PIXEL, SO A BINNED SPECTRUM IS SCALED DOWN FIRST
-        counts = counts_per_unbinned_pixel(self.extractedSpectrum, dispersion_binning(self.header, self.arm, self.kw))
-        flux_calibration = _calculate_flux_calibration(
-            counts,
-            self.exptime,
-            responseFactors,
-            extinctionCorrectionFactor,
-        )
+        binning = dispersion_binning(self.header, self.arm, self.kw)
+        counts = counts_per_unbinned_pixel(self.extractedSpectrum, binning)
+
+        def calibrate_counts(unbinnedCounts: Any) -> Any:
+            """Pass counts per unbinned pixel through the exposure time, extinction and response factors."""
+            return _calculate_flux_calibration(
+                unbinnedCounts, self.exptime, responseFactors, extinctionCorrectionFactor
+            )
+
+        flux_calibration = calibrate_counts(counts)
+        # THE ERROR IS THE ERROR OF THE COUNTS, PASSED THROUGH THE SAME FACTORS AS THE FLUX
+        errorCalibrated = calibrate_counts(error_counts(self.extractedSpectrum) / binning)
+        # THE SKY SUBTRACTED UNDER THE OBJECT, SUMMED OVER THE EXTRACTION APERTURE, GOES THROUGH THE SAME FACTORS TOO.
+        # ONLY A SOXS STARE SPECTRUM, WHICH CARRIES A SKY MODEL, HAS IT
+        backgroundCounts = background_counts(self.extractedSpectrum, self.qc) if isSoxs else None
+        backgroundCalibrated = None if backgroundCounts is None else calibrate_counts(backgroundCounts / binning)
+
+        # THIS STEP HAS NO 1/SIGMA^2 WEIGHTING: IT MULTIPLIES BIN BY BIN, SO A BIN WITH NO DATA IS KEPT AT 0 RATHER THAN
+        # LEFT OUT OF A SUM. IT STAYS 0 WHATEVER THE FACTORS ARE, SO NO NAN FROM THEM REACHES THE PRODUCT
+        isNoData = no_data_mask(self.extractedSpectrum)
+        flux_calibration = np.where(isNoData, 0.0, flux_calibration)
+        errorCalibrated = np.where(isNoData, 0.0, errorCalibrated)
+        if backgroundCalibrated is not None:
+            backgroundCalibrated = np.where(isNoData, 0.0, backgroundCalibrated)
 
         fluxCalSpectrum = pd.DataFrame(
-            {
-                "WAVE": self.extractedSpectrum["WAVE"],
-                "FLUX_CALIBRATED": flux_calibration,
-            }
+            _flux_calibrated_columns(
+                self.extractedSpectrum, flux_calibration, errorCalibrated, isSoxs, errorName, backgroundCalibrated
+            )
         )
 
         if self.debug:
@@ -265,46 +396,31 @@ class flux_calibration:
         with suppress(KeyError):
             header.pop(self.kw("RON"))
 
-        header[self.kw("SEQ_ARM")] = self.arm
-        header["HIERARCH " + self.kw("PRO_TYPE")] = "REDUCED"
-        header["HIERARCH " + self.kw("PRO_CATG")] = f"SCI_SLIT_FLUX_{self.arm}".upper()
+        set_header_card(header, self.kw("SEQ_ARM"), self.arm)
+        set_header_card(header, self.kw("PRO_TYPE"), "REDUCED")
+        set_header_card(header, self.kw("PRO_CATG"), f"SCI_SLIT_FLUX_{self.arm}".upper())
         if self.airmass is not None:
-            header["HIERARCH " + self.kw("PRO_AIRM_MEAN")] = (
+            set_header_card(
+                header,
+                self.kw("PRO_AIRM_MEAN"),
                 float(self.airmass),
                 "mean airmass of the frames in the product",
             )
+        # A RESPONSE WAS APPLIED, SO THE SPECTRUM IS ABSOLUTE (DY-2357)
+        header = with_flux_calibration_cards(header, isCalibrated=True)
 
-        filename = f"{self.sofName}_FLUXCAL.fits"
+        filename = f"{self.sofName}{SPECTRUM_SUFFIX}.fits"
         filePath = f"{self.productDir}/{filename}"
 
         write_fits_table_to_disk(
-            log=self.log, settings=self.settings, header=header, tables=[fluxCalSpectrum], filePath=filePath, qc=None
-        )
-
-        from datetime import datetime
-
-        utcnow = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-
-        self.products = pd.concat(
-            [
-                self.products,
-                pd.DataFrame(
-                    [
-                        {
-                            "soxspipe_recipe": self.recipeName,
-                            "product_label": "EXTRACTED_FLUXCAL_SPECTRUM",
-                            "file_name": filename,
-                            "file_type": "FITS",
-                            "reduction_date_utc": utcnow,
-                            "product_desc": "Flux calibrated extracted spectrum",
-                            "file_path": filePath,
-                            "obs_date_utc": header["DATE-OBS"],
-                            "label": "PROD",
-                        }
-                    ]
-                ),
-            ],
-            ignore_index=True,
+            log=self.log,
+            settings=self.settings,
+            header=header,
+            tables=[fluxCalSpectrum],
+            filePath=filePath,
+            qc=self.qc,
+            phase3=PER_ARM_MODE,
+            extname="SPECTRUM",
         )
 
         return filePath, self.products

@@ -11,6 +11,7 @@ Date Created
 
 # from memory_profiler import profile
 import contextlib
+import gc
 import logging
 import os
 import sys
@@ -18,7 +19,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from soxspipe.commonutils.scratch import clear_workspace_scratch, created_scratch_directories, remove_recipe_scratch
+from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
 
 os.environ["TERM"] = "vt100"
 
@@ -162,7 +163,8 @@ class reducer:
 
         from fundamentals import times
 
-        from soxspipe.commonutils import data_organiser
+        from soxspipe.commonutils import data_organiser, toolkit
+        from soxspipe.recipes.base_recipe import RecipeProductExistsError
 
         # A RECIPE KILLED DURING AN EARLIER RUN LEAVES ITS SCRATCH FRAMES BEHIND
         clear_workspace_scratch(self.log, self.workspaceDirectory)
@@ -189,26 +191,17 @@ class reducer:
                     break
 
                 if multiprocess:
-                    import sqlite3 as sql
-
                     from soxspipe.commonutils.data_organiser import (
                         _validate_owned_path,
                     )
+                    from soxspipe.commonutils.workspace_database import connect_workspace_database
 
                     databasePath = _validate_owned_path(
                         self.sessionDB,
                         self.workspaceDirectory,
                         "database path",
                     )
-                    conn = sql.connect(
-                        databasePath,
-                        timeout=300,
-                        autocommit=True,
-                        check_same_thread=False,
-                    )
-                    c = conn.cursor()
-                    c.execute("PRAGMA busy_timeout = 100000")
-                    c.execute("PRAGMA synchronous = OFF")
+                    conn = connect_workspace_database(databasePath)
 
                     sofList = rawGroups["sof"].tolist()
                     sofList = [self.sessionPath + "/sof/" + sof for sof in sofList]
@@ -244,42 +237,47 @@ class reducer:
                     sof = self.sessionPath + "/sof/" + sof
 
                     try:
-                        run_recipe(
-                            self.log,
-                            recipe,
-                            sof,
-                            settings=self.settings,
-                            overwrite=self.overwrite,
-                            command=row["command"],
-                            verbose=self.verbose,
-                        )
-                        batchCount += 1
-                    except FileExistsError:
-                        continue
-                    except Exception:
-                        # ONE FAILURE RESET THE SOF FILES SO FUTURE RECIPES DON'T RELY ON FAILED PRODUCTS
-                        self.log.error(f"\n\nRecipe failed with the following error:\n\n{traceback.format_exc()}")
-                        self.log.error(
-                            f"\nRecipe Command: {row['command'].replace('-obj ', ' ').replace('-std ', ' ')}\n\n"
-                        )
-                        fail = True
+                        try:
+                            run_recipe(
+                                self.log,
+                                recipe,
+                                sof,
+                                settings=self.settings,
+                                overwrite=self.overwrite,
+                                command=row["command"],
+                                verbose=self.verbose,
+                            )
+                            batchCount += 1
+                        except RecipeProductExistsError:
+                            continue
+                        except Exception as error:
+                            # ONE FAILURE RESET THE SOF FILES SO FUTURE RECIPES DON'T RELY ON FAILED PRODUCTS
+                            self.log.error(f"\n\nRecipe failed with the following error:\n\n{traceback.format_exc()}")
+                            self.log.error(
+                                f"\nRecipe Command: {row['command'].replace('-obj ', ' ').replace('-std ', ' ')}\n\n"
+                            )
+                            fail = True
+                            self._record_failed_sof(sof, str(error))
 
-                        if self.quitOnFail:
-                            sys.exit(1)
+                            if self.quitOnFail:
+                                sys.exit(1)
 
-                        if self.reductionTarget != "all":
-                            self.overwrite = False
+                            if self.reductionTarget != "all":
+                                self.overwrite = False
 
-                        if not self.daemon:
-                            print(f"{'=' * 70}\n")
+                            if not self.daemon:
+                                print(f"{'=' * 70}\n")
 
-                    ## FINISH LOGGING ##
-                    endTime = times.get_now_sql_datetime()
-                    runningTime = times.calculate_time_difference(startTime, endTime)
-                    sys.argv[0] = os.path.basename(sys.argv[0])
+                        ## FINISH LOGGING ##
+                        endTime = times.get_now_sql_datetime()
+                        runningTime = times.calculate_time_difference(startTime, endTime)
+                        sys.argv[0] = os.path.basename(sys.argv[0])
 
-                    self.log.print(f"\nRecipe Command: {row['command'].replace('_obj ', ' ')} ")
-                    self.log.print(f"Recipe Run Time: {runningTime}\n\n")
+                        self.log.print(f"\nRecipe Command: {row['command'].replace('_obj ', ' ')} ")
+                        self.log.print(f"Recipe Run Time: {runningTime}\n\n")
+                    finally:
+                        # THE TRAILER IS THE RECIPE'S LAST MESSAGE, SO A LATER ERROR MUST NOT REACH ITS LOG FILES
+                        toolkit.remove_recipe_logger(self.log)
                     if not self.daemon:
                         print(f"{'=' * 70}\n")
 
@@ -307,6 +305,39 @@ class reducer:
 
         self.log.debug("completed the ``reduce`` method")
         return
+
+    def _record_failed_sof(self, sof, errorMessage):
+        """*write* ``fail`` *to the session status of a SOF whose recipe raised in the serial loop*
+
+        A recipe that fails before it writes its own status leaves the ``pass`` of an earlier run. The write uses a
+        fresh connection, as the multiprocessing path does. An error in the write is logged and not raised, so the
+        failure handling of the caller goes on. Only the errors the write can raise are caught.
+
+        **Key Arguments:**
+
+        - ``sof`` -- the path to the SOF file of the failed recipe
+        - ``errorMessage`` -- the message of the recipe's exception, stored in ``error_message`` as the
+          multiprocessing path does
+        """
+        import sqlite3
+
+        from soxspipe.commonutils.data_organiser import _UnsafePathError, _validate_owned_path
+        from soxspipe.commonutils.sql_identifiers import UnsafeSqlIdentifierError, validate_sql_identifier
+        from soxspipe.commonutils.workspace_database import connect_workspace_database
+
+        sofName = os.path.basename(sof)
+        try:
+            databasePath = _validate_owned_path(self.sessionDB, self.workspaceDirectory, "database path")
+            statusColumn = validate_sql_identifier(f"status_{self.sessionId}", "status column")
+            conn = connect_workspace_database(databasePath)
+            try:
+                cursor = conn.cursor()
+                _write_sof_statuses(cursor, statusColumn, [], [sofName], {sofName: errorMessage})
+                cursor.close()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, _UnsafePathError, UnsafeSqlIdentifierError) as error:
+            self.log.error(f"Could not write the `fail` status of `{sofName}` to the workspace database: {error}")
 
     def _passed_this_session_clause(self):
         """*return the SQL condition that leaves out the SOFs that already passed this session*
@@ -353,17 +384,13 @@ class reducer:
         """
         self.log.debug("starting the ``select_sof_files_to_process`` method")
 
-        import sqlite3 as sql
-
         import pandas as pd
 
         from soxspipe.commonutils.data_organiser import _validate_owned_path
+        from soxspipe.commonutils.workspace_database import connect_workspace_database
 
         databasePath = _validate_owned_path(self.sessionDB, self.workspaceDirectory, "database path")
-        conn = sql.connect(databasePath, timeout=300, autocommit=True, check_same_thread=False)
-        c = conn.cursor()
-        c.execute("PRAGMA busy_timeout = 100000")
-        c.execute("PRAGMA synchronous = OFF")
+        conn = connect_workspace_database(databasePath)
 
         allBranchParams = {}
 
@@ -446,6 +473,46 @@ class reducer:
         return rawGroups[["recipe", "sof", "command"]].drop_duplicates()
 
 
+def _write_sof_statuses(cursor, statusColumn, passing, failing, errorMessages=None):
+    """*set the session status of the SOFs that passed and of the SOFs that failed, and store the failure messages*
+
+    **Key Arguments:**
+
+    - ``cursor`` -- a cursor on the workspace database
+    - ``statusColumn`` -- the validated ``status_<session>`` column of ``product_frames``
+    - ``passing`` -- the SOF file names to set to ``pass``
+    - ``failing`` -- the SOF file names to set to ``fail``
+    - ``errorMessages`` -- a dictionary of SOF file name to the failure message to store in ``error_message``.
+      Default *None*
+    """
+    sqlQueries = []
+    if passing:
+        passingClause, passingParams = _sql_in_placeholders(passing)
+        sqlQueries.append(
+            (
+                f"update product_frames set {statusColumn} = 'pass' where sof in ({passingClause}) "  # noqa: S608
+                f"and ({statusColumn} != 'pass' or {statusColumn} is null)",
+                passingParams,
+            )
+        )
+    if failing:
+        failingClause, failingParams = _sql_in_placeholders(failing)
+        sqlQueries.append(
+            (
+                f"update product_frames set {statusColumn} = 'fail' where sof in ({failingClause}) "  # noqa: S608
+                f"and ({statusColumn} != 'fail' or {statusColumn} is null)",
+                failingParams,
+            )
+        )
+    for sqlQuery, sqlParams in sqlQueries:
+        cursor.execute(sqlQuery, sqlParams)
+    if errorMessages:
+        cursor.executemany(
+            "update product_frames set error_message = ? where sof = ?",
+            [(str(message), sof) for sof, message in errorMessages.items()],
+        )
+
+
 def run_recipe(log, recipe, sof, settings, overwrite, command=False, verbose=False, turnOffMP=False):
     """*execute a pipeline recipe*
 
@@ -465,16 +532,13 @@ def run_recipe(log, recipe, sof, settings, overwrite, command=False, verbose=Fal
     reducer.run_recipe("mbias", "/path/to/sofs/my_bias_files.sof")
     ```
     """
-    created = created_scratch_directories()
-    before = set(created)
-    try:
-        return _run_recipe(log, recipe, sof, settings, overwrite, command, verbose, turnOffMP)
-    finally:
-        # A RECIPE THAT FINISHES HAS REMOVED ITS SCRATCH IN ``clean_up``. ONE THAT RAISES, IN ITS CONSTRUCTOR OR
-        # IN ``produce_product``, HAS NOT. THE REGISTRY IS THIS THREAD'S OWN, AND THE DIRECTORIES ABSENT FROM THE
-        # SNAPSHOT ARE THE ONES THIS CALL MADE, SO IT NEVER REMOVES ANOTHER RECIPE'S
-        remove_recipe_scratch(log, settings, [path for path in created if path not in before])
-        created[:] = [path for path in created if path in before]
+    with removing_new_scratch(log, settings):
+        try:
+            return _run_recipe(log, recipe, sof, settings, overwrite, command, verbose, turnOffMP)
+        finally:
+            # THE RECIPE IS REACHABLE FROM THIRD-PARTY EXCEPTION CYCLES (MATPLOTLIB MATHTEXT), SO `del` ALONE LEAVES
+            # IT AND ITS ARRAYS ALIVE UNTIL THE NEXT GENERATION-2 PASS (DY-1707)
+            gc.collect()
 
 
 def _run_recipe(log, recipe, sof, settings, overwrite, command, verbose, turnOffMP):
@@ -573,9 +637,10 @@ def _run_recipe(log, recipe, sof, settings, overwrite, command, verbose, turnOff
         )
 
     if "nod" in recipe:
-        from soxspipe.recipes import soxs_nod
+        from soxspipe.commonutils.stare_mode import nod_recipe
 
-        soxs_recipe = soxs_nod(
+        # NO FLAG HERE: THE `reduce-as-stare` SETTINGS KEY DECIDES BETWEEN THE NOD AND THE STARE ALGORITHM
+        soxs_recipe = nod_recipe(
             log=log,
             settings=settings,
             inputFrames=sof,
@@ -756,6 +821,9 @@ def _bulk_worker(
     """
     import traceback
 
+    from soxspipe.commonutils import toolkit
+    from soxspipe.recipes.base_recipe import RecipeProductExistsError
+
     log = _worker_log(log, settings, logQueue)
 
     returnDict = {
@@ -787,7 +855,7 @@ def _bulk_worker(
             returnDict["error_message"] = (
                 f"The following QC values are outside of acceptable limits: {', '.join(failedQcs)}."
             )
-    except FileExistsError as e:
+    except RecipeProductExistsError as e:
         if "previously failed" in str(e):
             returnDict["status"] = "previous-fail"
         elif "product of this recipe" in str(e):
@@ -801,6 +869,9 @@ def _bulk_worker(
         log.error(f"\nRecipe Command: {inputDict['command'].replace('-obj ', ' ').replace('_obj ', ' ')}\n\n")
         returnDict["status"] = "fail"
         returnDict["error_message"] = str(e)
+    finally:
+        # THE RECIPE'S LAST MESSAGE IS LOGGED, SO A LATER ERROR IN THIS WORKER MUST NOT REACH ITS LOG FILES
+        toolkit.remove_recipe_logger(log)
 
     return returnDict
 
@@ -1188,27 +1259,7 @@ def _run_recipe_bulk(  # noqa: PLR0915
     )
     c.execute(sqlQuery, passingParams + failingParams)
     count = c.fetchone()[0]
-    if len(passing) or len(failing):
-        sqlQueries = [
-            (
-                f"update product_frames set {statusColumn} = 'pass' where sof in ({passingClause}) "  # noqa: S608
-                f"and ({statusColumn} != 'pass' or {statusColumn} is null)",
-                passingParams,
-            ),
-            (
-                f"update product_frames set {statusColumn} = 'fail' where sof in ({failingClause}) "  # noqa: S608
-                f"and ({statusColumn} != 'fail' or {statusColumn} is null)",
-                failingParams,
-            ),
-        ]
-        for sqlQuery, sqlParams in sqlQueries:
-            c.execute(sqlQuery, sqlParams)
-    if len(errorSOF):
-        error_rows = [(str(error), sof) for sof, error in zip(errorSOF, errorMessages)]
-        c.executemany(
-            "update product_frames set error_message = ? where sof = ?",
-            error_rows,
-        )
+    _write_sof_statuses(c, statusColumn, passing, failing, dict(zip(errorSOF, errorMessages, strict=True)))
     c.close()
     conn.close()
 

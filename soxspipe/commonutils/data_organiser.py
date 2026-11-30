@@ -9,6 +9,8 @@ Date Created
 : March  9, 2023
 """
 
+import json
+import math
 import os
 import shutil
 import sqlite3
@@ -17,6 +19,7 @@ import sys
 import traceback
 from contextlib import closing
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fundamentals import tools
 
@@ -25,8 +28,10 @@ from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_fram
 from soxspipe.commonutils.late_frame_rejoin import (
     collect_sof_name_pins,
     delete_stale_files,
+    find_consumer_sofs,
     find_rejoined_sofs,
     format_rejoin_summary,
+    format_requeue_summary,
     partition_labels,
     pin_rejoined_sof_names,
     reset_rejoined_sofs,
@@ -42,6 +47,7 @@ from soxspipe.commonutils.missing_calibrations import (
     find_missing_calibrations,
     missing_reasons,
 )
+from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
 from soxspipe.commonutils.session_status_restore import (
     classify_session_sofs,
     format_session_summary,
@@ -51,11 +57,76 @@ from soxspipe.commonutils.session_status_restore import (
 )
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from soxspipe.commonutils.sqlite_dataframe_writer import write_dataframe_to_sqlite
+from soxspipe.commonutils.workspace_paths import path_under_root
+
+if TYPE_CHECKING:
+    import logging
+    from collections.abc import Sequence
+
+    import pandas as pd
+    from astropy.table import Table
 
 os.environ["TERM"] = "vt100"
 
 # THE TEMPORARY GROUPING KEY THAT KEEPS THE FRAMES OF DIFFERENT KNOWN SETS APART
 KNOWN_SET_COLUMN = "known set"
+
+# THE TEMPORARY COPY OF A SESSION'S SOF MAP THAT THE SEARCH FOR THE SETS BUILT FROM A REJOINED SET READS
+MAP_SNAPSHOT_TABLE = "late_frame_map_snapshot"
+
+# THE MOST WORKSPACE-ROOT FITS ENTRIES ONE PASS OF THE RAW-FRAME SYNC READS, TO BOUND MEMORY USE
+ROOT_SCAN_WINDOW = 10000
+# FRAME TYPES THAT DO NOT NEED THE SLIT, SO THE SLIT WHEEL CANNOT MAKE THEM SIMULATED OR UNUSABLE (DY-2394)
+SLIT_FREE_DPR_TYPES = ("BIAS", "DARK")
+# SETTING THAT HOLDS THE WARMEST NIR DETECTOR TEMPERATURE (K) AT WHICH A NIR FRAME IS USED, AND ITS DEFAULT (DY-2394)
+NIR_MAX_DETECTOR_TEMP_SETTING = "nir-max-detector-temp-k"
+NIR_MAX_DETECTOR_TEMP_DEFAULT_K = 80.0
+# THE VALUES THE HEADER HARVEST FILLS A MISSING CARD WITH (TEXT AND NUMERIC COLUMNS)
+HARVEST_FILL_TEXT = "--"
+HARVEST_FILL_NUMBER = -99.99
+# VALUES OF `ESO DET SOFW MODE` (UPPERCASE) THAT MEAN THE DETECTOR IS NOT SIMULATED, A MISSING CARD INCLUDED
+NORMAL_DETECTOR_MODES = ("NORMAL", HARVEST_FILL_TEXT, str(HARVEST_FILL_NUMBER))
+
+
+def _fits_entries(pathToDirectory: str, skipNames: frozenset[str] = frozenset()) -> list[os.DirEntry]:
+    """*list the FITS entries of a directory in sorted name order*
+
+    **Key Arguments:**
+
+    - ``pathToDirectory`` -- the directory to list
+    - ``skipNames`` -- entry names to leave out
+
+    **Return:**
+
+    - ``entries`` -- the ``os.DirEntry`` of each visible FITS file or link to one, sorted by name
+    """
+    # SORTED, BECAUSE THE FIRST FRAMES DECIDE THE INSTRUMENT CHECK AND THE `limit`
+    # CUT, AND RAW LISTING ORDER VARIES BETWEEN FILESYSTEMS (DY-48)
+    return [
+        entry
+        for entry in sorted(os.scandir(pathToDirectory), key=lambda entry: entry.name)
+        if not entry.name.startswith(".")
+        and entry.name not in skipNames
+        and entry.is_file()
+        and is_fits_frame(entry.name)
+    ]
+
+
+def _fits_entry_path(entry: os.DirEntry, pathToDirectory: str) -> str:
+    """*return the path a directory entry is indexed under: a link by its resolved target, a file by its name*
+
+    **Key Arguments:**
+
+    - ``entry`` -- the ``os.DirEntry`` of a FITS file or link
+    - ``pathToDirectory`` -- the directory that holds the entry
+
+    **Return:**
+
+    - ``path`` -- the path relative to ``pathToDirectory``, starting with ``./`` for a link
+    """
+    if os.path.islink(entry.path):
+        return "./" + os.path.relpath(os.path.realpath(entry.path), pathToDirectory)
+    return os.path.relpath(entry.path, pathToDirectory)
 
 
 def print_incomplete_sets_report(incompleteSets, blockingSets=None):
@@ -103,6 +174,10 @@ class _UnsafePathError(ValueError):
 
 class DatabasePreservationError(sqlite3.DatabaseError):
     """The workspace database could not be copied into `backups/`, so it was left in place and not rebuilt."""
+
+
+class LooseRawFrameError(RuntimeError):
+    """A FITS frame sits directly in the VLT raw folder, where `prep` cannot file it into a dated subfolder."""
 
 
 class _UnreadableDatabaseError(sqlite3.DatabaseError):
@@ -270,12 +345,7 @@ class data_organiser:
 
     def __init__(self, log, rootDir, vlt=False, dbConnect=True):
         import codecs
-        import warnings
         from os.path import expanduser
-
-        from astropy.utils.exceptions import AstropyWarning
-
-        warnings.simplefilter("ignore", AstropyWarning)
 
         self.vlt = vlt
         self.PAE = False
@@ -283,8 +353,11 @@ class data_organiser:
         self.log = log
         # NAMES PINNED FOR REJOINED SETS LIVE ONLY ON THIS INSTANCE; THEY ARE LOST WHEN THE PROCESS EXITS
         self.pinnedSofNames = {}
+        # THE SAME FOR THE SETS BUILT FROM A REJOINED SET: THEY KEEP THEIR NAMES, BUT THEIR FRAMES DO NOT CHANGE
+        self.pinnedConsumerNames = {}
         # THE TEMP TABLE THE QC-RANGE QUERIES READ FAILING-QC SOFS FROM WHILE A REBUILD RESTORES STATUSES, ELSE None
         self.failedQcSnapshot = None
+        self._reset_held_root_frames()
 
         # EXPAND HOME PATHS BEFORE DERIVING ANY WORKSPACE LOCATIONS
         rootDir = expanduser(rootDir)
@@ -373,6 +446,7 @@ class data_organiser:
             "SWSIM_NIR",
             "SWSIM_VIS",
             "SWSIM_UVB",
+            "DET_SOFW_MODE",
             "PAR_ANG_END",
             "PAR_ANG_START",
             "AZ_ANG",
@@ -564,6 +638,9 @@ class data_organiser:
         """
         self.log.debug("starting the ``prepare`` method")
 
+        self._reset_held_root_frames()
+        self._refuse_loose_frames_in_external_raw_folder()
+
         backupPath = None
         if refresh:
             # PRESERVE THE DATABASE BEFORE REMOVING IT; RAISES, LEAVING IT IN PLACE, IF IT CANNOT BE PRESERVED
@@ -625,20 +702,11 @@ class data_organiser:
         # OTHERWISE USE CURRENT SESSION
         self._select_session()
 
+        # BRING THE SESSION YAML UP TO DATE WITH THE CURRENT DEFAULTS BEFORE ANYTHING READS IT
+        self._migrate_session_settings()
+
         # GET SETTINGS
-        settingsPath = self.sessionPath + "/soxspipe.yaml"
-        su = tools(
-            arguments={
-                "<workspaceDirectory>": self.sessionPath,
-                "settingsFile": settingsPath,
-            },
-            docString=False,
-            logLevel="WARNING",
-            options_first=False,
-            projectName="soxspipe",
-            createLogger=False,
-        )
-        arguments, self.settings, replacedLog, dbConn = su.setup()
+        self._load_session_settings()
 
         # A REBUILD DEFERS THE RANGES UNTIL THE STATUSES ARE RESTORED (SEE `_restore_session_statuses`). THE QC ROWS ARE
         # RESTORED BY NOW BUT THE STATUSES ARE NOT, AND `product_frames` IS STILL EMPTY, SO THIS CALL COULD ONLY
@@ -656,6 +724,71 @@ class data_organiser:
             self._print_prepare_report(basename)
 
         self.log.debug("completed the ``prepare`` method")
+        return
+
+    def _migrate_session_settings(self) -> None:
+        """*bring the `soxspipe.yaml` of the active session up to date with the current default settings*
+
+        Rewrites the values that equal a superseded default and adds the keys that the instrument's default settings
+        file has and the yaml lacks (see `settings_migration.migrate_session_settings`). A session without a yaml is
+        left as it is, and so is one whose instrument is not known yet (a warning says so). A session that `prepare` has
+        just created is already current, so nothing changes in it. A migration that fails logs a warning, and `prepare`
+        carries on with the yaml as it is.
+        """
+        import yaml
+
+        from .settings_migration import migrate_session_settings
+
+        self.log.debug("starting the ``_migrate_session_settings`` method")
+
+        yamlPath = Path(self.sessionPath) / "soxspipe.yaml"
+        instrument = getattr(self, "instrument", None)
+        if yamlPath.is_file() and instrument:
+            try:
+                migrate_session_settings(yamlPath, instrument, self.log)
+            except (OSError, yaml.YAMLError, ValueError, TypeError) as error:
+                self.log.warning(f"settings migration failed for `{yamlPath}`, the file is used as it is: {error}")
+        elif yamlPath.is_file():
+            self.log.warning(
+                f"settings migration skipped for `{yamlPath}`: the instrument is not known, as no raw frame is indexed"
+            )
+
+        self.log.debug("completed the ``_migrate_session_settings`` method")
+        return
+
+    def _load_session_settings(self):
+        """*load the settings file of the active session into `self.settings`*
+
+        The settings decide how the SOF builds name some products (a nodding SOF that `reduce-as-stare` reduces as
+        stare), so `prepare` and the session regroup load them before they group the frames.
+
+        **Return:**
+
+        - None
+
+        **Usage:**
+
+        ```python
+        self._load_session_settings()
+        ```
+        """
+        self.log.debug("starting the ``_load_session_settings`` method")
+
+        su = tools(
+            arguments={
+                "<workspaceDirectory>": self.sessionPath,
+                "settingsFile": self.sessionPath + "/soxspipe.yaml",
+            },
+            docString=False,
+            logLevel="WARNING",
+            options_first=False,
+            projectName="soxspipe",
+            createLogger=False,
+            quitIfRunning=False,
+        )
+        arguments, self.settings, replacedLog, dbConn = su.setup()
+
+        self.log.debug("completed the ``_load_session_settings`` method")
         return
 
     def _select_session(self):
@@ -888,107 +1021,369 @@ class data_organiser:
         """
         self.log.debug("starting the ``_sync_raw_frames`` method")
 
-        import re
-        import shutil
-
-        import pandas as pd
-
         self._delete_superseded_frames()
 
-        remainingFiles = 1
-        firstPass = True
-
-        while remainingFiles > 0:
+        # A FRAME THAT A PASS CANNOT FILE STAYS IN THE ROOT, SO EACH LATER WINDOW LEAVES OUT THE ENTRIES ALREADY
+        # EXAMINED; OTHERWISE MORE STUCK FRAMES THAN ONE WINDOW WOULD FILL EVERY WINDOW FOR EVER (DY-2270)
+        # THE WINDOW IS READ AT RUN TIME, SO A TEST CAN PATCH IT
+        limit = ROOT_SCAN_WINDOW
+        examinedNames = frozenset()
+        passCount = 0
+        while True:
+            # THIS LISTING AND THE ONE IN `_create_directory_table` SHARE `_fits_entries`, THE SKIP SET AND THE LIMIT,
+            # SO THEY NAME THE SAME WINDOW; ONE PROCESS RUNS PER WORKSPACE, SO THE ROOT DOES NOT CHANGE BETWEEN THEM
+            windowNames = [entry.name for entry in _fits_entries(self.rootDir, examinedNames)][:limit]
+            if not windowNames:
+                break
             # GENERATE AN ASTROPY TABLE OF FITS FRAMES WITH ALL INDEXES NEEDED
             rawFrames, fitsPaths, remainingFiles = self._create_directory_table(
-                pathToDirectory=self.rootDir, filterKeys=self.filterKeywords
+                pathToDirectory=self.rootDir,
+                filterKeys=self.filterKeywords,
+                limit=limit,
+                skipNames=examinedNames,
             )
+            if not fitsPaths:
+                break
+            examinedNames = examinedNames | frozenset(windowNames)
+            passCount += 1
 
-            if not remainingFiles:
-                remainingFiles = 0
-            elif remainingFiles > 0:
-                if firstPass:
-                    firstPass = False
-                else:
+            if remainingFiles:
+                if passCount > 1:
                     sys.stdout.flush()
                     sys.stdout.write("\x1b[1A\x1b[2K")
                 print(remainingFiles, "FITS files remaining to be indexed")
 
-            if fitsPaths:
-                conn = self.conn
-                knownRawFrames = pd.read_sql("SELECT * FROM raw_frames", con=conn)
+            self._file_root_window(rawFrames)
+            if not remainingFiles:
+                break
 
-                # SPLIT INTO RAW, REDUCED PIXELS, REDUCED TABLES
-                rawFrames = self._populate_raw_frames_extra_columns(rawFrames)
-
-                # FIND AND REMOVE DUPLICATE FILES
-                if len(rawFrames.index):
-                    mask = rawFrames["filepath"].isnull()
-                    rawFrames.loc[mask, "filepath"] = (
-                        "./raw/" + rawFrames.loc[mask, "mjd-date"] + "/" + rawFrames.loc[mask, "file"]
-                    )
-
-                    # FIND AND REMOVE DUPLICATE FILES
-                    matchedFiles = pd.merge(
-                        rawFrames,
-                        knownRawFrames,
-                        on=["file", "eso dpr tech"],
-                        how="inner",
-                    )
-                    if len(matchedFiles.index):
-                        for file in matchedFiles["file"]:
-                            try:
-                                os.remove(file)
-                            except OSError as e:
-                                self.log.debug(f"_sync_raw_frames: `os.remove(file)` failed, continuing: {e}")
-                        # FIND RECORDS IN THE FILE SYSTEM NOT YET IN THE DATABASE
-                        rawFrames = rawFrames[
-                            ~rawFrames.set_index(["file", "eso dpr tech"]).index.isin(
-                                knownRawFrames.set_index(["file", "eso dpr tech"]).index
-                            )
-                        ]
-
-                # ADD THE NEWLY FOUND FRAMES TO THE DATABASE
-                databaseDeletes = []
-                if len(rawFrames.index):
-                    # NOW MAKE FILEPATHS RELATIVE TO THE rawDir
-                    rawFrames.replace(["--", -99.99], None).to_sql(
-                        "raw_frames", con=self.conn, index=False, if_exists="append"
-                    )
-
-                    # MOVE THE FILES TO THE CORRECT LOCATION
-                    filepaths = rawFrames["filepath"]
-                    filenames = rawFrames["file"]
-                    for p, n in zip(filepaths, filenames):
-                        parentDirectory = os.path.dirname(p)
-                        if not os.path.exists(parentDirectory):
-                            # Recursively create missing directories
-                            os.makedirs(parentDirectory)
-                        if os.path.exists(self.rootDir + "/" + n):
-                            realSource = os.path.realpath(self.rootDir + "/" + n)
-                            realDest = os.path.realpath(p)
-
-                            matchObject = re.match(r".*?(raw\/\d{4}-\d{2}-\d{2}.*)", realSource)
-
-                            if matchObject and realSource != realDest:
-                                # FILE NOT WHERE THEY SHOULD BE - DELETE FROM DATABASE
-                                databaseDeletes.append(realDest)
-                            elif realSource != realDest:
-                                shutil.move(realSource, realDest)
-                            if os.path.islink(self.rootDir + "/" + n):
-                                os.remove(self.rootDir + "/" + n)
-
-                if len(databaseDeletes):
-                    c = self.conn.cursor()
-                    placeholders = ", ".join("?" for _ in databaseDeletes)
-                    sqlQuery = f"delete from raw_frames where filepath in ({placeholders});"  # noqa: S608
-                    c.execute(sqlQuery, databaseDeletes)
-                    c.close()
+        if passCount > 1:
+            self._warn_of_frames_left_in_root()
 
         if not skipSqlSync:
             self._sync_sql_table_to_directory(self.rawDir, "raw_frames", recursive=False)
 
         self.log.debug("completed the ``_sync_raw_frames`` method")
+        return
+
+    def _file_root_window(self, rawFrames: "pd.DataFrame") -> None:
+        """*index the new frames of one window of the workspace root and file them into their dated folders*
+
+        **Key Arguments:**
+
+        - ``rawFrames`` -- the table `_create_directory_table` built for the window
+        """
+        # SPLIT INTO RAW, REDUCED PIXELS, REDUCED TABLES
+        rawFrames = self._populate_raw_frames_extra_columns(rawFrames)
+
+        if len(rawFrames.index):
+            mask = rawFrames["filepath"].isnull()
+            rawFrames.loc[mask, "filepath"] = (
+                "./raw/" + rawFrames.loc[mask, "mjd-date"] + "/" + rawFrames.loc[mask, "file"]
+            )
+            rawFrames = self._without_known_frames(rawFrames)
+
+        # ADD THE NEWLY FOUND FRAMES TO THE DATABASE
+        rawFrames = self._without_overwriting_frames(self._without_unsafe_frames(rawFrames))
+        if len(rawFrames.index):
+            self._index_and_move_frames(rawFrames)
+
+    def _without_known_frames(self, rawFrames: "pd.DataFrame") -> "pd.DataFrame":
+        """*delete the root entries of frames ``raw_frames`` already holds, and drop them from the table*
+
+        **Key Arguments:**
+
+        - ``rawFrames`` -- the new frames of one window, with ``file`` and ``eso dpr tech`` columns
+
+        **Return:**
+
+        - ``rawFrames`` -- the frames not yet in ``raw_frames``
+        """
+        import pandas as pd
+
+        knownRawFrames = pd.read_sql("SELECT * FROM raw_frames", con=self.conn)
+        # FIND AND REMOVE DUPLICATE FILES
+        matchedFiles = pd.merge(
+            rawFrames,
+            knownRawFrames,
+            on=["file", "eso dpr tech"],
+            how="inner",
+        )
+        if not len(matchedFiles.index):
+            return rawFrames
+        for file in matchedFiles["file"]:
+            self._remove_workspace_entry(file)
+        # FIND RECORDS IN THE FILE SYSTEM NOT YET IN THE DATABASE
+        return rawFrames[
+            ~rawFrames.set_index(["file", "eso dpr tech"]).index.isin(
+                knownRawFrames.set_index(["file", "eso dpr tech"]).index
+            )
+        ]
+
+    def _index_and_move_frames(self, rawFrames: "pd.DataFrame") -> None:
+        """*add the frames to ``raw_frames`` and move each root frame into its dated folder*
+
+        A root link to a dated raw-archive frame that is not where its ``filepath`` files it has its new row deleted,
+        and every root link is unlinked.
+
+        **Key Arguments:**
+
+        - ``rawFrames`` -- the frames that passed the safety and overwrite filters
+        """
+        # NOW MAKE FILEPATHS RELATIVE TO THE rawDir
+        rawFrames.replace(["--", -99.99], None).to_sql("raw_frames", con=self.conn, index=False, if_exists="append")
+
+        # MOVE THE FILES TO THE CORRECT LOCATION
+        databaseDeletes = []
+        filepaths = rawFrames["filepath"]
+        filenames = rawFrames["file"]
+        dprTechs = rawFrames["eso dpr tech"]
+        for filepath, filename, dprTech in zip(filepaths, filenames, dprTechs, strict=True):
+            # `filepath` IS STORED RELATIVE TO THE WORKSPACE, SO FILE-SYSTEM CALLS BUILD IT FROM rootDir
+            destination = path_under_root(filepath, self.rootDir)
+            source = path_under_root(filename, self.rootDir)
+            if not os.path.exists(source):
+                continue
+            realSource = os.path.realpath(source)
+            realDest = os.path.realpath(destination)
+            if self._is_dated_raw_frame(realSource) and realSource != realDest:
+                # FILE NOT WHERE THEY SHOULD BE - DELETE FROM DATABASE
+                databaseDeletes.append((filepath, filename, dprTech))
+            elif self._would_move(source, destination):
+                self._move_root_frame_unless_taken(destination, realSource, realDest, filename, filepath)
+            if os.path.islink(source):
+                self._remove_workspace_entry(filename)
+
+        if len(databaseDeletes):
+            # THE STORED FILEPATH, WITH THE KEY OF THE ROW JUST INSERTED, SO NO OTHER FRAME'S ROW IS DELETED
+            # `IS ?` ALSO MATCHES A NULL TECH, WHICH `= ?` NEVER DOES
+            c = self.conn.cursor()
+            c.executemany(
+                'delete from raw_frames where filepath = ? and file = ? and "eso dpr tech" is ?;',
+                databaseDeletes,
+            )
+            c.close()
+
+    def _warn_of_frames_left_in_root(self) -> None:
+        """*warn once, after a sync of more than one window, about the FITS frames it left in the workspace root*"""
+        leftCount = len(_fits_entries(self.rootDir))
+        if leftCount:
+            self.log.warning(
+                f"{leftCount} FITS frames could not be filed and are left in the workspace root `{self.rootDir}`"
+            )
+
+    def _without_unsafe_frames(self, rawFrames):
+        """*drop the frames that filing would move or write outside the workspace*
+
+        A frame is skipped, with a warning, when its destination folder resolves outside the workspace and outside
+        the validated raw directory (a dated folder that is a link to another place), or when the root entry
+        resolves outside the workspace and is not a dated frame under the validated raw directory. A link to such
+        a dated frame, as in an external raw archive, is left in place and handled by the caller.
+
+        **Key Arguments:**
+
+        - ``rawFrames`` -- the newly found frames, with ``file`` and ``filepath`` columns
+
+        **Return:**
+
+        - ``rawFrames`` -- the frames that are safe to file
+        """
+        keep = []
+        for p, n in zip(rawFrames["filepath"], rawFrames["file"], strict=True):
+            source = path_under_root(n, self.rootDir)
+            realSource = os.path.realpath(source)
+            destinationFolder = os.path.dirname(path_under_root(p, self.rootDir))
+            reason = None
+            if not (self._is_inside_workspace(destinationFolder) or self._is_inside_raw_directory(destinationFolder)):
+                reason = f"its destination folder `{destinationFolder}` is outside the workspace"
+            elif (
+                os.path.exists(source)
+                and not self._is_inside_workspace(realSource)
+                and not self._is_dated_raw_frame(realSource)
+            ):
+                reason = f"it resolves to `{realSource}`, outside the workspace"
+            if reason:
+                self.log.warning(f"not filing `{n}`: {reason}")
+            keep.append(reason is None)
+        return rawFrames.loc[keep]
+
+    def _would_move(self, source: str, destination: str) -> bool:
+        """*return True when filing a root entry means moving a file onto a different path*
+
+        **Key Arguments:**
+
+        - ``source`` -- the entry in the workspace root
+        - ``destination`` -- where the frame belongs in ``raw/<date>/``
+
+        **Return:**
+
+        - ``isMove`` -- True when the source exists, is not already a frame in a dated raw folder, and does not
+          resolve to the destination
+        """
+        if not os.path.exists(source):
+            return False
+        realSource = os.path.realpath(source)
+        return not self._is_dated_raw_frame(realSource) and realSource != os.path.realpath(destination)
+
+    def _reset_held_root_frames(self) -> None:
+        """*forget the root frames held back by an earlier `prepare`*
+
+        ``heldRootFrames`` holds the file names of the root frames that `prepare` left in the workspace root because
+        their ``raw/<date>/`` destination is taken. The sweep of unfiled root files skips them (DY-2262).
+        """
+        self.heldRootFrames = set()
+
+    def _move_root_frame_unless_taken(
+        self, destination: str, realSource: str, realDest: str, name: str, filepath: str
+    ) -> None:
+        """*move a root frame to its dated folder, unless a file or link has taken the place since the filter ran*
+
+        The destination is checked again here, as a link and as its resolved target, so a dangling link that appeared
+        after `_without_overwriting_frames` is not written through. A taken destination holds the frame and removes
+        the ``raw_frames`` row that was just added for it.
+
+        **Key Arguments:**
+
+        - ``destination`` -- where the frame belongs, as a path under the workspace
+        - ``realSource`` -- the resolved path of the root frame
+        - ``realDest`` -- the resolved destination
+        - ``name`` -- the frame's path relative to the workspace root
+        - ``filepath`` -- the ``filepath`` stored for the frame in ``raw_frames``
+        """
+        if os.path.lexists(destination) or os.path.lexists(realDest):
+            self._hold_root_frame(name, realDest)
+            self.conn.execute(
+                "DELETE FROM raw_frames WHERE rowid = "
+                "(SELECT max(rowid) FROM raw_frames WHERE filepath = ? AND file = ?)",
+                (filepath, name),
+            )
+            return
+        # A FILE CAN STILL APPEAR BETWEEN THE CHECK ABOVE AND THE MOVE, AND THE MOVE THEN REPLACES IT. THIS WINDOW IS
+        # ACCEPTED: THE ARCHIVE IS OFTEN ON ANOTHER VOLUME, SO `os.link` IS NOT AN OPTION, AND SOXSPIPE SUPPORTS ONE
+        # PROCESS PER WORKSPACE (DY-1129)
+        # THE DATED FOLDER IS MADE ONLY NOW, SO A FRAME THAT IS NOT MOVED LEAVES NO EMPTY FOLDER BEHIND (DY-2278)
+        os.makedirs(os.path.dirname(destination), exist_ok=True)
+        shutil.move(realSource, realDest)
+
+    def _hold_root_frame(self, name: str, takenPath: str) -> None:
+        """*leave a root frame where it is, because its destination is taken, and say so*
+
+        The file name goes in ``heldRootFrames``, so the sweep of unfiled root files leaves the frame in the workspace
+        root. The warning comes once per `prepare`, and every later `prep` finds the frame, and warns, again.
+
+        **Key Arguments:**
+
+        - ``name`` -- the frame's path relative to the workspace root
+        - ``takenPath`` -- the resolved destination that already exists
+        """
+        source = path_under_root(name, self.rootDir)
+        # A SECOND SCAN OF THE SAME `prepare` FINDS THE FRAME AGAIN; WARN ONCE PER `prepare`
+        if os.path.basename(source) in self.heldRootFrames:
+            return
+        self.heldRootFrames.add(os.path.basename(source))
+        self.log.warning(f"not filing `{source}`: `{takenPath}` already exists and a move would replace it")
+
+    def _without_overwriting_frames(self, rawFrames: "pd.DataFrame") -> "pd.DataFrame":
+        """*drop the frames whose filing would replace a file that already sits at the destination*
+
+        A root frame is filed into ``raw/<date>/`` with a move, and a move replaces an existing file without a
+        word. In a VLT workspace ``raw/`` is the external archive, so the replaced file could be an archive frame.
+        A frame whose destination is taken is held (see `_hold_root_frame`): it is skipped with a warning that names
+        both paths, and neither file is touched. Dropping it here also keeps it out of ``raw_frames``, so no row
+        points at the file that holds the place of the frame.
+
+        **Key Arguments:**
+
+        - ``rawFrames`` -- the newly found frames, with ``file`` and ``filepath`` columns
+
+        **Return:**
+
+        - ``rawFrames`` -- the frames whose destination is free, or that are already in place
+        """
+        keep = []
+        for p, n in zip(rawFrames["filepath"], rawFrames["file"], strict=True):
+            destination = path_under_root(p, self.rootDir)
+            isTaken = self._would_move(path_under_root(n, self.rootDir), destination) and os.path.lexists(destination)
+            if isTaken:
+                self._hold_root_frame(n, os.path.realpath(destination))
+            keep.append(not isTaken)
+        return rawFrames.loc[keep]
+
+    def _is_inside_raw_directory(self, path):
+        """*return True when the path resolves to a place inside the validated raw directory*
+
+        **Key Arguments:**
+
+        - ``path`` -- the path to check. It need not exist yet
+
+        **Return:**
+
+        - ``isInside`` -- True when the resolved path lies at or below ``rawDir``
+        """
+        try:
+            _validate_owned_path(path, self.rawDir, "raw path")
+        except _UnsafePathError:
+            return False
+        return True
+
+    def _is_dated_raw_frame(self, realPath):
+        """*return True when a resolved path is a frame in a dated folder of the validated raw directory*
+
+        **Key Arguments:**
+
+        - ``realPath`` -- the resolved path of a frame
+
+        **Return:**
+
+        - ``isDated`` -- True for ``<rawDir>/<YYYY-MM-DD>/...``
+        """
+        import re
+
+        try:
+            relativePath = Path(realPath).relative_to(Path(self.rawDir))
+        except ValueError:
+            return False
+        return len(relativePath.parts) > 1 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", relativePath.parts[0]) is not None
+
+    def _is_inside_workspace(self, path):
+        """*return True when the path resolves to a place inside the workspace*
+
+        **Key Arguments:**
+
+        - ``path`` -- the path to check. It need not exist yet
+
+        **Return:**
+
+        - ``isInside`` -- True when the resolved path lies at or below ``rootDir``
+        """
+        try:
+            _validate_owned_path(path, self.rootDir, "workspace path")
+        except _UnsafePathError:
+            return False
+        return True
+
+    def _remove_workspace_entry(self, name):
+        """*delete one file, or one link, that sits in the workspace*
+
+        A link is unlinked and its target is never touched. A file is deleted only when its folder lies inside the
+        workspace, so a ``..`` name from a link into an external folder cannot reach beyond it.
+
+        **Key Arguments:**
+
+        - ``name`` -- the path of the entry, relative to the workspace
+
+        **Return:**
+
+        - None
+        """
+        entry = path_under_root(name, self.rootDir)
+        if not self._is_inside_workspace(os.path.dirname(entry)):
+            self.log.warning(f"not deleting `{entry}`: it is outside the workspace")
+            return
+        try:
+            os.remove(entry)
+        except OSError as error:
+            self.log.debug(f"_remove_workspace_entry: could not delete `{entry}`, continuing: {error}")
         return
 
     def _delete_superseded_frames(self):
@@ -1053,7 +1448,9 @@ class data_organiser:
             self.log.warning(f"could not delete `{filepath}`, its twin may also be indexed: {error}")
         return
 
-    def _create_directory_table(self, pathToDirectory, filterKeys, limit=10000):
+    def _create_directory_table(
+        self, pathToDirectory, filterKeys, limit=ROOT_SCAN_WINDOW, skipNames: frozenset[str] = frozenset()
+    ):
         """*create an astropy table based on the contents of a directory*
 
         **Key Arguments:**
@@ -1062,12 +1459,13 @@ class data_organiser:
         - `pathToDirectory` -- path to the directory containing the FITS frames
         - `filterKeys` -- these are the keywords we want to filter on later
         - `limit` -- maximum number of files to process in one go (to avoid memory issues)
+        - `skipNames` -- names of directory entries to leave out, such as those an earlier window already examined
 
         **Return**
 
         - `rawFrames` -- the primary dataframe table listing all FITS files in the directory (including indexes on `filterKeys` columns)
         - `fitsPaths` -- a simple list of all FITS file paths
-        - `remainingFiles` -- number of remaining files not included in the table due to the limit
+        - `remainingFiles` -- number of files outside `skipNames` that the limit left out of the table
 
         **Usage:**
 
@@ -1089,25 +1487,10 @@ class data_organiser:
         from soxspipe.commonutils.fits_headers import HeaderImageFileCollection as ImageFileCollection
 
         # GENERATE A LIST OF FITS FILE PATHS
-        fitsPaths = []
-        fitsPathsRel = []
-        fitsNames = []
-        # SORTED, BECAUSE THE FIRST FRAMES DECIDE THE INSTRUMENT CHECK AND THE `limit`
-        # CUT, AND RAW LISTING ORDER VARIES BETWEEN FILESYSTEMS (DY-48)
-        for entry in sorted(os.scandir(pathToDirectory), key=lambda entry: entry.name):
-            if not entry.name.startswith(".") and entry.is_file() and is_fits_frame(entry.name):
-                # fitsPaths.append(entry.path)
-                if os.path.islink(entry.path):
-                    fp = "./" + os.path.relpath(os.path.realpath(entry.path), pathToDirectory)
-
-                else:
-                    fp = os.path.relpath(entry.path, pathToDirectory)
-                fitsPaths.append(fp)
-                fitsNames.append(entry.name)
-
-        remainingFiles = max(0, len(fitsPaths) - limit)
-        fitsPaths = fitsPaths[:limit]
-        fitsNames = fitsNames[:limit]
+        entries = _fits_entries(pathToDirectory, skipNames)
+        remainingFiles = max(0, len(entries) - limit)
+        fitsPaths = [_fits_entry_path(entry, pathToDirectory) for entry in entries[:limit]]
+        fitsNames = [entry.name for entry in entries[:limit]]
 
         recursive = False
 
@@ -1279,10 +1662,7 @@ class data_organiser:
             placeholders = ", ".join("?" for _ in filesNotInFS)
             sqlQuery = f"delete from {tableName} where filepath in ({placeholders});"  # noqa: S608
             c.execute(sqlQuery, filesNotInFS)
-            sessionId = _validate_session_id(self.sessionId)
-            sofTableName = validate_sql_identifier(f"sof_map_{sessionId}", "sof map table name")
-            sqlQuery = f"delete from {sofTableName} where sof in (select sof from {sofTableName} where filepath in ({placeholders}));"  # noqa: S608
-            c.execute(sqlQuery, filesNotInFS)
+            self._delete_sof_map_rows_of_frames(c, filesNotInFS, placeholders)
 
         if len(filesNotInDB):
             for f in filesNotInDB:
@@ -1306,12 +1686,72 @@ class data_organiser:
         self.log.debug("completed the ``_sync_sql_table_to_directory`` method")
         return
 
+    def _delete_sof_map_rows_of_frames(self, cursor, filepaths, placeholders):
+        """*delete from the current session's SOF map every set that uses one of the frames*
+
+        Nothing is deleted when no session exists yet (a first `prepare`) or the session has no SOF map table (a
+        stale `.sessionid` that names a session directory that is gone).
+
+        **Key Arguments:**
+
+        - ``cursor`` -- cursor of the workspace database
+        - ``filepaths`` -- the ``filepath`` values of the frames that are gone
+        - ``placeholders`` -- the ``?`` list that matches ``filepaths``
+        """
+        if not hasattr(self, "sessionId"):
+            return
+        sessionId = _validate_session_id(self.sessionId)
+        sofTableName = validate_sql_identifier(f"sof_map_{sessionId}", "sof map table name")
+        hasTable = cursor.execute(
+            "select 1 from sqlite_master where type = 'table' and name = ?", (sofTableName,)
+        ).fetchone()
+        if not hasTable:
+            self.log.debug(f"_delete_sof_map_rows_of_frames: no `{sofTableName}` table, so no SOF map to clean")
+            return
+        sqlQuery = (
+            f"delete from {sofTableName} "  # noqa: S608
+            f"where sof in (select sof from {sofTableName} where filepath in ({placeholders}));"
+        )
+        cursor.execute(sqlQuery, filepaths)
+
     def _validate_database_filepath(self, path):
         """*return a resolved `raw_frames` path, which must sit in the workspace or in its validated raw directory*"""
         try:
             return _validate_owned_path(path, self.rootDir, "database filepath")
         except _UnsafePathError:
             return _validate_owned_path(path, self.rawDir, "database filepath")
+
+    def _add_simulation_flag(self, filteredFrames: "pd.DataFrame") -> "pd.DataFrame":
+        """*return the frames with their `simulation` flag set (SOXS)*
+
+        VIS and UVB frames are simulated when the slit-wheel software simulation keyword of their arm reads `T`. A NIR
+        frame is simulated when the detector software mode (`ESO DET SOFW MODE`) is not `NORMAL`, or when the NIR
+        slit-wheel software simulation (`ESO INS NISE SWSIM`) reads `T` and the frame needs the slit. A bias or dark
+        never needs the slit, so the slit wheel cannot make one simulated (DY-2394).
+
+        **Key Arguments:**
+
+        - ``filteredFrames`` -- the frames, with the SWSIM and software-mode columns as the header harvest fills them
+
+        **Return:**
+
+        - ``frames`` -- a copy of the frames with the `simulation` column set to 0 or 1
+        """
+        frames = filteredFrames.copy()
+        for arm in ("NIR", "VIS", "UVB"):
+            isArm = frames["eso seq arm"] == arm
+            frames.loc[isArm, "simulation"] = frames.loc[isArm, self.kw(f"SWSIM_{arm}").lower()]
+        frames.loc[(frames["simulation"] == HARVEST_FILL_TEXT), "simulation"] = 0
+        frames.loc[(frames["simulation"] == HARVEST_FILL_NUMBER), "simulation"] = 0
+        frames.loc[(frames["simulation"] == "T"), "simulation"] = 1
+
+        isNir = frames["eso seq arm"] == "NIR"
+        isSlitWheelSimulated = frames["simulation"] == 1
+        needsSlit = ~frames["eso dpr type"].isin(SLIT_FREE_DPR_TYPES)
+        detectorMode = frames[self.kw("DET_SOFW_MODE").lower()].astype(str).str.strip().str.upper()
+        isDetectorSimulated = ~detectorMode.isin(NORMAL_DETECTOR_MODES)
+        frames.loc[isNir, "simulation"] = ((isSlitWheelSimulated & needsSlit) | isDetectorSimulated)[isNir].astype(int)
+        return frames
 
     def _populate_raw_frames_extra_columns(self, filteredFrames, verbose=False):
         """*populate extra columns for raw frames to later filter on*
@@ -1364,18 +1804,7 @@ class data_organiser:
 
         # ADD SIMULATION FLAG FOR SPECTROSCOPIC DATA (AND MORE)
         if self.instrument.lower() == "soxs":
-            filteredFrames.loc[(filteredFrames["eso seq arm"] == "NIR"), "simulation"] = filteredFrames.loc[
-                (filteredFrames["eso seq arm"] == "NIR"), self.kw("SWSIM_NIR").lower()
-            ]
-            filteredFrames.loc[(filteredFrames["eso seq arm"] == "VIS"), "simulation"] = filteredFrames.loc[
-                (filteredFrames["eso seq arm"] == "VIS"), self.kw("SWSIM_VIS").lower()
-            ]
-            filteredFrames.loc[(filteredFrames["eso seq arm"] == "UVB"), "simulation"] = filteredFrames.loc[
-                (filteredFrames["eso seq arm"] == "UVB"), self.kw("SWSIM_UVB").lower()
-            ]
-            filteredFrames.loc[(filteredFrames["simulation"] == "--"), "simulation"] = 0
-            filteredFrames.loc[(filteredFrames["simulation"] == -99.99), "simulation"] = 0
-            filteredFrames.loc[(filteredFrames["simulation"] == "T"), "simulation"] = 1
+            filteredFrames = self._add_simulation_flag(filteredFrames)
             filteredFrames = filteredFrames.rename(
                 columns={
                     "eso ins temp217 val": "nir temp k",
@@ -1512,6 +1941,7 @@ class data_organiser:
                 and os.path.splitext(filepath)[1] != ".db"
                 and "readme." not in d.lower()
                 and "soxspipe" not in d.lower()
+                and d not in self.heldRootFrames
             ):
                 shutil.move(filepath, self.miscDir + "/" + d)
 
@@ -1665,6 +2095,7 @@ class data_organiser:
                 projectName="soxspipe",
                 defaultSettingsFile=f"{inst}_default_settings.yaml",
                 createLogger=False,
+                quitIfRunning=False,
             )
             arguments, settings, replacedLog, dbConn = su.setup()
 
@@ -1730,6 +2161,9 @@ class data_organiser:
         self._select_instrument()
         if not hasattr(self, "sofMapLookup"):
             return
+        # THE SESSION SETTINGS DECIDE HOW SOME PRODUCTS ARE NAMED (`reduce-as-stare`), AND A SESSION COMMAND RUNS ON A
+        # NEW INSTANCE THAT HAS NOT READ THEM
+        self._load_session_settings()
         self._group_every_raw_frame()
 
     def _ensure_session_database_objects(self, sessionId):
@@ -2086,6 +2520,31 @@ class data_organiser:
 
         self.log.debug("completed the ``use_vlt_environment_folders`` method")
         return vltReduced
+
+    def _refuse_loose_frames_in_external_raw_folder(self) -> None:
+        """*stop `prep` if a FITS frame sits directly in a raw folder that lies outside the workspace*
+
+        Only a `--vlt` workspace has such a folder: its `raw` link leads to the VLT raw folder. A frame there is
+        filed by the `raw/<date>/` part of its real path. A frame directly in that folder has no such part, so the
+        sync builds a wrong path for it. Nothing is changed before this check runs.
+
+        **Raises:**
+
+        - `LooseRawFrameError` naming each loose frame, when one is found.
+        """
+        if Path(self.rawDir).is_relative_to(Path(self.rootDir).resolve()) or not os.path.isdir(self.rawDir):
+            return
+        looseFrames = sorted(
+            entry.name
+            for entry in os.scandir(self.rawDir)
+            if not entry.name.startswith(".") and entry.is_file() and is_fits_frame(entry.name)
+        )
+        if looseFrames:
+            raise LooseRawFrameError(
+                f"The raw folder `{self.rawDir}` holds FITS frames outside a dated subfolder: "
+                f"{', '.join(looseFrames)}. Frames must be in dated subfolders (`raw/YYYY-MM-DD/`). "
+                "Move them into one and run `soxspipe prep` again. Nothing has been changed."
+            )
 
     def _fits_files_exist(self):
         """Check if any FITS files exist in rawDir or rootDir."""
@@ -2596,6 +3055,8 @@ class data_organiser:
         import sqlite3 as sql
         import time
 
+        from soxspipe.commonutils.workspace_database import connect_workspace_database
+
         reset = False
 
         self.rootDbPath = str(_validate_owned_path(self.rootDbPath, self.rootDir, "database path"))
@@ -2622,11 +3083,8 @@ class data_organiser:
                     self.freshRun = True
                     emptyDb = os.path.dirname(os.path.dirname(__file__)) + "/resources/soxspipe.db"
                     shutil.copyfile(emptyDb, self.rootDbPath)
-                conn = sql.connect(
-                    self.rootDbPath,
-                    timeout=self._DB_BUSY_TIMEOUT_SECONDS,
-                    autocommit=True,
-                    check_same_thread=False,
+                conn = connect_workspace_database(
+                    self.rootDbPath, timeout=self._DB_BUSY_TIMEOUT_SECONDS, applyBusyTimeout=False
                 )
             c = conn.cursor()
 
@@ -2636,7 +3094,6 @@ class data_organiser:
                 if integrityCheckRows != [("ok",)]:
                     raise sql.DatabaseError(f"database integrity check failed: {integrityCheckRows}")
                 c.execute("PRAGMA busy_timeout = 100000")
-                c.execute("PRAGMA synchronous = OFF")
 
                 i = tries + 1
             except Exception as error:
@@ -2661,15 +3118,11 @@ class data_organiser:
                     self._rebuild_database_that_failed_to_open(lastError)
                     if not reset:
                         reset = True
-                conn = sql.connect(
-                    self.rootDbPath,
-                    timeout=self._DB_BUSY_TIMEOUT_SECONDS,
-                    autocommit=True,
-                    check_same_thread=False,
+                conn = connect_workspace_database(
+                    self.rootDbPath, timeout=self._DB_BUSY_TIMEOUT_SECONDS, applyBusyTimeout=False
                 )
                 c = conn.cursor()
         c.execute("PRAGMA busy_timeout = 100000")
-        c.execute("PRAGMA synchronous = OFF")
 
         c.close()
 
@@ -2887,8 +3340,23 @@ class data_organiser:
         c = self.conn.cursor()
         placeholders = ", ".join("?" for _ in self.reductionOrder)
         sqlQuery = f"update raw_frames set ignore = 1 WHERE `eso dpr type` not in ({placeholders})"  # noqa: S608
-        c.execute(sqlQuery, self.reductionOrder)
+        sqlParams = list(self.reductionOrder)
+
+        # THE SKY FRAMES OF THE SOXS OFFSET TEMPLATES ARE THE OFF FRAMES OF THE OFFSET SOFS, SO THEY ARE KEPT (DY-2355).
+        # A WORKSPACE PREPARED BEFORE THAT FLAGGED THEM, SO THEIR FLAG IS CLEARED FIRST AND THE RULES BELOW FLAG THEM
+        # AGAIN WHEN ANOTHER RULE APPLIES. NOTHING ELSE SETS `ignore`: EVERY RULE USES ONLY THE ROW AND THE SETTINGS
+        if self.instrument.upper() == "SOXS":
+            techPlaceholders = ", ".join("?" for _ in OFFSET_TECHNIQUES)
+            offsetSky = f"`eso dpr type` = ? AND IFNULL(`eso dpr tech`, '') IN ({techPlaceholders})"
+            offsetSkyParams = [SKY_TYPE, *OFFSET_TECHNIQUES]
+            # ONLY LITERAL ? PLACEHOLDERS ARE INTERPOLATED; ALL VALUES ARE BOUND
+            c.execute(f"update raw_frames set ignore = 0 WHERE ignore = 1 AND {offsetSky}", offsetSkyParams)  # noqa: S608
+            sqlQuery += f" AND NOT ({offsetSky})"
+            sqlParams += offsetSkyParams
+        c.execute(sqlQuery, sqlParams)
         self.conn.commit()
+
+        self._reject_warm_nir_frames()
 
         # FLAG STANDARDS NOT IN STATIC LIBRARY TO IGNORE
         sqlQuery = """UPDATE raw_frames
@@ -2938,15 +3406,77 @@ class data_organiser:
             c.execute(sqlQuery)
             self.conn.commit()
 
-        sqlQueries = ["update raw_frames set ignore = 1 WHERE `slit` = 'UNDEFINED'"]
-        sqlQueries.append("update raw_frames set ignore = 1 WHERE `eso dpr type` like '%FLAT%' and `slit` = 'BLANK'")
-        sqlQueries.append("update raw_frames set ignore = 1 WHERE `eso seq arm` = 'ACQ'")
-        for sqlQuery in sqlQueries:
-            c.execute(sqlQuery)
+        # A SOXS BIAS OR DARK NEVER USES THE SLIT, SO AN UNDEFINED SLIT WHEEL DOES NOT SPOIL IT, IN ANY ARM (DY-2394).
+        # X-SHOOTER KEEPS THE OLD RULE: EVERY FRAME WITH AN UNDEFINED SLIT IS IGNORED
+        slitFreeTypes = SLIT_FREE_DPR_TYPES if self.instrument.upper() == "SOXS" else ()
+        sqlQueries = [
+            (
+                "update raw_frames set ignore = 1 WHERE `slit` = 'UNDEFINED' "
+                "AND IFNULL(`eso dpr type`, '') NOT IN (SELECT value FROM json_each(?))",
+                (json.dumps(slitFreeTypes),),
+            ),
+            ("update raw_frames set ignore = 1 WHERE `eso dpr type` like '%FLAT%' and `slit` = 'BLANK'", ()),
+            ("update raw_frames set ignore = 1 WHERE `eso seq arm` = 'ACQ'", ()),
+        ]
+        for sqlQuery, sqlParams in sqlQueries:
+            c.execute(sqlQuery, sqlParams)
             self.conn.commit()
         c.close()
 
         self._reject_blank_slit_pinhole_arcs()
+
+    def _reject_warm_nir_frames(self) -> None:
+        """*flag SOXS NIR frames taken with a warm detector to ignore, and log each night's rejection*
+
+        A NIR frame whose detector temperature (`ESO INS TEMP217 VAL`, the `nir temp k` column) is above the
+        `nir-max-detector-temp-k` setting (80 K by default) was taken while the detector was warming, and its read
+        noise and dark level are wrong. The good frames read 48 K or less. A frame with no temperature, or with a
+        temperature that is not a number, is kept. The flag lives in the `raw_frames` table. X-Shooter frames are not
+        touched.
+
+        **Raises:**
+
+        - ``ValueError`` -- when the `nir-max-detector-temp-k` setting is not a finite, non-negative number
+        """
+        self.log.debug("starting the ``_reject_warm_nir_frames`` method")
+
+        if self.instrument.lower() != "soxs":
+            return
+
+        rawLimit = self.settings.get(NIR_MAX_DETECTOR_TEMP_SETTING, NIR_MAX_DETECTOR_TEMP_DEFAULT_K)
+        try:
+            limitK = math.nan if isinstance(rawLimit, bool) else float(rawLimit)
+        except (TypeError, ValueError):
+            limitK = math.nan
+        if not math.isfinite(limitK) or limitK < 0:
+            raise ValueError(
+                f"the `{NIR_MAX_DETECTOR_TEMP_SETTING}` setting must be a finite, non-negative number of kelvin, "
+                f"not `{rawLimit}`"
+            )
+
+        c = self.conn.cursor()
+        c.execute(
+            "SELECT uuid, `night start date`, `nir temp k` FROM raw_frames "
+            "WHERE `eso seq arm` = 'NIR' AND typeof(`nir temp k`) IN ('integer', 'real') AND `nir temp k` > ? "
+            "AND ignore = 0 ORDER BY file",
+            (limitK,),
+        )
+        rejected = c.fetchall()
+        c.executemany("UPDATE raw_frames SET ignore = 1 WHERE uuid = ?", [(row[0],) for row in rejected])
+        self.conn.commit()
+        c.close()
+
+        temperaturesByNight = {}
+        for _, night, temperature in rejected:
+            temperaturesByNight.setdefault(night, []).append(temperature)
+        for night, temperatures in sorted(temperaturesByNight.items()):
+            self.log.info(
+                f"ignored {len(temperatures)} NIR frames of the night starting {night}: the detector temperature "
+                f"(`ESO INS TEMP217 VAL`) reads {min(temperatures):.1f} to {max(temperatures):.1f} K, above the "
+                f"limit of {limitK:g} K (`{NIR_MAX_DETECTOR_TEMP_SETTING}` setting)"
+            )
+
+        self.log.debug("completed the ``_reject_warm_nir_frames`` method")
 
     def _reject_blank_slit_pinhole_arcs(self) -> None:
         """*flag SOXS pinhole and multi-pinhole arcs taken with a blank slit to ignore, and log each one*
@@ -3120,6 +3650,10 @@ class data_organiser:
         self._require_calibration_matches_table()
         statusColumn = validate_sql_identifier(f"status_{self.sessionId}", "status column")
 
+        # THE LOOP BELOW DROPS FROM THE SOF MAP EVERY SET THAT USES A FAILED OR INCOMPLETE PRODUCT, SO THE SETS
+        # BUILT FROM A REJOINED SET ARE FOUND IN THIS COPY OF THE MAP INSTEAD
+        mapSnapshot = self._snapshot_session_map(self.sessionId) if rejoinLateFrames else None
+
         c = self.conn.cursor()
         sqlQuery = f"update product_frames set status = {statusColumn};"  # noqa: S608
         c.execute(sqlQuery)
@@ -3211,16 +3745,16 @@ class data_organiser:
             self._start_session_regroup(sofMapTableName)
 
         # A FRAME ADDED AFTER ITS SET WAS GROUPED REJOINS THAT SET, WHICH IS THEN GROUPED AND REDUCED AGAIN
-        rejoined = self._rejoin_late_frames(sofMapTableName) if rejoinLateFrames else {}
-        compromisedSofs = compromisedSofs + sorted(rejoined)
+        rejoined, consumers = self._rejoin_late_frames(sofMapTableName, mapSnapshot) if rejoinLateFrames else ({}, {})
+        compromisedSofs = compromisedSofs + sorted(rejoined) + sorted(consumers)
 
-        sofNamePins = self.pinnedSofNames
+        sofNamePins = {**self.pinnedSofNames, **self.pinnedConsumerNames}
         regroupedSofs = set()
         knownSetsByRecipe = {}
         if rejoinLateFrames:
             # SETS KEEP THE NAMES AND THE FRAMES THEY HAVE IN THIS SESSION AND IN THE OTHERS; A SET THAT GAINED A
             # LATE FRAME IS LEFT OUT OF THE FRAME LABELS SO ITS OLD FRAMES GROUP WITH THE NEW ONE
-            sofNamePins = collect_sof_name_pins(self.conn, sofMapTableName, self.pinnedSofNames)
+            sofNamePins = collect_sof_name_pins(self.conn, sofMapTableName, sofNamePins)
             regroupedSofs = set(rejoined) | set(self.pinnedSofNames)
             knownSetsByRecipe = {
                 recipe: partition_labels(sofNamePins, recipe, regroupedSofs)
@@ -3244,6 +3778,8 @@ class data_organiser:
                 calibrationTypes = filters["calibrations"]
             else:
                 calibrationTypes = []
+            # CALIBRATIONS A SOF GETS WHEN A MATCH EXISTS, BUT NEVER NEEDS TO BE COMPLETE (DY-2194)
+            optionalCalibrationTypes = filters.get("optional calibrations") or {}
 
             for ttype in ttypes:
                 rawFrames, rawGroups = self.get_raw_frames_and_groups(
@@ -3276,8 +3812,9 @@ class data_organiser:
                 else:
                     if isinstance(calibrationTypes, dict):
                         for arm, calType in calibrationTypes.items():
+                            optionalTypes = list(optionalCalibrationTypes.get(arm, []))
                             # MATCH THIS RECIPE'S INCOMPLETE SOFS ON THIS ARM AGAINST THE CURRENT UPSTREAM PRODUCTS
-                            refresh_calibration_matches(self.conn, calType, recipe=recipe, arm=arm)
+                            refresh_calibration_matches(self.conn, [*calType, *optionalTypes], recipe=recipe, arm=arm)
                             sqlQuery, sqlParams = self._calibration_completeness_select_query(
                                 recipe, arm, ttype, calType
                             )
@@ -3291,7 +3828,7 @@ class data_organiser:
 
                             # FOR COMPLETE PRODUCTS, ADD CALIBRATION FILES TO SOF MAP
                             # NEED TO ALSO ADD THE RAW FILES TOO ... ADD RAW FRAMES, SET COMPLETE = 1 WHERE PRODUCT FRAMES COMPLETE = 1
-                            for ct in calType:
+                            for ct in [*calType, *optionalTypes]:
                                 sqlQuery = self._calibration_raw_frames_query(ct)
                                 newSof = pd.read_sql(sqlQuery, con=self.conn)
 
@@ -3419,18 +3956,45 @@ class data_organiser:
                 self.conn.execute("ROLLBACK")
             raise
 
-    def _rejoin_late_frames(self, sofMapTableName):
-        """*reset every set that a late-arriving raw frame belongs to, so it is grouped and reduced again*
+    def _snapshot_session_map(self, sessionId):
+        """*copy the session's SOF map into a temporary table and return the table's name*
+
+        The copy lives only on this connection. `_rejoin_late_frames` drops it.
+
+        **Key Arguments:**
+
+        - ``sessionId`` -- the current session's ID
+
+        **Return:**
+
+        - ``snapshotTable`` -- the name of the temporary table
+        """
+        sofMapTableName = validate_sql_identifier(f"sof_map_{sessionId}", "sof map table name")
+        # TABLE NAMES CANNOT BE BOUND; THE SESSION TABLE IS CHECKED BY validate_sql_identifier ABOVE
+        self.conn.execute(f"DROP TABLE IF EXISTS temp.{MAP_SNAPSHOT_TABLE};")
+        self.conn.execute(f"CREATE TEMP TABLE {MAP_SNAPSHOT_TABLE} AS SELECT * FROM {sofMapTableName};")  # noqa: S608
+        return MAP_SNAPSHOT_TABLE
+
+    def _rejoin_late_frames(self, sofMapTableName, mapSnapshot=None):
+        """*reset the sets a late-arriving raw frame belongs to, and the sets built from them, to be reduced again*
+
+        The sets that use a product of a rejoined set are reset the same way, at every level, whatever their status
+        (a failed set may have failed on the old product). Only the current session's SOF map is searched for them.
 
         **Key Arguments:**
 
         - ``sofMapTableName`` -- the current session's validated `sof_map_<id>` table name
+        - ``mapSnapshot`` -- the table `_snapshot_session_map` made before the build dropped the sets that use a
+          failed product. The sets built from a rejoined set are searched for there. It is dropped before this
+          method returns. Defaults to the session's own table
 
         **Return:**
 
         - ``rejoined`` -- SOF name to (recipe, frozenset of raw frame filepaths) for the sets that gained a frame in
           this call, empty when none did. Their names stay pinned in `self.pinnedSofNames` for the rest of this
           instance's life
+        - ``consumers`` -- the same for the sets that use their products, directly or through other products. Their
+          names stay pinned in `self.pinnedConsumerNames`
 
         The pin lives only on this instance. A rejoined set that is still unprocessed after both `prepare()` passes
         (for example, while a calibration is missing) loses its pin when the process exits, and a later `prepare()`
@@ -3438,19 +4002,60 @@ class data_organiser:
         """
         groupingKeys = [key for key in self.filterKeywords if key not in self.proKeywords]
         rejoined = find_rejoined_sofs(self.conn, sofMapTableName, groupingKeys)
+        try:
+            consumers = (
+                find_consumer_sofs(self.conn, mapSnapshot or sofMapTableName, rejoined, self.log) if rejoined else {}
+            )
+        finally:
+            if mapSnapshot:
+                self.conn.execute(f"DROP TABLE IF EXISTS temp.{mapSnapshot};")
         if not rejoined:
-            return rejoined
+            return rejoined, {}
         self.pinnedSofNames = {**self.pinnedSofNames, **rejoined}
+        self.pinnedConsumerNames = {**self.pinnedConsumerNames, **consumers}
 
         stalePaths = reset_rejoined_sofs(
-            self.conn, sofMapTableName, rejoined, self.rootDir, _validate_owned_path, self.log
+            self.conn, sofMapTableName, {**rejoined, **consumers}, self.rootDir, _validate_owned_path, self.log
         )
         self.conn.commit()
         # DELETE ONLY AFTER THE COMMIT, SO A FAILED COMMIT NEVER LEAVES A PRODUCT THE DATABASE STILL EXPECTS DELETED
         delete_stale_files(stalePaths, self.log)
-        self.log.debug(f"_rejoin_late_frames: reset {len(rejoined)} SOF(s) that gained late frames")
+        self.log.debug(
+            f"_rejoin_late_frames: reset {len(rejoined)} SOF(s) that gained late frames, {len(consumers)} that use them"
+        )
         print(format_rejoin_summary(rejoined))
-        return rejoined
+        if consumers:
+            print(format_requeue_summary(consumers))
+        return rejoined, consumers
+
+    @staticmethod
+    def _offset_type_clause(ttype: str, offsetTechs: "Sequence[str]") -> tuple[str, list[str]]:
+        """*build the `(sql, params)` pair that selects one `eso dpr type` and the SKY frames of its offset runs*
+
+        A SKY frame is selected when a frame of `ttype` shares its arm, offset technique and template start
+        (`eso tpl start`), so a SKY frame joins the SOF of the frames it was taken with, and a SKY frame with no such
+        frame joins none. `offset_run_match_sql` holds the matching rule.
+
+        **Key Arguments:**
+
+        - ``ttype`` -- the `eso dpr type` of the SOF map entry
+        - ``offsetTechs`` -- the offset techniques of the SOF map entry
+
+        **Return:**
+
+        - ``sqlClause`` -- the parenthesised `where` condition, to be applied to `raw_frames_valid`
+        - ``sqlParams`` -- the parameters to bind against ``sqlClause``
+        """
+        techPlaceholders = ", ".join("?" for _ in offsetTechs)
+        runMatch = offset_run_match_sql("raw_frames_valid", "run")
+        sqlClause = (
+            # ONLY LITERAL ? PLACEHOLDERS ARE INTERPOLATED; ALL VALUES ARE BOUND
+            "(`eso dpr type` = ? OR (`eso dpr type` = ? "  # noqa: S608
+            f"AND IFNULL(`eso dpr tech`, '') IN ({techPlaceholders}) "
+            "AND EXISTS (SELECT 1 FROM raw_frames_valid AS run WHERE run.`eso dpr type` = ? "
+            f"AND {runMatch})))"
+        )
+        return sqlClause, [ttype, SKY_TYPE, *offsetTechs, ttype]
 
     def get_raw_frames_and_groups(
         self,
@@ -3477,7 +4082,9 @@ class data_organiser:
               different known sets are not grouped together, even when every grouping key is the same
 
         **Return:**
-            - `rawFrames` -- processed raw frames dataframe
+            - `rawFrames` -- processed raw frames dataframe. For SOXS, when `tech` lists an offset technique and
+              `ttype` is set, it also holds the `SKY` frames of the runs that have a frame of `ttype`, with
+              `eso dpr type` set to `ttype`
             - `rawGroups` -- grouped raw frames with calculated MJD values
 
         **Usage:**
@@ -3493,7 +4100,13 @@ class data_organiser:
 
         whereClauses = []
         params: list = []
-        if ttype:
+        offsetTechs = [t for t in tech if t in OFFSET_TECHNIQUES] if ttype and tech else []
+        takesOffsetSky = bool(offsetTechs) and self.instrument.upper() == "SOXS"
+        if takesOffsetSky:
+            typeClause, typeParams = self._offset_type_clause(ttype, offsetTechs)
+            whereClauses.append(typeClause)
+            params.extend(typeParams)
+        elif ttype:
             whereClauses.append("`eso dpr type` = ?")
             params.append(ttype)
         if arm:
@@ -3517,6 +4130,11 @@ class data_organiser:
             con=conn,
             params=params,
         )
+
+        # THE SKY FRAMES OF AN OFFSET RUN GROUP WITH THE FRAMES OF THE RUN, SO THEY TAKE THE RUN'S FRAME TYPE (DY-2355)
+        if takesOffsetSky:
+            relabelled = rawFrames["eso dpr type"].mask(rawFrames["eso dpr type"] == SKY_TYPE, ttype)
+            rawFrames = rawFrames.assign(**{"eso dpr type": relabelled})
 
         rawFrames = rawFrames.astype(
             {
@@ -3705,6 +4323,45 @@ class data_organiser:
             rawGroups = rawGroups.drop(columns=[KNOWN_SET_COLUMN])
         return rawGroups
 
+    def _product_folder_and_marker(self, recipe: str) -> tuple[str, str]:
+        """*name the folder a recipe writes its products to, and the marker it adds to their file names*
+
+        The folder name comes from the same function as the recipe's own output folder. A nodding SOF that the
+        settings reduce as stare is written by the stare recipe, to the stare folder, with the stare-mode marker. The
+        ``reduce-as-stare`` key of the ``soxs-nod`` block decides for a science SOF (``nod_obj``) and the key of the
+        ``soxs-nod-std`` block for a standard-star SOF (``nod_std``).
+
+        **Key Arguments:**
+
+        - ``recipe`` -- the recipe name, as in the SOF map
+
+        **Return:**
+
+        - ``recipeDirectory`` -- the name of the folder under ``reduced/<night>/``
+        - ``productMarker`` -- the marker between the SOF name and the product suffix (an empty string for none)
+
+        **Usage:**
+
+        ```python
+        recipeDirectory, productMarker = self._product_folder_and_marker("nod_obj")
+        ```
+        """
+        from soxspipe.commonutils.stare_mode import nod_recipe_name_and_marker
+        from soxspipe.commonutils.toolkit import recipe_directory_name
+
+        recipeName, productMarker = "soxs-" + recipe.replace("_", "-"), ""
+        if recipe in ("nod_obj", "nod_std"):
+            settings = getattr(self, "settings", None)
+            if settings is None:
+                # `prepare` AND THE SESSION REGROUP LOAD THE SETTINGS BEFORE THEY GROUP THE FRAMES
+                self.log.warning(
+                    "the session settings are not loaded, so the nod SOF products are named for nod mode "
+                    "whatever `reduce-as-stare` says"
+                )
+                settings = {}
+            recipeName, productMarker = nod_recipe_name_and_marker(settings, isStandard=recipe == "nod_std")
+        return recipe_directory_name(recipeName), productMarker
+
     def predict_product_frames(self, productTypes, rawGroups, recipe):
         """
         Process product frames for a given set of product types and raw groups.
@@ -3725,6 +4382,8 @@ class data_organiser:
             incompleteProducts = c.fetchall()[0][0]
             c.close()
             return incompleteProducts
+
+        recipeDirectory, productMarker = self._product_folder_and_marker(recipe)
 
         for product in productTypes:
             proKeys = list(product.values())[0]
@@ -3751,7 +4410,7 @@ class data_organiser:
                 productFrames["eso pro catg"].astype(str) + "_" + productFrames["eso seq arm"].astype(str).str.upper()
             )
             if product in ["fits image", "fits table"]:
-                productFrames["file"] = productFrames["sof"].str.replace(".sof", ".fits")
+                productFrames["file"] = productFrames["sof"].str.replace(".sof", productMarker + ".fits")
                 if "replace" in proKeys:
                     for item in proKeys["replace"]:
                         productFrames["file"] = productFrames["file"].str.replace(item["from"], item["to"])
@@ -3761,8 +4420,8 @@ class data_organiser:
             productFrames["filepath"] = (
                 "./reduced/"
                 + productFrames["night start date"].astype(str)
-                + "/soxs-"
-                + recipe.replace("_", "-")
+                + "/"
+                + recipeDirectory
                 + "/"
                 + productFrames["file"].astype(str)
             )
@@ -3833,15 +4492,52 @@ class data_organiser:
         write_dataframe_to_sqlite(self.conn, self.log, dataframe, table_name, replace=replace, sentinels=("--", -99.99))
 
 
+def _drop_prepared_frames(summary: "Table", log: "logging.Logger") -> "Table":
+    """*remove the prepared frames from a header summary, and the marker column with them*
+
+    A prepared frame (saved with `save-intermediate-products`) keeps its raw header, so left in the table it
+    would be indexed as a second raw frame.
+
+    **Key Arguments:**
+
+    - ``summary`` -- the header summary table, with a column for the `SXSPRE` marker
+    - ``log`` -- logger
+
+    **Return:**
+
+    - ``summary`` -- the summary without the prepared frames and without the marker column
+    """
+    import numpy as np
+
+    from soxspipe.commonutils.toolkit import PREPARED_FRAME_KEYWORD
+
+    markerColumn = PREPARED_FRAME_KEYWORD.lower()
+    isPrepared = ~np.ma.getmaskarray(summary[markerColumn])
+    if isPrepared.any():
+        log.info(f"skipping {int(isPrepared.sum())} prepared frame(s) carrying `{PREPARED_FRAME_KEYWORD}`")
+    summary = summary[~isPrepared]
+    summary.remove_column(markerColumn)
+    return summary
+
+
 def _harvest_fits_headers(batch, log, pathToDirectory, keywords, filterKeys, instrument, kw):
     import numpy as np
     from astropy.time import Time, TimeDelta
 
     from soxspipe.commonutils.fits_headers import HeaderImageFileCollection as ImageFileCollection
-    from soxspipe.commonutils.toolkit import NIGHT_START_OFFSET_SECONDS
+    from soxspipe.commonutils.toolkit import NIGHT_START_OFFSET_SECONDS, PREPARED_FRAME_KEYWORD
 
-    masterTable = ImageFileCollection(filenames=batch, keywords=keywords)
-    masterTable = masterTable.summary
+    # READ EACH HEADER FROM THE WORKSPACE, NOT THE PROCESS CWD. THE COLLECTION IS GIVEN FULL PATHS AND SKIPS A FILE IT
+    # CANNOT READ, SO THE SUMMARY NAMES ARE MAPPED BACK TO THE WORKSPACE-RELATIVE ENTRIES OF THE BATCH (A LINKED FRAME
+    # KEEPS ITS `raw/` PATH, AND TWO ENTRIES SHARING A BASENAME KEEP THEIR OWN NAMES)
+    namesByFullPath = {path_under_root(name, pathToDirectory): name for name in batch}
+    # THE PREPARED-FRAME MARKER RIDES ALONG WITH THE KEYWORDS, SO IT COSTS NO EXTRA HEADER READ
+    masterTable = ImageFileCollection(
+        filenames=list(namesByFullPath), keywords=[*keywords, PREPARED_FRAME_KEYWORD.lower()]
+    )
+    summary = masterTable.summary
+    summary["file"] = [namesByFullPath[fullPath] for fullPath in summary["file"]]
+    masterTable = _drop_prepared_frames(summary, log)
     # ADD FILLED VALUES FOR MISSING CELLS
     for fil in keywords:
         if fil in filterKeys and fil not in ["exptime"]:
