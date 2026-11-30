@@ -14,7 +14,7 @@ from astropy.wcs import WCS
 
 from soxspipe.commonutils.barycentric_correction import barycentric_correction
 from soxspipe.commonutils.log_wavelength_grid import grid_wavelength
-from soxspipe.commonutils.rectified_spectrum import rectified_wcs_cards
+from soxspipe.commonutils.rectified_spectrum_file import rectified_wcs_cards
 
 pytestmark = pytest.mark.unit
 

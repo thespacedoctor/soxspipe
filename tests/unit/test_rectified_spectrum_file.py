@@ -8,19 +8,19 @@ correction of the 1D spectrum when there is one.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
+from astropy import units as u
 from astropy.io import fits
 from astropy.wcs import WCS
 
 from soxspipe.commonutils.barycentric_correction import barycentric_correction, velocity_cards
 from soxspipe.commonutils.log_wavelength_grid import grid_wavelength
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
-from soxspipe.commonutils.rectified_spectrum import (
-    RectifiedSpectrum,
-    rectified_hdulist,
-    write_rectified_spectrum,
-)
+from soxspipe.commonutils.rectified_spectrum import RectifiedSpectrum
+from soxspipe.commonutils.rectified_spectrum_file import rectified_hdulist, write_rectified_spectrum
 
 pytestmark = pytest.mark.unit
 
@@ -30,7 +30,7 @@ SLIT_STEP_ARCSEC = 0.272
 SLIT_ROWS = 7
 BINS = 12
 CALIBRATED_UNIT = "erg/(s cm2 Angstrom)"
-COUNTS_UNIT = "electron"
+COUNTS_UNIT = "ct"
 EXTENSION_NAMES = ["FLUX", "ERR", "QUAL"]
 WCS_KEYWORDS = (
     "CTYPE1",
@@ -175,7 +175,7 @@ def test_a_calibrated_spectrum_has_the_flux_unit_on_flux_and_err_and_none_on_qua
     assert "BUNIT" not in hdus["QUAL"].header
 
 
-def test_an_uncalibrated_spectrum_is_in_electrons() -> None:
+def test_an_uncalibrated_spectrum_is_in_counts_that_are_electrons() -> None:
     # ARRANGE, ACT
     hdus = _build(_spectrum(isCalibrated=False))
 
@@ -183,6 +183,19 @@ def test_an_uncalibrated_spectrum_is_in_electrons() -> None:
     assert hdus["FLUX"].header["BUNIT"] == COUNTS_UNIT
     assert hdus["ERR"].header["BUNIT"] == COUNTS_UNIT
     assert "BUNIT" not in hdus["QUAL"].header
+
+
+@pytest.mark.parametrize("isCalibrated", [True, False])
+def test_the_bunit_is_a_unit_that_astropy_parses_as_a_fits_unit(isCalibrated: bool) -> None:
+    # ARRANGE
+    hdus = _build(_spectrum(isCalibrated=isCalibrated))
+
+    # ACT
+    units = [u.Unit(hdus[name].header["BUNIT"], format="fits") for name in ("FLUX", "ERR")]
+
+    # ASSERT
+    assert units[0] == units[1]
+    assert units[0].is_equivalent(u.ct if not isCalibrated else u.Unit("erg / (s cm2 Angstrom)"))
 
 
 def test_the_three_images_have_the_same_wcs() -> None:
@@ -276,6 +289,41 @@ def test_a_spectrum_with_no_correction_is_topocentric_and_keeps_the_velocity_car
     assert primary["HIERARCH ESO QC VRAD BARYCOR"] == 20.0
 
 
+def test_the_primary_header_drops_the_associations_and_table_cards_of_the_product_header() -> None:
+    # ARRANGE
+    header = _primary()
+    header["ASSON1"] = "SOXS_20260112T012345_STARE_ph3_preview.png"
+    header["ASSOC1"] = "ANCILLARY.PREVIEW"
+    header["ASSOM2"] = "d41d8cd98f00b204e9800998ecf8427e"
+    header["TFIELDS"] = 3
+    header["TTYPE1"] = "WAVE"
+    header["TFORM1"] = "1D"
+    header["TUNIT1"] = "nm"
+    header["TUCD1"] = "em.wl;obs.atmos"
+    header["TUTYP1"] = "Spectrum.Data.SpectralAxis.Value"
+    header["TDMIN1"] = 350.0
+    header["TDMAX1"] = 2400.0
+    header["NELEM"] = 1000
+    header["VOCLASS"] = "SPECTRUM v2.0"
+    header["SPEC_BIN"] = 0.01
+    header["WAVELMIN"] = 350.0
+    header["WAVELMAX"] = 2400.0
+
+    # ACT
+    primary = _build(header=header)[0].header
+
+    # ASSERT
+    dropped = [
+        "ASSON1", "ASSOC1", "ASSOM2", "TFIELDS", "TTYPE1", "TFORM1", "TUNIT1", "TUCD1", "TUTYP1", "TDMIN1",
+        "TDMAX1", "NELEM", "VOCLASS", "SPEC_BIN",
+    ]  # fmt: skip
+    assert [keyword for keyword in dropped if keyword in primary] == []
+    assert primary["OBJECT"] == "AT2026abc"
+    assert primary["WAVELMIN"] == 350.0
+    assert primary["WAVELMAX"] == 2400.0
+    assert header["ASSON1"].endswith("preview.png")
+
+
 def test_a_stale_frame_in_the_given_header_is_replaced() -> None:
     # ARRANGE
     header = _primary()
@@ -329,7 +377,7 @@ def test_a_wavelength_axis_of_another_length_than_the_images_raises() -> None:
         _build(spectrum)
 
 
-def test_the_written_file_reads_back_with_astropy(tmp_path) -> None:
+def test_the_written_file_reads_back_with_astropy(tmp_path: Path) -> None:
     # ARRANGE
     spectrum = _spectrum()
     correction = _correction()
@@ -355,7 +403,7 @@ def test_the_written_file_reads_back_with_astropy(tmp_path) -> None:
         assert hdus["FLUX"].verify_checksum() == 1
 
 
-def test_a_second_write_replaces_the_file_and_leaves_no_partial_file(tmp_path) -> None:
+def test_a_second_write_replaces_the_file_and_leaves_no_partial_file(tmp_path: Path) -> None:
     # ARRANGE
     path = tmp_path / "SOXS_20260112T012345_STARE_ph3_2D.fits"
     write_rectified_spectrum(_spectrum(isCalibrated=False), _primary(), path, STEP_KMS, SLIT_STEP_ARCSEC)
