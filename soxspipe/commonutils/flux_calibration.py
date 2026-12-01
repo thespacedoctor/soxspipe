@@ -31,6 +31,8 @@ from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
 if TYPE_CHECKING:
     import pandas as pd
 
+    from soxspipe.commonutils.rectified_frame import RectifiedCalibration
+
 os.environ["TERM"] = "vt100"
 
 # THE COLUMN OF THE EXTRACTED SPECTRUM THE FLUX CALIBRATION CARRIES WHEN THE SPECTRUM HAS IT
@@ -322,6 +324,32 @@ class flux_calibration:
         self.products = pd.DataFrame()
 
         return
+
+    def rectified_calibration(self) -> RectifiedCalibration:
+        """*what this calibration used, as the bundle that calibrates the 2D spectrum the same way*
+
+        **Return:**
+
+        - ``calibration`` -- the response product, extinction curve, airmass, exposure time of one frame, arm and
+          binning along the dispersion axis (read from the header, as ``calibrate`` reads it)
+
+        **Usage:**
+
+        ```python
+        calibration = fluxCalibrator.rectified_calibration()
+        ```
+        """
+        from soxspipe.commonutils.rectified_frame import RectifiedCalibration
+        from soxspipe.commonutils.response_basis import dispersion_binning
+
+        return RectifiedCalibration(
+            responseFunction=self.responseFunction,
+            extinctionPath=self.extinctionPath,
+            airmass=self.airmass,
+            exposureTime=self.exptime,
+            arm=self.arm,
+            binning=dispersion_binning(self.header, self.arm, self.kw),
+        )
 
     def calibrate(self):
         """

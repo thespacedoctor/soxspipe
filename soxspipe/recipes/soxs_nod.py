@@ -21,7 +21,7 @@ from typing import Any
 
 from soxspipe.commonutils.offset_frames import SKY_TYPE
 from soxspipe.commonutils.on_target_frames import build_on_target_frames, frames_named, without_untraced_positions
-from soxspipe.commonutils.rectified_frame import combine_shifted_rejections, stack_rejection_map
+from soxspipe.commonutils.rectified_frame import clipped_fraction_of_stacks, combine_shifted_fractions
 from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
 from soxspipe.commonutils.toolkit import (
     concat_tables,
@@ -420,7 +420,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
-        self._write_rectified_2d_products()
+        self._write_rectified_2d_products(self._take_rectified_merged())
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
 
         qcTable = self.report_output()
@@ -1255,7 +1255,6 @@ class soxs_nod(extraction_stacking, base_recipe):
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
-        clippedA = self.stackClippedCount
 
         bFrame = self.clip_and_stack(
             frames=allFrameB,
@@ -1263,10 +1262,11 @@ class soxs_nod(extraction_stacking, base_recipe):
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
-        stackRejected = stack_rejection_map([clippedA, self.stackClippedCount])
-        # THE COMBINED FRAME ALSO HOLDS THE B-A DIFFERENCE, SHIFTED ALONG THE SLIT, WITH THE SAME REJECTIONS
+        clippedFraction = clipped_fraction_of_stacks([aFrame, bFrame])
+        # THE COMBINED FRAME IS THE MEAN OF THE A-B DIFFERENCE AND THE B-A DIFFERENCE SHIFTED ALONG THE SLIT. THEY HOLD
+        # THE SAME FRAMES, SO THE FRACTION OF THE SHIFTED HALF IS THE SHIFTED FRACTION, AND THE FRAME'S IS THEIR MEAN
         if shiftAndAdd is not None:
-            stackRejected = combine_shifted_rejections(stackRejected, shiftAndAdd.orderShifts, shiftAndAdd.mapImages)
+            clippedFraction = combine_shifted_fractions(clippedFraction, shiftAndAdd.orderShifts, shiftAndAdd.mapImages)
 
         # INJECT KEYWORDS INTO HEADER
         self.update_fits_keywords(frame=aFrame)
@@ -1275,7 +1275,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
         # THE 2D SPECTRUM IS THE A-B FRAME (OR THE COMBINED FRAME) OF THIS FIRST, FLAT-FIELDED PASS
-        with self._rectifying_extractions(stackRejected):
+        with self._rectifying_extractions(clippedFraction) as request:
             mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
                 aFrame=aFrame,
                 bFrame=bFrame,
@@ -1284,6 +1284,9 @@ class soxs_nod(extraction_stacking, base_recipe):
                 masterFlat=masterFlat,
                 shiftAndAdd=shiftAndAdd,
             )
+        # THE ORDERS ARE CUT AT THE JOINS THE 1D STACK USES BELOW: THOSE OF THE B-A EXTRACTION, OR THE A-B ONE'S WHEN
+        # THE B-A EXTRACTION FOUND NO TRACE. THE A-B EXTRACTION ALONE DOES NOT KNOW THEM
+        self._merge_requested_rectified(request, orderJoins)
         self._record_host_contamination(aFrame)
         self._leave_untraced_frames_out(
             (mergedSpectrumDF_A, mergedSpectrumDF_B), frameNames, ("stacked A frames", "stacked B frames")
@@ -2040,7 +2043,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         self.qc, theseProducts, mergedSpectrumDF, orderJoins, _ = optimalExtractor.extract()
         # ONLY THE FLAT-FIELDED A-B (OR COMBINED) FRAME OF A STACKED PAIR GIVES THE 2D SPECTRUM, NOT THE B-A FRAME
         if not notFlattened and extractionKey[1] == "A":
-            self._stash_requested_rectified_2d(optimalExtractor, skySubtractedFrame, orderJoins)
+            self._keep_requested_extraction(optimalExtractor, skySubtractedFrame)
         if not notFlattened:
             self.flatPassHandoffs = MappingProxyType(
                 {**self.flatPassHandoffs, extractionKey: optimalExtractor.flatPassHandoff}

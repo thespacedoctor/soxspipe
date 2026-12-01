@@ -60,6 +60,7 @@ You can reduce the frames of a nodding SOF in stare mode (the `--stare` option, 
 | ------- | ------------- | --------------- |
 | Merged spectrum | `<SOF>_SPECTRUM.fits` | `<SOF>_STAREMODE_SPECTRUM.fits` |
 | Response curve of a standard star | `<SOF>_RESP.fits` | `<SOF>_STAREMODE_RESP.fits` |
+| Rectified 2D spectrum | `<SOF>_2D.fits` | `<SOF>_STAREMODE_2D.fits` |
 | Product of one frame (`--no-stack`) | - | `<SOF>_F<N>_STAREMODE_SPECTRUM.fits` |
 | Sky-subtracted frame of one nod position | - | `<SOF>_A_STAREMODE_SKYSUB.fits` and `<SOF>_B_STAREMODE_SKYSUB.fits` |
 | Extraction of one nod position | - | `<SOF>_A_STAREMODE_SPECTRUM_A.fits` and `<SOF>_B_STAREMODE_SPECTRUM_B.fits` |
@@ -76,4 +77,4 @@ A science SOF that is stacked also gets a rectified 2D spectrum of its arm, name
 | Rectified 2D spectrum | `<SOF>_2D.fits` |
 | Rectified 2D spectrum before sky subtraction (stare only) | `<SOF>_2D_NOSKYSUB.fits` |
 
-The data organiser predicts both files. A nodding SOF that you reduce in stare mode, a standard star, X-Shooter data and a `--no-stack` run have no 2D file.
+The data organiser predicts both files. A standard star, X-Shooter data and a `--no-stack` run have no 2D file. A nodding SOF that you reduce in stare mode has one, named `<SOF>_STAREMODE_2D.fits`: the mean of the 2D spectra of its two nod positions.

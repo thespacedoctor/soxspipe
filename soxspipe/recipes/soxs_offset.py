@@ -20,7 +20,7 @@ from soxspipe.commonutils.offset_frames import (
     classify_offset_frames,
 )
 from soxspipe.commonutils.on_target_frames import frames_named
-from soxspipe.commonutils.rectified_frame import stack_rejection_map
+from soxspipe.commonutils.rectified_frame import clipped_fraction_of_stacks
 from soxspipe.commonutils.toolkit import (
     concat_tables,
     get_calibrations_path,
@@ -239,7 +239,7 @@ class soxs_offset(soxs_nod):
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
-        self._write_rectified_2d_products()
+        self._write_rectified_2d_products(self._take_rectified_merged())
         self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
         if filePathFluxcal:
             productPath = filePathFluxcal
@@ -574,7 +574,6 @@ class soxs_offset(soxs_nod):
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
-        clippedON = self.stackClippedCount
 
         bFrame = self.clip_and_stack(
             frames=allFrameOFF,
@@ -582,7 +581,7 @@ class soxs_offset(soxs_nod):
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
-        stackRejected = stack_rejection_map([clippedON, self.stackClippedCount])
+        clippedFraction = clipped_fraction_of_stacks([aFrame, bFrame])
 
         # INJECT KEYWORDS INTO HEADER
         self.update_fits_keywords(frame=aFrame)
@@ -591,7 +590,7 @@ class soxs_offset(soxs_nod):
         masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
         # THE 2D SPECTRUM IS THE ON-OFF FRAME OF THIS FIRST, FLAT-FIELDED PASS
-        with self._rectifying_extractions(stackRejected):
+        with self._rectifying_extractions(clippedFraction) as request:
             mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(
                 aFrame=aFrame,
                 bFrame=bFrame,
@@ -599,6 +598,7 @@ class soxs_offset(soxs_nod):
                 orderTablePath=orderTablePath,
                 masterFlat=masterFlat,
             )
+        self._merge_requested_rectified(request, orderJoins)
         stackedSpectrum, extractionPath = self.stack_extractions(
             [
                 mergedSpectrumDF_A,

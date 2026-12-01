@@ -52,3 +52,34 @@ def test_a_vis_spectrum_with_no_airmass_cannot_be_corrected_for_extinction(tmp_p
     # ACT, ASSERT
     with pytest.raises(ValueError, match="No airmass is known for this VIS spectrum"):
         calibration_factors(WAVELENGTHS, responsePath, "extinction.fits", None, "VIS", log)
+
+
+def test_the_calibrator_hands_over_what_it_used_as_one_bundle_for_the_2d_spectrum() -> None:
+    # ARRANGE: A CALIBRATOR OF A BINNED VIS SPECTRUM, WITH THE HEADER THAT CARRIES THE BINNING
+    from astropy.io import fits
+
+    from soxspipe.commonutils.rectified_frame import RectifiedCalibration
+    from tests.factories.flux_calibration import KEYWORDS, bare_flux_calibration
+
+    calibrator = bare_flux_calibration(
+        responseFunction="RESP.fits",
+        extinctionPath="extinction.fits",
+        airmass=1.4,
+        exptime=60.0,
+        arm="VIS",
+        header=fits.Header({"ESO DET BINY": 2}),
+        kw=KEYWORDS.__getitem__,
+    )
+
+    # ACT
+    bundle = calibrator.rectified_calibration()
+
+    # ASSERT
+    assert bundle == RectifiedCalibration(
+        responseFunction="RESP.fits",
+        extinctionPath="extinction.fits",
+        airmass=1.4,
+        exposureTime=60.0,
+        arm="VIS",
+        binning=2,
+    )

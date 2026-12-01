@@ -18,7 +18,8 @@ overlap weights as the 1D spectrum. The variance of a cell is the sum of the squ
 - bit 1, ``QUAL_NO_DATA``: no pixel is left for the cell (off the order, in a gap between orders, outside the slit grid,
   past the response range), or none of its pixels is finite. The cell holds flux 0 and error 0
 - bit 2, ``QUAL_MASKED_PIXEL``: a bad pixel contributed to the cell
-- bit 8, ``QUAL_STACK_REJECTED``: the stack rejected at least one frame in a cell that contributed
+- bit 8, ``QUAL_STACK_REJECTED``: the stack clip removed more than half of the contributing frames of the cell (see
+  ``rectified_frame.clipped_fraction_of_stacks``)
 
 Bits 2 and 8 reach an output cell when any input cell that overlaps it with a weight above 0 carries them. No array
 that this module returns holds NaN.

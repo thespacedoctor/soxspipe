@@ -14,11 +14,13 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from soxspipe.commonutils.on_target_frames import without_untraced_positions
+from soxspipe.commonutils.rectified_frame import clipped_fraction_of_stacks
 from soxspipe.commonutils.spectrum_names import SPECTRUM_TABLE_LABEL
 
 if TYPE_CHECKING:
     import numpy as np
 
+    from soxspipe.commonutils.rectified_frame import RectifiedExtraction
     from soxspipe.commonutils.slit_alignment import two_d_map_images
 
 
@@ -51,7 +53,9 @@ class stack_extraction(NamedTuple):
     """The flat-fielded extraction of one stack, before flux calibration or the response curve.
 
     ``responseInputs`` is set when the standard's not-flattened extraction is still to run, and ``notFlatPath`` and
-    ``notFlatSpectrum`` when it already ran. All three are None for a science stack.
+    ``notFlatSpectrum`` when it already ran. All three are None for a science stack. ``rectified`` holds the rectified
+    orders of each stack of the extraction that gets a 2D spectrum, which the recipe merges at the joins of the final
+    1D spectrum (DY-2367).
     """
 
     productPath: str | None
@@ -65,12 +69,15 @@ class stack_extraction(NamedTuple):
     traceFallback: bool
     slitEdgeSpill: bool
     extractionNotes: list[tuple[str, str]]
+    rectified: tuple[RectifiedExtraction, ...] = ()
 
 
 class position_stack(NamedTuple):
     """The stacks of the frames of one nod position, with the pixels of the slit that not every frame covers.
 
     ``frameNames`` are the file names of the position's frames, which identify them in the on-target list (DY-2356).
+    ``clippedFraction`` is the image of the fraction of the contributing frames the sigma clip of the flat-fielded stack
+    removed at each pixel, or *None* (DY-2367).
     """
 
     position: str
@@ -79,6 +86,7 @@ class position_stack(NamedTuple):
     flattened: Any
     uncovered: np.ndarray
     frameNames: tuple[str, ...] = ()
+    clippedFraction: np.ndarray | None = None
 
 
 class nod_stare_stacking:
@@ -230,7 +238,10 @@ class nod_stare_stacking:
             flatFielded = self._flat_field_nod_frames(alignedFrames, masterFlat)
             alignedFrames.clear()
             flattened = self._stack_aligned_frames(flatFielded)
-        return position_stack(position, objectFrames, notFlattened, flattened, uncovered, tuple(frameNames))
+        clippedFraction = clipped_fraction_of_stacks([flattened])
+        return position_stack(
+            position, objectFrames, notFlattened, flattened, uncovered, tuple(frameNames), clippedFraction
+        )
 
     def _stack_aligned_frames(self, frames: list[Any]) -> Any:
         """*clip and stack the frames of a nod position, leaving each frame's masked pixels out*"""
@@ -297,7 +308,7 @@ class nod_stare_stacking:
         return uncovered
 
     def _extract_position(
-        self, stack: position_stack, inputs: reduction_inputs, rawFrames: list[str] | bool
+        self, stack: position_stack, inputs: reduction_inputs, rawFrames: list[str] | bool, isRectified: bool = False
     ) -> stack_extraction:
         """*sky-subtract and extract the stack of one nod position, under the names of that position*
 
@@ -312,6 +323,7 @@ class nod_stare_stacking:
         - ``stack`` -- the ``position_stack`` of the position
         - ``inputs`` -- the ``reduction_inputs`` of `_read_reduction_inputs`
         - ``rawFrames`` -- the raw file names the product header lists, or *False* to list every raw frame of the SOF
+        - ``isRectified`` -- *True* to rectify the extraction for the 2D spectrum. Default *False*
 
         **Return:**
 
@@ -329,7 +341,14 @@ class nod_stare_stacking:
             # THE FRAME ACCOUNTING BELONGS TO THE COMBINED SPECTRUM. THE EXTRACTION OF ONE POSITION WRITES NONE
             self.onTargetFrames = None
             extraction = self._extract_stack(
-                stack.notFlattened, stack.objectFrames, rawFrames, inputs, stack.flattened, stack.uncovered
+                stack.notFlattened,
+                stack.objectFrames,
+                rawFrames,
+                inputs,
+                stack.flattened,
+                stack.uncovered,
+                clippedFraction=stack.clippedFraction,
+                isRectified=isRectified,
             )
             extraction = self._extract_not_flattened_of_standard(extraction)
         finally:
@@ -408,7 +427,7 @@ class nod_stare_stacking:
             stack = stacks.pop(0)
             frameNames[stack.position] = stack.frameNames
             extractions[stack.position] = self._extract_position_keeping_its_qc_only_with_a_trace(
-                stack, inputs, rawFrames
+                stack, inputs, rawFrames, isRectified=isFinal
             )
         self._leave_untraced_positions_out_of_the_list(extractions, frameNames)
         combined = self._combine_extractions(extractions)
@@ -457,7 +476,7 @@ class nod_stare_stacking:
         return notFlatPath
 
     def _extract_position_keeping_its_qc_only_with_a_trace(
-        self, stack: position_stack, inputs: reduction_inputs, rawFrames: list[str] | bool
+        self, stack: position_stack, inputs: reduction_inputs, rawFrames: list[str] | bool, isRectified: bool = False
     ) -> stack_extraction:
         """*extract a nod position, and drop the QC rows it added when it found no object trace*
 
@@ -469,13 +488,14 @@ class nod_stare_stacking:
         - ``stack`` -- the ``position_stack`` of the position
         - ``inputs`` -- the ``reduction_inputs`` of `_read_reduction_inputs`
         - ``rawFrames`` -- the raw file names the product header lists, or *False* to list every raw frame of the SOF
+        - ``isRectified`` -- *True* to rectify the extraction for the 2D spectrum. Default *False*
 
         **Return:**
 
         - ``extraction`` -- the ``stack_extraction`` of the position
         """
         qcBefore = self.qc.copy()
-        extraction = self._extract_position(stack, inputs, rawFrames)
+        extraction = self._extract_position(stack, inputs, rawFrames, isRectified)
         if extraction.traceFallback:
             self.qc = qcBefore
         return extraction
@@ -522,6 +542,8 @@ class nod_stare_stacking:
             traceFallback=False,
             slitEdgeSpill=any(extraction.slitEdgeSpill for extraction in reference.values()),
             extractionNotes=notes,
+            # THE 2D SPECTRUM IS THE MEAN OF THE POSITIONS THAT ARE IN THE 1D SPECTRUM, MERGED AT ITS JOINS
+            rectified=tuple(item for extraction in kept.values() for item in extraction.rectified),
         )
 
     def _record_position_read_noise(self, reference: dict[str, stack_extraction]) -> None:

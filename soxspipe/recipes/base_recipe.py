@@ -53,6 +53,9 @@ os.environ["TERM"] = "vt100"
 # ABSORBS FLOAT NOISE IN THE HEADER VALUES; ANY REAL DIFFERENCE IS A MISMATCH.
 EXPTIME_MATCH_TOLERANCE_SECONDS = 1e-3
 
+# THE TYPE OF THE PER-PIXEL COUNT OF FRAMES A STACK CLIPPED. IT HOLDS A STACK OF UP TO 65535 FRAMES
+CLIPPED_COUNT_TYPE = "uint16"
+
 
 # THE FORMER `imstats` CLOSURE INSIDE `qc_ron`. A MODULE-LEVEL FUNCTION RATHER
 # THAN A METHOD, SO THAT THE READ-OUT-NOISE CALCULATION STAYS AS UNOVERRIDEABLE
@@ -111,9 +114,6 @@ class base_recipe:
     defaultRon = None
     # THE COSMIC-RAY MASK PRODUCT WRITTEN BY FRAME PREPARATION, WAITING TO BE REGISTERED BY THE FIRST `report_output`
     cosmicRayProduct = None
-    # THE NUMBER OF FRAMES THE SIGMA CLIP REMOVED AT EACH PIXEL IN THE LAST ``clip_and_stack`` (A uint8 IMAGE), OR NONE
-    # WHEN THAT CALL HAD NO CLIP TO COUNT (ONE FRAME). THE RECTIFIED 2D SPECTRUM TURNS IT INTO QUAL BIT 8 (DY-2367)
-    stackClippedCount = None
     # A MARKER THE PRODUCT FILE NAMES CARRY AFTER THE SOF NAME, SO TWO REDUCTIONS OF ONE SOF NEVER SHARE A FILE NAME
     # (DY-2194). DATABASE AND QC KEYS KEEP THE BARE SOF NAME. A CLASS ATTRIBUTE, SO A RECIPE OBJECT BUILT WITHOUT
     # `__init__` HAS ONE TOO
@@ -1993,11 +1993,13 @@ class base_recipe:
 
         - ``clippedCount`` -- the number of frames the clip removed at each pixel (an integer image). A frame that an
           input mask already left out is not counted
+        - ``contributingCount`` -- the number of frames that went into the clip at each pixel: all of them less the ones
+          an input mask left out
 
         **Usage:**
 
         ```python
-        clippedCount = self._clip_individual_frames(
+        clippedCount, contributingCount = self._clip_individual_frames(
             combiner,
             stacked_clipping_sigma=3.0,
             stacked_clipping_iterations=2,
@@ -2041,7 +2043,8 @@ class base_recipe:
             self.log.print(
                 f"\tClipping found {diff} more rogue pixels in the set of all input frames (~{percent:0.2}% per-frame)"
             )
-        return np.ma.getmaskarray(combiner.data_arr).sum(axis=0, dtype=np.int32) - inputCount
+        clippedCount = np.ma.getmaskarray(combiner.data_arr).sum(axis=0, dtype=np.int32) - inputCount
+        return clippedCount, len(combiner.data_arr) - inputCount
 
     @staticmethod
     def _frame_mask(ccd):
@@ -2206,8 +2209,6 @@ class base_recipe:
 
         from soxspipe.commonutils.combiner import Combiner
 
-        # AN EARLIER STACK'S COUNT MUST NEVER DESCRIBE THIS CALL'S RESULT
-        self.stackClippedCount = None
         if len(frames) == 1:
             self.log.info(
                 "Only 1 frame was sent to the clip and stack method. Returning the frame with no further processing."
@@ -2263,15 +2264,17 @@ class base_recipe:
                 f"\tThe basic bad-pixel mask for the {arm} detector {imageType} frames contains {badCount} pixels ({percent:0.2}% of all pixels)"
             )
 
-        clippedCount = self._clip_individual_frames(
+        clippedCount, contributingCount = self._clip_individual_frames(
             combiner,
             stacked_clipping_sigma=stacked_clipping_sigma,
             stacked_clipping_iterations=stacked_clipping_iterations,
             totalPixels=np.size(combinedMask),
         )
-        self.stackClippedCount = clippedCount.astype(np.uint8)
-
         combined_frame = self._mean_combine_frames(combiner, ccds, combinedMask)
+        # THE STACK CARRIES ITS OWN CLIP COUNT AND THE COUNT OF FRAMES THAT CONTRIBUTED BEFORE THE CLIP. A STACK OF ONE
+        # FRAME IS THE FRAME ITSELF AND CARRIES NEITHER
+        combined_frame.clippedCount = clippedCount.astype(CLIPPED_COUNT_TYPE)
+        combined_frame.contributingCount = contributingCount.astype(CLIPPED_COUNT_TYPE)
 
         # MASSIVE FUDGE - NEED TO CORRECTLY WRITE THE HEADER FOR COMBINED
         # IMAGES
