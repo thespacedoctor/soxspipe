@@ -31,7 +31,7 @@ from soxspipe.commonutils.toolkit import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import extraction_stacking
+from .extraction_stacking import SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
 
 os.environ["TERM"] = "vt100"
 
@@ -340,6 +340,9 @@ class soxs_nod(extraction_stacking, base_recipe):
         self.log.debug("starting the ``produce_product`` method")
 
         from soxspipe.commonutils.toolkit import quicklook_image
+
+        # A SPILL FROM AN EARLIER RUN OF THIS INSTANCE MUST NOT FAIL THIS ONE
+        self.slitEdgeSpill = False
 
         arm = self.arm
         kw = self.kw
@@ -1323,10 +1326,7 @@ class soxs_nod(extraction_stacking, base_recipe):
             self.qc, self.products, forceFailure = response.get()
             forceFailure = forceFailure or self.slitEdgeSpill
             if self.slitEdgeSpill:
-                self.log.error(
-                    "The standard star spills over the slit edge, so this recipe and its response curve are flagged "
-                    "as failed and will not be used to flux-calibrate other frames."
-                )
+                self.log.error(SLIT_EDGE_STANDARD_MESSAGE)
 
         return stackedSpectrum, orderJoins, forceFailure
 
