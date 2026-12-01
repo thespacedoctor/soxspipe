@@ -96,17 +96,38 @@ def _same_value(left: Any, right: Any) -> bool:
     return json.dumps(left, sort_keys=True, default=str) == json.dumps(right, sort_keys=True, default=str)
 
 
-def _parent_and_key(settings: Mapping[str, Any], path: str) -> tuple[Any, str] | None:
+def _matching_key(node: Any, part: str) -> str | int | None:
+    """Return the key of mapping `node` that the path part names, or None when it has none.
+
+    A path is text, but YAML reads a key such as `13:` as an integer, so a part that is the plain spelling of a
+    non-negative integer (`13`, not `013` or `²`) also names that integer key. A text key is matched first, and a
+    boolean key is never taken for 0 or 1.
+    """
+    if not isinstance(node, dict):
+        return None
+    if part in node:
+        return part
+    if not (part.isascii() and part.isdigit() and str(int(part)) == part):
+        return None
+    number = int(part)
+    if any(type(key) is int and key == number for key in node):
+        return number
+    return None
+
+
+def _parent_and_key(settings: Mapping[str, Any], path: str) -> tuple[Any, str | int] | None:
     """Return the mapping that holds the key at `path` and the key, or None when the path is not in `settings`."""
     *parents, leaf = path.split(PATH_SEPARATOR)
     node: Any = settings
     for part in parents:
-        if not isinstance(node, dict) or part not in node:
+        key = _matching_key(node, part)
+        if key is None:
             return None
-        node = node[part]
-    if not isinstance(node, dict) or leaf not in node:
+        node = node[key]
+    key = _matching_key(node, leaf)
+    if key is None:
         return None
-    return node, leaf
+    return node, key
 
 
 def _rewrite_superseded(settings: dict[str, Any], superseded: Sequence[superseded_default]) -> list[settings_change]:

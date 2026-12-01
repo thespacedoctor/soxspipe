@@ -87,5 +87,13 @@ soxs:
     old: [10, 11]
     new: [10, 11, 12]
     ticket: DY-2498
+  - path: soxs-spat-solution/nir/wavelength-ramps/orders/13/slope-angstrom-per-nm
+    old: 0.040
+    new: 0.010
+    ticket: DY-2503
+  - path: soxs-spat-solution/nir/wavelength-ramps/orders/14/slope-angstrom-per-nm
+    old: 0.016
+    new: 0.002
+    ticket: DY-2503
 
 xsh: []
