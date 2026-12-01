@@ -207,27 +207,60 @@ def _spectrum_table(columns: dict[str, Any], isCalibrated: bool) -> Table:
     return table
 
 
+def median_snr(flux: Any, err: Any, qual: Any) -> float:
+    """*the median of* ``FLUX / ERR`` *over the good bins, never below 0*
+
+    A good bin has ``QUAL`` 0 and a finite flux and a positive, finite error, as the standard defines ``SNR`` ("computed
+    on all 'good' data elements, i.e. excluding any QUAL!=0 data"). A faint target can give a negative median; it is
+    written as 0 (Dave, 2026-12-01), so the house rule ``SNR >= 0`` holds.
+
+    **Key Arguments:**
+
+    - ``flux`` -- the flux of each bin
+    - ``err`` -- the error of each bin
+    - ``qual`` -- the ``QUAL`` bits of each bin
+
+    **Return:**
+
+    - ``snr`` -- the median signal-to-noise ratio of the good bins, 0 when that median is negative
+
+    **Raises:**
+
+    - ``ValueError`` -- if no bin is good, so the SNR cannot be measured
+
+    **Usage:**
+
+    ```python
+    snr = median_snr(table["FLUX"][0], table["ERR"][0], table["QUAL"][0])
+    ```
+    """
+    import numpy as np
+
+    flux = np.asarray(flux, dtype=np.float64)
+    err = np.asarray(err, dtype=np.float64)
+    isGood = (np.asarray(qual) == 0) & np.isfinite(flux) & np.isfinite(err) & (err > 0)
+    if not isGood.any():
+        raise ValueError("Every bin of the spectrum has a quality flag or no error, so its SNR cannot be measured.")
+    return max(float(np.median(flux[isGood] / err[isGood])), 0.0)
+
+
 def _range_cards(table: Table) -> list[tuple[str, Any, str]]:
     """*the ``WAVELMIN``, ``WAVELMAX``, ``SPEC_BIN`` and ``SNR`` cards of the values in the table*
 
     They are computed from the arrays as the table holds them, single precision included, so the file and its cards
-    agree. ``SNR`` is the median of ``FLUX / ERR`` over the bins with ``QUAL`` 0, as the standard defines it.
+    agree. ``SNR`` comes from ``median_snr``.
     """
     import numpy as np
 
     wave = np.asarray(table[WAVE_COLUMN][0], dtype=np.float64)
     if wave.size < 2:
         raise ValueError("The spectrum needs at least 2 bins to give a wavelength range and a bin size.")
-    flux = np.asarray(table[FLUX_COLUMN][0], dtype=np.float64)
-    err = np.asarray(table[ERR_COLUMN][0], dtype=np.float64)
-    isGood = (np.asarray(table[QUAL_COLUMN][0]) == 0) & (err > 0)
-    if not isGood.any():
-        raise ValueError("Every bin of the spectrum has a quality flag or no error, so its SNR cannot be measured.")
+    snr = median_snr(table[FLUX_COLUMN][0], table[ERR_COLUMN][0], table[QUAL_COLUMN][0])
     return [
         ("WAVELMIN", float(wave[0]), "[nm] Minimum wavelength, air"),
         ("WAVELMAX", float(wave[-1]), "[nm] Maximum wavelength, air"),
         ("SPEC_BIN", float(np.median(np.diff(wave))), "[nm] Median wavelength step"),
-        ("SNR", float(np.median(flux[isGood] / err[isGood])), "Median signal-to-noise per bin"),
+        ("SNR", snr, "Median signal-to-noise per bin"),
     ]
 
 

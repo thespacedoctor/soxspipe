@@ -18,6 +18,7 @@ from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
 from soxspipe.commonutils.phase3_spectrum import (
     CALIBRATED_FLUX_UNIT,
     COUNTS_UNIT,
+    median_snr,
     phase3_spectrum,
     phase3_spectrum_projection,
 )
@@ -461,6 +462,40 @@ def test_snr_is_the_median_flux_over_error_of_the_bins_with_no_flag() -> None:
 
     # ASSERT: THE UNFLAGGED RATIOS ARE 10, 30 AND 20 FOUR TIMES, SO THE MEDIAN IS 20
     assert cards["SNR"] == pytest.approx(20.0, rel=1e-6)
+
+
+def test_a_negative_median_snr_is_written_as_zero() -> None:
+    # ARRANGE: A FAINT TARGET WHOSE SKY-SUBTRACTED FLUX IS BELOW ZERO IN MOST BINS (DAVE, 2026-12-01: CLAMP AT 0)
+    spectrum = _calibrated_spectrum()
+    spectrum["FLUX"] = -4.0e-16
+
+    # ACT
+    cards = _cards(phase3_spectrum_projection(spectrum, isCalibrated=True))
+
+    # ASSERT
+    assert cards["SNR"] == 0.0
+
+
+def test_median_snr_is_the_median_of_the_good_bins_and_never_below_zero() -> None:
+    # ARRANGE
+    flux = np.array([10.0, 30.0, 20.0, -50.0, 5.0])
+    err = np.array([1.0, 1.0, 1.0, 1.0, 0.0])
+    qual = np.array([0, 0, 0, QUAL_MASKED_PIXEL, 0])
+
+    # ACT, ASSERT: BIN 3 IS FLAGGED AND BIN 4 HAS NO ERROR, SO THE MEDIAN IS OF 10, 30 AND 20
+    assert median_snr(flux, err, qual) == pytest.approx(20.0)
+    assert median_snr(-flux, err, qual) == 0.0
+
+
+def test_median_snr_refuses_a_spectrum_with_no_good_bin() -> None:
+    # ARRANGE
+    flux = np.array([10.0, 20.0])
+    err = np.array([1.0, 1.0])
+    qual = np.array([QUAL_NO_DATA, QUAL_MASKED_PIXEL])
+
+    # ACT, ASSERT
+    with pytest.raises(ValueError, match="SNR cannot be measured"):
+        median_snr(flux, err, qual)
 
 
 def test_snr_is_computed_from_flux_and_err_not_from_a_snr_column() -> None:
