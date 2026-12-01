@@ -6,7 +6,7 @@ The file (``write_rectified_spectrum``) has an empty primary HDU and the ``FLUX`
 extensions of the ESO ``HDUCLASS`` scheme (``rectified_spectrum`` builds the spectrum). All three share one WCS:
 ``AWAV-LOG`` (air wavelength, nm, log-spaced as the grid of the arm is) by ``SLIT`` (arcsec from the middle of the slit
 rows). A science spectrum scales ``CRVAL1`` and ``CDELT1`` by ``1 + v / c`` with the velocity of its 1D spectrum.
-``FLUX`` and ``ERR`` have a ``BUNIT``: ``ct`` (electrons) for a run with no response, and the flux unit of the 1D
+``FLUX`` and ``ERR`` have a ``BUNIT``: ``count`` (electrons) for a run with no response, and the flux unit of the 1D
 spectrum for a calibrated run. ``spectrum_names.rectified_2d_file_name`` names the file.
 
 :Author:
@@ -23,6 +23,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+# THE UNIT OF FLUX AND ERR IS THE UNIT OF THE 1D PHASE 3 TABLE (DY-2293): COUNTS (ELECTRONS) WHEN UNCALIBRATED, THE
+# 1D FLUX-CALIBRATED UNIT WHEN CALIBRATED
+from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT, COUNTS_UNIT
 
 if TYPE_CHECKING:
     import os
@@ -78,11 +82,6 @@ IMAGE_SPECS = (
     _ImageSpec(QUAL_EXTNAME, "QUALITY", "FLAG32BIT", "QUALDATA", "qual", np.int32, False),
 )
 
-# THE UNIT OF FLUX AND ERR. AN UNCALIBRATED RUN IS IN ELECTRONS, WRITTEN `ct` BECAUSE `electron` IS NOT A FITS UNIT
-# (SEE `response_function`). A CALIBRATED ONE IS IN THE UNIT OF THE 1D FLUX CALIBRATION: COUNTS PER SECOND TIMES THE
-# RESPONSE (1E-17 ERG/CM2/ANGSTROM PER COUNT) TIMES 1E-17
-CALIBRATED_FLUX_UNIT = "erg/(s cm2 Angstrom)"
-COUNTS_UNIT = "ct"
 # THE CARDS OF A PRODUCT HEADER THAT THE 2D FILE DOES NOT KEEP: THE ASSOCIATIONS (THE 2D FILE HAS NONE OF ITS OWN,
 # DY-2315), THE STRUCTURE AND COLUMN CARDS OF A TABLE, AND THE CARDS OF THE 1D TABLE. THE SPECTRAL COVERAGE (WAVELMIN,
 # WAVELMAX) AND THE OBSERVATION CARDS STAY, BECAUSE THE 2D SPECTRUM COVERS THE SAME OBSERVATION
@@ -309,7 +308,7 @@ def rectified_hdulist(
     """*the FITS file of a 2D spectrum: an empty primary HDU and the ``FLUX``, ``ERR`` and ``QUAL`` images*
 
     The images follow the ESO ``HDUCLASS`` scheme and share one WCS (see ``rectified_wcs_cards``). ``FLUX`` and ``ERR``
-    have a ``BUNIT``: the flux unit of the calibrated 1D spectrum, or ``ct`` (electrons) for a run with no response.
+    have a ``BUNIT``: the flux unit of the calibrated 1D spectrum, or ``count`` (electrons) for a run with no response.
     ``QUAL`` has none. The primary header is ``header`` with ``PRODCATG = 'ANCILLARY.2DSPECTRUM'``, ``ORIGFILE``,
     ``FLUXCAL``, ``SPECSYS`` and, for a barycentric spectrum, the velocity cards.
 
