@@ -15,6 +15,7 @@ from astropy.nddata import CCDData, StdDevUncertainty
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
 from soxspipe.commonutils.rectified_frame import merge_extracted_orders, rectify_orders
 from soxspipe.commonutils.stack_counts import StackCounts
+from tests.factories.stacks import unclipped_counts
 from tests.unit._full_slit_scene import (
     DETECTOR_COLUMNS,
     DETECTOR_PARAMS,
@@ -252,6 +253,7 @@ def _merged_counts() -> object:
         flux=np.full((2, 400), 300.0),
         variance=np.full((2, 400), 25.0),
         pixelScale=np.full(400, pixelNm),
+        **unclipped_counts((2, 400)),
     )
     return merge_rectified_orders({1: order}, {}, STEP_KMS)
 
@@ -507,8 +509,8 @@ def _merged_row(
         variance=np.array([variance], dtype=float),
         qual=np.array([qual], dtype=np.int32),
         joinWavelengths=(),
-        clippedFrames=None if clipped is None else np.array([clipped], dtype=float),
-        contributingFrames=None if contributing is None else np.array([contributing], dtype=float),
+        clippedFrames=np.array([[0.0] * len(flux) if clipped is None else clipped], dtype=float),
+        contributingFrames=np.array([[1.0] * len(flux) if contributing is None else contributing], dtype=float),
     )
 
 
@@ -526,7 +528,7 @@ def test_the_mean_of_two_positions_has_the_mean_flux_and_the_variance_of_a_mean(
     np.testing.assert_allclose(mean.flux, [[20.0, 30.0]])
     np.testing.assert_allclose(mean.variance, [[3.0, 3.0]])
     assert (mean.qual == 0).all()
-    assert mean.clippedFrames is None
+    assert not mean.clippedFrames.any()
 
 
 def test_the_mean_leaves_out_a_position_with_no_data_and_does_not_flag_the_cell_for_that_alone() -> None:
@@ -581,18 +583,6 @@ def test_a_position_that_is_not_in_a_cell_adds_none_of_its_frames_to_the_pool() 
     assert mean.qual[0, 0] == 0
     np.testing.assert_allclose(mean.clippedFrames, [[1.0]])
     np.testing.assert_allclose(mean.contributingFrames, [[4.0]])
-
-
-def test_positions_with_counts_for_only_some_of_them_are_refused() -> None:
-    # ARRANGE
-    from soxspipe.commonutils.rectified_frame import mean_merged
-
-    counted = _merged_row([1.0], [1.0], [0], clipped=[0.0], contributing=[4.0])
-    bare = _merged_row([1.0], [1.0], [0])
-
-    # ACT, ASSERT
-    with pytest.raises(ValueError, match="every position"):
-        mean_merged([counted, bare], STEP_KMS)
 
 
 def test_the_mean_of_one_position_is_that_position() -> None:

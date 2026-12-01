@@ -17,6 +17,7 @@ from soxspipe.commonutils.rectified_spectrum import (
     counts_spectrum,
     flux_calibrate_rectified,
 )
+from tests.factories.stacks import unclipped_counts
 
 pytestmark = pytest.mark.unit
 
@@ -38,6 +39,7 @@ def _merged(
         variance=np.full(shape, 16.0) if variance is None else variance,
         qual=np.zeros(shape, dtype=np.int32) if qual is None else qual,
         joinWavelengths=JOINS,
+        **unclipped_counts(shape),
     )
 
 

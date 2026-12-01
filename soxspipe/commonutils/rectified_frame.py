@@ -67,17 +67,22 @@ def combine_shifted_counts(
     plus the (interpolated) counts of the shifted half. Adding the counts, not averaging the two fractions, keeps the
     clipped fraction the clipped frames over all the frames when the halves hold different numbers of frames. A pixel
     whose shifted source lies off the order or the detector has no second half and keeps its own counts. The shift
-    scales values by the ratio of pixel areas, and the same shift of an image of ones takes that scale out.
+    scales values by the ratio of pixel areas, and the same shift of an image of ones takes that scale out. The result
+    is not a count of frames (see ``Return``): use only the ratio of its two counts.
 
     **Key Arguments:**
 
-    - ``counts`` -- the pooled counts of the pair (see ``stack_counts.pool_stack_counts``)
+    - ``counts`` -- the pooled counts of the pair, which are already the frames of both stacks (see
+      ``stack_counts.pool_stack_counts``)
     - ``orderShifts`` -- the slit shift in arcsec of each order, from the B-A frame to the A-B frame
     - ``mapImages`` -- the ``two_d_map_images`` of the frames' binning
 
     **Return:**
 
-    - ``combined`` -- the float32 ``StackCounts`` of the combined frame
+    - ``combined`` -- the ``StackCounts`` of the combined frame, as float32 arrays. They are pseudo-counts, not whole
+      frames: where the shifted half has a source, each frame of the pair is counted twice (in the pooled counts and in
+      the shifted copy of them), so ``contributing`` is about double the frames of the pair and ``clipped`` is double
+      the clipped frames. Only their ratio, the clipped fraction, has a meaning, and it is what ``QUAL`` bit 8 tests
 
     **Usage:**
 
@@ -397,7 +402,7 @@ def _place_positions(merged: Sequence[RectifiedMerged], first: int, bins: int) -
 
     **Return:**
 
-    - ``placed`` -- the ``_PlacedPositions``. The counts are zero for a position with none
+    - ``placed`` -- the ``_PlacedPositions``
     """
     from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
 
@@ -412,9 +417,8 @@ def _place_positions(merged: Sequence[RectifiedMerged], first: int, bins: int) -
         flux[index, :, cells] = np.where(isOn, one.flux, 0.0)
         variance[index, :, cells] = np.where(isOn, one.variance, 0.0)
         qual[index, :, cells] = np.where(isOn, one.qual, 0)
-        if one.clippedFrames is not None:
-            clipped[index, :, cells] = np.where(isOn, one.clippedFrames, 0.0)
-            contributing[index, :, cells] = np.where(isOn, one.contributingFrames, 0.0)
+        clipped[index, :, cells] = np.where(isOn, one.clippedFrames, 0.0)
+        contributing[index, :, cells] = np.where(isOn, one.contributingFrames, 0.0)
     return _PlacedPositions(isContributing, flux, variance, qual, clipped, contributing)
 
 
@@ -435,18 +439,13 @@ def mean_merged(merged: Sequence[RectifiedMerged], stepKms: float) -> RectifiedM
 
     **Key Arguments:**
 
-    - ``merged`` -- the merged counts of each position, on the log-wavelength grid of one step. Every position carries
-      frame counts, or none does
+    - ``merged`` -- the merged counts of each position, on the log-wavelength grid of one step
     - ``stepKms`` -- the step of the grid in km/s per bin, which gives the wavelengths of the union
 
     **Return:**
 
     - ``mean`` -- the ``RectifiedMerged`` mean, whose frame counts are the pooled sums. One position is returned as it
       is
-
-    **Raises:**
-
-    - ``ValueError`` -- if some of the positions carry frame counts and some do not
 
     **Usage:**
 
@@ -460,20 +459,15 @@ def mean_merged(merged: Sequence[RectifiedMerged], stepKms: float) -> RectifiedM
 
     if len(merged) == 1:
         return merged[0]
-    hasCounts = {one.clippedFrames is not None for one in merged}
-    if len(hasCounts) != 1:
-        raise ValueError("The frame counts are needed for every position or for none.")
     first = min(one.firstIndex for one in merged)
     bins = max(one.firstIndex + np.shape(one.flux)[1] for one in merged) - first
     placed = _place_positions(merged, first, bins)
     contributors = placed.isContributing.sum(axis=0)
     safeCount = np.maximum(contributors, 1)
     qual = np.bitwise_or.reduce(placed.qual & ~QUAL_STACK_REJECTED, axis=0)
-    clipped, contributing = (
-        (placed.clipped.sum(axis=0), placed.contributing.sum(axis=0)) if hasCounts == {True} else (None, None)
-    )
-    if clipped is not None:
-        qual = np.where(stack_rejected_cells(clipped, contributing), qual | QUAL_STACK_REJECTED, qual)
+    clipped = placed.clipped.sum(axis=0)
+    contributing = placed.contributing.sum(axis=0)
+    qual = np.where(stack_rejected_cells(clipped, contributing), qual | QUAL_STACK_REJECTED, qual)
     return RectifiedMerged(
         firstIndex=first,
         wavelength=grid_wavelength(first + np.arange(bins), stepKms),

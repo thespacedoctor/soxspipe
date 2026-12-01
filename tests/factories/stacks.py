@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
 from astropy.nddata import CCDData
 
 from soxspipe.commonutils.stack_counts import CountedStack, counts_of_single_frame
@@ -22,3 +23,8 @@ def counted_stack(fake: Callable[..., CCDData]) -> Callable[..., CountedStack]:
         return counted(fake(**kwargs))
 
     return stack
+
+
+def unclipped_counts(shape: tuple[int, ...]) -> dict[str, np.ndarray]:
+    """Return the ``clippedFrames`` and ``contributingFrames`` images of a stack of one frame that nothing clipped."""
+    return {"clippedFrames": np.zeros(shape), "contributingFrames": np.ones(shape)}

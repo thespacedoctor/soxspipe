@@ -42,6 +42,10 @@ class StackCounts:
       out is not counted
     - ``contributing`` -- the number of frames that went into the clip at each pixel: all of them less the ones an input
       mask left out
+
+    The arrays hold whole frames (``STACK_COUNT_DTYPE``) when a stack makes them and when ``pool_stack_counts`` adds
+    them (32-bit integers). ``rectified_frame.combine_shifted_counts`` returns float pseudo-counts that count some
+    frames twice. Only the ratio of ``clipped`` to ``contributing`` is used downstream (``QUAL`` bit 8).
     """
 
     clipped: np.ndarray

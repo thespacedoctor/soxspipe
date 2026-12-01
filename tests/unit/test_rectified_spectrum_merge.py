@@ -6,6 +6,8 @@ same squared-weight variance. A bin with no pixel left has flux 0, variance 0 an
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -20,6 +22,7 @@ from soxspipe.commonutils.qual_bits import (
 )
 from soxspipe.commonutils.rectified_spectrum import RectifiedOrder, merge_rectified_orders
 from tests.factories import soxs_merge_extractor
+from tests.factories.stacks import unclipped_counts
 
 pytestmark = pytest.mark.unit
 
@@ -40,14 +43,15 @@ def _order(
 ) -> RectifiedOrder:
     """Return an order whose slit row ``r`` holds the flux ``level + r``."""
     rowLevel = level + np.arange(SLIT_ROWS)[:, None]
+    unclipped = unclipped_counts((SLIT_ROWS, count))
     return RectifiedOrder(
         wavelength=start + pixelNm * np.arange(count),
         flux=np.broadcast_to(rowLevel, (SLIT_ROWS, count)).copy(),
         variance=np.full((SLIT_ROWS, count), SIGMA_SQUARED),
         pixelScale=np.full(count, pixelNm),
         badPixel=badPixel,
-        clippedFrames=clippedFrames,
-        contributingFrames=contributingFrames,
+        clippedFrames=unclipped["clippedFrames"] if clippedFrames is None else clippedFrames,
+        contributingFrames=unclipped["contributingFrames"] if contributingFrames is None else contributingFrames,
     )
 
 
@@ -149,6 +153,7 @@ def test_the_variance_of_a_bin_is_the_sum_of_the_squared_weights_times_the_pixel
         flux=np.full((SLIT_ROWS, len(centres)), 5.0),
         variance=np.full((SLIT_ROWS, len(centres)), SIGMA_SQUARED),
         pixelScale=widths,
+        **unclipped_counts((SLIT_ROWS, len(centres))),
     )
 
     # ACT
@@ -162,7 +167,7 @@ def test_the_variance_of_a_bin_is_the_sum_of_the_squared_weights_times_the_pixel
 def test_the_pixel_scale_defaults_to_the_central_difference_of_the_column_wavelengths() -> None:
     # ARRANGE
     withScale = _order(1000.0, 400, level=3.0)
-    withoutScale = RectifiedOrder(wavelength=withScale.wavelength, flux=withScale.flux, variance=withScale.variance)
+    withoutScale = replace(withScale, pixelScale=None)
 
     # ACT
     explicit = merge_rectified_orders({1: withScale}, {}, STEP_KMS)
@@ -197,7 +202,7 @@ def test_a_bin_that_loses_every_pixel_has_the_no_data_bit_and_one_that_loses_som
     inRange = (order.wavelength >= 1001.0) & (order.wavelength < 1002.0)
     flux[1, inRange] = np.nan
     flux[2, np.flatnonzero(inRange)[::2]] = np.nan
-    order = RectifiedOrder(order.wavelength, flux, order.variance, order.pixelScale)
+    order = replace(order, flux=flux)
 
     # ACT
     merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
@@ -296,39 +301,6 @@ def test_the_merge_carries_the_frame_counts_of_each_bin_as_the_overlap_weighted_
     assert not merged.clippedFrames[~hasData].any()
 
 
-def test_orders_with_no_counts_leave_the_merged_counts_empty() -> None:
-    # ARRANGE
-    order = _order(1000.0, 300, level=1.0)
-
-    # ACT
-    merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
-
-    # ASSERT
-    assert merged.clippedFrames is None
-    assert merged.contributingFrames is None
-
-
-def test_counts_given_for_only_some_of_the_orders_are_refused() -> None:
-    # ARRANGE
-    counted = _order(
-        1010.0, 300, level=1.0, clippedFrames=np.zeros((SLIT_ROWS, 300)), contributingFrames=np.ones((SLIT_ROWS, 300))
-    )
-    bare = _order(1000.0, 300, level=1.0)
-
-    # ACT, ASSERT
-    with pytest.raises(ValueError, match="every order"):
-        merge_rectified_orders({2: counted, 1: bare}, {"2-1": 1004.0}, STEP_KMS)
-
-
-def test_clipped_frames_without_contributing_frames_are_refused() -> None:
-    # ARRANGE
-    order = _order(1000.0, 300, level=1.0, clippedFrames=np.zeros((SLIT_ROWS, 300)))
-
-    # ACT, ASSERT
-    with pytest.raises(ValueError, match="together"):
-        merge_rectified_orders({1: order}, {}, STEP_KMS)
-
-
 def test_a_pixel_that_is_lost_does_not_pass_its_flags_to_the_bins() -> None:
     # ARRANGE: THE BAD PIXEL AND THE CLIPPED FRAMES SIT IN A CELL WITH NO FINITE FLUX, SO THE CELL IS LEFT OUT
     badPixel = np.zeros((SLIT_ROWS, 500), dtype=bool)
@@ -345,15 +317,7 @@ def test_a_pixel_that_is_lost_does_not_pass_its_flags_to_the_bins() -> None:
     )
     flux = order.flux.copy()
     flux[0, 100] = np.nan
-    order = RectifiedOrder(
-        order.wavelength,
-        flux,
-        order.variance,
-        order.pixelScale,
-        badPixel,
-        order.clippedFrames,
-        order.contributingFrames,
-    )
+    order = replace(order, flux=flux)
 
     # ACT
     merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
@@ -434,6 +398,7 @@ def test_orders_with_different_numbers_of_slit_rows_are_refused() -> None:
         flux=tall.flux[:3, :],
         variance=tall.variance[:3, :],
         pixelScale=tall.pixelScale,
+        **unclipped_counts((3, 300)),
     )
 
     # ACT, ASSERT
@@ -464,7 +429,11 @@ def test_an_image_whose_shape_differs_from_the_flux_is_refused(name: str) -> Non
 def test_a_flux_image_that_is_not_two_dimensional_is_refused() -> None:
     # ARRANGE
     order = RectifiedOrder(
-        wavelength=np.arange(10.0) + 1000.0, flux=np.ones(10), variance=np.ones(10), pixelScale=np.ones(10)
+        wavelength=np.arange(10.0) + 1000.0,
+        flux=np.ones(10),
+        variance=np.ones(10),
+        pixelScale=np.ones(10),
+        **unclipped_counts((10,)),
     )
 
     # ACT, ASSERT
@@ -475,8 +444,8 @@ def test_a_flux_image_that_is_not_two_dimensional_is_refused() -> None:
 def test_wavelengths_or_pixel_scales_that_do_not_match_the_columns_are_refused() -> None:
     # ARRANGE
     good = _order(1000.0, 300, level=1.0)
-    badWavelength = RectifiedOrder(good.wavelength[:-1], good.flux, good.variance, good.pixelScale)
-    badScale = RectifiedOrder(good.wavelength, good.flux, good.variance, good.pixelScale[:-1])
+    badWavelength = replace(good, wavelength=good.wavelength[:-1])
+    badScale = replace(good, pixelScale=good.pixelScale[:-1])
 
     # ACT, ASSERT
     with pytest.raises(ValueError, match="columns, but there are"):
@@ -494,7 +463,7 @@ def test_a_cell_with_a_negative_variance_is_lost_like_a_cell_that_is_not_finite(
     variance[2, 100] = -1.0
     flux = order.flux.copy()
     flux[2, 100] = 1.0e6
-    lost = RectifiedOrder(order.wavelength, flux, variance, order.pixelScale, badPixel)
+    lost = replace(order, flux=flux, variance=variance)
 
     # ACT
     merged = merge_rectified_orders({1: lost}, {}, STEP_KMS)
