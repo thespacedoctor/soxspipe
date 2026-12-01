@@ -9,7 +9,8 @@ n. Its formula depends on where the shift came from (DY-2307):
   VIS r order is in ``r-from-i-transfer``, and for the u and g orders in ``ug-wavelength-transfer``;
 - a NIR order of the global fit with its own offset has the standard error of that offset (``nir_sky_refit``). Every
   other NIR order of the fit (the model alone, or its own measured shift) has the rms of the fit (``SKY FIT RMS PX``)
-  times the dispersion, with no root of n (``nir_shift_error_for``);
+  times the dispersion, with no root of n (``nir_shift_error_for``). A velocity order with its own offset
+  (``own-tilt-min-order``, DY-2502) adds the standard error of that offset in quadrature to the velocity-fit rms;
 - an order that was not shifted has the fixed per-arm uncertainty of an untuned wavelength solution, in the
   ``sky-shift-uncertainty-nm`` block of the detector parameters.
 
@@ -46,10 +47,11 @@ SKY_SHIFT_ERROR_QC_PATTERN = re.compile(r"SKY SHIFT O\d+ ERR")
 
 UNCERTAINTY_KEY = "sky-shift-uncertainty-nm"
 # WHAT A NIR ORDER'S ERROR IS BASED ON (nir_shift_error_for): ITS OWN OFFSET, THE FIT RMS (POOLED, OR THE VELOCITY FIT'S
-# ALONE), OR THE UNTUNED VALUE
+# ALONE, WITH OR WITHOUT THE STANDARD ERROR OF THE ORDER'S OWN OFFSET ON TOP, DY-2502), OR THE UNTUNED VALUE
 NIR_OFFSET_BASIS = "offset"
 NIR_FIT_BASIS = "fit"
 NIR_VELOCITY_BASIS = "velocity"
+NIR_VELOCITY_OFFSET_BASIS = "velocity-offset"
 NIR_UNTUNED_BASIS = "untuned"
 
 # THE TWO WAYS A SOLUTION CAN BE LEFT UNTUNED: TUNING SWITCHED OFF OR AN ORDER THAT FAILED (untuned), AND TUNING
@@ -155,6 +157,8 @@ def nir_shift_error_for(
     """*the uncertainty of a NIR order's sky shift, by where the shift came from (DY-2307, DY-2360)*
 
     - ``SOURCE_OWN_OFFSET`` with an offset error: that standard error (px) times ``|dispersion|``
+    - a velocity order with an offset error of its own (DY-2502): ``fitRmsPx`` and that error added in quadrature, times
+      ``|dispersion|``
     - any other order of a global fit (``SOURCE_GLOBAL``, ``SOURCE_OWN_SEED``): ``fitRmsPx`` times ``|dispersion|``,
       with no root of n. An own-offset order with no offset error, which the fit never gives, takes this too
     - no shift (``source`` *None*), or no finite fit rms to use, as on the per-order fallback: ``untunedNm``
@@ -167,7 +171,8 @@ def nir_shift_error_for(
     - ``fitRmsPx`` -- ``SKY FIT RMS PX``, the rms (px) of the global fit, or *None* if no fit was used
     - ``untunedNm`` -- the arm's ``untuned`` value (nm), or *None* if it has none
     - ``isVelocityRms`` -- whether ``fitRmsPx`` is the scatter about the velocity fit alone (DY-2477), which gives the
-      error ``NIR_VELOCITY_BASIS`` in place of ``NIR_FIT_BASIS``. The value is the same formula. Default *False*
+      error ``NIR_VELOCITY_BASIS`` in place of ``NIR_FIT_BASIS``. With an ``offsetErrorPx`` it adds that error in
+      quadrature and gives ``NIR_VELOCITY_OFFSET_BASIS``. Default *False*
 
     **Return:**
 
@@ -187,5 +192,7 @@ def nir_shift_error_for(
         if source == SOURCE_OWN_OFFSET and offsetErrorPx is not None:
             return nir_shift_error(offsetErrorPx * scaleNm, NIR_OFFSET_BASIS)
         if fitRmsPx is not None and math.isfinite(fitRmsPx):
+            if isVelocityRms and offsetErrorPx is not None:
+                return nir_shift_error(math.hypot(fitRmsPx, offsetErrorPx) * scaleNm, NIR_VELOCITY_OFFSET_BASIS)
             return nir_shift_error(fitRmsPx * scaleNm, NIR_VELOCITY_BASIS if isVelocityRms else NIR_FIT_BASIS)
     return None if untunedNm is None else nir_shift_error(untunedNm, NIR_UNTUNED_BASIS)

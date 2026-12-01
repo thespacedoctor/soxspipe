@@ -28,6 +28,7 @@ from .sky_shift_error import (
     NIR_OFFSET_BASIS,
     NIR_UNTUNED_BASIS,
     NIR_VELOCITY_BASIS,
+    NIR_VELOCITY_OFFSET_BASIS,
     SOURCE_GLOBAL,
     SOURCE_OWN_OFFSET,
     SOURCE_OWN_SEED,
@@ -122,6 +123,7 @@ NIR_ERROR_COMMENTS = {
     NIR_OFFSET_BASIS: "SE of own offset",
     NIR_FIT_BASIS: "global-fit rms",
     NIR_VELOCITY_BASIS: "velocity-fit rms",
+    NIR_VELOCITY_OFFSET_BASIS: "velocity rms + offset SE",
     NIR_UNTUNED_BASIS: ERROR_UNTUNED_COMMENT,
 }
 
@@ -2579,8 +2581,10 @@ class horne_extraction(base_util):
         every other order with a correction the rms of the fit that set its shift times the dispersion (``global``,
         and ``own-seed``, whose own measured shift is not given a standard error of its median). A velocity order
         (DY-2477) takes the scatter about the velocity alone (``velocity_fit_rms_px``), or ``SKY FIT RMS PX`` when that
-        is not available. The other orders, and every order after a velocity-only fallback, take ``SKY FIT RMS PX``. An
-        order with no correction has the ``untuned`` value.
+        is not available. A velocity order with its own offset (``own-tilt-min-order``, DY-2502) adds the standard error
+        of that offset in quadrature (``velocity rms + offset SE``); with no velocity rms it keeps ``SKY FIT RMS PX``
+        alone. The other orders, and every order after a velocity-only fallback, take ``SKY FIT RMS PX``. An order with
+        no correction has the ``untuned`` value.
 
         **Key Arguments:**
 

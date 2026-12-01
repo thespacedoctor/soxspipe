@@ -357,6 +357,38 @@ def test_a_missing_key_is_logged_as_missing_with_its_default(log: Any, tmp_path:
     assert "80" in logged[0]
 
 
+TILT_PATHS = [path.replace("own-correction-orders", "own-tilt-min-order") for path in OWN_CORRECTION_PATHS]
+
+
+def test_a_workspace_without_the_own_tilt_setting_gets_it_at_order_15(log: Any, tmp_path: Path) -> None:
+    # ARRANGE
+    settings = _shipped_defaults("soxs")
+    for path in TILT_PATHS:
+        _delete_at(settings, path)
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, "soxs", log)
+
+    # ASSERT
+    migrated = yaml.safe_load(yamlPath.read_text())
+    assert [_value_at(migrated, path) for path in TILT_PATHS] == [15] * len(TILT_PATHS)
+
+
+def test_an_own_tilt_setting_that_a_user_switched_off_stays_null(log: Any, tmp_path: Path) -> None:
+    # ARRANGE
+    settings = _shipped_defaults("soxs")
+    _set_at(settings, TILT_PATHS[0], None)
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, "soxs", log)
+
+    # ASSERT
+    migrated = yaml.safe_load(yamlPath.read_text())
+    assert _value_at(migrated, TILT_PATHS[0]) is None
+
+
 def test_one_summary_line_gives_the_counts(log: Any, tmp_path: Path) -> None:
     # ARRANGE
     settings = _shipped_defaults("soxs")

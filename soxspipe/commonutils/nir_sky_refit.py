@@ -55,6 +55,7 @@ DEFAULT_SETTINGS = {
     "clip-sigma": 3.0,
     "own-correction-orders": [10, 11, 12],
     "velocity-deg": 1,
+    "own-tilt-min-order": 15,
 }
 MAX_POLY_DEGREE = 3
 # A STRAIGHT LINE THROUGH TWO POINTS FITS EXACTLY, SO A PER-ORDER SLOPE NEEDS AT LEAST THREE LINES
@@ -115,6 +116,8 @@ class sky_tuning_settings:
       which has its own pixel tilt
     - ``velocityDeg`` -- degree of the polynomial in wavelength that gives the velocity (``Δλ/λ``) of the other
       orders
+    - ``ownTiltMinOrder`` -- the lowest velocity order that gets an offset and a slope of its own on top of the shared
+      velocity (DY-2502), or *None* for no order. Default order 15
     """
 
     globalFit: bool = True
@@ -124,6 +127,7 @@ class sky_tuning_settings:
     clipSigma: float = 3.0
     ownCorrectionOrders: tuple[int, ...] = (10, 11, 12)
     velocityDeg: int = 1
+    ownTiltMinOrder: int | None = 15
 
 
 @dataclass(frozen=True)
@@ -272,6 +276,13 @@ def _integer_setting(block, key, lowest, highest=None):
     return value
 
 
+def _optional_integer_setting(block, key, lowest):
+    """*the integer setting ``key`` of the block, *None* when it is null, or raise ``ValueError`` if it is neither*"""
+    if block.get(key, DEFAULT_SETTINGS[key]) is None:
+        return None
+    return _integer_setting(block, key, lowest)
+
+
 def _order_list_setting(block, key) -> tuple[int, ...]:
     """*the list setting ``key`` of the block as a sorted tuple of whole order numbers, or raise ``ValueError``*"""
     value = block.get(key, DEFAULT_SETTINGS[key])
@@ -321,6 +332,7 @@ def read_sky_tuning_settings(block) -> sky_tuning_settings:
         clipSigma=float(clipSigma),
         ownCorrectionOrders=_order_list_setting(block, "own-correction-orders"),
         velocityDeg=_integer_setting(block, "velocity-deg", 0, MAX_POLY_DEGREE),
+        ownTiltMinOrder=_optional_integer_setting(block, "own-tilt-min-order", 0),
     )
 
 
@@ -688,25 +700,37 @@ def _order_offsets(lineOrders: np.ndarray, residual: np.ndarray) -> dict[int, or
     return offsets
 
 
-def _fit_with_offsets(design, y, lineOrders, clipSigma):
+def _fit_with_offsets(design, y, lineOrders, clipSigma, offsetOrders=None, lineScale=None):
     """*fit the global model and the per-order offsets in turn; return the coefficients, kept lines and offsets*
 
     The first fit has no offsets and clips an order that sits far from the others. Each round then takes the offsets
     from the residuals of the last global fit and refits the global model to the lines with their offsets removed, so
     one order with a genuine offset neither biases the others nor is clipped away.
 
+    ``offsetOrders`` limits the orders that keep an offset (DY-2502). The offsets are still judged against the scatter
+    of every order. *None* lets every order have one.
+
+    ``lineScale`` is the factor by which a line feels its order's offset (DY-2502): the offset is judged on the
+    residuals divided by it, and the line carries ``lineScale`` times the offset. *None* is 1 for every line, which is
+    the pixel model.
+
     **Return:**
 
     - ``(coefficients, kept, offsets)`` -- ``offsets`` is ``{order: order_offset}`` of the last round. *None* if the
       design matrix is rank-deficient
     """
+    scale = np.ones(len(y)) if lineScale is None else lineScale
     fit = robust_fit(design, y, clipSigma)
     offsets = {}
     for _ in range(OFFSET_ITERATIONS):
         if fit is None:
             return None
-        offsets = _order_offsets(lineOrders, y - design @ fit[0])
-        offsetPx = _offsets_px(offsets, lineOrders)
+        offsets = {
+            o: offset
+            for o, offset in _order_offsets(lineOrders, (y - design @ fit[0]) / scale).items()
+            if offsetOrders is None or o in offsetOrders
+        }
+        offsetPx = scale * _offsets_px(offsets, lineOrders)
         fit = robust_fit(design, y - offsetPx, clipSigma)
     if fit is None:
         return None

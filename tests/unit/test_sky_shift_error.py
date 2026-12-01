@@ -17,6 +17,7 @@ from soxspipe.commonutils.sky_shift_error import (
     NIR_OFFSET_BASIS,
     NIR_UNTUNED_BASIS,
     NIR_VELOCITY_BASIS,
+    NIR_VELOCITY_OFFSET_BASIS,
     SKY_SHIFT_ERROR_QC_PATTERN,
     SOURCE_GLOBAL,
     SOURCE_OWN_OFFSET,
@@ -198,6 +199,26 @@ def test_a_nir_order_whose_rms_is_the_velocity_fits_has_the_velocity_basis_and_t
 
     # ASSERT
     assert error.basis == NIR_VELOCITY_BASIS
+    assert error.valueNm == pytest.approx(FIT_RMS_PX * abs(DISPERSION_NM_PER_PX))
+
+
+def test_a_velocity_order_with_an_offset_error_adds_it_in_quadrature_to_the_velocity_fit_rms() -> None:
+    # ACT
+    error = nir_shift_error_for(
+        SOURCE_GLOBAL, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM, isVelocityRms=True
+    )
+
+    # ASSERT
+    assert error.basis == NIR_VELOCITY_OFFSET_BASIS
+    assert error.valueNm == pytest.approx(math.hypot(FIT_RMS_PX, OFFSET_ERROR_PX) * abs(DISPERSION_NM_PER_PX))
+
+
+def test_a_pooled_fit_rms_order_ignores_an_offset_error_it_does_not_own() -> None:
+    # ACT
+    error = nir_shift_error_for(SOURCE_GLOBAL, OFFSET_ERROR_PX, DISPERSION_NM_PER_PX, FIT_RMS_PX, NIR_UNTUNED_NM)
+
+    # ASSERT
+    assert error.basis == NIR_FIT_BASIS
     assert error.valueNm == pytest.approx(FIT_RMS_PX * abs(DISPERSION_NM_PER_PX))
 
 
