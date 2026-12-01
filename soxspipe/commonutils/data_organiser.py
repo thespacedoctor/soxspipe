@@ -25,6 +25,7 @@ from fundamentals import tools
 
 from soxspipe.commonutils.calibration_matching import has_calibration_matches_table, refresh_calibration_matches
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
+from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
 from soxspipe.commonutils.late_frame_rejoin import (
     collect_sof_name_pins,
     delete_stale_files,
@@ -81,9 +82,6 @@ SLIT_FREE_DPR_TYPES = ("BIAS", "DARK")
 # SETTING THAT HOLDS THE WARMEST NIR DETECTOR TEMPERATURE (K) AT WHICH A NIR FRAME IS USED, AND ITS DEFAULT (DY-2394)
 NIR_MAX_DETECTOR_TEMP_SETTING = "nir-max-detector-temp-k"
 NIR_MAX_DETECTOR_TEMP_DEFAULT_K = 80.0
-# THE VALUES THE HEADER HARVEST FILLS A MISSING CARD WITH (TEXT AND NUMERIC COLUMNS)
-HARVEST_FILL_TEXT = "--"
-HARVEST_FILL_NUMBER = -99.99
 # VALUES OF `ESO DET SOFW MODE` (UPPERCASE) THAT MEAN THE DETECTOR IS NOT SIMULATED, A MISSING CARD INCLUDED
 NORMAL_DETECTOR_MODES = ("NORMAL", HARVEST_FILL_TEXT, str(HARVEST_FILL_NUMBER))
 

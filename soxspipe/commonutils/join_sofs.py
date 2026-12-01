@@ -7,11 +7,13 @@ spectrum are joined when the raw frames behind them hold the same set of ``(OBS 
 observing mode. In every other case each spectrum gets a SOF of its own, so each arm still reaches the archive as a
 single-arm product (DY-2328, DY-2393).
 
+``product_frames`` has no single ``eso tpl start`` for a SOF (a SOF groups the frames of one observation block, and
+can span several template runs), and the column stays unfilled. The pairs are always read from the raw frames behind
+each SOF.
+
 The planner (``plan_join_sofs``) takes plain values and returns plans and warnings. ``build_join_sofs`` reads the arms
 from the workspace database with ``read_science_arms`` and writes the plans back with ``write_join_plans``, in one
-transaction. The module imports only the fill values of ``data_organiser`` (a module-level constant, and the
-``data_organiser`` module imports this one inside a method) and two leaf modules, so the package import order is
-unchanged.
+transaction. The module imports only leaf modules, so the package import order is unchanged.
 
 Author
 : David Young
@@ -30,7 +32,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from soxspipe.commonutils.data_organiser import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
+from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from soxspipe.commonutils.sqlite_dataframe_writer import write_transaction
 
@@ -164,24 +166,26 @@ def _sof_stem(arms: tuple[science_arm, ...], mode: str) -> str:
 
 
 def _assign_names(
-    stems: dict[frozenset[str], str], existingNames: dict[frozenset[str], str]
+    stems: dict[frozenset[str], str], existingNames: dict[frozenset[str], str], reservedNames: frozenset[str]
 ) -> dict[frozenset[str], str]:
     """*give each plan a SOF name that does not depend on the order of the plans or on the other plans present*
 
-    A plan keeps the name its arms already had. A new plan takes its stem alone when no other new plan has the same
-    stem and no earlier name is the same, and otherwise adds a digest of its arms to the stem. A rebuild with one more
-    observation therefore renames nothing that exists.
+    A plan keeps the name its arms already had, in this session or in another. A new plan takes its stem alone when no
+    other new plan has the same stem and no earlier name is the same, and otherwise adds a digest of its arms to the
+    stem. A rebuild with one more observation therefore renames nothing that exists, and two sessions cannot give one
+    name to different arms.
 
     **Key Arguments:**
 
     - ``stems`` -- the stem of each plan, by the merged-spectrum paths of its arms
     - ``existingNames`` -- the SOF name each set of merged-spectrum paths had at the last build
+    - ``reservedNames`` -- the join SOF names that other sessions list
 
     **Return:**
 
     - ``names`` -- the SOF name of each plan, by the merged-spectrum paths of its arms
     """
-    takenNames = set(existingNames.values())
+    takenNames = set(existingNames.values()) | reservedNames
     stemCounts = Counter(stem for key, stem in stems.items() if key not in existingNames)
     names = {}
     for key, stem in stems.items():
@@ -256,7 +260,9 @@ def _pairs(usable: list[science_arm]) -> list[tuple[science_arm, science_arm]]:
 
 
 def plan_join_sofs(
-    arms: list[science_arm], existingNames: dict[frozenset[str], str] | None = None
+    arms: list[science_arm],
+    existingNames: dict[frozenset[str], str] | None = None,
+    reservedNames: frozenset[str] = frozenset(),
 ) -> tuple[list[join_plan], list[str]]:
     """*plan the join SOFs of a set of science spectra*
 
@@ -271,6 +277,7 @@ def plan_join_sofs(
     - ``arms`` -- the merged spectra of the session's science SOFs
     - ``existingNames`` -- the SOF name each set of merged-spectrum paths had at the last build, which a plan with
       the same arms keeps. Default *None*, for a first build
+    - ``reservedNames`` -- the join SOF names that other sessions list, which no other plan takes. Default none
 
     **Return:**
 
@@ -302,7 +309,7 @@ def plan_join_sofs(
             warnings.append(_overlap_message(arm, counterparts))
 
     stems = {frozenset(arm.filepath for arm in group): _sof_stem(group, mode) for mode, group in groups}
-    names = _assign_names(stems, existingNames or {})
+    names = _assign_names(stems, existingNames or {}, reservedNames)
     plans = [
         join_plan(sof=names[frozenset(arm.filepath for arm in group)], mode=mode, arms=group) for mode, group in groups
     ]
@@ -463,8 +470,30 @@ def read_science_arms(conn: sqlite3.Connection, sofMapTable: str) -> tuple[list[
     return list(arms.values()), warnings
 
 
-def read_existing_names(conn: sqlite3.Connection, sofMapTable: str) -> dict[frozenset[str], str]:
-    """*read the join SOFs that the session's SOF map lists, by the merged-spectrum paths on their lines*
+def _other_session_tables(cursor: sqlite3.Cursor, sofMapTable: str) -> list[str]:
+    """*list the SOF map tables of the other sessions*
+
+    **Key Arguments:**
+
+    - ``cursor`` -- a cursor on the workspace database
+    - ``sofMapTable`` -- the table of this session, which is left out
+
+    **Return:**
+
+    - ``tables`` -- the validated table names, in order
+    """
+    names = cursor.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'sof_map_*' AND name != ? ORDER BY name",
+        (sofMapTable,),
+    ).fetchall()
+    return [validate_sql_identifier(name[0], "sof map table name") for name in names]
+
+
+def read_known_names(conn: sqlite3.Connection, sofMapTable: str) -> tuple[dict[frozenset[str], str], frozenset[str]]:
+    """*read the names of the join SOFs that exist, by the merged-spectrum paths on their lines*
+
+    The SOF maps of the other sessions are read first and the map of this session last, so when two sessions name
+    the same arms differently, this session's name is kept.
 
     **Key Arguments:**
 
@@ -473,17 +502,28 @@ def read_existing_names(conn: sqlite3.Connection, sofMapTable: str) -> dict[froz
 
     **Return:**
 
-    - ``existingNames`` -- the SOF name of each set of merged-spectrum paths
+    - ``existingNames`` -- the SOF name of each set of merged-spectrum paths, in any session
+    - ``reservedNames`` -- the join SOF names that the SOF maps of the other sessions list. The shared rows are not
+      used for this: a build that fails an arm drops this session's own lines, and its own name must stay free
     """
     sofMapTable = validate_sql_identifier(sofMapTable, "sof map table name")
-    paths: dict[str, set[str]] = defaultdict(set)
-    for sof, filepath in conn.execute(
-        f"SELECT sof, filepath FROM {sofMapTable} WHERE sof IN "  # noqa: S608
-        "(SELECT sof FROM product_frames WHERE recipe = ?)",
-        (JOIN_RECIPE,),
-    ):
-        paths[sof].add(filepath)
-    return {frozenset(filepaths): sof for sof, filepaths in paths.items()}
+    cursor = conn.cursor()
+    existingNames: dict[frozenset[str], str] = {}
+    reservedNames: set[str] = set()
+    otherTables = _other_session_tables(cursor, sofMapTable)
+    for table in [*otherTables, sofMapTable]:
+        paths: dict[str, set[str]] = defaultdict(set)
+        for sof, filepath in cursor.execute(
+            f"SELECT sof, filepath FROM {table} WHERE sof IN "  # noqa: S608
+            "(SELECT sof FROM product_frames WHERE recipe = ?)",
+            (JOIN_RECIPE,),
+        ):
+            paths[sof].add(filepath)
+        existingNames.update({frozenset(filepaths): sof for sof, filepaths in paths.items()})
+        if table in otherTables:
+            reservedNames.update(paths)
+    cursor.close()
+    return existingNames, frozenset(reservedNames)
 
 
 def _join_product_row(cursor: sqlite3.Cursor, plan: join_plan, recipeOrder: int) -> dict[str, Any]:
@@ -659,16 +699,8 @@ def _listed_by_other_sessions(cursor: sqlite3.Cursor, sofMapTable: str, sofs: se
 
     - ``listed`` -- the names that another session lists
     """
-    otherTables = [
-        row[0]
-        for row in cursor.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'sof_map_*' AND name != ?",
-            (sofMapTable,),
-        )
-    ]
     listed: set[str] = set()
-    for table in otherTables:
-        table = validate_sql_identifier(table, "sof map table name")
+    for table in _other_session_tables(cursor, sofMapTable):
         for sof in sofs:
             if cursor.execute(f"SELECT 1 FROM {table} WHERE sof = ? LIMIT 1", (sof,)).fetchone():  # noqa: S608
                 listed.add(sof)
@@ -681,8 +713,9 @@ def write_join_plans(conn: sqlite3.Connection, plans: list[join_plan], sofMapTab
     ``product_frames`` and ``raw_frame_sets`` are shared by every session. The session's SOF map holds nothing but the
     lines of the SOFs it wants, rewritten at every build, as the merged spectra they list can move. A join SOF that
     this session lists and no longer wants is set incomplete, unless another session lists it too. A join SOF no
-    session of this build touches is left alone. A SOF with a row in one table and not the other is a broken write: its
-    rows are deleted and written again. A failure rolls back every change.
+    session of this build touches is left alone. A SOF of this session with a row in one table and not the other is a
+    broken write: its rows are deleted and written again. Another session's broken rows are not touched.
+    A failure rolls back every change.
 
     **Key Arguments:**
 
@@ -702,12 +735,6 @@ def write_join_plans(conn: sqlite3.Connection, plans: list[join_plan], sofMapTab
         cursor = conn.cursor()
         inProducts = _join_sofs_in(cursor, "product_frames")
         inSets = _join_sofs_in(cursor, "raw_frame_sets")
-        for table in ("product_frames", "raw_frame_sets"):
-            cursor.executemany(
-                f"DELETE FROM {table} WHERE recipe = ? AND sof = ?",  # noqa: S608
-                [(JOIN_RECIPE, sof) for sof in sorted(inProducts ^ inSets)],
-            )
-        known = inProducts & inSets
         listed = {
             row[0]
             for row in cursor.execute(
@@ -716,7 +743,14 @@ def write_join_plans(conn: sqlite3.Connection, plans: list[join_plan], sofMapTab
                 "UNION SELECT sof FROM raw_frame_sets WHERE recipe = ?)",
                 (JOIN_RECIPE, JOIN_RECIPE),
             )
-        } | (inProducts ^ inSets)
+        }
+        broken = (inProducts ^ inSets) & (listed | wanted)
+        for table in ("product_frames", "raw_frame_sets"):
+            cursor.executemany(
+                f"DELETE FROM {table} WHERE recipe = ? AND sof = ?",  # noqa: S608
+                [(JOIN_RECIPE, sof) for sof in sorted(broken)],
+            )
+        known = inProducts & inSets
         dropped = (listed - wanted) & known
         retired = dropped - _listed_by_other_sessions(cursor, sofMapTable, dropped)
         for table in ("product_frames", "raw_frame_sets"):
@@ -760,7 +794,8 @@ def build_join_sofs(conn: sqlite3.Connection, log: logging.Logger, sofMapTable: 
     """
     log.debug("starting the ``build_join_sofs`` function")
     arms, readWarnings = read_science_arms(conn, sofMapTable)
-    plans, planWarnings = plan_join_sofs(arms, read_existing_names(conn, sofMapTable))
+    existingNames, reservedNames = read_known_names(conn, sofMapTable)
+    plans, planWarnings = plan_join_sofs(arms, existingNames, reservedNames)
     for warning in [*readWarnings, *planWarnings]:
         log.warning(warning)
     rewritten = write_join_plans(conn, plans, sofMapTable, recipeOrder)

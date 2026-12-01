@@ -2,9 +2,9 @@
 """
 *Join the UV-VIS and NIR merged spectra of one observation into the Phase 3 product*
 
-This is a stub. The data organiser writes the ``soxs-join`` SOFs and the reducer runs this recipe after every arm
-recipe, but the join itself is built by DY-2372, which replaces this file. The recipe fails until then, so a join SOF
-stays failed and is run again once the join exists.
+This is a stub. The data organiser writes the ``soxs-join`` SOFs, but the join itself is built by DY-2372, which
+replaces this file. ``reduce all`` skips the join SOFs until then (``RECIPES_SKIPPED_UNTIL_BUILT`` in ``reducer.py``),
+so no join SOF is marked failed. A direct ``soxspipe join`` call raises ``NotImplementedError``.
 
 Author
 : David Young

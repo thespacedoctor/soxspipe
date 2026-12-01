@@ -21,6 +21,10 @@ from dataclasses import dataclass
 
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
 
+# THE RECIPES THAT `reduce all` DOES NOT RUN YET. THE `join` RECIPE IS A STUB UNTIL DY-2372, SO RUNNING IT WOULD ONLY
+# MARK EVERY JOIN SOF `fail`. DY-2372 EMPTIES THIS TUPLE (AND DELETES THE SKIP BRANCH IN `reducer.reduce`)
+RECIPES_SKIPPED_UNTIL_BUILT = ("join",)
+
 os.environ["TERM"] = "vt100"
 
 
@@ -182,6 +186,12 @@ class reducer:
 
         batchCount = 0
         for rootRecipe in self.recipeList:
+            if rootRecipe in RECIPES_SKIPPED_UNTIL_BUILT:
+                self.log.info(
+                    f"The {rootRecipe} SOFs are skipped until the soxs-{rootRecipe} recipe exists (DY-2372); "
+                    "their status is not changed"
+                )
+                continue
             while True and batchCount < batch:
                 # rawGroups WILL CONTAIN ONE RECIPE COMMAND PER ENTRY
                 rawGroups = self.select_sof_files_to_process(

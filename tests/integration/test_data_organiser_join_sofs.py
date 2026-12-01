@@ -6,11 +6,13 @@ The workspace database is synthetic: raw frames, science products and the sessio
 
 from __future__ import annotations
 
+from importlib import import_module
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
+import soxspipe.commonutils as commonutils
 from soxspipe.commonutils.reducer import reducer
 from tests.factories import workspace_organiser
 
@@ -626,3 +628,112 @@ def test_an_arm_filter_selects_only_the_single_arm_join_sofs_of_that_arm_and_say
     assert selected["sof"].tolist() == ["20240102T050500_VIS_JOIN_STARE_SN2024ABC.sof"]
     infos = [message for level, message in log.messages if level == "info"]
     assert any("VISNIR" in message and "arm filter" in message for message in infos)
+
+
+def _other_session_join_sof(organiser, sof: str, filepaths: list[str], *, withSetsRow: bool = True) -> None:
+    """Give a second session a join SOF that lists `filepaths`, and the shared rows that go with it."""
+    _insert(organiser, "product_frames", [{"file": f"{sof}.fits", "sof": sof, "recipe": "join", "complete": 1}])
+    if withSetsRow:
+        _insert(organiser, "raw_frame_sets", [{"sof": sof, "recipe": "join", "complete": 1}])
+    organiser._ensure_session_database_objects("other")
+    _insert(
+        organiser,
+        "sof_map_other",
+        [{"file": Path(path).name, "tag": "T", "sof": sof, "filepath": path, "complete": 1} for path in filepaths],
+    )
+    organiser._ensure_session_database_objects(SESSION)
+
+
+def test_another_sessions_half_written_join_rows_are_not_deleted_by_this_session(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    otherSof = "20231231T010101_VIS_JOIN_STARE_OTHER.sof"
+    _other_session_join_sof(organiser, otherSof, ["./o.fits"], withSetsRow=False)
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    assert [row["complete"] for row in _rows(organiser, "product_frames", f"sof = '{otherSof}'")] == [1]  # noqa: S608
+
+
+def test_two_sessions_with_the_same_arms_share_the_name_of_their_join_sof(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    path = "./reduced/2024-01-01/soxs-stare/20240102T030500_VIS_STARE_OBJ_SN2024abc_SPECTRUM.fits"
+    _other_session_join_sof(organiser, "20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof", [path])
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    assert list(_join_sof_files(organiser)) == ["20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"]
+    assert len(_rows(organiser, "product_frames")) == 1
+
+
+def test_a_name_another_session_gave_to_other_arms_is_not_taken_by_this_session(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    takenName = "20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"
+    _other_session_join_sof(organiser, takenName, ["./reduced/other/different-spectrum.fits"])
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    [name] = _join_sof_files(organiser)
+    assert name != takenName
+    assert name.startswith("20240102T030500_VIS_JOIN_STARE_SN2024ABC_")
+    assert [row["complete"] for row in _rows(organiser, "product_frames", f"sof = '{takenName}'")] == [1]  # noqa: S608
+
+
+class _RecordingOrganiser:
+    """The organiser the reducer opens at the start and end of `reduce`, with nothing behind it."""
+
+    def __init__(self, **_kwargs: object) -> None:
+        return None
+
+    def session_refresh(self, **_kwargs: object) -> bool:
+        return False
+
+    def get_incomplete_sets_report(self) -> tuple[None, None]:
+        return None, None
+
+    def close(self) -> None:
+        return None
+
+
+def test_reduce_all_skips_the_join_sofs_leaves_their_status_alone_and_says_so_once(
+    organiser, log, monkeypatch, tmp_path
+) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    organiser.conn.execute(f"UPDATE product_frames SET {STATUS_COLUMN} = 'fail' WHERE recipe = 'join'")  # noqa: S608
+    organiser.conn.commit()
+    ranRecipes: list[str] = []
+    monkeypatch.setattr(commonutils, "data_organiser", _RecordingOrganiser)
+    monkeypatch.setattr(
+        import_module("soxspipe.commonutils.reducer"),
+        "run_recipe",
+        lambda _log, recipe, *_a, **_k: ranRecipes.append(recipe),
+    )
+    collection = _reducer(organiser, log)
+    collection.sessionPath = str(tmp_path / "workspace" / "sessions" / SESSION)
+    collection.settings = {"workspace-root-dir": str(tmp_path)}
+    collection.reductionTarget = "all"
+    collection.recipeList = ["offset_obj", "join"]
+    collection.overwrite = True
+    collection.verbose = False
+    collection.quitOnFail = False
+    collection.daemon = True
+
+    # ACT
+    collection.reduce()
+
+    # ASSERT
+    assert "join" not in ranRecipes
+    assert [row[STATUS_COLUMN] for row in _rows(organiser, "product_frames")] == ["fail"]
+    skipped = [message for level, message in log.messages if "soxs-join recipe exists" in message]
+    assert len(skipped) == 1
+    assert "DY-2372" in skipped[0]

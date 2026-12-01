@@ -250,3 +250,15 @@ def test_an_object_with_no_usable_characters_is_named_unknown_in_the_sof_name() 
 
     # ASSERT
     assert plans[0].sof == "20240102T030500_VIS_JOIN_STARE_UNKNOWN.sof"
+
+
+def test_a_reserved_name_is_not_taken_by_a_new_plan() -> None:
+    # ARRANGE
+    arms = [_arm("VIS")]
+
+    # ACT
+    plans, _ = plan_join_sofs(arms, reservedNames=frozenset({"20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"}))
+
+    # ASSERT
+    assert plans[0].sof != "20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"
+    assert plans[0].sof.startswith("20240102T030500_VIS_JOIN_STARE_SN2024ABC_")

@@ -136,8 +136,7 @@ max-statements = 50
 # (keyword_lookup, detector_lookup). tests/unit/test_package_import_order.py GUARDS THE ORDER.
 "soxspipe/__init__.py" = ["I001"]
 "soxspipe/commonutils/__init__.py" = ["I001"]
-# THE RECIPES PACKAGE ONLY RE-EXPORTS ITS RECIPES, SO F401 (UNUSED IMPORT) DOES NOT APPLY TO ANY OF ITS LINES
-"soxspipe/recipes/__init__.py" = ["I001", "F401"]
+"soxspipe/recipes/__init__.py" = ["I001"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
