@@ -1,0 +1,151 @@
+"""The ``product_frames`` row of a join SOF, and the single-arm products that a joined product retires (DY-2372)."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from soxspipe.commonutils.join_inputs import load_arm, sof_entry
+from soxspipe.commonutils.join_product_rows import remove_orphan_products, set_product_row
+from soxspipe.commonutils.keyword_lookup import keyword_lookup
+from soxspipe.commonutils.phase3_product import build_single_arm_product
+from soxspipe.commonutils.phase3_product_writer import write_phase3_product
+from tests.factories.join_spectra import NIR_STEP_KMS, VIS_STEP_KMS
+from tests.factories.joined_keywords import merged_spectrum_file
+from tests.factories.settings import pipeline_settings
+
+pytestmark = pytest.mark.unit
+
+SESSION = "base"
+JOIN_DIRECTORY = "reduced/2026-01-01/soxs-join"
+DETECTORS = {
+    "VIS": {"log-wavelength-step-kms": VIS_STEP_KMS},
+    "NIR": {"log-wavelength-step-kms": NIR_STEP_KMS},
+}
+NEW_SOF = "20260102T030405_VISNIR_JOIN_STARE_TARGET.sof"
+OLD_SOF = "20260102T030405_VIS_JOIN_STARE_TARGET.sof"
+NEW_NAME = "SOXS_20260102T030405_STARE_ph3.fits"
+
+
+@pytest.fixture(name="conn")
+def _conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE product_frames (sof TEXT, recipe TEXT, file TEXT, filepath TEXT, complete INTEGER)")
+    yield conn
+    conn.close()
+
+
+def _row(conn: sqlite3.Connection, sof: str, file: str, complete: int, recipe: str = "join") -> None:
+    conn.execute(
+        "INSERT INTO product_frames VALUES (?, ?, ?, ?, ?)", (sof, recipe, file, f"./{JOIN_DIRECTORY}/{file}", complete)
+    )
+
+
+def _single_arm_product(tmp_path: Path, log: object, arm: str = "VIS", **overrides: object) -> Path:
+    kw = keyword_lookup(log=log, settings={"instrument": "soxs"}).get
+    path = merged_spectrum_file(tmp_path / f"{arm}_SPECTRUM.fits", arm, **overrides)
+    loaded = load_arm(sof_entry(str(path), arm), DETECTORS, kw)
+    product = build_single_arm_product(loaded, "STARE", kw)
+    return write_phase3_product(product, tmp_path / "workspace" / JOIN_DIRECTORY, log, pipeline_settings(tmp_path))
+
+
+def test_the_row_of_the_join_sof_takes_the_phase_3_file_name_and_keeps_its_folder(conn: sqlite3.Connection) -> None:
+    # ARRANGE
+    _row(conn, NEW_SOF, NEW_SOF.replace(".sof", ".fits"), 1)
+    _row(conn, "other.sof", "other.fits", 1, recipe="stare_obj")
+
+    # ACT
+    set_product_row(conn, NEW_SOF, NEW_NAME)
+
+    # ASSERT
+    rows = conn.execute("SELECT sof, file, filepath FROM product_frames ORDER BY sof").fetchall()
+    assert rows == [
+        (NEW_SOF, NEW_NAME, f"./{JOIN_DIRECTORY}/{NEW_NAME}"),
+        ("other.sof", "other.fits", f"./{JOIN_DIRECTORY}/other.fits"),
+    ]
+
+
+def test_a_retired_single_arm_product_of_the_same_frames_is_removed_with_its_preview_and_its_row(
+    tmp_path: Path, log: object, conn: sqlite3.Connection
+) -> None:
+    # ARRANGE
+    orphan = _single_arm_product(tmp_path, log)
+    _row(conn, OLD_SOF, orphan.name, 0)
+    _row(conn, NEW_SOF, NEW_NAME, 1)
+    frames = {"SOXS.2026-01-02T03:04:05.678", "SOXS.2026-01-02T03:14:05.678", "SOXS.2026-01-02T03:04:16.678"}
+
+    # ACT
+    removed = remove_orphan_products(conn, str(tmp_path / "workspace"), None, NEW_NAME, frames)
+
+    # ASSERT
+    assert removed == [orphan.name]
+    assert not orphan.exists()
+    assert not list(orphan.parent.glob("*_preview.png"))
+    assert conn.execute("SELECT sof FROM product_frames").fetchall() == [(NEW_SOF,)]
+
+
+def test_a_retired_product_of_other_frames_is_left_alone(tmp_path: Path, log: object, conn: sqlite3.Connection) -> None:
+    # ARRANGE
+    other = _single_arm_product(tmp_path, log)
+    _row(conn, OLD_SOF, other.name, 0)
+    frames = {"SOXS.2030-01-01T00:00:00.000"}
+
+    # ACT
+    removed = remove_orphan_products(conn, str(tmp_path / "workspace"), None, NEW_NAME, frames)
+
+    # ASSERT
+    assert removed == []
+    assert other.exists()
+    assert conn.execute("SELECT COUNT(*) FROM product_frames").fetchone() == (1,)
+
+
+def test_a_product_of_a_join_sof_that_is_still_planned_is_left_alone(
+    tmp_path: Path, log: object, conn: sqlite3.Connection
+) -> None:
+    # ARRANGE
+    current = _single_arm_product(tmp_path, log, arm="NIR")
+    _row(conn, OLD_SOF, current.name, 1)
+    frames = {"SOXS.2026-01-02T03:04:16.678", "SOXS.2026-01-02T03:14:16.678"}
+
+    # ACT
+    removed = remove_orphan_products(conn, str(tmp_path / "workspace"), None, NEW_NAME, frames)
+
+    # ASSERT
+    assert removed == []
+    assert current.exists()
+
+
+def test_a_retired_row_that_still_has_the_placeholder_name_or_no_file_is_left_alone(
+    tmp_path: Path, conn: sqlite3.Connection
+) -> None:
+    # ARRANGE
+    _row(conn, OLD_SOF, OLD_SOF.replace(".sof", ".fits"), 0)
+    _row(conn, "gone.sof", "SOXS_VIS_20260102T030405_STARE_ph3.fits", 0)
+
+    # ACT
+    removed = remove_orphan_products(conn, str(tmp_path / "workspace"), None, NEW_NAME, {"SOXS.x"})
+
+    # ASSERT
+    assert removed == []
+    assert conn.execute("SELECT COUNT(*) FROM product_frames").fetchone() == (2,)
+
+
+def test_the_new_product_is_never_its_own_orphan(tmp_path: Path, log: object, conn: sqlite3.Connection) -> None:
+    # ARRANGE
+    product = _single_arm_product(tmp_path, log)
+    _row(conn, NEW_SOF, product.name, 0)
+    frames = {"SOXS.2026-01-02T03:04:05.678", "SOXS.2026-01-02T03:14:05.678"}
+
+    # ACT
+    removed = remove_orphan_products(conn, str(tmp_path / "workspace"), None, product.name, frames)
+
+    # ASSERT
+    assert removed == []
+    assert product.exists()
+
+
+def test_no_connection_removes_nothing(tmp_path: Path) -> None:
+    # ACT / ASSERT
+    assert remove_orphan_products(None, str(tmp_path), None, NEW_NAME, {"SOXS.x"}) == []
