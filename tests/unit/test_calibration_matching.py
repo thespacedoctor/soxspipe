@@ -444,6 +444,31 @@ def test_std_flux_uses_the_nearest_wide_slit_response_from_any_std_recipe():
     assert matched_files(matches) == {"stare.sof": ["resp-nod"]}
 
 
+def test_std_flux_skips_a_failed_nearer_response_for_the_nearest_passing_one():
+    # ARRANGE: THE NEAREST RESPONSE IS A NOD STANDARD THAT FAILED, AS ONE THAT SPILLS OVER THE SLIT EDGE DOES (DY-2482)
+    upstream = pd.DataFrame(
+        [
+            product(
+                "resp-nod-failed",
+                "nod_std",
+                104.0,
+                slit="SLIT5.0",
+                status="fail",
+                **{"eso pro catg": "RESP_TAB_VIS"},
+            ),
+            product("resp-stare-near", "stare_std", 90.0, slit="SLIT5.0", **{"eso pro catg": "RESP_TAB_VIS"}),
+            product("resp-stare-far", "stare_std", 20.0, slit="SLIT5.0", **{"eso pro catg": "RESP_TAB_VIS"}),
+        ]
+    )
+    downstream = pd.DataFrame([downstream_sof("nod.sof", "nod_obj", 105.0)])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["std_flux"])
+
+    # ASSERT
+    assert matched_files(matches) == {"nod.sof": ["resp-stare-near"]}
+
+
 def test_a_null_filepath_among_tied_candidates_does_not_break_the_tie_break():
     # ARRANGE
     upstream = pd.DataFrame(

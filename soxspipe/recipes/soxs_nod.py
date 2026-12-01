@@ -31,7 +31,7 @@ from soxspipe.commonutils.toolkit import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import extraction_stacking
+from .extraction_stacking import SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
 
 os.environ["TERM"] = "vt100"
 
@@ -79,6 +79,10 @@ class soxs_nod(extraction_stacking, base_recipe):
     # SAME DIFFERENCE (DY-1680). AN IMMUTABLE DEFAULT, REBOUND (NEVER MUTATED) WHEN A FLAT EXTRACTION RUNS
     # THE FLAT PASS OF A PAIR ALWAYS RUNS FIRST, AND A NEW FLAT PASS REPLACES ITS KEY BEFORE ITS NOT-FLAT PASS READS IT
     flatPassHandoffs = MappingProxyType({})
+
+    # TRUE ONCE A FLAT-FIELDED EXTRACTION REPORTS AN ORDER WHERE THE OBJECT SPILLS OVER THE SLIT EDGE (DY-2482). A
+    # STANDARD STAR THAT SPILLS MAKES A WRONG RESPONSE CURVE, SO IT FAILS THE RECIPE
+    slitEdgeSpill = False
 
     # THE UVB/VIS MASTER BIAS THAT TAKES THE BIAS PEDESTAL OUT OF THE A AND B ERRORS, OR False (DY-1390)
     masterBias = False
@@ -336,6 +340,9 @@ class soxs_nod(extraction_stacking, base_recipe):
         self.log.debug("starting the ``produce_product`` method")
 
         from soxspipe.commonutils.toolkit import quicklook_image
+
+        # A SPILL FROM AN EARLIER RUN OF THIS INSTANCE MUST NOT FAIL THIS ONE
+        self.slitEdgeSpill = False
 
         arm = self.arm
         kw = self.kw
@@ -1234,7 +1241,8 @@ class soxs_nod(extraction_stacking, base_recipe):
         - ``stackedSpectrum`` -- the stacked extraction
         - ``orderJoins`` -- the order joins of the B-A extraction, or of the A-B extraction when the B-A
           extraction found no object trace. With a ``shiftAndAdd`` plan, those of the one extraction
-        - ``forceFailure`` -- the response curve's failure flag, or False when no response was built
+        - ``forceFailure`` -- the response curve's failure flag, or True when the standard spills over the slit edge,
+          or False when no response was built
         """
         forceFailure = False
 
@@ -1316,6 +1324,9 @@ class soxs_nod(extraction_stacking, base_recipe):
                 exptime=one_frame_exposure_time([frame.header for frame in (*allFrameA, *allFrameB)], self.kw),
             )
             self.qc, self.products, forceFailure = response.get()
+            forceFailure = forceFailure or self.slitEdgeSpill
+            if self.slitEdgeSpill:
+                self.log.error(SLIT_EDGE_STANDARD_MESSAGE)
 
         return stackedSpectrum, orderJoins, forceFailure
 
@@ -2022,6 +2033,8 @@ class soxs_nod(extraction_stacking, base_recipe):
                 {**self.flatPassHandoffs, extractionKey: optimalExtractor.flatPassHandoff}
             )
         self._collect_extraction_notes(optimalExtractor, notFlattened)
+        if not notFlattened and optimalExtractor.slitEdgeOrders:
+            self.slitEdgeSpill = True
         return theseProducts, mergedSpectrumDF, orderJoins
 
     def _collect_extraction_notes(self, extractor, notFlattened):
