@@ -124,7 +124,7 @@ def wavelength_accuracy_cards(dispMapPath: Any, log: Any) -> Cards:
     ]
 
 
-def _slit_key(slitName: Any) -> str:
+def slit_key(slitName: Any) -> str:
     """*the name of a slit as the* ``spec-res`` *table keys it: stripped, without the NIR JH filter suffix*"""
     return "" if slitName is None else str(slitName).strip().removesuffix(JH_SUFFIX)
 
@@ -153,7 +153,7 @@ def spec_res_cards(arm: str, slitName: Any, settings: Any, log: Any) -> Cards:
     """
     from soxspipe.commonutils.detector_lookup import detector_lookup
 
-    slit = _slit_key(slitName)
+    slit = slit_key(slitName)
     try:
         value = int(detector_lookup(log=log, settings=settings).get(arm)["spec-res"][slit])
     except (LookupError, AttributeError, TypeError, ValueError) as error:

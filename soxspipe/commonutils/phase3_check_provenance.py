@@ -23,12 +23,12 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from soxspipe.commonutils.on_target_frames import PROVENANCE_PATTERN
 from soxspipe.commonutils.phase3_check_framework import Finding, Phase3Product, fail, register_check
 
 if TYPE_CHECKING:
     from astropy.io.fits import Header
 
-PROVENANCE_PATTERN = re.compile(r"PROV(\d+)")
 OBSERVATION_BLOCK_PATTERN = re.compile(r"OBID(\d+)")
 
 # A PER-ARM PRODUCT KEEPS THIS CARD OF ITS ARM. THE JOINED WRITER DROPS EVERY `ESO SEQ` CARD

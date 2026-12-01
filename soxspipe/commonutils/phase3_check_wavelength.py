@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import math
 
-from soxspipe.commonutils.phase3_check_framework import PRIMARY, Finding, Phase3Product, fail, register_check
+from soxspipe.commonutils.phase3_check_framework import PRIMARY, Finding, Phase3Product, fail, is_number, register_check
 
 # WHERE THESE RULES COME FROM, NAMED IN THE MESSAGES: THE STANDARD GIVES THESE KEYWORDS NO RANGE AND NO FORMULA CHECK
 WAVELENGTH_RULE = "house rule, DY-2358"
@@ -32,11 +32,6 @@ SPEC_SYE_RULE = "house rule, DY-2359"
 # SPEC_ERR IS WRITTEN AT FULL PRECISION, SO THIS ONLY ALLOWS FOR A WRITER THAT ROUNDS IT
 SPEC_ERR_TOLERANCE = 1e-4
 MIN_LINE_COUNT = 1
-
-
-def _is_number(value: object) -> bool:
-    """*return True for a finite int or float, a bool never passing as a number*"""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 @register_check
@@ -68,7 +63,7 @@ def check_wavelength_keyword_ranges(product: Phase3Product) -> list[Finding]:
     return [
         fail(f"{keyword} is {header[keyword]}, outside its allowed range ({WAVELENGTH_RULE}): it must be {text}")
         for keyword, isValid, text in rules
-        if keyword in header and _is_number(header[keyword]) and not isValid(header[keyword])
+        if keyword in header and is_number(header[keyword]) and not isValid(header[keyword])
     ]
 
 
@@ -95,7 +90,7 @@ def check_spec_err_is_lamrms_over_the_root_of_lamnlin(product: Phase3Product) ->
     """
     header = product.header(PRIMARY)
     values = [header.get(keyword) for keyword in ("LAMRMS", "LAMNLIN", "SPEC_ERR")]
-    if not all(_is_number(value) for value in values) or values[1] < MIN_LINE_COUNT:
+    if not all(is_number(value) for value in values) or values[1] < MIN_LINE_COUNT:
         return []
     lamrms, lamnlin, specErr = values
     expected = lamrms / math.sqrt(lamnlin)
@@ -131,6 +126,6 @@ def check_spec_sye_is_not_negative(product: Phase3Product) -> list[Finding]:
     ```
     """
     value = product.header(PRIMARY).get("SPEC_SYE")
-    if not _is_number(value) or value >= 0:
+    if not is_number(value) or value >= 0:
         return []
     return [fail(f"SPEC_SYE is {value}, outside its allowed range ({SPEC_SYE_RULE}): it must be at least 0")]

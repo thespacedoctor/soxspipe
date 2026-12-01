@@ -21,14 +21,13 @@ Date Created
 
 from __future__ import annotations
 
-import math
-
 from soxspipe.commonutils.barycentric_correction import BARYCENTRIC_FRAME, BARYCOR_CARD, HELICOR_CARD, SPECSYS_CARD
 from soxspipe.commonutils.phase3_check_framework import (
     PRIMARY,
     Finding,
     Phase3Product,
     fail,
+    is_number,
     is_phase3_product,
     register_check,
     warn,
@@ -38,11 +37,6 @@ BARYCENTRIC_RULE = "house rule, DY-2361"
 
 # THE EARTH MOVES AT UP TO ABOUT 30.3 KM/S ABOUT THE BARYCENTRE, AND ITS ROTATION ADDS UP TO 0.5 KM/S AT LA SILLA
 MAX_VELOCITY_KMS = 31.0
-
-
-def _is_number(value: object) -> bool:
-    """*return True for a finite int or float, a bool never passing as a number*"""
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 @register_check
@@ -101,7 +95,7 @@ def check_velocity_cards_are_within_the_earths_motion(product: Phase3Product) ->
         if keyword not in header:
             continue
         value = header[keyword]
-        if not _is_number(value):
+        if not is_number(value):
             findings.append(fail(f"{keyword} is {value!r}, it must be a number ({BARYCENTRIC_RULE})"))
         elif abs(value) > MAX_VELOCITY_KMS:
             findings.append(
