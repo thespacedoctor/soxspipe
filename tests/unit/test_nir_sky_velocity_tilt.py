@@ -29,7 +29,7 @@ from soxspipe.commonutils.nir_sky_velocity import (
     sky_velocity,
     velocity_fit_rms_px,
 )
-from soxspipe.commonutils.sky_shift_error import NIR_VELOCITY_BASIS, nir_shift_error_for
+from soxspipe.commonutils.sky_shift_error import NIR_VELOCITY_BASIS, NIR_VELOCITY_OFFSET_BASIS, nir_shift_error_for
 
 pytestmark = pytest.mark.unit
 
@@ -60,10 +60,12 @@ def _geometry(dispersionSign: float = -1.0) -> dict[int, order_geometry]:
     }
 
 
-def _lines(tiltsPx=None, offsetsPx=None, nLines=None, noisePx=0.01, seed=5) -> pd.DataFrame:
+def _lines(tiltsPx=None, offsetsPx=None, nLines=None, noisePx=0.01, seed=5, scaleChange=0.0) -> pd.DataFrame:
     """*matched lines moved by ``TRUTH``, and by a tilt and an offset of their own on the orders that have one*
 
-    ``nLines`` maps an order to its number of lines, 20 for an order that is not named.
+    ``nLines`` maps an order to its number of lines, 20 for an order that is not named. ``scaleChange`` is the fraction
+    by which the pixel scale of a row changes from the middle of its order to either end, as the scale does along an
+    order.
     """
     tiltsPx = {} if tiltsPx is None else tiltsPx
     offsetsPx = {} if offsetsPx is None else offsetsPx
@@ -75,12 +77,25 @@ def _lines(tiltsPx=None, offsetsPx=None, nLines=None, noisePx=0.01, seed=5) -> p
         scale = geometry.medianPixelScaleNm
         t = np.linspace(-0.9, 0.9, n)
         observed = geometry.centreNm + t * geometry.halfRangeNm
-        ownNm = scale * (offsetsPx.get(o, 0.0) + tiltsPx.get(o, 0.0) * t)
-        catalogue = observed * (1.0 + TRUTH.fraction_at(observed)) + ownNm + rng.normal(0.0, noisePx * scale, n)
+        rowScale = scale * (1.0 + scaleChange * t)
+        ownNm = rowScale * (offsetsPx.get(o, 0.0) + tiltsPx.get(o, 0.0) * t)
+        catalogue = observed * (1.0 + TRUTH.fraction_at(observed)) + ownNm + rng.normal(0.0, noisePx * rowScale, n)
         frames.append(
-            pd.DataFrame({"order": o, "catalogueNm": catalogue, "observedNm": observed, "pixelScaleNm": scale})
+            pd.DataFrame({"order": o, "catalogueNm": catalogue, "observedNm": observed, "pixelScaleNm": rowScale})
         )
     return pd.concat(frames, ignore_index=True)
+
+
+# A TILT OF 0.1 px ON ORDER 15 IS A VELOCITY OF ABOUT 1e-5 AT THE ORDER ENDS, SO ANY REAL TERM IS ABOVE THIS
+MIN_OWN_CHANGE = 2.0e-6
+
+
+def _own_change(result, order: int) -> float:
+    """*the largest difference (unitless velocity) of an order's own velocity from the shared one over the order*"""
+    geometry = _geometry()[order]
+    grid = geometry.centreNm + np.linspace(-1.0, 1.0, 9) * geometry.halfRangeNm
+    own = result.corrections[order].velocity.fraction_at(grid)
+    return float(np.max(np.abs(own - result.velocity.fraction_at(grid))))
 
 
 def _leftover_px(result, lines: pd.DataFrame, order: int) -> float:
@@ -185,8 +200,10 @@ def test_orders_below_the_setting_keep_the_shared_velocity_only():
 
     # ASSERT
     for order in ORDERS:
-        isTilted = order >= FIRST_TILTED_ORDER
-        assert (result.corrections[order].velocity != result.velocity) == isTilted
+        if order >= FIRST_TILTED_ORDER:
+            assert _own_change(result, order) > MIN_OWN_CHANGE
+        else:
+            assert result.corrections[order].velocity == result.velocity
 
 
 def test_a_higher_setting_leaves_the_orders_below_it_on_the_shared_velocity():
@@ -197,7 +214,8 @@ def test_a_higher_setting_leaves_the_orders_below_it_on_the_shared_velocity():
     result = fit_velocity_model(lines, _geometry(), sky_tuning_settings(ownCorrectionOrders=(), ownTiltMinOrder=18))
 
     # ASSERT
-    assert [o for o in ORDERS if result.corrections[o].velocity != result.velocity] == [18, 19]
+    assert [o for o in ORDERS if _own_change(result, o) > MIN_OWN_CHANGE] == [18, 19]
+    assert all(result.corrections[o].velocity == result.velocity for o in ORDERS if o < 18)
 
 
 def test_the_tilt_follows_the_velocity_polynomial_degree():
@@ -350,10 +368,95 @@ def test_the_result_lines_carry_the_model_with_the_offsets_and_slopes():
     assert result.nLines == len(lines)
 
 
+# THE CORRECTION THAT IS APPLIED IS THE MODEL THAT WAS FITTED
+
+
+@pytest.mark.parametrize("dispersionSign", [-1.0, 1.0])
+def test_the_applied_correction_is_the_fitted_model_at_every_line(dispersionSign):
+    # ARRANGE: THE PIXEL SCALE CHANGES BY 30 % ALONG EVERY ORDER, SO THE px PER UNIT VELOCITY CHANGES ALONG IT TOO
+    lines = _lines(tiltsPx=TILTS_PX, offsetsPx={16: 0.5, 18: -0.6}, scaleChange=0.3)
+    geometry = _geometry(dispersionSign)
+
+    # ACT
+    result = fit_velocity_model(lines, geometry, TILT)
+
+    # ASSERT
+    fitted = result.lines
+    for order, correction in result.corrections.items():
+        rows = fitted[fitted["order"] == order]
+        appliedNm = correction.correction_nm(rows["observedNm"].to_numpy(), rows["pixelScaleNm"].to_numpy())
+        appliedPx = -np.sign(geometry[order].dispersionNmPerPx) * appliedNm / rows["pixelScaleNm"].to_numpy()
+        assert appliedPx == pytest.approx(rows["modelPx"].to_numpy(), abs=1e-9)
+
+
+# THE FIT RMS GUARD AND THE ERROR OF A TILTED ORDER (DY-2502, RULING OF THE REVIEW)
+
+
+@pytest.mark.parametrize(
+    ("offsetsPx", "developFallsBack"),
+    [
+        ({17: 1.5}, False),
+        ({15: -2.0, 16: -1.0, 17: 0.0, 18: 1.0, 19: 2.0}, True),
+        ({15: -2.5, 16: -1.5, 17: 1.5, 18: 2.5, 19: -0.5}, True),
+    ],
+)
+def test_a_frame_that_develop_sends_to_fallback_still_falls_back_with_the_tilt_on(offsetsPx, developFallsBack):
+    # ARRANGE: THE GUARD JUDGES THE SHARED VELOCITY ALONE, SO AN OFFSET THAT THE OWN TERMS COULD ABSORB DOES NOT HIDE IT
+    lines = _lines(offsetsPx=offsetsPx)
+
+    # ACT
+    tilted = fit_velocity_model(lines, _geometry(), TILT)
+    shared = fit_velocity_model(lines, _geometry(), NO_TILT)
+
+    # ASSERT
+    assert (shared.fallbackReason is not None) is developFallsBack
+    assert (tilted.fallbackReason is not None) is developFallsBack
+    if developFallsBack:
+        assert tilted.fallbackReason == shared.fallbackReason
+        assert tilted.corrections == {}
+
+
+def test_a_real_offset_of_one_order_leaves_the_fit_in_place_and_is_absorbed_by_the_order():
+    # ARRANGE
+    lines = _lines(offsetsPx={17: 1.5})
+
+    # ACT
+    result = fit_velocity_model(lines, _geometry(), TILT)
+
+    # ASSERT
+    assert result.fallbackReason is None
+    assert result.corrections[17].perOrderOffsetPx == pytest.approx(1.5, abs=0.1)
+    assert _leftover_px(result, lines, 17) < 0.1
+
+
+def test_a_tilted_order_with_an_offset_carries_the_standard_error_of_that_offset():
+    # ARRANGE
+    lines = _lines(offsetsPx={17: 0.8})
+
+    # ACT
+    result = fit_velocity_model(lines, _geometry(), TILT)
+
+    # ASSERT
+    assert result.corrections[17].offsetErrorPx > 0.0
+    assert result.corrections[16].offsetErrorPx > 0.0
+    assert result.corrections[14].offsetErrorPx is None
+
+
+def test_an_order_with_too_few_lines_for_an_offset_has_no_offset_error():
+    # ARRANGE
+    lines = _lines(nLines={17: MIN_OFFSET_LINES - 1})
+
+    # ACT
+    result = fit_velocity_model(lines, _geometry(), TILT)
+
+    # ASSERT
+    assert result.corrections[17].offsetErrorPx is None
+
+
 # THE QC AND ERROR CARDS
 
 
-def test_a_tilted_order_is_still_a_global_order_with_no_offset_error_of_its_own():
+def test_a_tilted_order_is_still_a_global_order():
     # ARRANGE
     lines = _lines(tiltsPx=TILTS_PX)
 
@@ -363,11 +466,10 @@ def test_a_tilted_order_is_still_a_global_order_with_no_offset_error_of_its_own(
     # ASSERT
     correction = result.corrections[16]
     assert correction.source == SOURCE_GLOBAL
-    assert correction.offsetErrorPx is None
-    assert correction.velocity != result.velocity
+    assert _own_change(result, 16) > MIN_OWN_CHANGE
 
 
-def test_the_error_of_a_tilted_order_is_the_scatter_about_the_velocity_and_tilts_times_its_dispersion():
+def test_the_error_of_a_tilted_order_adds_the_offset_error_in_quadrature_to_the_scatter_times_its_dispersion():
     # ARRANGE
     lines = _lines(tiltsPx=TILTS_PX)
     result = fit_velocity_model(lines, _geometry(), TILT)
@@ -383,6 +485,23 @@ def test_the_error_of_a_tilted_order_is_the_scatter_about_the_velocity_and_tilts
 
     # ASSERT
     assert rmsPx == pytest.approx(math.sqrt(np.mean(aboutModelPx**2)))
+    assert error.basis == NIR_VELOCITY_OFFSET_BASIS
+    expectedPx = math.hypot(rmsPx, correction.offsetErrorPx)
+    assert error.valueNm == pytest.approx(expectedPx * abs(correction.geometry.dispersionNmPerPx))
+
+
+def test_the_error_of_an_order_below_the_setting_is_the_scatter_alone():
+    # ARRANGE
+    result = fit_velocity_model(_lines(tiltsPx=TILTS_PX), _geometry(), TILT)
+    correction = result.corrections[13]
+    rmsPx = velocity_fit_rms_px(result)
+
+    # ACT
+    error = nir_shift_error_for(
+        correction.source, correction.offsetErrorPx, correction.geometry.dispersionNmPerPx, rmsPx, None, True
+    )
+
+    # ASSERT
     assert error.basis == NIR_VELOCITY_BASIS
     assert error.valueNm == pytest.approx(rmsPx * abs(correction.geometry.dispersionNmPerPx))
 

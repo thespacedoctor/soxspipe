@@ -28,6 +28,7 @@ from .sky_shift_error import (
     NIR_OFFSET_BASIS,
     NIR_UNTUNED_BASIS,
     NIR_VELOCITY_BASIS,
+    NIR_VELOCITY_OFFSET_BASIS,
     SOURCE_GLOBAL,
     SOURCE_OWN_OFFSET,
     SOURCE_OWN_SEED,
@@ -122,6 +123,7 @@ NIR_ERROR_COMMENTS = {
     NIR_OFFSET_BASIS: "SE of own offset",
     NIR_FIT_BASIS: "global-fit rms",
     NIR_VELOCITY_BASIS: "velocity-fit rms",
+    NIR_VELOCITY_OFFSET_BASIS: "velocity rms + offset SE",
     NIR_UNTUNED_BASIS: ERROR_UNTUNED_COMMENT,
 }
 

@@ -700,7 +700,7 @@ def _order_offsets(lineOrders: np.ndarray, residual: np.ndarray) -> dict[int, or
     return offsets
 
 
-def _fit_with_offsets(design, y, lineOrders, clipSigma, offsetOrders=None):
+def _fit_with_offsets(design, y, lineOrders, clipSigma, offsetOrders=None, lineScale=None):
     """*fit the global model and the per-order offsets in turn; return the coefficients, kept lines and offsets*
 
     The first fit has no offsets and clips an order that sits far from the others. Each round then takes the offsets
@@ -710,11 +710,16 @@ def _fit_with_offsets(design, y, lineOrders, clipSigma, offsetOrders=None):
     ``offsetOrders`` limits the orders that keep an offset (DY-2502). The offsets are still judged against the scatter
     of every order. *None* lets every order have one.
 
+    ``lineScale`` is the factor by which a line feels its order's offset (DY-2502): the offset is judged on the
+    residuals divided by it, and the line carries ``lineScale`` times the offset. *None* is 1 for every line, which is
+    the pixel model.
+
     **Return:**
 
     - ``(coefficients, kept, offsets)`` -- ``offsets`` is ``{order: order_offset}`` of the last round. *None* if the
       design matrix is rank-deficient
     """
+    scale = np.ones(len(y)) if lineScale is None else lineScale
     fit = robust_fit(design, y, clipSigma)
     offsets = {}
     for _ in range(OFFSET_ITERATIONS):
@@ -722,10 +727,10 @@ def _fit_with_offsets(design, y, lineOrders, clipSigma, offsetOrders=None):
             return None
         offsets = {
             o: offset
-            for o, offset in _order_offsets(lineOrders, y - design @ fit[0]).items()
+            for o, offset in _order_offsets(lineOrders, (y - design @ fit[0]) / scale).items()
             if offsetOrders is None or o in offsetOrders
         }
-        offsetPx = _offsets_px(offsets, lineOrders)
+        offsetPx = scale * _offsets_px(offsets, lineOrders)
         fit = robust_fit(design, y - offsetPx, clipSigma)
     if fit is None:
         return None

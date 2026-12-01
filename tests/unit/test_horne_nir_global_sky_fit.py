@@ -111,9 +111,11 @@ def test_the_orders_of_the_setting_keep_a_pixel_correction_and_every_other_order
     assert corrections[12].velocity is not None
 
 
-def test_by_default_orders_11_and_12_keep_a_pixel_correction_and_every_other_order_takes_the_velocity(log, tmp_path):
+def test_orders_11_and_12_keep_a_pixel_correction_and_every_other_order_takes_the_velocity_with_the_tilt_off(
+    log, tmp_path
+):
     # ARRANGE: THE DEFAULT NAMES ORDERS 10, 11 AND 12 (DY-2498), AND THE SCENE HOLDS ORDERS 11 TO 18. THE TILT OF THE
-    # RED ORDERS (DY-2502) IS OFF, SO THE VELOCITY ORDERS SHARE ONE VELOCITY
+    # RED ORDERS (DY-2502) IS SWITCHED OFF, SO THE VELOCITY ORDERS SHARE ONE VELOCITY
     extractor = build_extractor(log, tmp_path, sky_tuning={"own-tilt-min-order": None})
 
     # ACT

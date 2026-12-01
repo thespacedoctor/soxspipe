@@ -16,6 +16,7 @@ handling and the ``SPEC_SYE`` rule.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -23,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 from astropy.io import fits
 
 from soxspipe.commonutils import nir_sky_refit, nir_sky_velocity
@@ -46,7 +48,8 @@ GENUINE_OFFSETS = {OFFSET_ORDER: 8.0}
 OWN_ORDER = 11
 # THESE TESTS TAKE ORDER 12 AS A VELOCITY ORDER (ORDER 12 HAS AN 8 px OFFSET IN SOME, SO ITS OFFSET IS WHAT MAKES THE
 # VELOCITY FIT FALL BACK), WHICH WAS THE own-correction-orders DEFAULT [10, 11] UNTIL DY-2498 ADDED ORDER 12
-VELOCITY_ORDER_12_TUNING = {"own-correction-orders": [10, 11]}
+# THE TILT OF THE RED ORDERS (DY-2502) IS OFF, SO THESE TESTS SEE ONE SHARED VELOCITY; THE TESTS OF THE TILT SET IT
+VELOCITY_ORDER_12_TUNING = {"own-correction-orders": [10, 11], "own-tilt-min-order": None}
 
 
 def _extractor(log: object, tmp_path: Path, sky_tuning: dict | None = None, **kwargs) -> horne_extraction:
@@ -244,6 +247,35 @@ def test_an_own_correction_order_with_an_offset_has_that_offsets_standard_error_
         assert _errors(extractor)[order] == pytest.approx(
             _velocity_rms_px(results[0]) * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS
         )
+
+
+def test_a_tilted_order_adds_the_standard_error_of_its_own_offset_to_the_velocity_fit_rms(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE SHIPPED DEFAULT BLOCK, WHICH GIVES ORDERS 15 AND UP AN OFFSET AND A SLOPE OF THEIR OWN (DY-2502)
+    block = yaml.safe_load((Path(nir_sky_refit.__file__).parent.parent / "soxs_default_settings.yaml").read_text())
+    shipped = block["soxs-stare"]["nir"]["sky-tuning"]
+    extractor = build_extractor(log, tmp_path, sky_tuning={**shipped, "own-correction-orders": [10, 11]})
+    results = _spy_fit_results(monkeypatch)
+
+    # ACT
+    _tune(extractor, build_orders(offsets={17: 1.0}))
+
+    # ASSERT
+    corrections = extractor.skyCorrections
+    rmsPx = _velocity_rms_px(results[0])
+    tilted = [o for o in ORDERS if o >= 15]
+    assert tilted
+    for order in tilted:
+        assert corrections[order].velocity != corrections[13].velocity
+        expectedPx = math.hypot(rmsPx, corrections[order].offsetErrorPx)
+        assert _errors(extractor)[order] == pytest.approx(expectedPx * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS)
+        assert qc_by_name(extractor, f"SKY SHIFT O{order} SRC")["qc_value"] == "model"
+        assert qc_by_name(extractor, f"SKY SHIFT O{order} ERR")["qc_comment"] == "velocity rms + offset SE"
+    for order in (o for o in ORDERS if o not in tilted and o != OWN_ORDER):
+        assert corrections[order].velocity == corrections[13].velocity
+        assert _errors(extractor)[order] == pytest.approx(rmsPx * ABSOLUTE_DISPERSION, abs=10**-ERROR_DECIMALS)
+        assert qc_by_name(extractor, f"SKY SHIFT O{order} ERR")["qc_comment"] == "velocity-fit rms"
 
 
 def test_an_order_that_keeps_its_own_measured_shift_has_the_fit_rms_times_the_dispersion(
