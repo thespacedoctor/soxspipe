@@ -630,9 +630,12 @@ def test_an_arm_filter_selects_only_the_single_arm_join_sofs_of_that_arm_and_say
     assert any("VISNIR" in message and "arm filter" in message for message in infos)
 
 
-def _other_session_join_sof(organiser, sof: str, filepaths: list[str], *, withSetsRow: bool = True) -> None:
+def _other_session_join_sof(
+    organiser, sof: str, filepaths: list[str], *, withSetsRow: bool = True, withProductRow: bool = True
+) -> None:
     """Give a second session a join SOF that lists `filepaths`, and the shared rows that go with it."""
-    _insert(organiser, "product_frames", [{"file": f"{sof}.fits", "sof": sof, "recipe": "join", "complete": 1}])
+    if withProductRow:
+        _insert(organiser, "product_frames", [{"file": f"{sof}.fits", "sof": sof, "recipe": "join", "complete": 1}])
     if withSetsRow:
         _insert(organiser, "raw_frame_sets", [{"sof": sof, "recipe": "join", "complete": 1}])
     organiser._ensure_session_database_objects("other")
@@ -710,7 +713,11 @@ def test_reduce_all_skips_the_join_sofs_leaves_their_status_alone_and_says_so_on
     _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
     _build(organiser)
     organiser.conn.execute(f"UPDATE product_frames SET {STATUS_COLUMN} = 'fail' WHERE recipe = 'join'")  # noqa: S608
-    organiser.conn.commit()
+    _insert(
+        organiser,
+        "raw_frame_sets",
+        [{"sof": "offset.sof", "recipe": "offset_obj", "recipe_order": 14, "complete": 1}],
+    )
     ranRecipes: list[str] = []
     monkeypatch.setattr(commonutils, "data_organiser", _RecordingOrganiser)
     monkeypatch.setattr(
@@ -732,8 +739,41 @@ def test_reduce_all_skips_the_join_sofs_leaves_their_status_alone_and_says_so_on
     collection.reduce()
 
     # ASSERT
-    assert "join" not in ranRecipes
+    assert ranRecipes == ["offset"]
     assert [row[STATUS_COLUMN] for row in _rows(organiser, "product_frames")] == ["fail"]
     skipped = [message for level, message in log.messages if "soxs-join recipe exists" in message]
     assert len(skipped) == 1
     assert "DY-2372" in skipped[0]
+
+
+def test_a_broken_join_sof_this_session_drops_keeps_its_rows_while_another_session_lists_it(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    brokenSof = "20231231T010101_VIS_JOIN_STARE_OTHER.sof"
+    _other_session_join_sof(organiser, brokenSof, ["./o.fits"], withSetsRow=False)
+    _insert(
+        organiser,
+        f"sof_map_{SESSION}",
+        [{"file": "o.fits", "tag": "T", "sof": brokenSof, "filepath": "./o.fits", "complete": 1}],
+    )
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    assert len(_rows(organiser, "product_frames", f"sof = '{brokenSof}'")) == 1  # noqa: S608
+    assert len(_rows(organiser, "sof_map_other", f"sof = '{brokenSof}'")) == 1  # noqa: S608
+
+
+def test_a_name_another_session_holds_only_a_set_row_for_is_not_taken_by_this_session(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    takenName = "20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"
+    _other_session_join_sof(organiser, takenName, ["./reduced/other/different.fits"], withProductRow=False)
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    [name] = _join_sof_files(organiser)
+    assert name != takenName

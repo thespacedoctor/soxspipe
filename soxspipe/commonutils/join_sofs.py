@@ -515,8 +515,8 @@ def read_known_names(conn: sqlite3.Connection, sofMapTable: str) -> tuple[dict[f
         paths: dict[str, set[str]] = defaultdict(set)
         for sof, filepath in cursor.execute(
             f"SELECT sof, filepath FROM {table} WHERE sof IN "  # noqa: S608
-            "(SELECT sof FROM product_frames WHERE recipe = ?)",
-            (JOIN_RECIPE,),
+            "(SELECT sof FROM product_frames WHERE recipe = ? UNION SELECT sof FROM raw_frame_sets WHERE recipe = ?)",
+            (JOIN_RECIPE, JOIN_RECIPE),
         ):
             paths[sof].add(filepath)
         existingNames.update({frozenset(filepaths): sof for sof, filepaths in paths.items()})
@@ -714,7 +714,8 @@ def write_join_plans(conn: sqlite3.Connection, plans: list[join_plan], sofMapTab
     lines of the SOFs it wants, rewritten at every build, as the merged spectra they list can move. A join SOF that
     this session lists and no longer wants is set incomplete, unless another session lists it too. A join SOF no
     session of this build touches is left alone. A SOF of this session with a row in one table and not the other is a
-    broken write: its rows are deleted and written again. Another session's broken rows are not touched.
+    broken write: its rows are deleted and written again, unless it is no longer wanted and another session lists it.
+    Another session's broken rows are not touched.
     A failure rolls back every change.
 
     **Key Arguments:**
@@ -745,6 +746,8 @@ def write_join_plans(conn: sqlite3.Connection, plans: list[join_plan], sofMapTab
             )
         }
         broken = (inProducts ^ inSets) & (listed | wanted)
+        abandoned = broken - wanted
+        broken -= _listed_by_other_sessions(cursor, sofMapTable, abandoned)
         for table in ("product_frames", "raw_frame_sets"):
             cursor.executemany(
                 f"DELETE FROM {table} WHERE recipe = ? AND sof = ?",  # noqa: S608
