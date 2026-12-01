@@ -17,25 +17,31 @@ Date Created
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.file_checksum import md5_of_file
 from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE
-from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT, COUNTS_UNIT, WAVE_UNIT
+from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT, COUNTS_UNIT, WAVE_MEDIUM, WAVE_UNIT
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA
-from soxspipe.commonutils.spectrum_columns import ERR_COLUMN, FLUX_COLUMN, WAVE_COLUMN
-from soxspipe.commonutils.spectrum_names import preview_file_name
+from soxspipe.commonutils.spectrum_columns import ERR_COLUMN, EXPOSURE_COLUMN, FLUX_COLUMN, WAVE_COLUMN
+from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, preview_file_name
 
 if TYPE_CHECKING:
+    from astropy.io.fits import Header
     from matplotlib.figure import Figure
 
     from soxspipe.commonutils.phase3_spectrum import phase3_spectrum
 
 # THE CATEGORY OF THE PREVIEW IN THE ASSOCIATION CARDS OF THE PRODUCT (ASSOC1, DY-2299)
 PREVIEW_CATEGORY = "ANCILLARY.PREVIEW"
-PH3_STEM_SUFFIX = "_ph3"
+# THE HEADER CARDS THE TITLE READS: THE TARGET, AND THE ARM OF A SINGLE-ARM PRODUCT (A JOINED PRODUCT HAS NO SEQ CARDS)
+FLUXCAL_CARD = "FLUXCAL"
+OBJECT_CARD = "OBJECT"
+ARM_CARD = "ESO SEQ ARM"
+JOINED_ARM_LABEL = "UV-VIS + NIR"
+TITLE_SEPARATOR = " | "
 # THE SIZE OF THE PICTURE IN INCHES AND ITS RESOLUTION, WHICH GIVE A 1200 BY 480 PIXEL PNG
 FIGURE_SIZE_INCHES = (10.0, 4.0)
 FIGURE_DPI = 120
@@ -87,7 +93,7 @@ class preview_file:
 
 def _is_calibrated(projection: phase3_spectrum) -> bool:
     """*read from the ``FLUXCAL`` card of the projection whether ``FLUX`` holds a physical flux or counts*"""
-    return {keyword: value for keyword, value, _ in projection.cards}["FLUXCAL"] == FLUXCAL_ABSOLUTE
+    return projection.card_value(FLUXCAL_CARD) == FLUXCAL_ABSOLUTE
 
 
 def preview_curves(projection: phase3_spectrum) -> curve_arrays:
@@ -142,16 +148,57 @@ def _y_limits(curves: curve_arrays) -> tuple[float, float]:
     return low - margin, high + margin
 
 
-def preview_figure(projection: phase3_spectrum, title: str) -> Figure:
-    """*draw the one-panel figure: ``FLUX`` as a line with its ``ERR`` band, against ``WAVE``*
+def preview_title(projection: phase3_spectrum, header: Header) -> str:
+    """*the title of the preview: the object, the arm and the flux calibration state of the product*
 
-    The axis labels name the columns and their units, from the unit constants of ``phase3_spectrum``: the calibrated
-    flux unit when a response was applied, counts otherwise. Bins with a ``QUAL`` flag are marked with a dot.
+    The title reads ``<OBJECT> | <arm> | FLUXCAL <state>``, for example ``HD 12345 | NIR | FLUXCAL ABSOLUTE``. A joined
+    product, the one with an ``EXPOSURE`` column, has the arm ``UV-VIS + NIR``; a single-arm product has the value of
+    its ``ESO SEQ ARM`` card. The state is the ``FLUXCAL`` value of the projection.
 
     **Key Arguments:**
 
     - ``projection`` -- the ``phase3_spectrum`` of the product
-    - ``title`` -- the title of the panel
+    - ``header`` -- the primary header of the product, with ``OBJECT`` and, for a single-arm product, ``ESO SEQ ARM``
+
+    **Return:**
+
+    - ``title`` -- the title text
+
+    **Raises:**
+
+    - ``ValueError`` -- if the header lacks ``OBJECT``, or ``ESO SEQ ARM`` on a single-arm product
+
+    **Usage:**
+
+    ```python
+    title = preview_title(projection, primaryHeader)
+    ```
+    """
+    objectName = header.get(OBJECT_CARD)
+    if not objectName:
+        raise ValueError(f"The header has no {OBJECT_CARD} card, so the preview has no object to name.")
+    if EXPOSURE_COLUMN in projection.table.colnames:
+        arm = JOINED_ARM_LABEL
+    else:
+        arm = header.get(ARM_CARD)
+        if not arm:
+            raise ValueError(
+                f"The header of a single-arm product needs a {ARM_CARD} card, so the preview can name the arm."
+            )
+    return TITLE_SEPARATOR.join([str(objectName), str(arm), f"{FLUXCAL_CARD} {projection.card_value(FLUXCAL_CARD)}"])
+
+
+def preview_figure(projection: phase3_spectrum, header: Header) -> Figure:
+    """*draw the one-panel figure: ``FLUX`` as a line with its ``ERR`` band, against ``WAVE``*
+
+    The axis labels name the columns and their units, from the unit constants of ``phase3_spectrum``: the calibrated
+    flux unit when a response was applied, counts otherwise, and the wavelength medium. Bins with a ``QUAL`` flag are
+    marked with a dot.
+
+    **Key Arguments:**
+
+    - ``projection`` -- the ``phase3_spectrum`` of the product
+    - ``header`` -- the primary header of the product, which gives the title (see ``preview_title``)
 
     **Return:**
 
@@ -159,18 +206,19 @@ def preview_figure(projection: phase3_spectrum, title: str) -> Figure:
 
     **Raises:**
 
-    - ``ValueError`` -- if no bin has a finite flux and error to draw
+    - ``ValueError`` -- if no bin has a finite flux and error to draw, or the header lacks a card the title needs
 
     **Usage:**
 
     ```python
-    figure = preview_figure(projection, "SOXS_20260112T012345_STARE_ph3")
+    figure = preview_figure(projection, primaryHeader)
     ```
     """
     import numpy as np
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
+    title = preview_title(projection, header)
     curves = preview_curves(projection)
     if not np.isfinite(curves.flux).any():
         raise ValueError("The spectrum has no bin with a finite flux and error, so there is nothing to draw.")
@@ -199,24 +247,26 @@ def preview_figure(projection: phase3_spectrum, title: str) -> Figure:
         )
     axes.set_xlim(curves.wave[0], curves.wave[-1])
     axes.set_ylim(*_y_limits(curves))
-    axes.set_xlabel(f"{WAVE_COLUMN} ({WAVE_UNIT}, air)")
+    axes.set_xlabel(f"{WAVE_COLUMN} ({WAVE_UNIT}, {WAVE_MEDIUM})")
     axes.set_ylabel(f"{FLUX_COLUMN} ({fluxUnit})")
     axes.set_title(title)
     axes.legend(loc="upper right", frameon=False)
     return figure
 
 
-def write_preview_png(projection: phase3_spectrum, ph3Path: Path | str) -> preview_file:
+def write_preview_png(projection: phase3_spectrum, ph3Path: Path | str, header: Header) -> preview_file:
     """*write the PNG preview of a Phase 3 product beside it, and return the values of its association cards*
 
     The file is named ``<ph3 stem>_preview.png`` and replaces one that is already there. The projection serves single
     arm and joined products alike: it holds the table that is written to the product, so no file is read back. The
     association cards are not written here; the caller sets ``ASSON1``, ``ASSOC1`` and ``ASSOM1`` from the result.
+    A failed product (``..._ph3_FAILED``) gets no preview.
 
     **Key Arguments:**
 
     - ``projection`` -- the ``phase3_spectrum`` of the product
     - ``ph3Path`` -- the path of the Phase 3 product, a file name that ends in ``_ph3.fits``. The file need not exist
+    - ``header`` -- the primary header of the product, which gives the title (see ``preview_title``)
 
     **Return:**
 
@@ -225,23 +275,29 @@ def write_preview_png(projection: phase3_spectrum, ph3Path: Path | str) -> previ
 
     **Raises:**
 
-    - ``ValueError`` -- if the file name of the product does not end in ``_ph3``, or no bin can be drawn
+    - ``ValueError`` -- if the file name is that of a failed product or does not end in ``_ph3``, no bin can be
+      drawn, or the header lacks a card the title needs
 
     **Usage:**
 
     ```python
-    preview = write_preview_png(projection, "/path/to/SOXS_20260112T012345_STARE_ph3.fits")
-    header["ASSON1"], header["ASSOC1"], header["ASSOM1"] = preview.name, preview.category, preview.md5
+    preview = write_preview_png(projection, "/path/to/SOXS_20260112T012345_STARE_ph3.fits", primaryHeader)
+    primaryHeader["ASSON1"], primaryHeader["ASSOC1"], primaryHeader["ASSOM1"] = (
+        preview.name,
+        preview.category,
+        preview.md5,
+    )
     ```
     """
     ph3Path = Path(ph3Path)
-    if not ph3Path.stem.endswith(PH3_STEM_SUFFIX):
+    if ph3Path.stem.endswith(FAILED_SUFFIX):
+        raise ValueError(f"The product {ph3Path.name!r} is a failed product ({FAILED_SUFFIX}), so it gets no preview.")
+    if not ph3Path.stem.endswith(PHASE3_STEM_SUFFIX):
         raise ValueError(
-            f"The Phase 3 product {ph3Path.name!r} has no {PH3_STEM_SUFFIX} stem, so it has no preview name."
+            f"The Phase 3 product {ph3Path.name!r} has no {PHASE3_STEM_SUFFIX} stem, so it has no preview name."
         )
-    figure = preview_figure(projection, ph3Path.stem)
+    figure = preview_figure(projection, header)
     path = ph3Path.with_name(preview_file_name(ph3Path.stem))
     # NO SOFTWARE CHUNK, SO THE BYTES (AND THE MD5) DO NOT CHANGE WITH THE MATPLOTLIB VERSION STRING
     figure.savefig(path, format="png", metadata={"Software": None})
-    md5 = hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
-    return preview_file(path=path, name=path.name, category=PREVIEW_CATEGORY, md5=md5)
+    return preview_file(path=path, name=path.name, category=PREVIEW_CATEGORY, md5=md5_of_file(path))
