@@ -93,6 +93,8 @@ def _patch_extraction_collaborators(
 
     class RecordingExtractor:
         noddingSequence = ""
+        # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
+        orderPixelTable = None
         extractionNotes: list = []
         slitEdgeOrders: list = []
 

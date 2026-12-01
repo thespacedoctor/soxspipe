@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -112,3 +113,31 @@ def calibrate_spectrum(
 ) -> Table:
     """Run ``calibrate`` on ``spectrum`` and return the table it hands to the writer."""
     return calibrate_and_capture_write(tmp_path, log, monkeypatch, spectrum, **options)["tables"][0]
+
+
+def fake_flux_calibrator(recipe: Any, calls: list[str]) -> type:
+    """A flux calibrator that records its calls and overwrites the spectrum table, as the real one does."""
+
+    class FakeFluxCalibrator:
+        def __init__(self, **_: object) -> None:
+            calls.append("flux_calibrator")
+
+        def calibrate(self) -> tuple[str, pd.DataFrame]:
+            calls.append("calibrate")
+            filePath = Path(recipe.productDir) / recipe.filenameTemplate.replace(".fits", "_SPECTRUM.fits")
+            Table({"WAVE": [500.0], "FLUX": [2.5], "SNR": [9.0]}).write(filePath, overwrite=True)
+            return str(filePath), pd.DataFrame(
+                {
+                    "soxspipe_recipe": [],
+                    "product_label": [],
+                    "file_name": [],
+                    "file_type": [],
+                    "obs_date_utc": [],
+                    "reduction_date_utc": [],
+                    "product_desc": [],
+                    "file_path": [],
+                    "label": [],
+                }
+            )
+
+    return FakeFluxCalibrator

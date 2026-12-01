@@ -29,6 +29,8 @@ from soxspipe.commonutils.toolkit import utcnow_string
 from soxspipe.commonutils.barycentric_correction import with_soxs_velocity_cards
 from soxspipe.commonutils.wavelength_keywords import with_merged_spectrum_cards
 
+from .rectified_2d_output import rectified_2d_output
+
 if TYPE_CHECKING:
     import numpy as np
     import pandas as pd
@@ -92,7 +94,7 @@ def median_stack_variance(spectra: pd.DataFrame, groupKeys: np.ndarray) -> pd.Se
     return meanVariance.where(contributorCount <= MEDIAN_IS_MEAN_MAX_SPECTRA, medianVariance)
 
 
-class extraction_stacking:
+class extraction_stacking(rectified_2d_output):
     """
     Mixin that gives a recipe `stack_extractions`, which combines per-position or per-cycle extractions.
 
@@ -100,7 +102,8 @@ class extraction_stacking:
     extractions of the A and B stacks with it. The recipe supplies ``log``, ``recipeName``, ``productStem``,
     ``settings``, ``arm``, ``qc``, ``productDir``, ``masterHeaderFrame``, ``add_product`` and ``update_fits_keywords``.
     It may also set ``onTargetFrames``, the on-target frames of the product, which give the merged spectrum its
-    frame-accounting cards (DY-2356).
+    frame-accounting cards (DY-2356). The rectified 2D spectrum of the final science spectrum comes from
+    ``rectified_2d_output`` (DY-2367).
     """
 
     # THE ON-TARGET FRAMES THAT REACH THE PRODUCT BEING WRITTEN, OR None WHEN THE RECIPE HAS NOT BUILT THE LIST. AN

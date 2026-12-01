@@ -40,6 +40,7 @@ from soxspipe.commonutils import keyword_lookup
 from soxspipe.recipes.base_recipe import base_recipe
 from soxspipe.recipes.soxs_stare import soxs_stare
 from tests.factories import raw_fits, synthetic_ccd
+from tests.factories.stacks import counted
 
 pytestmark = pytest.mark.unit
 
@@ -1041,6 +1042,8 @@ class SpillingExtractor:
 
     traceFallback = False
     flatPassHandoff = "flat-pass hand-off"
+    # A STAND-IN THAT HAS NO TRACE TABLE KEEPS NO 2D SPECTRUM, LIKE AN EXTRACTION THAT FOUND NO TRACE
+    orderPixelTable = None
 
     def __init__(self, slitEdgeOrders: list[tuple[int, float, float, float]], **_: object) -> None:
         self.slitEdgeOrders = slitEdgeOrders
@@ -1082,7 +1085,7 @@ def _produce_product_recipe(
     recipe.products = "products"
     recipe.generateReponseCurve = generateResponseCurve
     recipe._read_stare_object_frames = lambda kw: ([frame], ["frame.fits"])
-    recipe.clip_and_stack = lambda **_: frame
+    recipe.clip_and_stack_with_counts = lambda **_: counted(frame)
     recipe._read_calibration_frames = lambda kw, arm: (frame, frame, frame)
     recipe._locate_calibration_tables = lambda kw, arm: ("orders.fits", "disp.fits", "map.fits", None)
     recipe.detrend = lambda **_: frame

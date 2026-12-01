@@ -24,6 +24,12 @@ FAILED_SUFFIX = "_FAILED"
 # THE KIND TAGS OF THE RECTIFIED 2D SPECTRUM, ADDED TO THE `_ph3` STEM OF ITS PRODUCT (DY-2366)
 RECTIFIED_2D_SUFFIX = "_2D"
 RECTIFIED_2D_NOSKYSUB_SUFFIX = "_2D_NOSKYSUB"
+# THE PRODUCT LABELS OF THE TWO FILES IN THE PRODUCTS TABLE, AND THE START OF THEIR `PRO CATG` (DY-2367)
+RECTIFIED_2D_LABEL = "SPECTRUM_2D"
+RECTIFIED_2D_NOSKYSUB_LABEL = "SPECTRUM_2D_NOSKYSUB"
+RECTIFIED_2D_CATEGORY = "SCI_SLIT_FLUX_2D"
+RECTIFIED_2D_NOSKYSUB_CATEGORY = "SCI_SLIT_FLUX_2D_NOSKYSUB"
+
 # THE KIND TAG OF THE PNG PREVIEW, ADDED TO THE `_ph3` STEM OF ITS PRODUCT (DY-2363)
 PREVIEW_SUFFIX = "_preview"
 
@@ -50,6 +56,45 @@ def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True) -> str:
     """
     suffix = RECTIFIED_2D_SUFFIX if isSkySubtracted else RECTIFIED_2D_NOSKYSUB_SUFFIX
     return f"{ph3Stem}{suffix}.fits"
+
+
+def rectified_2d_label(isSkySubtracted: bool = True) -> str:
+    """*the product label of a rectified 2D spectrum in the products table*
+
+    **Key Arguments:**
+
+    - ``isSkySubtracted`` -- *True* for the sky-subtracted spectrum, *False* for the one before sky subtraction.
+      Default *True*
+
+    **Return:**
+
+    - ``label`` -- ``SPECTRUM_2D`` or ``SPECTRUM_2D_NOSKYSUB``
+    """
+    return RECTIFIED_2D_LABEL if isSkySubtracted else RECTIFIED_2D_NOSKYSUB_LABEL
+
+
+def rectified_2d_pro_catg(arm: str, isSkySubtracted: bool = True) -> str:
+    """*the ``PRO CATG`` of a rectified 2D spectrum, which the sof map predicts for its product row*
+
+    **Key Arguments:**
+
+    - ``arm`` -- the arm of the spectrum, in any case
+    - ``isSkySubtracted`` -- *True* for the sky-subtracted spectrum, *False* for the one before sky subtraction.
+      Default *True*
+
+    **Return:**
+
+    - ``category`` -- ``SCI_SLIT_FLUX_2D_<ARM>`` or ``SCI_SLIT_FLUX_2D_NOSKYSUB_<ARM>``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import rectified_2d_pro_catg
+    category = rectified_2d_pro_catg("VIS", isSkySubtracted=False)
+    ```
+    """
+    base = RECTIFIED_2D_CATEGORY if isSkySubtracted else RECTIFIED_2D_NOSKYSUB_CATEGORY
+    return f"{base}_{arm}".upper()
 
 
 def preview_file_name(ph3Stem: str) -> str:

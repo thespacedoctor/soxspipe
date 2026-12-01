@@ -1,0 +1,519 @@
+"""A science recipe rectifies its extraction, merges it at the final joins and writes it last (DY-2367).
+
+The recipe is a test double that holds what the mixin reads from its host. The transformer is the real
+``image_transformer`` on the synthetic two-order map of ``_full_slit_scene``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+from astropy import units as u
+from astropy.io import fits
+from astropy.nddata import CCDData, StdDevUncertainty
+
+from soxspipe.commonutils import keyword_lookup
+from soxspipe.commonutils.barycentric_correction import barycentric_correction
+from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT, COUNTS_UNIT
+from soxspipe.commonutils.qual_bits import QUAL_NO_DATA, QUAL_STACK_REJECTED
+from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction
+from soxspipe.commonutils.stack_counts import StackCounts
+from soxspipe.recipes.rectified_2d_output import rectified_2d_output
+from tests.factories import pipeline_settings
+from tests.factories.flux_calibration import EXPOSURE_TIME, write_response
+from tests.unit._full_slit_scene import (
+    DETECTOR_COLUMNS,
+    DETECTOR_PARAMS,
+    DETECTOR_ROWS,
+    install_synthetic_map,
+)
+
+pytestmark = pytest.mark.unit
+
+STEM = "20260112T012345_NIR_1_STARE_OBJ_SLIT1_0_SOXS_SN2026abc"
+JOINS = {"11-10": 550.0}
+LOG_STEP_KMS = 17.83
+
+
+class _Recipe(rectified_2d_output):
+    """The attributes of a recipe that the 2D mixin reads, with the sky-subtraction and barycentre state of a run."""
+
+    def __init__(
+        self, tmpPath: Path, log: Any, *, isScience: bool = True, isNoStack: bool = False, arm: str = "NIR"
+    ) -> None:
+        self.log = log
+        self.arm = arm
+        self.settings = {**pipeline_settings(tmpPath), "no-stack": isNoStack}
+        self.kw = keyword_lookup(log=log, settings=self.settings).get
+        self.detectorParams = {"log-wavelength-step-kms": LOG_STEP_KMS}
+        self.productDir = str(tmpPath)
+        self.filenameTemplate = f"{STEM}.fits"
+        self.products: list[dict[str, Any]] = []
+        self.barycentricCorrection = None
+        self._isScience = isScience
+
+    def _is_science_spectrum(self) -> bool:
+        return self._isScience
+
+    def _stacking_override_requested(self) -> bool:
+        return bool(self.settings["no-stack"])
+
+    def add_product(self, **row: Any) -> None:
+        self.products.append(row)
+
+
+@pytest.fixture
+def synthetic_map(log: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Patch the dispersion-map reads so that the recipe's transformer runs on the synthetic map."""
+    install_synthetic_map(monkeypatch, lambda: DETECTOR_PARAMS)
+
+
+def _extractor() -> SimpleNamespace:
+    """Return what the recipe reads from the extractor: the trace table, the map paths and the sky shifts."""
+    return SimpleNamespace(
+        orderPixelTable=pd.DataFrame({"order": [10, 11]}),
+        twoDMapPath="map.fits",
+        dispersionMap="coefficients.fits",
+        skyShiftsNm={10: 0.125},
+        skyCorrections=None,
+    )
+
+
+def _frame(level: float = 7.0) -> CCDData:
+    shape = (DETECTOR_ROWS, DETECTOR_COLUMNS)
+    return CCDData(
+        np.full(shape, level),
+        unit=u.electron,
+        mask=np.zeros(shape, dtype=bool),
+        uncertainty=StdDevUncertainty(np.full(shape, 2.0), unit=u.electron),
+        meta=fits.Header(),
+    )
+
+
+def _write_spectrum_header(tmpPath: Path) -> None:
+    """Write the ``_SPECTRUM.fits`` that the 1D pass leaves, whose primary header the 2D file starts from."""
+    header = fits.Header(
+        {
+            "HIERARCH ESO PRO CATG": "SCI_SLIT_FLUX_NIR",
+            "HIERARCH ESO SEQ ARM": "NIR",
+            "EXPTIME": 60.0,
+            "ORIGFILE": f"{STEM}_SPECTRUM.fits",
+        }
+    )
+    fits.PrimaryHDU(header=header).writeto(tmpPath / f"{STEM}_SPECTRUM.fits")
+
+
+def _calibrator(tmpPath: Path, recipe: _Recipe) -> SimpleNamespace:
+    """Return a ``flux_calibration`` double: its bundle is the response, exposure time and airmass it used."""
+    calibration = RectifiedCalibration(
+        responseFunction=str(write_response(tmpPath, [490.0, 700.0], [7.0, 8.0])),
+        extinctionPath="extinction.fits",
+        airmass=1.3,
+        exposureTime=EXPOSURE_TIME,
+        arm="NIR",
+        binning=1,
+    )
+    return SimpleNamespace(rectified_calibration=lambda: calibration)
+
+
+def _extraction(recipe: _Recipe, **options: Any) -> RectifiedExtraction:
+    """Return the rectified extraction of the sky-subtracted frame and of the unsubtracted one."""
+    kept = recipe._rectify_extraction(_extractor(), _frame(), unsubtractedFrame=_frame(9.0), **options)
+    assert kept is not None
+    return kept
+
+
+def _merged(tmpPath: Path, log: Any, **options: Any) -> tuple[_Recipe, Any]:
+    """Return a recipe and the merged 2D counts of its sky-subtracted and unsubtracted frames."""
+    recipe = _Recipe(tmpPath, log, **options)
+    return recipe, recipe._merge_rectified([_extraction(recipe)], JOINS)
+
+
+def test_a_science_stack_keeps_the_rectified_orders_of_the_frame_with_and_without_sky_subtraction(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE, ACT
+    kept = _extraction(_Recipe(tmp_path, log))
+
+    # ASSERT: THE ORDERS ARE KEPT UNMERGED, SINCE THE FINAL JOINS ARE NOT KNOWN YET
+    assert sorted(kept.skySubtracted) == [10, 11]
+    assert sorted(kept.noSkySub) == [10, 11]
+    assert kept.slitStepArcsec == 0.4
+    assert kept.stepKms == LOG_STEP_KMS
+
+
+def test_a_frame_with_no_unsubtracted_version_keeps_the_sky_subtracted_orders_only(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT
+    kept = recipe._rectify_extraction(_extractor(), _frame())
+
+    # ASSERT
+    assert kept.noSkySub is None
+
+
+def test_a_frame_that_is_its_own_unsubtracted_version_is_rectified_once(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE: A STARE WITH NO SKY MODEL EXTRACTS THE FRAME BEFORE SKY SUBTRACTION, SO THE TWO FILES HOLD THE SAME DATA
+    recipe = _Recipe(tmp_path, log)
+    frame = _frame()
+
+    # ACT
+    kept = recipe._rectify_extraction(_extractor(), frame, unsubtractedFrame=frame)
+
+    # ASSERT
+    assert kept.noSkySub is kept.skySubtracted
+
+
+@pytest.mark.parametrize(
+    ("options", "reason"),
+    [({"isScience": False}, "a standard star"), ({"isNoStack": True}, "--no-stack")],
+    ids=["standard-star", "no-stack"],
+)
+def test_a_standard_star_and_a_run_with_no_stack_keep_no_2d_spectrum(
+    tmp_path, log, synthetic_map, options: dict[str, bool], reason: str
+) -> None:
+    # ARRANGE, ACT
+    kept = _Recipe(tmp_path, log, **options)._rectify_extraction(_extractor(), _frame())
+
+    # ASSERT
+    assert kept is None, reason
+
+
+def test_an_extraction_with_no_trace_keeps_no_2d_spectrum(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE: THE EXTRACTION FOUND NO TRACE, SO IT HAS NO TRACE TABLE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT
+    kept = recipe._rectify_extraction(SimpleNamespace(orderPixelTable=None), _frame())
+
+    # ASSERT
+    assert kept is None
+
+
+def test_the_extractions_merge_at_the_joins_given_to_the_merge_with_the_grid_of_the_arm(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+    kept = _extraction(recipe)
+
+    # ACT: THE SAME ORDERS MERGED AT THE JOINS OF TWO DIFFERENT 1D STACKS
+    first = recipe._merge_rectified([kept], {"11-10": 540.0})
+    second = recipe._merge_rectified([kept], {"11-10": 560.0})
+
+    # ASSERT: 30 SLIT ROWS (A 12 ARCSEC SLIT IN 0.4 ARCSEC) FOR EACH FRAME, CUT AT THE JOINS THAT WERE GIVEN
+    assert first.skySubtracted.flux.shape[0] == 30
+    assert first.noSkySub.flux.shape == first.skySubtracted.flux.shape
+    assert first.slitStepArcsec == 0.4
+    assert first.stepKms == LOG_STEP_KMS
+    assert abs(first.skySubtracted.joinWavelengths[0] - 540.0) < 0.1
+    assert abs(second.skySubtracted.joinWavelengths[0] - 560.0) < 0.1
+
+
+def test_the_two_positions_of_a_nodding_sof_reduced_as_stare_merge_into_one_array(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+    low = recipe._rectify_extraction(_extractor(), _frame(6.0))
+    high = recipe._rectify_extraction(_extractor(), _frame(12.0))
+
+    # ACT
+    both = recipe._merge_rectified([low, high], JOINS)
+    single = recipe._merge_rectified([recipe._rectify_extraction(_extractor(), _frame(9.0))], JOINS)
+
+    # ASSERT: THE MEAN OF THE TWO POSITIONS, AS THE 1D STACK OF TWO SPECTRA IS
+    np.testing.assert_allclose(both.skySubtracted.flux, single.skySubtracted.flux)
+
+
+def test_joins_that_do_not_chain_the_orders_leave_a_warning_and_no_2d_spectrum(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT
+    merged = recipe._merge_rectified([_extraction(recipe)], {"12-10": 550.0})
+
+    # ASSERT
+    assert merged is None
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert len(warnings) == 1
+    assert "No rectified 2D spectrum" in warnings[0]
+    assert "12" in warnings[0]
+
+
+def test_no_joins_because_the_1d_extraction_found_no_trace_leave_no_2d_spectrum(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT, ASSERT
+    assert recipe._merge_rectified([_extraction(recipe)], None) is None
+    assert recipe._merge_rectified([], JOINS) is None
+
+
+def test_an_uncalibrated_run_writes_the_two_files_in_counts_with_a_product_row_each(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE
+    recipe, merged = _merged(tmp_path, log)
+    _write_spectrum_header(tmp_path)
+
+    # ACT
+    recipe._write_rectified_2d_products(merged)
+
+    # ASSERT: THE FILES, AS THE SOF MAP PREDICTS THEM
+    for suffix, category, label in [
+        ("_2D.fits", "SCI_SLIT_FLUX_2D_NIR", "SPECTRUM_2D"),
+        ("_2D_NOSKYSUB.fits", "SCI_SLIT_FLUX_2D_NOSKYSUB_NIR", "SPECTRUM_2D_NOSKYSUB"),
+    ]:
+        path = tmp_path / f"{STEM}{suffix}"
+        with fits.open(path) as hdus:
+            assert [hdu.name for hdu in hdus] == ["PRIMARY", "FLUX", "ERR", "QUAL"]
+            assert hdus[0].header["HIERARCH ESO PRO CATG"] == category
+            assert hdus[0].header["ORIGFILE"] == path.name
+            assert hdus["FLUX"].header["BUNIT"] == COUNTS_UNIT
+            assert hdus["FLUX"].header["CTYPE1"] == "AWAV-LOG"
+            assert hdus["FLUX"].data.shape[0] == 30
+        row = next(row for row in recipe.products if row["productLabel"] == label)
+        assert row["fileName"] == path.name
+        assert row["filePath"] == str(path)
+        assert row["label"] == "PROD"
+        assert row["fileType"] == "FITS"
+
+
+def test_a_set_with_no_unsubtracted_frame_writes_the_sky_subtracted_file_only(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE: A NOD OR OFFSET RECIPE WRITES ONE FILE
+    recipe = _Recipe(tmp_path, log)
+    merged = recipe._merge_rectified([recipe._rectify_extraction(_extractor(), _frame())], JOINS)
+    _write_spectrum_header(tmp_path)
+
+    # ACT
+    recipe._write_rectified_2d_products(merged)
+
+    # ASSERT
+    assert [path.name for path in sorted(tmp_path.glob("*_2D*.fits"))] == [f"{STEM}_2D.fits"]
+    assert [row["productLabel"] for row in recipe.products] == ["SPECTRUM_2D"]
+
+
+def test_a_calibrated_run_writes_flux_in_physical_units_with_the_factors_of_the_1d_calibration(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE: THE 1D CALIBRATOR HAD THIS RESPONSE, EXPOSURE TIME AND AIRMASS
+    recipe, merged = _merged(tmp_path, log)
+    _write_spectrum_header(tmp_path)
+
+    # ACT
+    recipe.rectifiedCalibrator = _calibrator(tmp_path, recipe)
+    recipe._write_rectified_2d_products(merged)
+
+    # ASSERT
+    with fits.open(tmp_path / f"{STEM}_2D.fits") as hdus:
+        assert hdus["FLUX"].header["BUNIT"] == CALIBRATED_FLUX_UNIT
+        assert hdus[0].header["FLUXCAL"] == "ABSOLUTE"
+        flux = hdus["FLUX"].data
+        hasData = (hdus["QUAL"].data & QUAL_NO_DATA) == 0
+        assert hasData.any()
+        assert (flux[hasData] > 0).all()
+        assert flux[hasData].max() < 1.0
+
+
+def test_the_barycentric_correction_of_the_1d_spectrum_scales_the_wavelength_axis_of_the_2d_file(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE
+    recipe, merged = _merged(tmp_path, log)
+    _write_spectrum_header(tmp_path)
+    correction = barycentric_correction(barycentricKms=21.5, heliocentricKms=21.49, midpointMjd=61000.5)
+    recipe.barycentricCorrection = correction
+    firstBin = 1000.0 * np.exp(merged.skySubtracted.firstIndex * LOG_STEP_KMS / 299792.458)
+
+    # ACT
+    recipe._write_rectified_2d_products(merged)
+
+    # ASSERT
+    with fits.open(tmp_path / f"{STEM}_2D.fits") as hdus:
+        header = hdus["FLUX"].header
+        assert header["SPECSYS"] == "BARYCENT"
+        assert header["CRVAL1"] == pytest.approx(firstBin * correction.wavelengthFactor, rel=1e-12)
+
+
+def test_writing_forgets_the_calibrator_so_the_next_pass_starts_clean(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe, merged = _merged(tmp_path, log)
+    _write_spectrum_header(tmp_path)
+    recipe.rectifiedCalibrator = _calibrator(tmp_path, recipe)
+
+    # ACT
+    recipe._write_rectified_2d_products(merged)
+
+    # ASSERT
+    assert recipe.rectifiedCalibrator is None
+
+
+def test_writing_with_nothing_merged_writes_no_file(tmp_path, log) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT
+    recipe._write_rectified_2d_products(None)
+
+    # ASSERT
+    assert list(tmp_path.glob("*_2D*.fits")) == []
+    assert recipe.products == []
+
+
+def test_the_first_column_of_the_file_is_the_first_bin_of_the_merge(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe, merged = _merged(tmp_path, log)
+    _write_spectrum_header(tmp_path)
+
+    # ACT
+    recipe._write_rectified_2d_products(merged)
+
+    # ASSERT: THE MERGE STARTS AT THE BLUE END OF ORDER 10 (500 NM), AFTER THE BIN THAT IS ONLY PARTLY COVERED
+    with fits.open(tmp_path / f"{STEM}_2D.fits") as hdus:
+        assert hdus["FLUX"].header["CRPIX1"] == 1.0
+        assert hdus["FLUX"].header["CRVAL1"] == pytest.approx(500.0, abs=0.5)
+
+
+# THE REQUEST OF THE NOD AND OFFSET RECIPES
+
+
+def _counts(clipped: float = 0.0) -> StackCounts:
+    """Return the counts of a stack of 4 frames that clipped ``clipped`` of them at every pixel."""
+    shape = (DETECTOR_ROWS, DETECTOR_COLUMNS)
+    return StackCounts(np.full(shape, clipped), np.full(shape, 4.0))
+
+
+def test_a_request_is_open_only_inside_its_block_and_carries_the_stack_counts(tmp_path, log) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+    counts = _counts()
+
+    # ACT, ASSERT: NO REQUEST OUTSIDE THE WITH BLOCK, THE COUNTS INSIDE IT
+    assert recipe._rectify_request is None
+    with recipe._rectifying_extractions(counts):
+        assert recipe._rectify_request.stackCounts is counts
+    assert recipe._rectify_request is None
+
+
+def test_the_request_is_dropped_when_the_extraction_inside_it_fails(tmp_path, log) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT
+    with pytest.raises(RuntimeError), recipe._rectifying_extractions(None):
+        raise RuntimeError("extraction failed")
+
+    # ASSERT
+    assert recipe._rectify_request is None
+
+
+def test_a_request_opened_inside_a_request_fails_loudly(tmp_path, log) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT, ASSERT: TWO OPEN REQUESTS WOULD LET ONE EXTRACTION ANSWER THE WRONG ONE
+    with (
+        recipe._rectifying_extractions(None),
+        pytest.raises(RuntimeError, match="already open"),
+        recipe._rectifying_extractions(None),
+    ):
+        pass
+
+
+def test_the_extraction_inside_a_request_is_kept_for_the_caller_after_the_block(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT
+    with recipe._rectifying_extractions(None) as kept:
+        recipe._keep_requested_extraction(_extractor(), _frame())
+
+    # ASSERT
+    (extraction,) = kept()
+    assert sorted(extraction.skySubtracted) == [10, 11]
+    assert extraction.noSkySub is None
+
+
+def test_a_request_hands_its_stack_counts_to_the_rectification(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE: THE STACK CLIPPED 4 OF 4 FRAMES AT EVERY PIXEL, SO EVERY CELL IS STACK-REJECTED
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT
+    with recipe._rectifying_extractions(_counts(clipped=4.0)) as kept:
+        recipe._keep_requested_extraction(_extractor(), _frame())
+
+    # ASSERT
+    merged = recipe._merge_rectified(kept(), JOINS)
+    hasData = (merged.skySubtracted.qual & QUAL_NO_DATA) == 0
+    assert (merged.skySubtracted.qual[hasData] & QUAL_STACK_REJECTED).all()
+
+
+def test_asking_for_the_kept_extraction_before_the_block_has_ended_is_refused(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT, ASSERT: AN EMPTY ANSWER WOULD LOOK LIKE AN EXTRACTION THAT WAS NOT RECTIFIED
+    with recipe._rectifying_extractions(None) as kept:
+        recipe._keep_requested_extraction(_extractor(), _frame())
+        with pytest.raises(RuntimeError, match="still open"):
+            kept()
+
+
+def test_an_extraction_outside_a_request_is_not_kept(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT, ASSERT: NOTHING TO KEEP IT ON, AND NO ERROR
+    recipe._keep_requested_extraction(_extractor(), _frame())
+
+
+def test_a_second_extraction_inside_one_request_fails_loudly(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT, ASSERT: A REQUEST IS FOR ONE FRAME, SO A SECOND ONE IS A CALL IN THE WRONG PLACE
+    with recipe._rectifying_extractions(None):
+        recipe._keep_requested_extraction(_extractor(), _frame())
+        with pytest.raises(RuntimeError, match="second"):
+            recipe._keep_requested_extraction(_extractor(), _frame())
+
+
+def test_the_kept_extraction_merges_at_the_joins_the_1d_stack_returned_after_the_block(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+    with recipe._rectifying_extractions(None) as kept:
+        recipe._keep_requested_extraction(_extractor(), _frame())
+
+    # ACT: THE JOINS ARE KNOWN ONLY NOW, AFTER THE A-B AND B-A EXTRACTIONS
+    merged = recipe._merge_rectified(kept(), {"11-10": 560.0})
+
+    # ASSERT
+    assert abs(merged.skySubtracted.joinWavelengths[0] - 560.0) < 0.1
+
+
+def test_a_request_that_kept_nothing_leaves_nothing_to_write(tmp_path, log) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+    with recipe._rectifying_extractions(None) as kept:
+        pass
+
+    # ACT, ASSERT
+    assert recipe._merge_rectified(kept(), JOINS) is None
+
+
+def test_writing_inside_an_open_request_fails_loudly(tmp_path, log) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT, ASSERT
+    with recipe._rectifying_extractions(None), pytest.raises(RuntimeError, match="open request"):
+        recipe._write_rectified_2d_products(None)

@@ -14,14 +14,17 @@ from __future__ import annotations
 ################# GLOBAL IMPORTS ####################
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import closing
+from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.offset_frames import SKY_TYPE
 from soxspipe.commonutils.on_target_frames import build_on_target_frames, frames_named, without_untraced_positions
+from soxspipe.commonutils.rectified_frame import combine_shifted_counts
 from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
+from soxspipe.commonutils.stack_counts import pool_stack_counts
 from soxspipe.commonutils.toolkit import (
     concat_tables,
     generic_quality_checks,
@@ -33,6 +36,11 @@ from soxspipe.commonutils.toolkit import (
 from .base_recipe import base_recipe
 from .extraction_stacking import SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
 
+if TYPE_CHECKING:
+    import pandas as pd
+
+    from soxspipe.commonutils.rectified_frame import RectifiedMergedSet
+
 os.environ["TERM"] = "vt100"
 
 # TODO: WHEN COMBINING SPECTRA AT THE END, WE TAKE THE MEDIAN. IF WE USE SIGMA-CLIPPING FOLLOWED BY A MEAN
@@ -41,6 +49,26 @@ os.environ["TERM"] = "vt100"
 # THE SUFFIX OF THE SOF NAME THE PER-CYCLE INSPECTION PASS OF A STANDARD STAR RUNS UNDER (--no-stack, DY-1723). EVERY
 # PRODUCT AND QC NAME STARTS WITH THE SOF NAME, SO THIS KEEPS THE PASS'S PRODUCTS FROM OVERWRITING THE STACKED ONES
 CYCLE_INSPECTION_SUFFIX = "_CYCLES"
+
+
+@dataclass(frozen=True)
+class StackedAbPair:
+    """*what the stacked pass of a nodding SOF hands to ``produce_product``*
+
+    **Key Arguments:**
+
+    - ``stackedSpectrum`` -- the stacked extraction
+    - ``orderJoins`` -- the order joins of the stacked extraction, or *None* when it found no object trace
+    - ``forceFailure`` -- the response curve's failure flag, or *True* when the standard spills over the slit edge, or
+      *False* when no response was built
+    - ``rectified`` -- the merged 2D counts at the joins of the stacked spectrum, or *None* when the recipe makes no 2D
+      spectrum
+    """
+
+    stackedSpectrum: pd.DataFrame
+    orderJoins: Mapping[str, float] | None
+    forceFailure: bool
+    rectified: RectifiedMergedSet | None
 
 
 class soxs_nod(extraction_stacking, base_recipe):
@@ -391,7 +419,7 @@ class soxs_nod(extraction_stacking, base_recipe):
             allFrameA, allFrameB, shiftAndAdd = self._align_ab_frames(
                 allFrameA, allFrameB, allFrameANames, allFrameBNames
             )
-            stackedSpectrum, orderJoins, forceFailure = self._reduce_stacked_ab_pair(
+            stacked = self._reduce_stacked_ab_pair(
                 allFrameA,
                 allFrameB,
                 orderTablePath=orderTablePath,
@@ -399,7 +427,11 @@ class soxs_nod(extraction_stacking, base_recipe):
                 shiftAndAdd=shiftAndAdd,
                 frameNames=(allFrameANames, allFrameBNames),
             )
+            stackedSpectrum, orderJoins = stacked.stackedSpectrum, stacked.orderJoins
+            forceFailure, rectified = stacked.forceFailure, stacked.rectified
         else:
+            # NO 2D SPECTRUM FOR A RUN WITH NO STACK
+            rectified = None
             stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
                 allFrameA,
                 allFrameB,
@@ -419,6 +451,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
+        self._write_rectified_2d_products(rectified)
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
 
         qcTable = self.report_output()
@@ -1220,7 +1253,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         master_flat: Any,
         shiftAndAdd: Any = None,
         frameNames: tuple[Sequence[str], Sequence[str]] = ((), ()),
-    ):
+    ) -> StackedAbPair:
         """*stack the A and B frames, extract the pair, and build a response curve when requested*
 
         With a ``shiftAndAdd`` plan, the B-A difference is shifted onto the A-B difference and the two are averaged,
@@ -1238,28 +1271,32 @@ class soxs_nod(extraction_stacking, base_recipe):
 
         **Return:**
 
-        - ``stackedSpectrum`` -- the stacked extraction
-        - ``orderJoins`` -- the order joins of the B-A extraction, or of the A-B extraction when the B-A
-          extraction found no object trace. With a ``shiftAndAdd`` plan, those of the one extraction
-        - ``forceFailure`` -- the response curve's failure flag, or True when the standard spills over the slit edge,
-          or False when no response was built
+        - ``stacked`` -- the ``StackedAbPair``: the stacked extraction, the order joins of the B-A extraction (or of
+          the A-B extraction when the B-A extraction found no object trace, or those of the one extraction with a
+          ``shiftAndAdd`` plan), the response curve's failure flag, and the merged 2D counts of the A-B (or combined)
+          frame at the joins of the stacked spectrum
         """
         forceFailure = False
 
         # STACKING A AND B SEQUENCES, WHICH ARE ALREADY ALIGNED ALONG THE SLIT
-        aFrame = self.clip_and_stack(
+        aFrame, aCounts = self.clip_and_stack_with_counts(
             frames=allFrameA,
             recipe="soxs_nod",
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
 
-        bFrame = self.clip_and_stack(
+        bFrame, bCounts = self.clip_and_stack_with_counts(
             frames=allFrameB,
             recipe="soxs_nod",
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
+        stackCounts = pool_stack_counts([aCounts, bCounts])
+        # THE COMBINED FRAME IS THE MEAN OF THE A-B DIFFERENCE AND THE B-A DIFFERENCE SHIFTED ALONG THE SLIT. THEY HOLD
+        # THE SAME FRAMES, SO THE FRAMES OF THE FRAME ARE THE COUNTS OF THE A-B HALF PLUS THE SHIFTED COUNTS
+        if shiftAndAdd is not None:
+            stackCounts = combine_shifted_counts(stackCounts, shiftAndAdd.orderShifts, shiftAndAdd.mapImages)
 
         # INJECT KEYWORDS INTO HEADER
         self.update_fits_keywords(frame=aFrame)
@@ -1267,14 +1304,19 @@ class soxs_nod(extraction_stacking, base_recipe):
 
         masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
-        mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
-            aFrame=aFrame,
-            bFrame=bFrame,
-            locationSetIndex=1,
-            orderTablePath=orderTablePath,
-            masterFlat=masterFlat,
-            shiftAndAdd=shiftAndAdd,
-        )
+        # THE 2D SPECTRUM IS THE A-B FRAME (OR THE COMBINED FRAME) OF THIS FIRST, FLAT-FIELDED PASS
+        with self._rectifying_extractions(stackCounts) as keptExtractions:
+            mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
+                aFrame=aFrame,
+                bFrame=bFrame,
+                locationSetIndex=1,
+                orderTablePath=orderTablePath,
+                masterFlat=masterFlat,
+                shiftAndAdd=shiftAndAdd,
+            )
+        # THE ORDERS ARE CUT AT THE JOINS THE 1D STACK USES BELOW: THOSE OF THE B-A EXTRACTION, OR THE A-B ONE'S WHEN
+        # THE B-A EXTRACTION FOUND NO TRACE. THE A-B EXTRACTION ALONE DOES NOT KNOW THEM
+        rectified = self._merge_rectified(keptExtractions(), orderJoins)
         self._record_host_contamination(aFrame)
         self._leave_untraced_frames_out(
             (mergedSpectrumDF_A, mergedSpectrumDF_B), frameNames, ("stacked A frames", "stacked B frames")
@@ -1328,7 +1370,7 @@ class soxs_nod(extraction_stacking, base_recipe):
             if self.slitEdgeSpill:
                 self.log.error(SLIT_EDGE_STANDARD_MESSAGE)
 
-        return stackedSpectrum, orderJoins, forceFailure
+        return StackedAbPair(stackedSpectrum, orderJoins, forceFailure, rectified)
 
     @staticmethod
     def _spectra_to_stack(mergedSpectrumDF_A, mergedSpectrumDF_B):
@@ -1389,6 +1431,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         )
         filePathFluxcal, products = fluxCalibrator.calibrate()
         self.products = concat_tables([self.products, products], ignore_index=True)
+        self.rectifiedCalibrator = fluxCalibrator
         self.log.print("# FLUX CALIBRATION COMPLETED\n")
 
         return filePathFluxcal
@@ -2028,6 +2071,9 @@ class soxs_nod(extraction_stacking, base_recipe):
             readNoise=self._extraction_read_noise(skySubtractedFrame),
         )
         self.qc, theseProducts, mergedSpectrumDF, orderJoins, _ = optimalExtractor.extract()
+        # ONLY THE FLAT-FIELDED A-B (OR COMBINED) FRAME OF A STACKED PAIR GIVES THE 2D SPECTRUM, NOT THE B-A FRAME
+        if not notFlattened and extractionKey[1] == "A":
+            self._keep_requested_extraction(optimalExtractor, skySubtractedFrame)
         if not notFlattened:
             self.flatPassHandoffs = MappingProxyType(
                 {**self.flatPassHandoffs, extractionKey: optimalExtractor.flatPassHandoff}

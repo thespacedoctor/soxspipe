@@ -78,6 +78,8 @@ def _recipe(
 
     class Extractor:
         slitEdgeOrders: list = []
+        # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
+        orderPixelTable = None
 
         def __init__(self, **kwargs: object) -> None:
             captured["extractor"].append(kwargs)
@@ -246,8 +248,10 @@ def test_a_slit_edge_spill_in_either_position_is_reported_for_the_combined_spect
     )
     realExtract = recipe._extract_position
 
-    def extract_position(stack: position_stack, inputs: Any, rawFrames: Any) -> stack_extraction:
-        extraction = realExtract(stack, inputs, rawFrames)
+    def extract_position(
+        stack: position_stack, inputs: Any, rawFrames: Any, isRectified: bool = False
+    ) -> stack_extraction:
+        extraction = realExtract(stack, inputs, rawFrames, isRectified)
         return extraction._replace(slitEdgeSpill=stack.position == "B")
 
     monkeypatch.setattr(recipe, "_extract_position", extract_position)
@@ -379,8 +383,10 @@ def test_a_standard_that_spills_over_the_slit_edge_in_one_position_fails_the_rec
     monkeypatch.setattr(recipe, "_plot_merged_spectrum_qcs", lambda *args: None)
     realExtract = recipe._extract_position
 
-    def extract_position(stack: position_stack, inputs: Any, rawFrames: Any) -> stack_extraction:
-        return realExtract(stack, inputs, rawFrames)._replace(slitEdgeSpill=stack.position == "A")
+    def extract_position(
+        stack: position_stack, inputs: Any, rawFrames: Any, isRectified: bool = False
+    ) -> stack_extraction:
+        return realExtract(stack, inputs, rawFrames, isRectified)._replace(slitEdgeSpill=stack.position == "A")
 
     monkeypatch.setattr(recipe, "_extract_position", extract_position)
 
@@ -574,8 +580,10 @@ def test_a_slit_edge_spill_in_a_position_left_out_does_not_count(
     )
     realExtract = recipe._extract_position
 
-    def extract_position(stack: position_stack, inputs: Any, rawFrames: Any) -> stack_extraction:
-        extraction = realExtract(stack, inputs, rawFrames)
+    def extract_position(
+        stack: position_stack, inputs: Any, rawFrames: Any, isRectified: bool = False
+    ) -> stack_extraction:
+        extraction = realExtract(stack, inputs, rawFrames, isRectified)
         return extraction._replace(slitEdgeSpill=stack.position == "B", traceFallback=stack.position == "B")
 
     monkeypatch.setattr(recipe, "_extract_position", extract_position)

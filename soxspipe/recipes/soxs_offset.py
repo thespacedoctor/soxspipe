@@ -9,10 +9,13 @@ Date Created
 : February 27, 2024
 """
 
+from __future__ import annotations
+
 ################# GLOBAL IMPORTS ####################
 import os
 import sys
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.offset_frames import (
     OFFSET_TECHNIQUES,
@@ -20,12 +23,20 @@ from soxspipe.commonutils.offset_frames import (
     classify_offset_frames,
 )
 from soxspipe.commonutils.on_target_frames import frames_named
+from soxspipe.commonutils.stack_counts import pool_stack_counts
 from soxspipe.commonutils.toolkit import (
     concat_tables,
     get_calibrations_path,
 )
 
 from .soxs_nod import soxs_nod
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    import pandas as pd
+
+    from soxspipe.commonutils.rectified_frame import RectifiedMergedSet
 
 os.environ["TERM"] = "vt100"
 
@@ -34,6 +45,27 @@ STACKED_LOCATION_SET = "STACK"
 
 # TODO: WHEN COMBINING SPECTRA AT THE END, WE USE A SIMPLE SUM. IF WE USE SIGMA-CLIPPING FOLLOWED BY A MEAN
 # COMBINE, WE CAN REMOVE CRHS FOR DATA SETS WITH MORE THAN 1 AB CYCLE.
+
+
+@dataclass(frozen=True)
+class StackedOffsetPair:
+    """*what the stacked pass of an offset SOF hands to ``produce_product``*
+
+    **Key Arguments:**
+
+    - ``stackedSpectrum`` -- the stacked extraction
+    - ``productPath`` -- the path to the stacked extraction
+    - ``orderJoins`` -- the order joins of the extraction, or *None* when it found no object trace
+    - ``forceFailure`` -- the response curve's failure flag, or *False* when no response was built
+    - ``rectified`` -- the merged 2D counts of the ON-OFF frame at the joins of the stacked spectrum, or *None* when the
+      recipe makes no 2D spectrum
+    """
+
+    stackedSpectrum: pd.DataFrame
+    productPath: str
+    orderJoins: Mapping[str, float] | None
+    forceFailure: bool
+    rectified: RectifiedMergedSet | None
 
 
 class soxs_offset(soxs_nod):
@@ -214,13 +246,17 @@ class soxs_offset(soxs_nod):
         self._delete_stale_cycle_qc_rows()
         if shouldStack:
             allFrameON = self._align_on_frames(allFrameON, allFrameOFF, allFrameONNames)
-            stackedSpectrum, productPath, orderJoins, forceFailure = self._reduce_stacked_offset_pair(
+            stacked = self._reduce_stacked_offset_pair(
                 allFrameON,
                 allFrameOFF,
                 orderTablePath=orderTablePath,
                 master_flat=master_flat,
             )
+            stackedSpectrum, productPath, orderJoins = stacked.stackedSpectrum, stacked.productPath, stacked.orderJoins
+            forceFailure, rectified = stacked.forceFailure, stacked.rectified
         else:
+            # NO 2D SPECTRUM FOR A RUN WITH NO STACK
+            rectified = None
             stackedSpectrum, productPath, orderJoins = self._reduce_each_offset_cycle(
                 allFrameON,
                 allFrameOFF,
@@ -238,6 +274,7 @@ class soxs_offset(soxs_nod):
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
+        self._write_rectified_2d_products(rectified)
         self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
         if filePathFluxcal:
             productPath = filePathFluxcal
@@ -546,7 +583,9 @@ class soxs_offset(soxs_nod):
 
         return stackedSpectrum, productPath, orderJoins
 
-    def _reduce_stacked_offset_pair(self, allFrameON, allFrameOFF, orderTablePath, master_flat):
+    def _reduce_stacked_offset_pair(
+        self, allFrameON: Any, allFrameOFF: Any, orderTablePath: str, master_flat: Any
+    ) -> StackedOffsetPair:
         """*stack the ON and OFF frames, extract the pair, and build a response curve when requested*
 
         **Key Arguments:**
@@ -558,27 +597,27 @@ class soxs_offset(soxs_nod):
 
         **Return:**
 
-        - ``stackedSpectrum`` -- the stacked extraction
-        - ``productPath`` -- the path to the stacked extraction
-        - ``orderJoins`` -- the order joins of the extraction
-        - ``forceFailure`` -- the response curve's failure flag, or False when no response was built
+        - ``stacked`` -- the ``StackedOffsetPair``: the stacked extraction, the path to it, its order joins, the
+          response curve's failure flag, and the merged 2D counts of the ON-OFF frame at the joins of the stacked
+          spectrum
         """
         forceFailure = False
 
         # STACKING ON AND OFF FRAMES. THE ON FRAMES ARE ALREADY ALIGNED ALONG THE SLIT, THE OFF FRAMES ARE NOT
-        aFrame = self.clip_and_stack(
+        aFrame, aCounts = self.clip_and_stack_with_counts(
             frames=allFrameON,
             recipe="soxs_offset",
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
 
-        bFrame = self.clip_and_stack(
+        bFrame, bCounts = self.clip_and_stack_with_counts(
             frames=allFrameOFF,
             recipe="soxs_offset",
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
+        stackCounts = pool_stack_counts([aCounts, bCounts])
 
         # INJECT KEYWORDS INTO HEADER
         self.update_fits_keywords(frame=aFrame)
@@ -586,13 +625,16 @@ class soxs_offset(soxs_nod):
 
         masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
-        mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(
-            aFrame=aFrame,
-            bFrame=bFrame,
-            locationSetIndex=STACKED_LOCATION_SET,
-            orderTablePath=orderTablePath,
-            masterFlat=masterFlat,
-        )
+        # THE 2D SPECTRUM IS THE ON-OFF FRAME OF THIS FIRST, FLAT-FIELDED PASS
+        with self._rectifying_extractions(stackCounts) as keptExtractions:
+            mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(
+                aFrame=aFrame,
+                bFrame=bFrame,
+                locationSetIndex=STACKED_LOCATION_SET,
+                orderTablePath=orderTablePath,
+                masterFlat=masterFlat,
+            )
+        rectified = self._merge_rectified(keptExtractions(), orderJoins)
         stackedSpectrum, extractionPath = self.stack_extractions(
             [
                 mergedSpectrumDF_A,
@@ -644,7 +686,7 @@ class soxs_offset(soxs_nod):
             )
             self.qc, self.products, forceFailure = response.get()
 
-        return stackedSpectrum, productPath, orderJoins, forceFailure
+        return StackedOffsetPair(stackedSpectrum, productPath, orderJoins, forceFailure, rectified)
 
     def _flux_calibrate_stack(self, responseFunctionPath, stackedSpectrum, allFrameON):
         """*flux calibrate the stacked extraction and record its products*
@@ -686,6 +728,7 @@ class soxs_offset(soxs_nod):
         )
         filePathFluxcal, products = fluxCalibrator.calibrate()
         self.products = concat_tables([self.products, products], ignore_index=True)
+        self.rectifiedCalibrator = fluxCalibrator
         self.log.print("# FLUX CALIBRATION COMPLETED\n")
 
         return filePathFluxcal

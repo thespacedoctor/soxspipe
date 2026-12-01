@@ -15,12 +15,13 @@ import numpy as np
 import pandas as pd
 import pytest
 from astropy.io import fits
-from astropy.table import Table
 
 from soxspipe.commonutils.barycentric_correction import SPEED_OF_LIGHT_KMS
 from soxspipe.commonutils.phase3_check_barycentric import MAX_VELOCITY_KMS
 from soxspipe.recipes import soxs_nod, soxs_offset, soxs_stare
 from tests.factories import pipeline_settings, response_product_fits
+from tests.factories.flux_calibration import fake_flux_calibrator as _fake_calibrator
+from tests.factories.science_flow import order_spy as _order_spy
 from tests.integration.test_merged_spectrum_header import (
     NOD_NAMES,
     OFFSET_NAMES,
@@ -184,53 +185,6 @@ NOD_HEADERS = [
     {**SINGLE_PAIR[0], "EXPTIME": 300.0},
     {**SINGLE_PAIR[1], "EXPTIME": 300.0},
 ]
-
-
-def _order_spy(recipe: Any, monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> list[Any]:
-    """Record every call of the shift, and of the ASCII writer, in the order the recipe makes them."""
-    shifted: list[Any] = []
-
-    def shift(spectrumPath: Any = None) -> None:
-        calls.append("barycentre")
-        shifted.append(spectrumPath)
-
-    monkeypatch.setattr(recipe, "_barycentre_science_spectrum", shift)
-    written = recipe._write_ascii_spectrum
-
-    def ascii_spectrum(*args: Any, **kwargs: Any) -> Any:
-        calls.append("ascii")
-        return written(*args, **kwargs)
-
-    monkeypatch.setattr(recipe, "_write_ascii_spectrum", ascii_spectrum)
-    return shifted
-
-
-def _fake_calibrator(recipe: Any, calls: list[str]) -> type:
-    """A flux calibrator that records its calls and overwrites the spectrum table, as the real one does."""
-
-    class FakeFluxCalibrator:
-        def __init__(self, **_: object) -> None:
-            calls.append("flux_calibrator")
-
-        def calibrate(self) -> tuple[str, pd.DataFrame]:
-            calls.append("calibrate")
-            filePath = Path(recipe.productDir) / recipe.filenameTemplate.replace(".fits", "_SPECTRUM.fits")
-            Table({"WAVE": [500.0], "FLUX": [2.5], "SNR": [9.0]}).write(filePath, overwrite=True)
-            return str(filePath), pd.DataFrame(
-                {
-                    "soxspipe_recipe": [],
-                    "product_label": [],
-                    "file_name": [],
-                    "file_type": [],
-                    "obs_date_utc": [],
-                    "reduction_date_utc": [],
-                    "product_desc": [],
-                    "file_path": [],
-                    "label": [],
-                }
-            )
-
-    return FakeFluxCalibrator
 
 
 def _calibrating_nod_recipe(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[str]]:

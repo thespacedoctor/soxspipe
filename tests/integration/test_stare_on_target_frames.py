@@ -17,6 +17,7 @@ import pytest
 from soxspipe.recipes import soxs_stare
 from tests.factories import response_product_fits, synthetic_ccd
 from tests.factories.on_target_frames import raw_science_header
+from tests.factories.stacks import counted_stack
 from tests.integration.test_observing_recipe_orchestration import _route, _write_prepared_frame
 from tests.integration.test_soxs_stare_reduction_characterization import (
     STARE_TECHNIQUE,
@@ -106,7 +107,7 @@ def test_the_list_is_built_before_the_recipe_edits_the_frame_headers(
         frame.header.pop("ARCFILE")
         return frame
 
-    monkeypatch.setattr(recipe, "clip_and_stack", scrubbing_stack)
+    monkeypatch.setattr(recipe, "clip_and_stack_with_counts", counted_stack(scrubbing_stack))
 
     # ACT
     recipe.produce_product()

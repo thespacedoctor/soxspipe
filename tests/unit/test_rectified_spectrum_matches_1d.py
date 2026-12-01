@@ -13,6 +13,7 @@ from soxspipe.commonutils.flux_calibration import load_response_factors
 from soxspipe.commonutils.rectified_spectrum import RectifiedOrder, flux_calibrate_rectified, merge_rectified_orders
 from tests.factories import merged_spectrum
 from tests.factories.flux_calibration import EXPOSURE_TIME, RESPONSE, WAVES, calibrate_spectrum, write_response
+from tests.factories.stacks import unclipped_counts
 
 pytestmark = pytest.mark.unit
 
@@ -27,6 +28,7 @@ def _order(start: float, count: int, level: float) -> RectifiedOrder:
         flux=np.full((SLIT_ROWS, count), level) * (1.0 + np.arange(SLIT_ROWS)[:, None]),
         variance=np.full((SLIT_ROWS, count), 25.0),
         pixelScale=np.full(count, PIXEL_NM),
+        **unclipped_counts((SLIT_ROWS, count)),
     )
 
 

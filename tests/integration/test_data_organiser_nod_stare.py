@@ -213,7 +213,9 @@ def test_a_nir_nod_sof_with_no_master_dark_is_still_complete_without_one(
     )
 
 
-def test_the_predicted_product_of_a_nir_nod_sof_is_unchanged(tmp_path, log, monkeypatch, organisers) -> None:
+def test_the_predicted_products_of_a_nir_nod_sof_are_its_spectrum_and_its_2d_spectrum(
+    tmp_path, log, monkeypatch, organisers
+) -> None:
     # ACT
     organiser = _prepared(tmp_path, log, monkeypatch, withDark=True)
     organisers.append(organiser)
@@ -222,8 +224,11 @@ def test_the_predicted_product_of_a_nir_nod_sof_is_unchanged(tmp_path, log, monk
         'SELECT "eso pro catg", "eso pro tech", file FROM product_frames WHERE sof = ?', (sof,)
     ).fetchall()
 
-    # ASSERT: ONE NOD-MODE PRODUCT, NAMED AFTER THE SOF, WITH NO MARKER AND NO STARE TECHNIQUE
-    assert products == [("SCI_SLIT_FLUX_NIR", NOD_TECH, sof.replace(".sof", "_SPECTRUM.fits"))]
+    # ASSERT: THE NOD-MODE PRODUCTS, NAMED AFTER THE SOF, WITH NO MARKER AND NO STARE TECHNIQUE. THE 2D ONE IS DY-2367
+    assert products == [
+        ("SCI_SLIT_FLUX_NIR", NOD_TECH, sof.replace(".sof", "_SPECTRUM.fits")),
+        ("SCI_SLIT_FLUX_2D_NIR", NOD_TECH, sof.replace(".sof", "_2D.fits")),
+    ]
 
 
 def _set_reduce_as_stare(sessionsDir, sessionId, block="soxs-nod"):
@@ -333,8 +338,10 @@ def _as_stare_rows(rows, folder):
     """Return the nod-mode ``rows`` as the stare recipe writes them: in ``folder``, with `_STAREMODE` in the name."""
     stareRows = []
     for catg, file, filepath in rows:
-        stareFile = file.replace("_SPECTRUM.fits", "_STAREMODE_SPECTRUM.fits").replace(
-            "_RESP.fits", "_STAREMODE_RESP.fits"
+        stareFile = (
+            file.replace("_SPECTRUM.fits", "_STAREMODE_SPECTRUM.fits")
+            .replace("_RESP.fits", "_STAREMODE_RESP.fits")
+            .replace("_2D.fits", "_STAREMODE_2D.fits")
         )
         stareRows.append((catg, stareFile, f"{filepath.rsplit('/', 2)[0]}/{folder}/{stareFile}"))
     return stareRows

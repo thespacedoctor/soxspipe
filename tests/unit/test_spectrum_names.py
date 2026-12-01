@@ -10,6 +10,8 @@ from soxspipe.commonutils.spectrum_names import (
     SPECTRUM_SUFFIX,
     preview_file_name,
     rectified_2d_file_name,
+    rectified_2d_label,
+    rectified_2d_pro_catg,
 )
 
 pytestmark = pytest.mark.unit
@@ -57,6 +59,24 @@ def test_the_2d_file_name_of_a_single_arm_product_keeps_the_arm_field() -> None:
 
     # ASSERT
     assert name == "SOXS_VIS_20260112T012345_NOD_ph3_2D.fits"
+
+
+@pytest.mark.parametrize(
+    ("isSkySubtracted", "expected"),
+    [(True, "SCI_SLIT_FLUX_2D_VIS"), (False, "SCI_SLIT_FLUX_2D_NOSKYSUB_VIS")],
+)
+def test_the_2d_product_category_names_the_kind_and_the_arm(isSkySubtracted: bool, expected: str) -> None:
+    # ACT
+    category = rectified_2d_pro_catg("vis", isSkySubtracted)
+
+    # ASSERT
+    assert category == expected
+
+
+def test_the_2d_product_labels_differ_for_the_two_kinds() -> None:
+    # ASSERT
+    assert rectified_2d_label(True) == "SPECTRUM_2D"
+    assert rectified_2d_label(False) == "SPECTRUM_2D_NOSKYSUB"
 
 
 def test_the_preview_file_name_adds_the_kind_tag_to_the_phase_3_stem() -> None:
