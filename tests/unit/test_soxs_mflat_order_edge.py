@@ -44,13 +44,13 @@ def _recipe(log: Any, axis: str, settings: dict[str, float | None] | None = None
     return recipe
 
 
-def _order_table(axis: str) -> pd.DataFrame:
+def _order_table(axis: str, edgeLow: float = SEGMENT_LOW, edgeUp: float = SEGMENT_UP) -> pd.DataFrame:
     rows = len(ROW_LEVELS)
     return pd.DataFrame(
         {
             "order": [10] * rows,
-            f"{axis}coord_edgeup": [SEGMENT_UP] * rows,
-            f"{axis}coord_edgelow": [SEGMENT_LOW] * rows,
+            f"{axis}coord_edgeup": [edgeUp] * rows,
+            f"{axis}coord_edgelow": [edgeLow] * rows,
             f"{'y' if axis == 'x' else 'x'}coord": list(range(rows)),
         }
     )
@@ -76,8 +76,9 @@ def _run(
     axis: str,
     frame: CCDData,
     settings: dict[str, float | None] | None = None,
+    orderTable: pd.DataFrame | None = None,
 ) -> tuple[CCDData, soxs_mflat]:
-    orderTable = _order_table(axis)
+    orderTable = _order_table(axis) if orderTable is None else orderTable
     monkeypatch.setattr(mflatModule, "unpack_order_table", lambda **kwargs: (None, orderTable, None))
     monkeypatch.setattr(mflatModule, "quicklook_image", lambda **kwargs: None)
     recipe = _recipe(log, axis, settings)
@@ -104,6 +105,61 @@ def test_dimmed_edge_and_interior_pixels_are_masked_and_plateau_pixels_are_not(
 
     # ASSERT
     np.testing.assert_array_equal(masked.mask, _expected_dimmed_mask(axis))
+
+
+# FRACTIONAL EDGES: round() GIVES THE SPAN 3:9 BUT THE 2D MAP COVERS floor(2.6):ceil(9.4) = 2:10
+FRACTIONAL_EDGE_LOW = 2.6
+FRACTIONAL_EDGE_UP = 9.4
+MAP_LOW_PIXEL = 2
+MAP_UP_PIXEL = 9
+OFF_MAP_LOW_PIXEL = 1
+OFF_MAP_UP_PIXEL = 10
+
+
+def _fractional_edge_frame(axis: str, mapLowFraction: float, mapUpFraction: float) -> CCDData:
+    """Build a plateau over the rounded span with a pixel of the given fraction on the map just outside each end."""
+    data = np.ones(SHAPE, dtype=float)
+    for b, level in enumerate(ROW_LEVELS):
+        data[b, 3:9] = level
+        data[b, MAP_LOW_PIXEL] = level * mapLowFraction
+        data[b, MAP_UP_PIXEL] = level * mapUpFraction
+        data[b, OFF_MAP_LOW_PIXEL] = level * EDGE_DIM_FRACTION
+        data[b, OFF_MAP_UP_PIXEL] = level * EDGE_DIM_FRACTION
+    if axis == "y":
+        data = data.T.copy()
+    return CCDData(data, mask=np.zeros(data.shape, dtype=bool), unit=u.electron)
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_partly_lit_pixel_on_the_map_outside_the_rounded_edge_is_masked_and_a_plateau_pixel_there_is_kept(
+    monkeypatch: pytest.MonkeyPatch, log: Any, axis: str
+) -> None:
+    # ARRANGE: A PARTLY LIT PIXEL JUST OUTSIDE THE ROUNDED LOWER EDGE, A PLATEAU PIXEL JUST OUTSIDE THE UPPER ONE
+    frame = _fractional_edge_frame(axis, mapLowFraction=EDGE_DIM_FRACTION, mapUpFraction=1.0)
+    orderTable = _order_table(axis, FRACTIONAL_EDGE_LOW, FRACTIONAL_EDGE_UP)
+
+    # ACT
+    masked, _ = _run(monkeypatch, log, axis, frame, orderTable=orderTable)
+
+    # ASSERT
+    expected = np.zeros(SHAPE, dtype=bool)
+    expected[:, MAP_LOW_PIXEL] = True
+    np.testing.assert_array_equal(masked.mask, expected if axis == "x" else expected.T)
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_partly_lit_pixel_beyond_the_map_extent_is_not_masked(
+    monkeypatch: pytest.MonkeyPatch, log: Any, axis: str
+) -> None:
+    # ARRANGE: THE DIMMED PIXELS AT OFF_MAP_* LIE OUTSIDE floor(edgelow):ceil(edgeup), SO THEY ARE INTER-ORDER PIXELS
+    frame = _fractional_edge_frame(axis, mapLowFraction=1.0, mapUpFraction=1.0)
+    orderTable = _order_table(axis, FRACTIONAL_EDGE_LOW, FRACTIONAL_EDGE_UP)
+
+    # ACT
+    masked, _ = _run(monkeypatch, log, axis, frame, orderTable=orderTable)
+
+    # ASSERT
+    assert not masked.mask.any()
 
 
 @pytest.mark.parametrize("axis", ["x", "y"])

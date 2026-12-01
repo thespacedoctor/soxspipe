@@ -1501,6 +1501,9 @@ class soxs_mflat(base_recipe):
         orders = orderTablePixels["order"].values
         axisAcoords_up = orderTablePixels[f"{self.axisA}coord_edgeup"].values.round().astype(int)
         axisAcoords_low = orderTablePixels[f"{self.axisA}coord_edgelow"].values.round().astype(int)
+        # THE 2D MAP COVERS floor(edgelow):ceil(edgeup), UP TO ONE PIXEL BEYOND THE ROUNDED SPAN AT EACH END
+        mapAcoords_up = np.ceil(orderTablePixels[f"{self.axisA}coord_edgeup"].values).astype(int)
+        mapAcoords_low = np.floor(orderTablePixels[f"{self.axisA}coord_edgelow"].values).astype(int)
         axisBcoords = orderTablePixels[f"{self.axisB}coord"].values
         uniqueOrders = orderTablePixels["order"].unique()
 
@@ -1516,25 +1519,27 @@ class soxs_mflat(base_recipe):
             medianFlux = []
 
         # UPDATE THE MASK TO ALLOW INTER-ORDER PIXELS
-        for u, l, b, o in zip(axisAcoords_up, axisAcoords_low, axisBcoords, orders):
-            if l < 0:
-                l = 0
-            if u < 0:
-                u = 0
-            orderSegments.append((b, l, u))
+        for upperEdge, lowerEdge, mapU, mapL, b, o in zip(
+            axisAcoords_up, axisAcoords_low, mapAcoords_up, mapAcoords_low, axisBcoords, orders, strict=True
+        ):
+            if lowerEdge < 0:
+                lowerEdge = 0
+            if upperEdge < 0:
+                upperEdge = 0
+            orderSegments.append((b, lowerEdge, upperEdge, max(mapL, 0), max(mapU, 0)))
             if self.axisA == "x":
-                interOrderMask[b, l:u] = 0
+                interOrderMask[b, lowerEdge:upperEdge] = 0
                 if returnMedianOrderFlux and b > bAxisMiddles[o] - 3 and b < bAxisMiddles[o] + 3:
                     orderFluxes[o] = np.append(
                         orderFluxes[o],
-                        self._valid_order_flux_samples(frame, b, l, u),
+                        self._valid_order_flux_samples(frame, b, lowerEdge, upperEdge),
                     )
             else:
-                interOrderMask[l:u, b] = 0
+                interOrderMask[lowerEdge:upperEdge, b] = 0
                 if returnMedianOrderFlux and b > bAxisMiddles[o] - 3 and b < bAxisMiddles[o] + 3:
                     orderFluxes[o] = np.append(
                         orderFluxes[o],
-                        self._valid_order_flux_samples(frame, b, l, u),
+                        self._valid_order_flux_samples(frame, b, lowerEdge, upperEdge),
                     )
 
         # GET UNIQUE VALUES IN COLUMN
@@ -1635,15 +1640,18 @@ class soxs_mflat(base_recipe):
         """*mask in-order pixels that are low relative to their order-row segment*
 
         This is a relative-low-flat rule aimed at partly illuminated order-edge pixels. It also catches any
-        in-order pixel whose flat value is below ``order-edge-min-flat-fraction`` times the median of its
-        order-row segment. The median uses only finite pixels that are not already in the bad-pixel mask. A
+        pixel whose flat value is below ``order-edge-min-flat-fraction`` times the median of its order-row
+        segment. The median uses only finite pixels that are not already in the bad-pixel mask, taken over the
+        rounded order span. The rule applies over the full slit extent of the 2D map, ``floor(edgelow)`` to
+        ``ceil(edgeup)``, so a partly lit pixel just outside the rounded span is masked too (DY-2483). A
         fraction of zero (or less) turns the rule off and a blank setting uses the default.
 
         **Key Arguments:**
 
         - ``frame`` -- the master flat frame (not modified)
-        - ``orderSegments`` -- ``(b, lower, upper)`` tuples: the span ``lower:upper`` along ``axisA`` at
-          coordinate ``b`` along ``axisB``
+        - ``orderSegments`` -- ``(b, lower, upper, mapLower, mapUpper)`` tuples: the rounded span
+          ``lower:upper`` along ``axisA`` at coordinate ``b`` along ``axisB``, and the 2D-map span
+          ``mapLower:mapUpper`` that contains it
         - ``badPixelMask`` -- pixels that are already masked
 
         **Return:**
@@ -1661,7 +1669,7 @@ class soxs_mflat(base_recipe):
 
         badPixelMask = np.asarray(badPixelMask, dtype=bool)
 
-        for b, lowerBound, upperBound in orderSegments:
+        for b, lowerBound, upperBound, mapLowerBound, mapUpperBound in orderSegments:
             span = slice(lowerBound, upperBound)
             segment = (b, span) if self.axisA == "x" else (span, b)
             flat = frame.data[segment]
@@ -1671,7 +1679,11 @@ class soxs_mflat(base_recipe):
             segmentMedian = np.median(flat[isUsable])
             if not segmentMedian > 0:
                 continue
-            edgeMask[segment] |= isUsable & (flat < minFraction * segmentMedian)
+            mapSpan = slice(mapLowerBound, mapUpperBound)
+            mapSegment = (b, mapSpan) if self.axisA == "x" else (mapSpan, b)
+            mapFlat = frame.data[mapSegment]
+            isMapUsable = np.isfinite(mapFlat) & ~badPixelMask[mapSegment]
+            edgeMask[mapSegment] |= isMapUsable & (mapFlat < minFraction * segmentMedian)
 
         return edgeMask
 
