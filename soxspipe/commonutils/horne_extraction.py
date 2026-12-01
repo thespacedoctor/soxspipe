@@ -2581,8 +2581,10 @@ class horne_extraction(base_util):
         every other order with a correction the rms of the fit that set its shift times the dispersion (``global``,
         and ``own-seed``, whose own measured shift is not given a standard error of its median). A velocity order
         (DY-2477) takes the scatter about the velocity alone (``velocity_fit_rms_px``), or ``SKY FIT RMS PX`` when that
-        is not available. The other orders, and every order after a velocity-only fallback, take ``SKY FIT RMS PX``. An
-        order with no correction has the ``untuned`` value.
+        is not available. A velocity order with its own offset (``own-tilt-min-order``, DY-2502) adds the standard error
+        of that offset in quadrature (``velocity rms + offset SE``); with no velocity rms it keeps ``SKY FIT RMS PX``
+        alone. The other orders, and every order after a velocity-only fallback, take ``SKY FIT RMS PX``. An order with
+        no correction has the ``untuned`` value.
 
         **Key Arguments:**
 

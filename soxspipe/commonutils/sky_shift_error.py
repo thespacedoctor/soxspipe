@@ -9,7 +9,8 @@ n. Its formula depends on where the shift came from (DY-2307):
   VIS r order is in ``r-from-i-transfer``, and for the u and g orders in ``ug-wavelength-transfer``;
 - a NIR order of the global fit with its own offset has the standard error of that offset (``nir_sky_refit``). Every
   other NIR order of the fit (the model alone, or its own measured shift) has the rms of the fit (``SKY FIT RMS PX``)
-  times the dispersion, with no root of n (``nir_shift_error_for``);
+  times the dispersion, with no root of n (``nir_shift_error_for``). A velocity order with its own offset
+  (``own-tilt-min-order``, DY-2502) adds the standard error of that offset in quadrature to the velocity-fit rms;
 - an order that was not shifted has the fixed per-arm uncertainty of an untuned wavelength solution, in the
   ``sky-shift-uncertainty-nm`` block of the detector parameters.
 
@@ -170,7 +171,8 @@ def nir_shift_error_for(
     - ``fitRmsPx`` -- ``SKY FIT RMS PX``, the rms (px) of the global fit, or *None* if no fit was used
     - ``untunedNm`` -- the arm's ``untuned`` value (nm), or *None* if it has none
     - ``isVelocityRms`` -- whether ``fitRmsPx`` is the scatter about the velocity fit alone (DY-2477), which gives the
-      error ``NIR_VELOCITY_BASIS`` in place of ``NIR_FIT_BASIS``. The value is the same formula. Default *False*
+      error ``NIR_VELOCITY_BASIS`` in place of ``NIR_FIT_BASIS``. With an ``offsetErrorPx`` it adds that error in
+      quadrature and gives ``NIR_VELOCITY_OFFSET_BASIS``. Default *False*
 
     **Return:**
 
