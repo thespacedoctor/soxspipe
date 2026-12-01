@@ -272,7 +272,9 @@ def test_a_value_the_standard_does_not_allow_is_a_failure(
 )
 def test_a_value_the_standard_allows_is_not_a_finding(tmp_path: Path, log: object, primary: dict) -> None:
     # ARRANGE, ACT
-    findings = check_phase3(phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=primary))
+    isUncalibrated = primary.get("FLUXCAL") == "UNCALIBRATED"
+    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=primary, uncalibrated=isUncalibrated)
+    findings = check_phase3(product)
 
     # ASSERT
     assert findings == []

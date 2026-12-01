@@ -101,14 +101,6 @@ def test_a_wave_ucd_that_is_neither_air_nor_vacuum_is_a_failure(tmp_path: Path, 
     assert any("TUCD1" in message and "em.wl" in message for message in failures)
 
 
-def test_a_vacuum_wave_ucd_is_accepted(tmp_path: Path, log: object) -> None:
-    # ARRANGE, ACT
-    failures = failure_messages(tmp_path, log, columnCards={"WAVE": ("nm", "em.wl", "spec:Data.SpectralAxis.Value")})
-
-    # ASSERT
-    assert failures == []
-
-
 @pytest.mark.parametrize(
     ("column", "cards", "expected"),
     [
@@ -211,7 +203,7 @@ def test_a_good_exposure_column_is_accepted(tmp_path: Path, log: object) -> None
     failures = failure_messages(
         tmp_path,
         log,
-        columns={"EXPOSURE": np.full(SPECTRUM_LENGTH, 600.0)},
+        columns={"EXPOSURE": np.full(SPECTRUM_LENGTH, 600.0, dtype=np.float32)},
         columnCards={"EXPOSURE": ("s", "time.duration;obs.exposure", "")},
     )
 

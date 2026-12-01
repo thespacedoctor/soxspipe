@@ -231,6 +231,7 @@ def _extracting_nod_recipe(
         flatPassHandoff = None
         noddingSequence = ""
         extractionNotes: tuple = ()
+        slitEdgeOrders: list = []
 
         def __init__(self, **kwargs: object) -> None:
             pass

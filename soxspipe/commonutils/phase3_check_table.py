@@ -39,7 +39,7 @@ MAIN_UTYPES = {
 }
 
 
-def _column_indexes(header: Header) -> dict[str, int]:
+def column_indexes(header: Header) -> dict[str, int]:
     """*return the 1-based index of each column name in a table header, the first one when a name repeats*"""
     indexes: dict[str, int] = {}
     for index, name, _ in table_columns(header):
@@ -137,7 +137,7 @@ def check_column_descriptors(product: Phase3Product) -> list[Finding]:
     ```
     """
     header = product.extension
-    indexes = _column_indexes(header)
+    indexes = column_indexes(header)
     findings = []
     if header.get("VOCLASS", VOCLASS_VALUE) != VOCLASS_VALUE:
         findings.append(fail(f"VOCLASS is {header['VOCLASS']!r}, it must be {VOCLASS_VALUE!r}"))
@@ -215,7 +215,7 @@ def check_wavelength_axis(product: Phase3Product) -> list[Finding]:
     """
     import numpy as np
 
-    indexes = _column_indexes(product.extension)
+    indexes = column_indexes(product.extension)
     if "WAVE" not in indexes or len(product.table) == 0:
         return []
     wave = np.atleast_1d(product.table["WAVE"][0])

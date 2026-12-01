@@ -39,7 +39,7 @@ from soxspipe.commonutils.unusable_flat_pixels import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import extraction_stacking
+from .extraction_stacking import SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
 from .nod_stare_stacking import nod_stare_stacking, reduction_inputs, response_inputs, stack_extraction
 
 if TYPE_CHECKING:
@@ -947,10 +947,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         elif self.generateReponseCurve:
             forceFailure = self._build_response(extraction, objectFrames) or extraction.slitEdgeSpill
             if extraction.slitEdgeSpill:
-                self.log.error(
-                    "The standard star spills over the slit edge, so this recipe and its response curve are flagged "
-                    "as failed and will not be used to flux-calibrate other frames."
-                )
+                self.log.error(SLIT_EDGE_STANDARD_MESSAGE)
 
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         if extraction.extractionPath:

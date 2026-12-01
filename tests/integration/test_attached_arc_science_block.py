@@ -102,6 +102,7 @@ def _patch_extractor(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]
         flatPassHandoff = None
         noddingSequence = ""
         extractionNotes: list = []
+        slitEdgeOrders: list = []
 
         def __init__(self, **kwargs: object) -> None:
             captured.append(kwargs)

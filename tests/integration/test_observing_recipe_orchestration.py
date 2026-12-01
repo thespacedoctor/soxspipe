@@ -426,6 +426,7 @@ def test_nod_cycle_extracts_both_difference_frames_without_flattening(
 
     class Extractor:
         flatPassHandoff = None
+        slitEdgeOrders: list = []
 
         def __init__(self, **kwargs: object) -> None:
             calls.append(kwargs)
@@ -1639,6 +1640,7 @@ def _cycle_recipe(
 
     class Extractor:
         flatPassHandoff = None
+        slitEdgeOrders: list = []
 
         def __init__(self, **kwargs: object) -> None:
             self.noddingSequence, self.extractionNotes = next(reports)

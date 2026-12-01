@@ -186,7 +186,8 @@ def test_the_module_docstring_examples_register_and_run(tmp_path: Path, log: obj
     namespace: dict = {}
     exampleStart = phase3_check.__doc__.index("```python") + len("```python")
     exec(phase3_check.__doc__[exampleStart : phase3_check.__doc__.index("```", exampleStart)], namespace)  # noqa: S102
-    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, columns={"FLUX": np.zeros(SPECTRUM_LENGTH)})
+    flux = np.zeros(SPECTRUM_LENGTH, dtype=np.float32)
+    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, columns={"FLUX": flux}, primary={"SNR": 0.0})
 
     # ACT
     findings = check_phase3(product)
