@@ -3872,9 +3872,36 @@ class data_organiser:
         self.conn.commit()
         c.close()
 
+        # THE JOIN SOFS LIST THE SCIENCE PRODUCTS, SO THEY ARE PLANNED ONCE EVERY SCIENCE SOF IS IN THE MAP
+        self._build_join_sofs(sofMapTableName)
         self._write_sof_files()
 
         return
+
+    def _build_join_sofs(self, sofMapTableName):
+        """*write the ``soxs-join`` SOFs of this session from the science products in ``product_frames``*
+
+        A UV-VIS and a NIR merged spectrum with the same observing mode and the same set of ``(OBS ID, TPL START)``
+        pairs share one join SOF. Every other science spectrum gets a SOF of its own, so each arm reaches the archive
+        as a single-arm product. The join runs after every other recipe, so its ``recipe_order`` follows the last
+        recipe of the SOF map. X-Shooter has no join. The SOF files are written by ``_write_sof_files``.
+
+        **Key Arguments:**
+
+        - ``sofMapTableName`` -- the current session's validated ``sof_map_<id>`` table name
+        """
+        from soxspipe.commonutils.join_sofs import build_join_sofs
+
+        if "SOXS" not in self.instrument.upper():
+            return
+        rewritten = build_join_sofs(
+            self.conn,
+            self.log,
+            sofMapTableName,
+            recipeOrder=len(self.sofMapLookup),
+            writeFrame=self._dataframe_to_sqlite,
+        )
+        self._delete_sof_files(Path(self.sessionPath) / "sof", rewritten)
 
     def _delete_sof_files(self, sofDir, sofs):
         """*delete the named `.sof` files from a session's `sof` directory, and nothing outside it*

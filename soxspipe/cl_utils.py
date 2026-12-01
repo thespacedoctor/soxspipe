@@ -20,6 +20,7 @@ Usage:
     soxspipe [-Vxd] (stare|stare_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
     soxspipe [-Vxd] (nod|nod_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack --stare]
     soxspipe [-Vxd] offset <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
+    soxspipe [-Vxd] join <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile>]
     soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]
 
 Options:
@@ -45,6 +46,7 @@ Options:
     stare_std                              reduce stare mode standard-star frames
     nod_std                                reduce nodding mode standard-star frames
     offset                                 reduce offset mode science frames
+    join                                   join the UV-VIS and NIR spectra of one observation (not built yet)
 
     start                                   start the watch daemon
     stop                                    stop the watch daemon
@@ -521,6 +523,20 @@ def main(arguments=None):
                     debug=a["debugFlag"],
                 )
                 reducedNod = recipe.produce_product()
+
+            if a["join"]:
+                from soxspipe.recipes import soxs_join
+
+                recipe = soxs_join(
+                    log=log,
+                    settings=settings,
+                    inputFrames=a["inputFrames"],
+                    verbose=verbose,
+                    overwrite=a["overwriteFlag"],
+                    command=command,
+                    debug=a["debugFlag"],
+                )
+                joinedSpectrum = recipe.produce_product()
 
             if a["offset"]:
                 from soxspipe.recipes import soxs_offset

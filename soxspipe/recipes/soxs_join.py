@@ -1,0 +1,76 @@
+#!/usr/bin/env python
+"""
+*Join the UV-VIS and NIR merged spectra of one observation into the Phase 3 product*
+
+This is a stub. The data organiser writes the ``soxs-join`` SOFs and the reducer runs this recipe after every arm
+recipe, but the join itself is built by DY-2372, which replaces this file. The recipe fails until then, so a join SOF
+stays failed and is run again once the join exists.
+
+Author
+: David Young
+
+Date Created
+: December 1, 2026
+"""
+
+from __future__ import annotations
+
+from .base_recipe import base_recipe
+
+
+class soxs_join(base_recipe):
+    """
+    *The ``soxs_join`` recipe joins the UV-VIS and NIR merged spectra of one observation (not built yet).*
+
+    **Key Arguments**
+
+    - ``log`` -- logger
+    - ``settings`` -- the settings dictionary
+    - ``inputFrames`` -- the join SOF file, which lists one or two merged spectra
+    - ``verbose`` -- verbose. True or False. Default *False*
+    - ``overwrite`` -- overwrite the product file if it already exists. Default *False*
+    - ``command`` -- the command called to run the recipe
+    - ``debug`` -- debug mode. True or False. Default *False*
+    - ``turnOffMP`` -- turn off multiprocessing. True or False. Default *False*
+
+    **Usage**
+
+    ```python
+    from soxspipe.recipes import soxs_join
+    soxs_join(log=log, settings=settings, inputFrames=sofPath).produce_product()
+    ```
+    """
+
+    def __init__(
+        self,
+        log,
+        settings=False,
+        inputFrames=False,
+        verbose=False,
+        overwrite=False,
+        command=False,
+        debug=False,
+        turnOffMP=False,
+    ):
+        super().__init__(
+            log=log,
+            settings=settings,
+            inputFrames=inputFrames,
+            overwrite=overwrite,
+            recipeName="soxs-join",
+            command=command,
+            verbose=verbose,
+            debug=debug,
+            turnOffMP=turnOffMP,
+        )
+        self.inputFrames = inputFrames
+        return
+
+    def produce_product(self):
+        """*write the joined spectrum, once DY-2372 builds the join*
+
+        **Raises:**
+
+        - ``NotImplementedError`` always: the recipe is a stub
+        """
+        raise NotImplementedError("soxs-join is a stub: the join is built by DY-2372")

@@ -1,5 +1,6 @@
 # Release Notes
 
+* **FEATURE**: the data organiser writes one `soxs-join` SOF per observation from `product_frames`, pairing the UV-VIS and NIR merged spectra that hold the same `(OBS ID, TPL START)` set and mode (a nod SOF reduced as stare joins as `NOD`), and warns when a frame has no `eso tpl start`; `reduce all` runs the new `soxspipe join` recipe after `offset_obj`, and the recipe is a stub that fails until the join is built (DY-2370).
 * **FEATURE**: new `joined_keywords` module makes the header, table-header cards and QC rows of the joined spectrum from its two arms (`EXPTIME` median, `TEXPTIME` maximum, `NCOMBINE` sum, `SPEC_RES` mean, `LAMRMS` pooled, `SPEC_SYE` maximum, `APERTURE`, `TELAPSE`, `TMID`, `SNR`, `WAVELMIN`, `WAVELMAX`, `QC NIR SCALE` and mean `VRAD`), and `phase3_check_joined` checks a joined product alone and against its arms; no recipe uses them yet (DY-2369).
 * **FEATURE**: one-row `SPECTRUM v2.0` projection for the Phase 3 product, with the DY-2293 column descriptors, and checker rules for its table and range keywords (DY-2362).
 * **FEATURE**: the rectified 2D module writes the `FLUX`, `ERR` and `QUAL` file with an `AWAV-LOG` by `SLIT` WCS, and `rectified_2d_file_name` names it; no recipe uses it yet (DY-2366).

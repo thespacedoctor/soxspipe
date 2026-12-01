@@ -129,6 +129,7 @@ class reducer:
             "nod_obj",
             "stare_obj",
             "offset_obj",
+            "join",
         ]
 
         self.sessionPath = workspaceDirectory + "/sessions/" + self.sessionId
@@ -654,6 +655,19 @@ def _run_recipe(log, recipe, sof, settings, overwrite, command, verbose, turnOff
         from soxspipe.recipes import soxs_offset
 
         soxs_recipe = soxs_offset(
+            log=log,
+            settings=settings,
+            inputFrames=sof,
+            overwrite=overwrite,
+            command=command,
+            verbose=verbose,
+            turnOffMP=turnOffMP,
+        )
+
+    if recipe == "join":
+        from soxspipe.recipes import soxs_join
+
+        soxs_recipe = soxs_join(
             log=log,
             settings=settings,
             inputFrames=sof,

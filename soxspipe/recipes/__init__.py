@@ -13,3 +13,4 @@ from .soxs_straighten import soxs_straighten
 from .soxs_stare import soxs_stare
 from .soxs_nod import soxs_nod
 from .soxs_offset import soxs_offset
+from .soxs_join import soxs_join  # noqa: F401
