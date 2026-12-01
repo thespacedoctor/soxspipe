@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils import detector_lookup, filenamer, keyword_lookup, subtract_background
 from soxspipe.commonutils.scratch import (
@@ -46,6 +46,11 @@ from soxspipe.commonutils.unusable_flat_pixels import (
     unusable_flat_pixel_mask,
 )
 from soxspipe.commonutils.workspace_paths import expand_workspace_root
+
+if TYPE_CHECKING:
+    from astropy.nddata import CCDData
+
+    from soxspipe.commonutils.stack_counts import CountedStack
 
 os.environ["TERM"] = "vt100"
 
@@ -2172,7 +2177,9 @@ class base_recipe:
 
         return combined_frame
 
-    def clip_and_stack(self, frames, recipe, ignore_input_masks=False, post_stack_clipping=True):
+    def clip_and_stack(
+        self, frames: Any, recipe: str, ignore_input_masks: bool = False, post_stack_clipping: bool = True
+    ) -> CCDData:
         """*mean combine input frames after sigma-clipping outlying pixels using a median value with median absolute deviation (mad) as the deviation function*
 
         This is ``clip_and_stack_with_counts`` for a caller that has no use for the clip counts.
@@ -2197,7 +2204,9 @@ class base_recipe:
         """
         return self.clip_and_stack_with_counts(frames, recipe, ignore_input_masks, post_stack_clipping).stack
 
-    def clip_and_stack_with_counts(self, frames, recipe, ignore_input_masks=False, post_stack_clipping=True):
+    def clip_and_stack_with_counts(
+        self, frames: Any, recipe: str, ignore_input_masks: bool = False, post_stack_clipping: bool = True
+    ) -> CountedStack:
         """*mean combine input frames after sigma-clipping outlying pixels, and return the stack with its clip counts*
 
         **Key Arguments:**
@@ -2226,7 +2235,7 @@ class base_recipe:
             frames=self.inputFrames, recipe="soxs_stare", ignore_input_masks=True, post_stack_clipping=False)
         ```
         """
-        self.log.debug("starting the ``clip_and_stack`` method")
+        self.log.debug("starting the ``clip_and_stack_with_counts`` method")
 
         import numpy as np
 
@@ -2323,10 +2332,10 @@ class base_recipe:
             title=False,
             surfacePlot=True,
         )
-        self.log.debug("completed the ``clip_and_stack`` method")
+        self.log.debug("completed the ``clip_and_stack_with_counts`` method")
         return CountedStack(combined_frame, counts)
 
-    def _clip_combined_frame(self, combined_frame):
+    def _clip_combined_frame(self, combined_frame: CCDData) -> None:
         """*mask the outlying pixels of a combined frame, across the plane of the frame*
 
         The ``frame-clipping-sigma`` and ``frame-clipping-iterations`` recipe settings give the clip.
@@ -2348,7 +2357,7 @@ class base_recipe:
         # RECOMBINE THE COMBINED MASK FROM ABOVE
         combined_frame.mask = combined_frame.mask | maskedFrame.mask
 
-    def _report_new_bad_pixels(self, combined_frame, badCount, totalPixels):
+    def _report_new_bad_pixels(self, combined_frame: CCDData, badCount: int, totalPixels: int) -> None:
         """*print how many pixels the stack added to the bad-pixel map*
 
         **Key Arguments:**
