@@ -677,3 +677,23 @@ def test_the_unit_strings_are_public_constants_with_the_values_of_dy_2293() -> N
     # ARRANGE, ACT, ASSERT
     assert CALIBRATED_FLUX_UNIT == FLUX_UNIT
     assert COUNTS_UNIT == "count"
+
+
+def test_a_card_value_is_read_by_keyword_from_the_cards_of_the_projection() -> None:
+    # ARRANGE
+    projection = phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True)
+
+    # ACT
+    fluxcal = projection.card_value("FLUXCAL")
+
+    # ASSERT
+    assert fluxcal == FLUXCAL_ABSOLUTE
+
+
+def test_a_card_value_that_the_projection_lacks_raises() -> None:
+    # ARRANGE
+    projection = phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True)
+
+    # ACT AND ASSERT
+    with pytest.raises(KeyError, match="OBJECT"):
+        projection.card_value("OBJECT")

@@ -11,11 +11,11 @@ Date Created
 
 from __future__ import annotations
 
-import hashlib
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from soxspipe.commonutils.file_checksum import md5_of_file
 from soxspipe.commonutils.phase3_check_framework import (
     EXTENSION,
     FITS_SUFFIX,
@@ -31,9 +31,6 @@ from soxspipe.commonutils.phase3_check_framework import (
 
 if TYPE_CHECKING:
     from astropy.io.fits import Header
-
-# THE SIZE OF THE PIECES A LINKED FILE IS READ IN WHEN ITS MD5 SUM IS COMPUTED
-MD5_CHUNK_BYTES = 1024 * 1024
 
 
 @register_check
@@ -151,15 +148,6 @@ def _associations(header: Header) -> tuple[set[int], set[int], set[int]]:
     return found["N"], found["C"], found["M"]
 
 
-def _md5_of_file(path: Path) -> str:
-    """*return the md5 sum of a file, read in pieces so a large file is never held in memory*"""
-    digest = hashlib.md5(usedforsecurity=False)
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(MD5_CHUNK_BYTES), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _linked_path(product: Phase3Product, index: int, name: object) -> tuple[Path | None, list[Finding]]:
     """*return the path of the file ``ASSON<index>`` names, or None and the failure when it may not be read*
 
@@ -215,7 +203,7 @@ def _linked_file_findings(product: Phase3Product, index: int, name: object) -> l
     md5 = product.primary.get(f"ASSOM{index}")
     if md5 is None:
         findings.append(fail(f"ASSOM{index} is missing, a non-FITS file needs its md5 sum"))
-    elif md5 != _md5_of_file(path):
+    elif md5 != md5_of_file(path):
         findings.append(fail(f"ASSOM{index} is not the md5 sum of {name!r}"))
     return findings
 

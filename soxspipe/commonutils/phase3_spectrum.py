@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 # THE TABLE OF A SPECTRUM PRODUCT: THE DATA MODEL, AND THE UNITS, UCDS AND UTYPES OF ITS COLUMNS (DY-2293)
 SPECTRUM_VOCLASS = "SPECTRUM v2.0"
 WAVE_UNIT = "nm"
+# THE MEDIUM OF THE WAVELENGTHS: SOXS LINE LISTS AND WAVELENGTH SOLUTIONS ARE IN AIR (DY-2256)
+WAVE_MEDIUM = "air"
 CALIBRATED_FLUX_UNIT = "erg.cm**(-2).s**(-1).angstrom**(-1)"
 COUNTS_UNIT = "count"
 EXPOSURE_UNIT = "s"
@@ -65,6 +67,32 @@ class phase3_spectrum:
     table: Table
     cards: tuple[tuple[str, Any, str], ...]
 
+    def card_value(self, keyword: str) -> Any:
+        """*the value of one of the primary header cards of the projection*
+
+        **Key Arguments:**
+
+        - ``keyword`` -- the card keyword, for example ``FLUXCAL``
+
+        **Return:**
+
+        - ``value`` -- the value of the card
+
+        **Raises:**
+
+        - ``KeyError`` -- if the projection has no such card
+
+        **Usage:**
+
+        ```python
+        isAbsolute = projection.card_value("FLUXCAL") == FLUXCAL_ABSOLUTE
+        ```
+        """
+        for cardKeyword, value, _ in self.cards:
+            if cardKeyword == keyword:
+                return value
+        raise KeyError(f"The projection has no {keyword} card.")
+
 
 def _column_descriptors(isCalibrated: bool) -> dict[str, tuple[str, str, str, str]]:
     """*the ``(unit, TUCD, TUTYP, TCOMM)`` of each column of the table, by name*
@@ -75,7 +103,7 @@ def _column_descriptors(isCalibrated: bool) -> dict[str, tuple[str, str, str, st
     quantity = CALIBRATED_QUANTITY if isCalibrated else UNCALIBRATED_QUANTITY
     fluxUnit = CALIBRATED_FLUX_UNIT if isCalibrated else COUNTS_UNIT
     return {
-        WAVE_COLUMN: (WAVE_UNIT, "em.wl;obs.atmos", "spec:Data.SpectralAxis.Value", "Wavelength in air"),
+        WAVE_COLUMN: (WAVE_UNIT, "em.wl;obs.atmos", "spec:Data.SpectralAxis.Value", f"Wavelength in {WAVE_MEDIUM}"),
         FLUX_COLUMN: (
             fluxUnit,
             f"{quantity};src.net;meta.main",
