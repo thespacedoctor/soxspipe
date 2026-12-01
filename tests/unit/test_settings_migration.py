@@ -28,16 +28,24 @@ OWN_CORRECTION_PATHS = [
     f"{recipe}/nir/sky-tuning/own-correction-orders"
     for recipe in ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
 ]
+RAMP_SLOPE_PATHS = {
+    order: f"soxs-spat-solution/nir/wavelength-ramps/orders/{order}/slope-angstrom-per-nm" for order in (13, 14)
+}
 
 
 def _shipped_defaults(instrument: str) -> dict[str, Any]:
     return yaml.safe_load((PACKAGE_DIR / f"{instrument}_default_settings.yaml").read_text())
 
 
+def _key(node: dict[Any, Any], part: str) -> Any:
+    # YAML READS `13:` AS THE INTEGER 13; THE REGISTRY PATHS OF THESE TESTS SPELL ORDER NUMBERS PLAINLY
+    return int(part) if part not in node and part.isdigit() and int(part) in node else part
+
+
 def _value_at(settings: dict[str, Any], path: str) -> Any:
     value: Any = settings
     for part in path.split("/"):
-        value = value[part]
+        value = value[_key(value, part)]
     return value
 
 
@@ -45,8 +53,8 @@ def _set_at(settings: dict[str, Any], path: str, value: Any) -> None:
     *parents, leaf = path.split("/")
     node = settings
     for part in parents:
-        node = node[part]
-    node[leaf] = value
+        node = node[_key(node, part)]
+    node[_key(node, leaf)] = value
 
 
 def _delete_at(settings: dict[str, Any], path: str) -> None:
@@ -87,6 +95,54 @@ def test_value_equal_to_an_old_default_becomes_the_new_default() -> None:
     assert [(c.kind, c.path, c.old, c.new, c.ticket) for c in result.changes] == [
         ("superseded", "recipe/nir/order-deg", [4, 4], [5, 4], "DY-1989")
     ]
+
+
+def test_value_under_an_integer_key_equal_to_an_old_default_becomes_the_new_default() -> None:
+    # ARRANGE: YAML READS `13:` AS THE INTEGER 13, BUT A REGISTRY PATH IS TEXT
+    defaults = {"recipe": {"orders": {13: {"slope": 0.010}}}}
+    settings = {"recipe": {"orders": {13: {"slope": 0.040}, 14: {"slope": 0.040}}}}
+    registry = [entry("recipe/orders/13/slope", 0.040, 0.010, "DY-2503")]
+
+    # ACT
+    result = apply_migration(settings, defaults, registry)
+
+    # ASSERT
+    assert result.settings == {"recipe": {"orders": {13: {"slope": 0.010}, 14: {"slope": 0.040}}}}
+    assert [(c.kind, c.path, c.old, c.new) for c in result.changes] == [
+        ("superseded", "recipe/orders/13/slope", 0.040, 0.010)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("registryPart", "settingsKey"),
+    [("013", 13), ("1", True), ("²", 2)],
+    ids=["leading-zero", "boolean-key", "unicode-digit"],
+)
+def test_a_path_part_names_an_integer_key_only_when_it_is_the_plain_spelling_of_that_integer(
+    registryPart: str, settingsKey: Any
+) -> None:
+    # ARRANGE
+    settings = {"recipe": {"orders": {settingsKey: {"slope": 0.040}}}}
+    registry = [entry(f"recipe/orders/{registryPart}/slope", 0.040, 0.010, "DY-2503")]
+
+    # ACT
+    result = apply_migration(settings, {}, registry)
+
+    # ASSERT
+    assert result.settings == settings
+    assert result.changes == ()
+
+
+def test_a_text_key_is_matched_before_the_integer_key_of_the_same_number() -> None:
+    # ARRANGE
+    settings = {"recipe": {"orders": {"13": {"slope": 0.040}, 13: {"slope": 0.040}}}}
+    registry = [entry("recipe/orders/13/slope", 0.040, 0.010, "DY-2503")]
+
+    # ACT
+    result = apply_migration(settings, {}, registry)
+
+    # ASSERT
+    assert result.settings == {"recipe": {"orders": {"13": {"slope": 0.010}, 13: {"slope": 0.040}}}}
 
 
 def test_value_that_differs_from_the_old_and_new_defaults_is_not_changed() -> None:
@@ -296,6 +352,15 @@ def test_the_soxs_registry_supersedes_the_own_correction_orders_default_of_order
     assert registry[path] == ([10, 11], [10, 11, 12], "DY-2498")
 
 
+def test_the_soxs_registry_supersedes_the_dy2473_ramp_slopes_of_orders_13_and_14() -> None:
+    # ACT
+    registry = {item.path: (item.old, item.new, item.ticket) for item in superseded_defaults("soxs")}
+
+    # ASSERT
+    assert registry[RAMP_SLOPE_PATHS[13]] == (0.040, 0.010, "DY-2503")
+    assert registry[RAMP_SLOPE_PATHS[14]] == (0.016, 0.002, "DY-2503")
+
+
 def test_the_xsh_registry_may_be_empty() -> None:
     # ACT
     registry = superseded_defaults("xsh")
@@ -357,6 +422,38 @@ def test_a_missing_key_is_logged_as_missing_with_its_default(log: Any, tmp_path:
     assert "80" in logged[0]
 
 
+TILT_PATHS = [path.replace("own-correction-orders", "own-tilt-min-order") for path in OWN_CORRECTION_PATHS]
+
+
+def test_a_workspace_without_the_own_tilt_setting_gets_it_at_order_15(log: Any, tmp_path: Path) -> None:
+    # ARRANGE
+    settings = _shipped_defaults("soxs")
+    for path in TILT_PATHS:
+        _delete_at(settings, path)
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, "soxs", log)
+
+    # ASSERT
+    migrated = yaml.safe_load(yamlPath.read_text())
+    assert [_value_at(migrated, path) for path in TILT_PATHS] == [15] * len(TILT_PATHS)
+
+
+def test_an_own_tilt_setting_that_a_user_switched_off_stays_null(log: Any, tmp_path: Path) -> None:
+    # ARRANGE
+    settings = _shipped_defaults("soxs")
+    _set_at(settings, TILT_PATHS[0], None)
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, "soxs", log)
+
+    # ASSERT
+    migrated = yaml.safe_load(yamlPath.read_text())
+    assert _value_at(migrated, TILT_PATHS[0]) is None
+
+
 def test_one_summary_line_gives_the_counts(log: Any, tmp_path: Path) -> None:
     # ARRANGE
     settings = _shipped_defaults("soxs")
@@ -408,6 +505,22 @@ def test_an_old_own_correction_orders_default_is_migrated_to_orders_10_to_12_and
     migrated = yaml.safe_load(yamlPath.read_text())
     assert _value_at(migrated, "soxs-stare/nir/sky-tuning/own-correction-orders") == [10, 11, 12]
     assert _value_at(migrated, "soxs-nod/nir/sky-tuning/own-correction-orders") == [10]
+
+
+def test_old_ramp_slopes_are_migrated_to_the_refit_slopes_and_a_user_slope_stays(log: Any, tmp_path: Path) -> None:
+    # ARRANGE: ORDER 13 HOLDS THE DY-2473 SLOPE, ORDER 14 A SLOPE THE USER CHOSE
+    settings = _shipped_defaults("soxs")
+    _set_at(settings, RAMP_SLOPE_PATHS[13], 0.040)
+    _set_at(settings, RAMP_SLOPE_PATHS[14], 0.030)
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, "soxs", log)
+
+    # ASSERT
+    migrated = yaml.safe_load(yamlPath.read_text())
+    assert _value_at(migrated, RAMP_SLOPE_PATHS[13]) == 0.010
+    assert _value_at(migrated, RAMP_SLOPE_PATHS[14]) == 0.030
 
 
 def test_a_key_the_defaults_no_longer_have_stays_in_the_file(log: Any, tmp_path: Path) -> None:

@@ -5,7 +5,10 @@ from __future__ import annotations
 import pytest
 
 from soxspipe.commonutils.spectrum_names import (
+    FAILED_SUFFIX,
+    PHASE3_STEM_SUFFIX,
     SPECTRUM_SUFFIX,
+    preview_file_name,
     rectified_2d_file_name,
     rectified_2d_label,
     rectified_2d_pro_catg,
@@ -74,3 +77,28 @@ def test_the_2d_product_labels_differ_for_the_two_kinds() -> None:
     # ASSERT
     assert rectified_2d_label(True) == "SPECTRUM_2D"
     assert rectified_2d_label(False) == "SPECTRUM_2D_NOSKYSUB"
+
+
+def test_the_preview_file_name_adds_the_kind_tag_to_the_phase_3_stem() -> None:
+    # ARRANGE
+    joinedStem = "SOXS_20260112T012345_STARE_ph3"
+    singleArmStem = "SOXS_NIR_20260112T012345_OFFSET_ph3"
+
+    # ACT
+    joinedName = preview_file_name(joinedStem)
+    singleArmName = preview_file_name(singleArmStem)
+
+    # ASSERT
+    assert joinedName == "SOXS_20260112T012345_STARE_ph3_preview.png"
+    assert singleArmName == "SOXS_NIR_20260112T012345_OFFSET_ph3_preview.png"
+
+
+def test_the_phase_3_stem_and_failed_suffixes_are_the_ones_the_checker_recognises() -> None:
+    # ARRANGE
+    from soxspipe.commonutils import phase3_check_framework
+
+    # ACT AND ASSERT
+    assert PHASE3_STEM_SUFFIX == "_ph3"
+    assert FAILED_SUFFIX == "_FAILED"
+    assert phase3_check_framework.is_phase3_name(f"SOXS_20260112T012345_STARE{PHASE3_STEM_SUFFIX}.fits")
+    assert phase3_check_framework.is_phase3_name(f"SOXS_20260112T012345_STARE{PHASE3_STEM_SUFFIX}{FAILED_SUFFIX}.fits")

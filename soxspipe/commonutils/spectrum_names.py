@@ -17,6 +17,10 @@ SPECTRUM_SUFFIX = "_SPECTRUM"
 SPECTRUM_TABLE_LABEL = "SPECTRUM_TABLE"
 SPECTRUM_ASCII_LABEL = "SPECTRUM_ASCII"
 
+# THE STEM THAT MARKS A PHASE 3 PRODUCT, AND THE SUFFIX A FAILED PRODUCT AND ITS ANCILLARY FILES ARE RENAMED WITH
+PHASE3_STEM_SUFFIX = "_ph3"
+FAILED_SUFFIX = "_FAILED"
+
 # THE KIND TAGS OF THE RECTIFIED 2D SPECTRUM, ADDED TO THE `_ph3` STEM OF ITS PRODUCT (DY-2366)
 RECTIFIED_2D_SUFFIX = "_2D"
 RECTIFIED_2D_NOSKYSUB_SUFFIX = "_2D_NOSKYSUB"
@@ -25,6 +29,9 @@ RECTIFIED_2D_LABEL = "SPECTRUM_2D"
 RECTIFIED_2D_NOSKYSUB_LABEL = "SPECTRUM_2D_NOSKYSUB"
 RECTIFIED_2D_CATEGORY = "SCI_SLIT_FLUX_2D"
 RECTIFIED_2D_NOSKYSUB_CATEGORY = "SCI_SLIT_FLUX_2D_NOSKYSUB"
+
+# THE KIND TAG OF THE PNG PREVIEW, ADDED TO THE `_ph3` STEM OF ITS PRODUCT (DY-2363)
+PREVIEW_SUFFIX = "_preview"
 
 
 def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True) -> str:
@@ -88,3 +95,24 @@ def rectified_2d_pro_catg(arm: str, isSkySubtracted: bool = True) -> str:
     """
     base = RECTIFIED_2D_CATEGORY if isSkySubtracted else RECTIFIED_2D_NOSKYSUB_CATEGORY
     return f"{base}_{arm}".upper()
+
+
+def preview_file_name(ph3Stem: str) -> str:
+    """*the file name of the PNG preview that goes with a Phase 3 product*
+
+    **Key Arguments:**
+
+    - ``ph3Stem`` -- the file name of the Phase 3 product without ``.fits``, ending in ``_ph3``
+
+    **Return:**
+
+    - ``fileName`` -- ``<ph3Stem>_preview.png``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import preview_file_name
+    fileName = preview_file_name("SOXS_20260112T012345_STARE_ph3")
+    ```
+    """
+    return f"{ph3Stem}{PREVIEW_SUFFIX}.png"

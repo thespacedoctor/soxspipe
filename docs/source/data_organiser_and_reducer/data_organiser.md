@@ -51,6 +51,16 @@ The `calibrations` list of an entry in `soxs_sof_map.yaml` names the calibration
 
 The NIR nodding entries (`science_nodding`, `flux_standard_nodding` and `telluric_standard_nodding`) list `mdark` as optional. The DO uses the same matching rule as for NIR stare SOFs. The nod recipes ignore the master dark, including its read noise, because the A-B subtraction removes the dark. The stare mode of a nodding SOF (`--stare` or `reduce-as-stare`) needs it. The DO predicts the product of a nodding science SOF (`nod_obj`) in the mode the `reduce-as-stare` key of the `soxs-nod` settings sets. With `reduce-as-stare` set to `True`, the `file` and `filepath` of the `product_frames` row name the stare-mode product, `<SOF name>_STAREMODE_SPECTRUM.fits` in the `soxs-stare` folder. With `False` (the default), they name `<SOF name>_SPECTRUM.fits` in the `soxs-nod` folder. The `--stare` option of a single run is not known to the DO, so that run is not predicted. The rows of nodding standard-star SOFs (`nod_std`) do not change with `reduce-as-stare`, and always name the nod-mode products.
 
+### Join SOFs
+
+The DO writes one `soxs-join` SOF for each observation of a SOXS workspace. A join SOF lists the merged spectra (`SCI_SLIT_FLUX_VIS` and `SCI_SLIT_FLUX_NIR`) that the science SOFs of the session make, by the `filepath` in `product_frames`. The `join` recipe comes after `offset_obj`, which is the last of the other recipes. The recipe is not built yet (DY-2372), so `soxspipe reduce all` skips the join SOFs, logs one line to say so, and does not change their status. A direct `soxspipe join` call fails.
+
+The DO pairs a UV-VIS spectrum and a NIR spectrum when their raw frames hold the same set of `(eso obs id, eso tpl start)` pairs and the same observing mode (`STARE`, `NOD` or `OFFSET`). A nodding SOF that `reduce-as-stare` reduces as stare is still `NOD`, and its join SOF lists the stare-mode file that the recipe wrote. In every other case, each spectrum gets a SOF of its own, and the join recipe writes a single-arm product. The DO logs a warning when two spectra share some template runs but cannot be paired.
+
+A SOF can hold frames of more than one template run, so `product_frames` has no single `eso tpl start` for it. The DO reads the pairs from the raw frames in the SOF map. A SOF with a raw frame that has no `eso obs id` or `eso tpl start` is never paired, and the DO logs a warning that names the SOF.
+
+A join SOF is named `<first frame>_<VIS|NIR|VISNIR>_JOIN_<mode>_<object>.sof`. The DO writes the SOFs again at every build. When a later build pairs a spectrum with a new partner, the DO sets the old join SOF incomplete and deletes its file.
+
 ### Sessions group every raw frame
 
 A workspace holds one set of raw frames and any number of sessions. Each session has its own `sof_map` rows, its own `sof/` directory and its own `status` for every product.

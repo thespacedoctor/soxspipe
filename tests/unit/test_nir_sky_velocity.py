@@ -204,7 +204,8 @@ def test_a_velocity_correction_survives_pickling_and_deep_copy():
 
 ORDERS = list(range(12, 20))
 RESOLVING_POWER = 12000.0
-SETTINGS = sky_tuning_settings(ownCorrectionOrders=())
+# THE TILT OF THE RED ORDERS (DY-2502) IS OFF HERE, SO EVERY ORDER KEEPS THE SHARED VELOCITY THAT THESE TESTS CHECK
+SETTINGS = sky_tuning_settings(ownCorrectionOrders=(), ownTiltMinOrder=None)
 TRUTH = sky_velocity(centreNm=1400.0, halfRangeNm=500.0, coefficients=(1.2e-4, 3.0e-5))
 
 
@@ -404,7 +405,7 @@ def test_the_fit_leaves_its_input_lines_unchanged():
 
 ENTRY_ORDERS = list(range(10, 18))
 OWN_ORDERS = (10, 11)
-ENTRY_SETTINGS = sky_tuning_settings(ownCorrectionOrders=OWN_ORDERS)
+ENTRY_SETTINGS = sky_tuning_settings(ownCorrectionOrders=OWN_ORDERS, ownTiltMinOrder=None)
 # THE RIGID SEED (px) THAT PUTS EVERY ORDER'S LINES CLOSE TO WHERE THE VELOCITY MOVES THEM
 SEED_PX = 1.7
 
