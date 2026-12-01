@@ -21,6 +21,10 @@ from dataclasses import dataclass
 
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
 
+# THE RECIPES THAT `reduce all` DOES NOT RUN YET. THE `join` RECIPE IS A STUB UNTIL DY-2372, SO RUNNING IT WOULD ONLY
+# MARK EVERY JOIN SOF `fail`. DY-2372 EMPTIES THIS TUPLE (AND DELETES THE SKIP BRANCH IN `reducer.reduce`)
+RECIPES_SKIPPED_UNTIL_BUILT = ("join",)
+
 os.environ["TERM"] = "vt100"
 
 
@@ -129,6 +133,7 @@ class reducer:
             "nod_obj",
             "stare_obj",
             "offset_obj",
+            "join",
         ]
 
         self.sessionPath = workspaceDirectory + "/sessions/" + self.sessionId
@@ -181,6 +186,12 @@ class reducer:
 
         batchCount = 0
         for rootRecipe in self.recipeList:
+            if rootRecipe in RECIPES_SKIPPED_UNTIL_BUILT:
+                self.log.info(
+                    f"The {rootRecipe} SOFs are skipped until the soxs-{rootRecipe} recipe exists (DY-2372); "
+                    "their status is not changed"
+                )
+                continue
             while True and batchCount < batch:
                 # rawGroups WILL CONTAIN ONE RECIPE COMMAND PER ENTRY
                 rawGroups = self.select_sof_files_to_process(
@@ -370,7 +381,8 @@ class reducer:
             - ``recipe`` -- the name of the recipe to filter by (optional)
             - ``reductionTarget`` -- target for reduction: "all", "sof", "ob" (default: False)
             - ``batch`` -- number of SOF files to return (default: False, all)
-            - ``arm`` -- filter by arm (default: False, all)
+            - ``arm`` -- filter by arm (default: False, all). The filter matches ``eso seq arm`` exactly, so it leaves
+              out the ``VISNIR`` join SOFs, which list both arms; it keeps the single-arm join SOFs of that arm
 
         **Return:**
 
@@ -403,6 +415,11 @@ class reducer:
         if arm:
             armText = " and `eso seq arm` = :arm "
             allBranchParams["arm"] = arm
+            if recipe in (False, "join"):
+                self.log.info(
+                    f"The arm filter `{arm}` leaves out the VISNIR join SOFs, which list both arms; "
+                    "the single-arm join SOFs of that arm are still selected"
+                )
         else:
             armText = ""
 
@@ -654,6 +671,19 @@ def _run_recipe(log, recipe, sof, settings, overwrite, command, verbose, turnOff
         from soxspipe.recipes import soxs_offset
 
         soxs_recipe = soxs_offset(
+            log=log,
+            settings=settings,
+            inputFrames=sof,
+            overwrite=overwrite,
+            command=command,
+            verbose=verbose,
+            turnOffMP=turnOffMP,
+        )
+
+    if recipe == "join":
+        from soxspipe.recipes import soxs_join
+
+        soxs_recipe = soxs_join(
             log=log,
             settings=settings,
             inputFrames=sof,

@@ -22,6 +22,7 @@
         soxspipe [-Vxd] (stare|stare_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
         soxspipe [-Vxd] (nod|nod_std) <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack --stare]
         soxspipe [-Vxd] offset <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile> --no-stack]
+        soxspipe [-Vxd] join <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile>]
         soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]
     
     Options:
@@ -47,6 +48,7 @@
         stare_std                              reduce stare mode standard-star frames
         nod_std                                reduce nodding mode standard-star frames
         offset                                 reduce offset mode science frames
+        join                                   join the UV-VIS and NIR spectra of one observation (not built yet)
     
         start                                   start the watch daemon
         stop                                    stop the watch daemon

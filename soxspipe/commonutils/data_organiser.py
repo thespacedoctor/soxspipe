@@ -25,6 +25,7 @@ from fundamentals import tools
 
 from soxspipe.commonutils.calibration_matching import has_calibration_matches_table, refresh_calibration_matches
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
+from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
 from soxspipe.commonutils.late_frame_rejoin import (
     collect_sof_name_pins,
     delete_stale_files,
@@ -81,9 +82,6 @@ SLIT_FREE_DPR_TYPES = ("BIAS", "DARK")
 # SETTING THAT HOLDS THE WARMEST NIR DETECTOR TEMPERATURE (K) AT WHICH A NIR FRAME IS USED, AND ITS DEFAULT (DY-2394)
 NIR_MAX_DETECTOR_TEMP_SETTING = "nir-max-detector-temp-k"
 NIR_MAX_DETECTOR_TEMP_DEFAULT_K = 80.0
-# THE VALUES THE HEADER HARVEST FILLS A MISSING CARD WITH (TEXT AND NUMERIC COLUMNS)
-HARVEST_FILL_TEXT = "--"
-HARVEST_FILL_NUMBER = -99.99
 # VALUES OF `ESO DET SOFW MODE` (UPPERCASE) THAT MEAN THE DETECTOR IS NOT SIMULATED, A MISSING CARD INCLUDED
 NORMAL_DETECTOR_MODES = ("NORMAL", HARVEST_FILL_TEXT, str(HARVEST_FILL_NUMBER))
 
@@ -3872,9 +3870,30 @@ class data_organiser:
         self.conn.commit()
         c.close()
 
+        # THE JOIN SOFS LIST THE SCIENCE PRODUCTS, SO THEY ARE PLANNED ONCE EVERY SCIENCE SOF IS IN THE MAP
+        self._build_join_sofs(sofMapTableName)
         self._write_sof_files()
 
         return
+
+    def _build_join_sofs(self, sofMapTableName: str) -> None:
+        """*write the ``soxs-join`` SOFs of this session from the science products in ``product_frames``*
+
+        A UV-VIS and a NIR merged spectrum with the same observing mode and the same set of ``(OBS ID, TPL START)``
+        pairs share one join SOF. Every other science spectrum gets a SOF of its own, so each arm reaches the archive
+        as a single-arm product. The join runs after every other recipe, so its ``recipe_order`` follows the last
+        recipe of the SOF map. X-Shooter has no join. The SOF files are written by ``_write_sof_files``.
+
+        **Key Arguments:**
+
+        - ``sofMapTableName`` -- the current session's validated ``sof_map_<id>`` table name
+        """
+        from soxspipe.commonutils.join_sofs import build_join_sofs
+
+        if "SOXS" not in self.instrument.upper():
+            return
+        rewritten = build_join_sofs(self.conn, self.log, sofMapTableName, recipeOrder=len(self.sofMapLookup))
+        self._delete_sof_files(Path(self.sessionPath) / "sof", rewritten)
 
     def _delete_sof_files(self, sofDir, sofs):
         """*delete the named `.sof` files from a session's `sof` directory, and nothing outside it*

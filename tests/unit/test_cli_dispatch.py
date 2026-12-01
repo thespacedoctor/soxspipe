@@ -231,6 +231,7 @@ def test_tab_complete_returns_matching_path_then_sentinel(
         (["soxspipe", "stare_std", "frames"], "soxs_stare", {}),
         (["soxspipe", "nod_std", "frames"], "soxs_nod", {}),
         (["soxspipe", "offset", "frames"], "soxs_offset", {}),
+        (["soxspipe", "join", "frames"], "soxs_join", {}),
     ],
 )
 def test_main_dispatches_recipe_commands_to_recording_adapters(
