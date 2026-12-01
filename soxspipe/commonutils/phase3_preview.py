@@ -1,0 +1,247 @@
+#!/usr/bin/env python
+"""
+*draw the single-panel PNG preview that goes with an ESO Phase 3 product*
+
+The preview is the first ancillary file of a Phase 3 product (DY-2299): ``FLUX`` with an ``ERR`` band against ``WAVE``.
+It is drawn from the ``phase3_spectrum`` projection of the product, the table that is written to the ``_ph3`` file, so
+a single-arm and a joined product use the same code and the picture shows the values in the file. The figure is built
+without ``pyplot`` and written through the ``Agg`` canvas, so no GUI backend is loaded, no global matplotlib state is
+changed and no figure stays open after the call.
+
+Author
+: David Young
+
+Date Created
+: December 1, 2026
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE
+from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT, COUNTS_UNIT, WAVE_UNIT
+from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA
+from soxspipe.commonutils.spectrum_columns import ERR_COLUMN, FLUX_COLUMN, WAVE_COLUMN
+from soxspipe.commonutils.spectrum_names import preview_file_name
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
+
+    from soxspipe.commonutils.phase3_spectrum import phase3_spectrum
+
+# THE CATEGORY OF THE PREVIEW IN THE ASSOCIATION CARDS OF THE PRODUCT (ASSOC1, DY-2299)
+PREVIEW_CATEGORY = "ANCILLARY.PREVIEW"
+PH3_STEM_SUFFIX = "_ph3"
+# THE SIZE OF THE PICTURE IN INCHES AND ITS RESOLUTION, WHICH GIVE A 1200 BY 480 PIXEL PNG
+FIGURE_SIZE_INCHES = (10.0, 4.0)
+FIGURE_DPI = 120
+# THE Y RANGE SPANS THESE PERCENTILES OF THE FLUX BAND, SO A SPIKE OR A SKY-LINE RESIDUAL DOES NOT SET THE SCALE
+Y_LOWER_PERCENTILE = 1.0
+Y_UPPER_PERCENTILE = 99.0
+# THE FRACTION OF THE Y RANGE ADDED ABOVE AND BELOW IT
+Y_MARGIN_FRACTION = 0.08
+FLUX_LINE_COLOUR = "#1f3b73"
+ERR_BAND_COLOUR = "#9db7e8"
+FLAGGED_COLOUR = "#d1495b"
+
+
+@dataclass(frozen=True)
+class curve_arrays:
+    """*the arrays of the preview, with a NaN wherever the picture has a gap*
+
+    **Key Arguments:**
+
+    - ``wave`` -- the wavelength of each bin (nm)
+    - ``flux`` -- ``FLUX``, NaN where the bin has no data
+    - ``err`` -- ``ERR``, NaN where ``flux`` is NaN
+    - ``isFlagged`` -- *True* where the bin has data and a ``QUAL`` bit other than the no-data bit
+    """
+
+    wave: Any
+    flux: Any
+    err: Any
+    isFlagged: Any
+
+
+@dataclass(frozen=True)
+class preview_file:
+    """*the PNG preview that was written, and the values of its association cards in the Phase 3 product*
+
+    **Key Arguments:**
+
+    - ``path`` -- where the PNG was written
+    - ``name`` -- the file name, for ``ASSON1``
+    - ``category`` -- ``ANCILLARY.PREVIEW``, for ``ASSOC1``
+    - ``md5`` -- the md5 sum of the file, for ``ASSOM1``
+    """
+
+    path: Path
+    name: str
+    category: str
+    md5: str
+
+
+def _is_calibrated(projection: phase3_spectrum) -> bool:
+    """*read from the ``FLUXCAL`` card of the projection whether ``FLUX`` holds a physical flux or counts*"""
+    return {keyword: value for keyword, value, _ in projection.cards}["FLUXCAL"] == FLUXCAL_ABSOLUTE
+
+
+def preview_curves(projection: phase3_spectrum) -> curve_arrays:
+    """*the wavelength, flux and error of the preview, with a gap wherever the bin has nothing to show*
+
+    A bin that has ``QUAL_NO_DATA`` or a flux or error that is not finite is a gap: the flux and error are NaN, so the
+    line breaks there. The projection already holds 0 in such a bin, which would draw a false dip to zero. A bin with
+    any other ``QUAL`` bit (masked pixel, slit edge, rejected frame) holds data, so it stays in the line and is
+    reported in ``isFlagged`` for the figure to mark.
+
+    **Key Arguments:**
+
+    - ``projection`` -- the ``phase3_spectrum`` of the product
+
+    **Return:**
+
+    - ``curves`` -- the ``curve_arrays``
+
+    **Usage:**
+
+    ```python
+    curves = preview_curves(projection)
+    ```
+    """
+    import numpy as np
+
+    row = projection.table
+    wave = np.asarray(row[WAVE_COLUMN][0], dtype=np.float64)
+    flux = np.asarray(row[FLUX_COLUMN][0], dtype=np.float64)
+    err = np.asarray(row[ERR_COLUMN][0], dtype=np.float64)
+    qual = np.asarray(row[QUAL_COLUMN][0], dtype=np.int64)
+    isGap = ((qual & QUAL_NO_DATA) != 0) | ~np.isfinite(flux) | ~np.isfinite(err)
+    return curve_arrays(
+        wave=wave,
+        flux=np.where(isGap, np.nan, flux),
+        err=np.where(isGap, np.nan, err),
+        isFlagged=(qual != 0) & ~isGap,
+    )
+
+
+def _y_limits(curves: curve_arrays) -> tuple[float, float]:
+    """*the y range of the figure, from the 1st percentile of the lower edge of the error band to the 99th of its upper*
+
+    The percentiles take the value just inside the range (``lower`` and ``higher``), so a lone spike is never the limit.
+    """
+    import numpy as np
+
+    lowerEdge, upperEdge = curves.flux - curves.err, curves.flux + curves.err
+    low = float(np.percentile(lowerEdge[np.isfinite(lowerEdge)], Y_LOWER_PERCENTILE, method="higher"))
+    high = float(np.percentile(upperEdge[np.isfinite(upperEdge)], Y_UPPER_PERCENTILE, method="lower"))
+    margin = (high - low) * Y_MARGIN_FRACTION or abs(high) * Y_MARGIN_FRACTION or 1.0
+    return low - margin, high + margin
+
+
+def preview_figure(projection: phase3_spectrum, title: str) -> Figure:
+    """*draw the one-panel figure: ``FLUX`` as a line with its ``ERR`` band, against ``WAVE``*
+
+    The axis labels name the columns and their units, from the unit constants of ``phase3_spectrum``: the calibrated
+    flux unit when a response was applied, counts otherwise. Bins with a ``QUAL`` flag are marked with a dot.
+
+    **Key Arguments:**
+
+    - ``projection`` -- the ``phase3_spectrum`` of the product
+    - ``title`` -- the title of the panel
+
+    **Return:**
+
+    - ``figure`` -- the ``matplotlib.figure.Figure``, not registered with ``pyplot``
+
+    **Raises:**
+
+    - ``ValueError`` -- if no bin has a finite flux and error to draw
+
+    **Usage:**
+
+    ```python
+    figure = preview_figure(projection, "SOXS_20260112T012345_STARE_ph3")
+    ```
+    """
+    import numpy as np
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    curves = preview_curves(projection)
+    if not np.isfinite(curves.flux).any():
+        raise ValueError("The spectrum has no bin with a finite flux and error, so there is nothing to draw.")
+    fluxUnit = CALIBRATED_FLUX_UNIT if _is_calibrated(projection) else COUNTS_UNIT
+    figure = Figure(figsize=FIGURE_SIZE_INCHES, dpi=FIGURE_DPI, layout="constrained")
+    FigureCanvasAgg(figure)
+    axes = figure.add_subplot(1, 1, 1)
+    axes.fill_between(
+        curves.wave,
+        curves.flux - curves.err,
+        curves.flux + curves.err,
+        color=ERR_BAND_COLOUR,
+        linewidth=0,
+        label=ERR_COLUMN,
+    )
+    axes.plot(curves.wave, curves.flux, color=FLUX_LINE_COLOUR, linewidth=0.6, label=FLUX_COLUMN)
+    if curves.isFlagged.any():
+        axes.plot(
+            curves.wave[curves.isFlagged],
+            curves.flux[curves.isFlagged],
+            linestyle="none",
+            marker=".",
+            markersize=3,
+            color=FLAGGED_COLOUR,
+            label=f"{QUAL_COLUMN} flagged",
+        )
+    axes.set_xlim(curves.wave[0], curves.wave[-1])
+    axes.set_ylim(*_y_limits(curves))
+    axes.set_xlabel(f"{WAVE_COLUMN} ({WAVE_UNIT}, air)")
+    axes.set_ylabel(f"{FLUX_COLUMN} ({fluxUnit})")
+    axes.set_title(title)
+    axes.legend(loc="upper right", frameon=False)
+    return figure
+
+
+def write_preview_png(projection: phase3_spectrum, ph3Path: Path | str) -> preview_file:
+    """*write the PNG preview of a Phase 3 product beside it, and return the values of its association cards*
+
+    The file is named ``<ph3 stem>_preview.png`` and replaces one that is already there. The projection serves single
+    arm and joined products alike: it holds the table that is written to the product, so no file is read back. The
+    association cards are not written here; the caller sets ``ASSON1``, ``ASSOC1`` and ``ASSOM1`` from the result.
+
+    **Key Arguments:**
+
+    - ``projection`` -- the ``phase3_spectrum`` of the product
+    - ``ph3Path`` -- the path of the Phase 3 product, a file name that ends in ``_ph3.fits``. The file need not exist
+
+    **Return:**
+
+    - ``preview`` -- the ``preview_file``: its path, ``name`` (``ASSON1``), ``category`` (``ASSOC1``, always
+      ``ANCILLARY.PREVIEW``) and ``md5`` (``ASSOM1``)
+
+    **Raises:**
+
+    - ``ValueError`` -- if the file name of the product does not end in ``_ph3``, or no bin can be drawn
+
+    **Usage:**
+
+    ```python
+    preview = write_preview_png(projection, "/path/to/SOXS_20260112T012345_STARE_ph3.fits")
+    header["ASSON1"], header["ASSOC1"], header["ASSOM1"] = preview.name, preview.category, preview.md5
+    ```
+    """
+    ph3Path = Path(ph3Path)
+    if not ph3Path.stem.endswith(PH3_STEM_SUFFIX):
+        raise ValueError(
+            f"The Phase 3 product {ph3Path.name!r} has no {PH3_STEM_SUFFIX} stem, so it has no preview name."
+        )
+    figure = preview_figure(projection, ph3Path.stem)
+    path = ph3Path.with_name(preview_file_name(ph3Path.stem))
+    # NO SOFTWARE CHUNK, SO THE BYTES (AND THE MD5) DO NOT CHANGE WITH THE MATPLOTLIB VERSION STRING
+    figure.savefig(path, format="png", metadata={"Software": None})
+    md5 = hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+    return preview_file(path=path, name=path.name, category=PREVIEW_CATEGORY, md5=md5)

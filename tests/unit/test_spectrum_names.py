@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX, rectified_2d_file_name
+from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX, preview_file_name, rectified_2d_file_name
 
 pytestmark = pytest.mark.unit
 
@@ -51,3 +51,17 @@ def test_the_2d_file_name_of_a_single_arm_product_keeps_the_arm_field() -> None:
 
     # ASSERT
     assert name == "SOXS_VIS_20260112T012345_NOD_ph3_2D.fits"
+
+
+def test_the_preview_file_name_adds_the_kind_tag_to_the_phase_3_stem() -> None:
+    # ARRANGE
+    joinedStem = "SOXS_20260112T012345_STARE_ph3"
+    singleArmStem = "SOXS_NIR_20260112T012345_OFFSET_ph3"
+
+    # ACT
+    joinedName = preview_file_name(joinedStem)
+    singleArmName = preview_file_name(singleArmStem)
+
+    # ASSERT
+    assert joinedName == "SOXS_20260112T012345_STARE_ph3_preview.png"
+    assert singleArmName == "SOXS_NIR_20260112T012345_OFFSET_ph3_preview.png"
