@@ -324,7 +324,7 @@ def test_the_nod_2d_merges_at_the_joins_the_1d_stack_uses_and_hands_the_merge_ba
     monkeypatch.setattr(recipe, "stack_extractions", stack_extractions)
 
     # ACT
-    *_, rectified = recipe._reduce_stacked_ab_pair([object()], [object()], "order.fits", False)
+    rectified = recipe._reduce_stacked_ab_pair([object()], [object()], "order.fits", False).rectified
 
     # ASSERT: THE 2D MERGE GETS EXACTLY THE JOINS THE 1D STACK GOT, AND THE MERGE COMES BACK AS A VALUE
     merge = next(call for call in kept if "extractions" in call)
@@ -357,7 +357,7 @@ def test_the_offset_recipe_asks_for_the_2d_spectrum_of_the_on_off_frame_with_the
     asked = _stacked_pair_recipe(recipe, monkeypatch, [_counts((0, 5)), _counts((3, 3))])
 
     # ACT
-    *_, rectified = recipe._reduce_stacked_offset_pair([object()], [object()], "order.fits", False)
+    rectified = recipe._reduce_stacked_offset_pair([object()], [object()], "order.fits", False).rectified
 
     # ASSERT: THE MERGE COMES BACK WITH THE SPECTRUM, NOT THROUGH THE RECIPE
     assert sorted(map(tuple, np.argwhere(asked[0].stackCounts.clipped))) == [(0, 5), (3, 3)]

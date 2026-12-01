@@ -65,7 +65,9 @@ def nod_flow_recipe(log: Any, monkeypatch: pytest.MonkeyPatch, rectified: Any) -
             "_copy_frames_for_cycle_pass": (),
             "_delete_stale_cycle_qc_rows": None,
             "_align_ab_frames": ([frame], [frame], None),
-            "_reduce_stacked_ab_pair": ("STACK", JOINS, False, rectified),
+            "_reduce_stacked_ab_pair": import_module("soxspipe.recipes.soxs_nod").StackedAbPair(
+                "STACK", JOINS, False, rectified
+            ),
             "_barycentre_science_spectrum": None,
             "_write_ascii_spectrum": None,
             "_write_rectified_2d_products": None,
@@ -105,7 +107,9 @@ def offset_flow_recipe(log: Any, monkeypatch: pytest.MonkeyPatch, rectified: Any
             "_copy_frames_for_cycle_pass": (),
             "_delete_stale_cycle_qc_rows": None,
             "_align_on_frames": [frame],
-            "_reduce_stacked_offset_pair": ("STACK", "spectrum.fits", JOINS, False, rectified),
+            "_reduce_stacked_offset_pair": import_module("soxspipe.recipes.soxs_offset").StackedOffsetPair(
+                "STACK", "spectrum.fits", JOINS, False, rectified
+            ),
             "_barycentre_science_spectrum": None,
             "_write_ascii_spectrum": None,
             "_write_rectified_2d_products": None,

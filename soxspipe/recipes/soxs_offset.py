@@ -9,10 +9,13 @@ Date Created
 : February 27, 2024
 """
 
+from __future__ import annotations
+
 ################# GLOBAL IMPORTS ####################
 import os
 import sys
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.offset_frames import (
     OFFSET_TECHNIQUES,
@@ -28,6 +31,13 @@ from soxspipe.commonutils.toolkit import (
 
 from .soxs_nod import soxs_nod
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    import pandas as pd
+
+    from soxspipe.commonutils.rectified_frame import RectifiedMergedSet
+
 os.environ["TERM"] = "vt100"
 
 # THE locationSetIndex OF THE STACKED ON/OFF PAIR. IT GIVES THE STACK TRACE AND EXTRACTION PRODUCT NAMES OF ITS OWN.
@@ -35,6 +45,27 @@ STACKED_LOCATION_SET = "STACK"
 
 # TODO: WHEN COMBINING SPECTRA AT THE END, WE USE A SIMPLE SUM. IF WE USE SIGMA-CLIPPING FOLLOWED BY A MEAN
 # COMBINE, WE CAN REMOVE CRHS FOR DATA SETS WITH MORE THAN 1 AB CYCLE.
+
+
+@dataclass(frozen=True)
+class StackedOffsetPair:
+    """*what the stacked pass of an offset SOF hands to ``produce_product``*
+
+    **Key Arguments:**
+
+    - ``stackedSpectrum`` -- the stacked extraction
+    - ``productPath`` -- the path to the stacked extraction
+    - ``orderJoins`` -- the order joins of the extraction, or *None* when it found no object trace
+    - ``forceFailure`` -- the response curve's failure flag, or *False* when no response was built
+    - ``rectified`` -- the merged 2D counts of the ON-OFF frame at the joins of the stacked spectrum, or *None* when the
+      recipe makes no 2D spectrum
+    """
+
+    stackedSpectrum: pd.DataFrame
+    productPath: str
+    orderJoins: Mapping[str, float] | None
+    forceFailure: bool
+    rectified: RectifiedMergedSet | None
 
 
 class soxs_offset(soxs_nod):
@@ -215,12 +246,14 @@ class soxs_offset(soxs_nod):
         self._delete_stale_cycle_qc_rows()
         if shouldStack:
             allFrameON = self._align_on_frames(allFrameON, allFrameOFF, allFrameONNames)
-            stackedSpectrum, productPath, orderJoins, forceFailure, rectified = self._reduce_stacked_offset_pair(
+            stacked = self._reduce_stacked_offset_pair(
                 allFrameON,
                 allFrameOFF,
                 orderTablePath=orderTablePath,
                 master_flat=master_flat,
             )
+            stackedSpectrum, productPath, orderJoins = stacked.stackedSpectrum, stacked.productPath, stacked.orderJoins
+            forceFailure, rectified = stacked.forceFailure, stacked.rectified
         else:
             # NO 2D SPECTRUM FOR A RUN WITH NO STACK
             rectified = None
@@ -550,7 +583,9 @@ class soxs_offset(soxs_nod):
 
         return stackedSpectrum, productPath, orderJoins
 
-    def _reduce_stacked_offset_pair(self, allFrameON, allFrameOFF, orderTablePath, master_flat):
+    def _reduce_stacked_offset_pair(
+        self, allFrameON: Any, allFrameOFF: Any, orderTablePath: str, master_flat: Any
+    ) -> StackedOffsetPair:
         """*stack the ON and OFF frames, extract the pair, and build a response curve when requested*
 
         **Key Arguments:**
@@ -562,12 +597,9 @@ class soxs_offset(soxs_nod):
 
         **Return:**
 
-        - ``stackedSpectrum`` -- the stacked extraction
-        - ``productPath`` -- the path to the stacked extraction
-        - ``orderJoins`` -- the order joins of the extraction
-        - ``forceFailure`` -- the response curve's failure flag, or False when no response was built
-        - ``rectified`` -- the merged 2D counts of the ON-OFF frame at the joins of the stacked spectrum, or *None* when
-          the recipe makes no 2D spectrum
+        - ``stacked`` -- the ``StackedOffsetPair``: the stacked extraction, the path to it, its order joins, the
+          response curve's failure flag, and the merged 2D counts of the ON-OFF frame at the joins of the stacked
+          spectrum
         """
         forceFailure = False
 
@@ -654,7 +686,7 @@ class soxs_offset(soxs_nod):
             )
             self.qc, self.products, forceFailure = response.get()
 
-        return stackedSpectrum, productPath, orderJoins, forceFailure, rectified
+        return StackedOffsetPair(stackedSpectrum, productPath, orderJoins, forceFailure, rectified)
 
     def _flux_calibrate_stack(self, responseFunctionPath, stackedSpectrum, allFrameON):
         """*flux calibrate the stacked extraction and record its products*
