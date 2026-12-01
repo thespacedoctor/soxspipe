@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from astropy.io import fits
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from PIL import Image
 
@@ -85,7 +86,7 @@ def _preview_name(phase3Name: str) -> str:
     return phase3Name.replace(".fits", "_preview.png")
 
 
-def _panel(figure: Figure):
+def _panel(figure: Figure) -> Axes:
     """The one axes of a preview figure."""
     assert len(figure.axes) == 1
     return figure.axes[0]
