@@ -15,6 +15,9 @@ Date Created
 
 from __future__ import annotations
 
+import logging
+from typing import Any
+
 from .base_recipe import base_recipe
 
 
@@ -43,15 +46,15 @@ class soxs_join(base_recipe):
 
     def __init__(
         self,
-        log,
-        settings=False,
-        inputFrames=False,
-        verbose=False,
-        overwrite=False,
-        command=False,
-        debug=False,
-        turnOffMP=False,
-    ):
+        log: logging.Logger,
+        settings: dict[str, Any] | bool = False,
+        inputFrames: str | list[str] | bool = False,
+        verbose: bool = False,
+        overwrite: bool = False,
+        command: str | bool = False,
+        debug: bool = False,
+        turnOffMP: bool = False,
+    ) -> None:
         super().__init__(
             log=log,
             settings=settings,
@@ -66,11 +69,12 @@ class soxs_join(base_recipe):
         self.inputFrames = inputFrames
         return
 
-    def produce_product(self):
+    def produce_product(self) -> None:
         """*write the joined spectrum, once DY-2372 builds the join*
 
         **Raises:**
 
-        - ``NotImplementedError`` always: the recipe is a stub
+        - ``NotImplementedError`` always: the recipe is a stub, so it has no ``completed`` debug line
         """
+        self.log.debug("starting the ``produce_product`` method")
         raise NotImplementedError("soxs-join is a stub: the join is built by DY-2372")

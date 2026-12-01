@@ -9,7 +9,7 @@ import pytest
 
 from tests.factories import session_workspace
 
-pytestmark = pytest.mark.unit
+pytestmark = pytest.mark.integration
 
 
 def test_join_runs_after_offset_obj_which_is_the_last_arm_recipe(tmp_path, log: Any) -> None:

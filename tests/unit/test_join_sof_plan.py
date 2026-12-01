@@ -16,7 +16,15 @@ TPL_B = "2024-01-02T05:00:00"
 
 
 def _arm(
-    arm: str, runs=((101, TPL_A),), *, sof=None, mode="STARE", firstFrame=None, objectName="SN2024abc", **overrides
+    arm: str,
+    runs=((101, TPL_A),),
+    *,
+    sof=None,
+    mode="STARE",
+    firstFrame=None,
+    objectName="SN2024abc",
+    filepath=None,
+    **overrides,
 ) -> science_arm:
     """Return the merged spectrum of one arm of one science SOF."""
     return science_arm(
@@ -24,7 +32,7 @@ def _arm(
         arm=arm,
         mode=mode,
         tag=f"SCI_SLIT_FLUX_{arm}",
-        filepath=f"./reduced/2024-01-01/soxs-{mode.lower()}/{arm}.fits",
+        filepath=filepath or f"./reduced/2024-01-01/soxs-{mode.lower()}/{sof or arm}.fits",
         objectName=objectName,
         firstFrame=firstFrame or ("20240102T030500" if arm == "VIS" else "20240102T030511"),
         templateRuns=frozenset((str(obsId), start) for obsId, start in runs),
@@ -172,16 +180,65 @@ def test_an_object_name_becomes_a_safe_token_in_the_sof_name() -> None:
     assert plans[0].sof == "20240102T030500_VIS_JOIN_STARE_SN_2024_ABC_1.sof"
 
 
-def test_two_plans_that_would_share_a_name_are_given_different_names() -> None:
+def _colliding_arms() -> list[science_arm]:
+    """Two UV-VIS spectra of one object that start at the same second, so their plans share a stem."""
+    return [_arm("VIS", ((1, TPL_A),), sof="vis-a.sof"), _arm("VIS", ((2, TPL_A),), sof="vis-b.sof")]
+
+
+def test_two_plans_that_share_a_stem_get_different_names_whatever_the_order_of_the_arms() -> None:
     # ARRANGE
-    arms = [_arm("VIS", ((1, TPL_A),), sof="vis-a.sof"), _arm("VIS", ((2, TPL_A),), sof="vis-b.sof")]
+    arms = _colliding_arms()
 
     # ACT
-    plans, _ = plan_join_sofs(arms)
+    forward, _ = plan_join_sofs(arms)
+    backward, _ = plan_join_sofs(arms[::-1])
 
     # ASSERT
-    names = [plan.sof for plan in plans]
-    assert len(set(names)) == 2
+    names = {plan.arms[0].sof: plan.sof for plan in forward}
+    assert len(set(names.values())) == 2
+    assert names == {plan.arms[0].sof: plan.sof for plan in backward}
+    assert all(name.startswith("20240102T030500_VIS_JOIN_STARE_SN2024ABC_") for name in names.values())
+
+
+def test_a_plan_keeps_the_name_its_arms_already_had() -> None:
+    # ARRANGE
+    arms = [_arm("VIS")]
+    existing = {frozenset(arm.filepath for arm in arms): "renamed-earlier.sof"}
+
+    # ACT
+    plans, _ = plan_join_sofs(arms, existingNames=existing)
+
+    # ASSERT
+    assert [plan.sof for plan in plans] == ["renamed-earlier.sof"]
+
+
+def test_an_added_observation_does_not_rename_the_sofs_that_exist() -> None:
+    # ARRANGE
+    first = _arm("VIS", ((1, TPL_A),), sof="vis-a.sof")
+    firstPlans, _ = plan_join_sofs([first])
+    existing = {frozenset(arm.filepath for arm in plan.arms): plan.sof for plan in firstPlans}
+    added = _arm("VIS", ((2, TPL_A),), sof="vis-b.sof", filepath="./reduced/other/b.fits")
+
+    # ACT
+    plans, _ = plan_join_sofs([added, first], existingNames=existing)
+
+    # ASSERT
+    names = {plan.arms[0].sof: plan.sof for plan in plans}
+    assert names["vis-a.sof"] == firstPlans[0].sof == "20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"
+    assert names["vis-b.sof"] != names["vis-a.sof"]
+
+
+def test_a_name_that_an_earlier_set_of_arms_used_is_not_reused_for_other_arms() -> None:
+    # ARRANGE
+    old = _arm("VIS", sof="vis-old.sof", filepath="./reduced/old.fits")
+    new = _arm("VIS", sof="vis-new.sof", filepath="./reduced/new.fits")
+    existing = {frozenset([old.filepath]): "20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"}
+
+    # ACT
+    plans, _ = plan_join_sofs([new], existingNames=existing)
+
+    # ASSERT
+    assert plans[0].sof != "20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"
 
 
 def test_an_object_with_no_usable_characters_is_named_unknown_in_the_sof_name() -> None:

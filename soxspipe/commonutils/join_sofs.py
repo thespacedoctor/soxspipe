@@ -7,9 +7,11 @@ spectrum are joined when the raw frames behind them hold the same set of ``(OBS 
 observing mode. In every other case each spectrum gets a SOF of its own, so each arm still reaches the archive as a
 single-arm product (DY-2328, DY-2393).
 
-This module is a leaf: it imports nothing from the package, so ``data_organiser`` can import it from anywhere. The
-planner (``plan_join_sofs``) takes plain values and returns plans and warnings. ``build_join_sofs`` reads the arms
-from the workspace database with ``read_science_arms`` and writes the plans back with ``write_join_plans``.
+The planner (``plan_join_sofs``) takes plain values and returns plans and warnings. ``build_join_sofs`` reads the arms
+from the workspace database with ``read_science_arms`` and writes the plans back with ``write_join_plans``, in one
+transaction. The module imports only the fill values of ``data_organiser`` (a module-level constant, and the
+``data_organiser`` module imports this one inside a method) and two leaf modules, so the package import order is
+unchanged.
 
 Author
 : David Young
@@ -20,40 +22,50 @@ Date Created
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
-from collections import defaultdict
-from collections.abc import Callable
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.data_organiser import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
+from soxspipe.commonutils.sqlite_dataframe_writer import write_transaction
 
 if TYPE_CHECKING:
     import logging
     import sqlite3
 
-
 VIS_ARM = "VIS"
 NIR_ARM = "NIR"
 
-# THE RECIPE OF A SCIENCE SOF, AND THE OBSERVING MODE OF ITS SPECTRUM. A NOD SOF REDUCED AS STARE IS STILL NOD
+# THE RECIPE OF A SCIENCE SOF, AND THE OBSERVING MODE OF ITS SPECTRUM. A NOD SOF REDUCED AS STARE IS STILL NOD.
+# THESE ARE NOT READ FROM `soxs_sof_map.yaml`: THE YAML GIVES THE RECIPE AND THE TECHNIQUE (`ECHELLE,SLIT,NODDING`),
+# NOT THE MODE TOKEN OF THE PHASE 3 FILE NAMES (`NOD`, DY-2298), SO THE TOKEN WOULD NEED A MAP OF ITS OWN ANYWAY
 MODE_BY_RECIPE = {"stare_obj": "STARE", "nod_obj": "NOD", "offset_obj": "OFFSET"}
 MODE_TECHNIQUES = {"STARE": "ECHELLE,SLIT,STARE", "NOD": "ECHELLE,SLIT,NODDING", "OFFSET": "ECHELLE,SLIT,OFFSET"}
+
+# THE `PRO CATG` OF THE MERGED SPECTRUM OF EACH ARM. THE 2D SPECTRA (`SCI_SLIT_FLUX_2D_<ARM>`) ARE NOT JOINED
+MERGED_SPECTRUM_CATGS = (f"SCI_SLIT_FLUX_{VIS_ARM}", f"SCI_SLIT_FLUX_{NIR_ARM}")
 
 # THE JOIN SOFS' OWN ROWS IN `product_frames` AND `raw_frame_sets`
 JOIN_RECIPE = "join"
 JOIN_RECIPE_DIRECTORY = "soxs-join"
 JOIN_PRODUCT_CATG = "PHASE3_SPECTRUM"
 
-# THE VALUES THE DATA ORGANISER STORES FOR A HEADER CARD THAT THE FRAME LACKS
-MISSING_NUMBER = -99.99
-MISSING_TEXT = "--"
-
 # THE ARM FIELD OF THE NAME OF A SOF THAT LISTS BOTH ARMS
 JOINED_ARM_FIELD = "VISNIR"
 UNKNOWN_OBJECT = "UNKNOWN"
+
+# THE ONLY FORM OF TIME STAMP THAT GOES INTO A SOF NAME
+STAMP_PATTERN = re.compile(r"\d{8}T\d{6}")
+# THE LENGTH OF THE DIGEST THAT TELLS APART TWO PLANS WITH ONE STEM
+NAME_DIGEST_LENGTH = 8
+
+# THE `product_frames` COLUMNS OF A JOIN SOF THAT A REBUILD NEVER OVERWRITES: ITS KEY AND ITS RUN HISTORY
+PRESERVED_PRODUCT_COLUMNS = ("uuid", "error_message")
 
 
 @dataclass(frozen=True)
@@ -99,6 +111,26 @@ class join_plan:
     mode: str
     arms: tuple[science_arm, ...]
 
+    @property
+    def key(self) -> frozenset[str]:
+        """*the merged-spectrum paths the SOF lists, which say which observation it is*
+
+        **Return:**
+
+        - ``key`` -- the paths of the arms
+        """
+        return frozenset(arm.filepath for arm in self.arms)
+
+    @property
+    def firstFrame(self) -> str:  # noqa: N802
+        """*the earliest first-frame time of the arms, as ``YYYYMMDDTHHMMSS``*
+
+        **Return:**
+
+        - ``firstFrame`` -- the time stamp
+        """
+        return min(arm.firstFrame for arm in self.arms)
+
 
 def _object_token(objectName: str) -> str:
     """*turn an ``OBJECT`` into a token that is safe in a SOF file name*
@@ -131,22 +163,35 @@ def _sof_stem(arms: tuple[science_arm, ...], mode: str) -> str:
     return f"{stamp}_{armField}_JOIN_{mode}_{_object_token(arms[0].objectName)}"
 
 
-def _unique_sof_names(stems: list[str]) -> list[str]:
-    """*add ``.sof`` to each stem, and a counter to a stem that an earlier one already took*
+def _assign_names(
+    stems: dict[frozenset[str], str], existingNames: dict[frozenset[str], str]
+) -> dict[frozenset[str], str]:
+    """*give each plan a SOF name that does not depend on the order of the plans or on the other plans present*
+
+    A plan keeps the name its arms already had. A new plan takes its stem alone when no other new plan has the same
+    stem and no earlier name is the same, and otherwise adds a digest of its arms to the stem. A rebuild with one more
+    observation therefore renames nothing that exists.
 
     **Key Arguments:**
 
-    - ``stems`` -- the SOF stems, in the order the SOFs are planned
+    - ``stems`` -- the stem of each plan, by the merged-spectrum paths of its arms
+    - ``existingNames`` -- the SOF name each set of merged-spectrum paths had at the last build
 
     **Return:**
 
-    - ``names`` -- one unique SOF name per stem
+    - ``names`` -- the SOF name of each plan, by the merged-spectrum paths of its arms
     """
-    taken: dict[str, int] = defaultdict(int)
-    names = []
-    for stem in stems:
-        taken[stem] += 1
-        names.append(f"{stem}.sof" if taken[stem] == 1 else f"{stem}_{taken[stem]}.sof")
+    takenNames = set(existingNames.values())
+    stemCounts = Counter(stem for key, stem in stems.items() if key not in existingNames)
+    names = {}
+    for key, stem in stems.items():
+        if key in existingNames:
+            names[key] = existingNames[key]
+        elif stemCounts[stem] == 1 and f"{stem}.sof" not in takenNames:
+            names[key] = f"{stem}.sof"
+        else:
+            digest = hashlib.sha256("|".join(sorted(key)).encode()).hexdigest()[:NAME_DIGEST_LENGTH]
+            names[key] = f"{stem}_{digest}.sof"
     return names
 
 
@@ -187,7 +232,32 @@ def _overlap_message(arm: science_arm, others: list[science_arm]) -> str:
     )
 
 
-def plan_join_sofs(arms: list[science_arm]) -> tuple[list[join_plan], list[str]]:
+def _pairs(usable: list[science_arm]) -> list[tuple[science_arm, science_arm]]:
+    """*find the UV-VIS and NIR spectra that are the only two with one mode and one set of template runs*
+
+    **Key Arguments:**
+
+    - ``usable`` -- the spectra whose raw frames all have an ``OBS ID`` and a ``TPL START``
+
+    **Return:**
+
+    - ``pairs`` -- the (UV-VIS, NIR) pairs
+    """
+    byRuns: dict[tuple[str, frozenset], list[science_arm]] = defaultdict(list)
+    for arm in usable:
+        byRuns[(arm.mode, arm.templateRuns)].append(arm)
+    pairs = []
+    for sameRuns in byRuns.values():
+        vis = [arm for arm in sameRuns if arm.arm == VIS_ARM]
+        nir = [arm for arm in sameRuns if arm.arm == NIR_ARM]
+        if len(vis) == 1 and len(nir) == 1:
+            pairs.append((vis[0], nir[0]))
+    return pairs
+
+
+def plan_join_sofs(
+    arms: list[science_arm], existingNames: dict[frozenset[str], str] | None = None
+) -> tuple[list[join_plan], list[str]]:
     """*plan the join SOFs of a set of science spectra*
 
     A UV-VIS and a NIR spectrum are joined when they are the only two of their arm with the same mode and the same
@@ -199,6 +269,8 @@ def plan_join_sofs(arms: list[science_arm]) -> tuple[list[join_plan], list[str]]
     **Key Arguments:**
 
     - ``arms`` -- the merged spectra of the session's science SOFs
+    - ``existingNames`` -- the SOF name each set of merged-spectrum paths had at the last build, which a plan with
+      the same arms keeps. Default *None*, for a first build
 
     **Return:**
 
@@ -216,34 +288,25 @@ def plan_join_sofs(arms: list[science_arm]) -> tuple[list[join_plan], list[str]]
     usable = [arm for arm in arms if arm not in unusable]
     warnings = [_unusable_message(arm) for arm in unusable]
 
-    byRuns: dict[tuple[str, frozenset], list[science_arm]] = defaultdict(list)
-    for arm in usable:
-        byRuns[(arm.mode, arm.templateRuns)].append(arm)
-
-    groups: list[tuple[str, tuple[science_arm, ...]]] = []
-    joinedSofs: set[str] = set()
-    for (mode, _), sharing in byRuns.items():
-        vis = [arm for arm in sharing if arm.arm == VIS_ARM]
-        nir = [arm for arm in sharing if arm.arm == NIR_ARM]
-        if len(vis) == 1 and len(nir) == 1:
-            groups.append((mode, (vis[0], nir[0])))
-            joinedSofs.update((vis[0].sof, nir[0].sof))
-    groups.extend((arm.mode, (arm,)) for arm in [*usable, *unusable] if arm.sof not in joinedSofs)
+    groups = [(pair[0].mode, pair) for pair in _pairs(usable)]
+    joinedSofs = {arm.sof for _, pair in groups for arm in pair}
+    groups.extend((arm.mode, (arm,)) for arm in arms if arm.sof not in joinedSofs)
 
     for arm in usable:
         if arm.sof in joinedSofs:
             continue
-        others = [o for o in usable if o.arm != arm.arm and o.templateRuns & arm.templateRuns]
-        if others:
-            warnings.append(_overlap_message(arm, others))
+        counterparts = [
+            candidate for candidate in usable if candidate.arm != arm.arm and candidate.templateRuns & arm.templateRuns
+        ]
+        if counterparts:
+            warnings.append(_overlap_message(arm, counterparts))
 
-    groups.sort(key=lambda group: _sof_stem(group[1], group[0]))
-    names = _unique_sof_names([_sof_stem(armsOfGroup, mode) for mode, armsOfGroup in groups])
+    stems = {frozenset(arm.filepath for arm in group): _sof_stem(group, mode) for mode, group in groups}
+    names = _assign_names(stems, existingNames or {})
     plans = [
-        join_plan(sof=name, mode=mode, arms=armsOfGroup)
-        for name, (mode, armsOfGroup) in zip(names, groups, strict=True)
+        join_plan(sof=names[frozenset(arm.filepath for arm in group)], mode=mode, arms=group) for mode, group in groups
     ]
-    return plans, warnings
+    return sorted(plans, key=lambda plan: plan.sof), warnings
 
 
 def _is_missing(value: Any) -> bool:
@@ -259,12 +322,12 @@ def _is_missing(value: Any) -> bool:
     """
     if value is None:
         return True
-    if isinstance(value, float) and (math.isnan(value) or value == MISSING_NUMBER):
+    if isinstance(value, float) and (math.isnan(value) or value == HARVEST_FILL_NUMBER):
         return True
-    return str(value).strip() in ("", MISSING_TEXT, str(MISSING_NUMBER))
+    return str(value).strip() in ("", HARVEST_FILL_TEXT, str(HARVEST_FILL_NUMBER))
 
 
-def _compact_stamp(dateObs: str) -> str:
+def _compact_stamp(dateObs: Any) -> str | None:
     """*write a ``date-obs`` as ``YYYYMMDDTHHMMSS``, as the SOF names do*
 
     **Key Arguments:**
@@ -273,9 +336,10 @@ def _compact_stamp(dateObs: str) -> str:
 
     **Return:**
 
-    - ``stamp`` -- the compact timestamp
+    - ``stamp`` -- the compact timestamp, or *None* when the value is not a date and time of that form
     """
-    return str(dateObs).split(".")[0].replace("-", "").replace(":", "").replace(" ", "T")
+    stamp = str(dateObs).split(".")[0].replace("-", "").replace(":", "").replace(" ", "T")
+    return stamp if STAMP_PATTERN.fullmatch(stamp) else None
 
 
 def _science_products_where(sofMapTable: str) -> str:
@@ -290,17 +354,62 @@ def _science_products_where(sofMapTable: str) -> str:
     - ``where`` -- the condition, on a ``product_frames`` table aliased ``p``
     """
     recipes = ", ".join(f"'{recipe}'" for recipe in MODE_BY_RECIPE)
+    catgs = ", ".join(f"'{catg}'" for catg in MERGED_SPECTRUM_CATGS)
     return (
-        f"p.recipe IN ({recipes}) AND p.\"eso pro catg\" LIKE 'SCI_SLIT_FLUX_%' "  # noqa: S608
+        f'p.recipe IN ({recipes}) AND p."eso pro catg" IN ({catgs}) '  # noqa: S608
         f"AND p.sof IN (SELECT DISTINCT sof FROM {sofMapTable})"
     )
 
 
-def read_science_arms(conn: sqlite3.Connection, sofMapTable: str) -> list[science_arm]:
+def _read_frame_facts(
+    conn: sqlite3.Connection, sofMapTable: str, where: str
+) -> tuple[dict[str, set[tuple[str, str]]], dict[str, int], dict[str, list[str]], dict[str, list[Any]]]:
+    """*read the template runs, the frames with no run, the first-frame times and the bad times of each SOF*
+
+    **Key Arguments:**
+
+    - ``conn`` -- the workspace database connection
+    - ``sofMapTable`` -- the validated name of the session's ``sof_map_<id>`` table
+    - ``where`` -- the condition that picks the science products (see ``_science_products_where``)
+
+    **Return:**
+
+    - ``runs`` -- the ``(OBS ID, TPL START)`` pairs by SOF
+    - ``unusable`` -- the number of frames with no ``OBS ID`` or no ``TPL START`` by SOF
+    - ``stamps`` -- the ``YYYYMMDDTHHMMSS`` start of every frame by SOF
+    - ``badStamps`` -- the ``date-obs`` values that are not a date and time, by SOF
+    """
+    frames = conn.execute(
+        'SELECT m.sof, r."eso obs id", r."eso tpl start", r."date-obs" '  # noqa: S608
+        f"FROM {sofMapTable} m JOIN raw_frames r ON r.filepath = m.filepath "
+        f"WHERE m.sof IN (SELECT p.sof FROM product_frames p WHERE {where})"
+    ).fetchall()
+    runs: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    unusable: dict[str, int] = defaultdict(int)
+    stamps: dict[str, list[str]] = defaultdict(list)
+    badStamps: dict[str, list[Any]] = defaultdict(list)
+    for sof, obsId, tplStart, dateObs in frames:
+        if _is_missing(obsId) or _is_missing(tplStart):
+            unusable[sof] += 1
+        else:
+            runs[sof].add((str(obsId).strip(), str(tplStart)))
+        if _is_missing(dateObs):
+            continue
+        stamp = _compact_stamp(dateObs)
+        if stamp is None:
+            badStamps[sof].append(dateObs)
+        else:
+            stamps[sof].append(stamp)
+    return runs, unusable, stamps, badStamps
+
+
+def read_science_arms(conn: sqlite3.Connection, sofMapTable: str) -> tuple[list[science_arm], list[str]]:
     """*read the merged spectra of the session's science SOFs, with the template runs of their raw frames*
 
     ``product_frames`` holds one row per SOF with no ``eso tpl start`` (a SOF groups the frames of one observation
-    block, not of one template run), so the runs come from the raw frames the SOF map lists for the SOF.
+    block, not of one template run), so the runs come from the raw frames the SOF map lists for the SOF. A SOF with a
+    raw frame whose ``date-obs`` is not a date and time, or with no first-frame time at all, is left out with a
+    warning, because its time goes into a file name.
 
     **Key Arguments:**
 
@@ -310,11 +419,12 @@ def read_science_arms(conn: sqlite3.Connection, sofMapTable: str) -> list[scienc
     **Return:**
 
     - ``arms`` -- one ``science_arm`` per science SOF in the session's SOF map
+    - ``warnings`` -- one message for each SOF that was left out
 
     **Usage:**
 
     ```python
-    arms = read_science_arms(conn, "sof_map_base")
+    arms, warnings = read_science_arms(conn, "sof_map_base")
     ```
     """
     sofMapTable = validate_sql_identifier(sofMapTable, "sof map table name")
@@ -323,42 +433,60 @@ def read_science_arms(conn: sqlite3.Connection, sofMapTable: str) -> list[scienc
         'SELECT p.sof, p.filepath, p."eso seq arm", p."eso pro catg", p.recipe, p.object '  # noqa: S608
         f"FROM product_frames p WHERE {where} ORDER BY p.sof, p.uuid"
     ).fetchall()
-    frames = conn.execute(
-        'SELECT m.sof, r."eso obs id", r."eso tpl start", r."date-obs" '  # noqa: S608
-        f"FROM {sofMapTable} m JOIN raw_frames r ON r.filepath = m.filepath "
-        f"WHERE m.sof IN (SELECT p.sof FROM product_frames p WHERE {where})"
-    ).fetchall()
-    runs: dict[str, set[tuple[str, str]]] = defaultdict(set)
-    unusable: dict[str, int] = defaultdict(int)
-    firstFrames: dict[str, str] = {}
-    for sof, obsId, tplStart, dateObs in frames:
-        if _is_missing(obsId) or _is_missing(tplStart):
-            unusable[sof] += 1
-        else:
-            runs[sof].add((str(obsId).strip(), str(tplStart)))
-        if not _is_missing(dateObs):
-            firstFrames[sof] = min(firstFrames.get(sof, "~"), _compact_stamp(dateObs))
+    runs, unusable, stamps, badStamps = _read_frame_facts(conn, sofMapTable, where)
 
     arms: dict[str, science_arm] = {}
+    warnings: list[str] = []
     for sof, filepath, arm, tag, recipe, objectName in products:
-        arms.setdefault(
-            sof,
-            science_arm(
-                sof=sof,
-                arm=arm,
-                mode=MODE_BY_RECIPE[recipe],
-                tag=tag,
-                filepath=filepath,
-                objectName=objectName or "",
-                firstFrame=firstFrames.get(sof, sof.split("_")[0]),
-                templateRuns=frozenset(runs[sof]),
-                unusableFrames=unusable[sof],
-            ),
+        if sof in arms:
+            continue
+        nameStamp = sof.split("_")[0] if STAMP_PATTERN.fullmatch(sof.split("_")[0]) else None
+        firstFrame = min(stamps[sof]) if stamps[sof] else nameStamp
+        if badStamps[sof] or firstFrame is None:
+            example = f" (`{str(badStamps[sof][0])[:40]}`)" if badStamps[sof] else ""
+            warnings.append(
+                f"soxs-join: the SOF `{sof}` has a raw frame whose `date-obs` is not a date and time{example}, "
+                "or no `date-obs` at all, so it is left out of the join SOFs"
+            )
+            continue
+        arms[sof] = science_arm(
+            sof=sof,
+            arm=arm,
+            mode=MODE_BY_RECIPE[recipe],
+            tag=tag,
+            filepath=filepath,
+            objectName=objectName or "",
+            firstFrame=firstFrame,
+            templateRuns=frozenset(runs[sof]),
+            unusableFrames=unusable[sof],
         )
-    return list(arms.values())
+    return list(arms.values()), warnings
 
 
-def _join_product_row(conn: sqlite3.Connection, plan: join_plan, recipeOrder: int) -> dict[str, Any]:
+def read_existing_names(conn: sqlite3.Connection, sofMapTable: str) -> dict[frozenset[str], str]:
+    """*read the join SOFs that the session's SOF map lists, by the merged-spectrum paths on their lines*
+
+    **Key Arguments:**
+
+    - ``conn`` -- the workspace database connection
+    - ``sofMapTable`` -- the name of the session's ``sof_map_<id>`` table
+
+    **Return:**
+
+    - ``existingNames`` -- the SOF name of each set of merged-spectrum paths
+    """
+    sofMapTable = validate_sql_identifier(sofMapTable, "sof map table name")
+    paths: dict[str, set[str]] = defaultdict(set)
+    for sof, filepath in conn.execute(
+        f"SELECT sof, filepath FROM {sofMapTable} WHERE sof IN "  # noqa: S608
+        "(SELECT sof FROM product_frames WHERE recipe = ?)",
+        (JOIN_RECIPE,),
+    ):
+        paths[sof].add(filepath)
+    return {frozenset(filepaths): sof for sof, filepaths in paths.items()}
+
+
+def _join_product_row(cursor: sqlite3.Cursor, plan: join_plan, recipeOrder: int) -> dict[str, Any]:
     """*build the ``product_frames`` row of a join SOF from the row of its first arm*
 
     The row keeps the arm's night, object, observation block and slit. It takes the join recipe and a placeholder
@@ -367,7 +495,7 @@ def _join_product_row(conn: sqlite3.Connection, plan: join_plan, recipeOrder: in
 
     **Key Arguments:**
 
-    - ``conn`` -- the workspace database connection
+    - ``cursor`` -- a cursor on the workspace database
     - ``plan`` -- the join SOF
     - ``recipeOrder`` -- the ``recipe_order`` of the join recipe
 
@@ -376,9 +504,7 @@ def _join_product_row(conn: sqlite3.Connection, plan: join_plan, recipeOrder: in
     - ``row`` -- the ``product_frames`` row, without ``uuid``
     """
     template = plan.arms[0]
-    cursor = conn.execute(
-        "SELECT * FROM product_frames WHERE sof = ? AND filepath = ?", (template.sof, template.filepath)
-    )
+    cursor.execute("SELECT * FROM product_frames WHERE sof = ? AND filepath = ?", (template.sof, template.filepath))
     columns = [column[0] for column in cursor.description]
     row = dict(zip(columns, cursor.fetchone(), strict=True))
     file = f"{plan.sof.removesuffix('.sof')}.fits"
@@ -395,37 +521,36 @@ def _join_product_row(conn: sqlite3.Connection, plan: join_plan, recipeOrder: in
             "complete": 1,
             "set_first_file": None,
             "absrot": None,
-            "error_message": None,
         }
     )
     for column in columns:
-        if column == "status" or column.startswith("status_"):
+        if _is_preserved(column):
             row[column] = None
     row.pop("uuid", None)
     return row
 
 
-def _table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
+def _table_columns(cursor: sqlite3.Cursor, table: str) -> list[str]:
     """*return the column names of a table*
 
     **Key Arguments:**
 
-    - ``conn`` -- the workspace database connection
+    - ``cursor`` -- a cursor on the workspace database
     - ``table`` -- the table name
 
     **Return:**
 
     - ``columns`` -- the column names
     """
-    return [row[1] for row in conn.execute(f"PRAGMA table_info({validate_sql_identifier(table, 'table name')})")]
+    return [row[1] for row in cursor.execute(f"PRAGMA table_info({validate_sql_identifier(table, 'table name')})")]
 
 
-def _join_set_row(conn: sqlite3.Connection, plan: join_plan, productRow: dict[str, Any]) -> dict[str, Any]:
+def _join_set_row(cursor: sqlite3.Cursor, plan: join_plan, productRow: dict[str, Any]) -> dict[str, Any]:
     """*build the ``raw_frame_sets`` row that makes the reducer pick up a join SOF*
 
     **Key Arguments:**
 
-    - ``conn`` -- the workspace database connection
+    - ``cursor`` -- a cursor on the workspace database
     - ``plan`` -- the join SOF
     - ``productRow`` -- the ``product_frames`` row of the join SOF
 
@@ -433,49 +558,131 @@ def _join_set_row(conn: sqlite3.Connection, plan: join_plan, productRow: dict[st
 
     - ``row`` -- the ``raw_frame_sets`` row
     """
-    row = {column: productRow[column] for column in _table_columns(conn, "raw_frame_sets") if column in productRow}
+    row = {column: productRow[column] for column in _table_columns(cursor, "raw_frame_sets") if column in productRow}
     row.update(
         {
             "eso dpr catg": "SCIENCE",
             "eso dpr type": "OBJECT",
             "eso dpr tech": MODE_TECHNIQUES[plan.mode],
             "counts": len(plan.arms),
-            "date-obs": plan.arms[0].firstFrame,
+            "date-obs": plan.firstFrame,
         }
     )
     return row
 
 
-def _insert_rows(
-    conn: sqlite3.Connection, table: str, rows: list[dict[str, Any]], writeFrame: Callable[..., None]
-) -> None:
-    """*append rows to a table through the organiser's own writer, which retries a failed write*
+def _quoted(column: str) -> str:
+    """*quote a column name that came from ``PRAGMA table_info`` for use in a statement*
 
     **Key Arguments:**
 
-    - ``conn`` -- the workspace database connection
-    - ``table`` -- the table to append to
-    - ``rows`` -- the rows to append. Nothing is written when there are none
-    - ``writeFrame`` -- the organiser's ``_dataframe_to_sqlite``
+    - ``column`` -- the column name
+
+    **Return:**
+
+    - ``quoted`` -- the name in double quotes
     """
-    import pandas as pd
-
-    if rows:
-        writeFrame(pd.DataFrame(rows), table)
+    return '"' + column.replace('"', '""') + '"'
 
 
-def write_join_plans(
-    conn: sqlite3.Connection,
-    plans: list[join_plan],
-    sofMapTable: str,
-    recipeOrder: int,
-    writeFrame: Callable[..., None],
-) -> list[str]:
-    """*write the join SOFs into the session's SOF map and the shared product and set tables*
+def _is_preserved(column: str) -> bool:
+    """*say whether a rebuild leaves a ``product_frames`` column of a kept join SOF as it is*
 
-    ``product_frames`` and ``raw_frame_sets`` are shared by every session, so a join SOF this session no longer
-    wants is set incomplete and kept, with its status. The session's SOF map holds nothing but the lines of the
-    SOFs it wants, and they are rewritten at every build, as the merged spectra they list can move.
+    **Key Arguments:**
+
+    - ``column`` -- the column name
+
+    **Return:**
+
+    - ``isPreserved`` -- *True* for the key, the statuses and the error message
+    """
+    return column in PRESERVED_PRODUCT_COLUMNS or column == "status" or column.startswith("status_")
+
+
+def _write_row(cursor: sqlite3.Cursor, table: str, row: dict[str, Any], isKept: bool) -> None:
+    """*insert the row of a new join SOF, or refresh the derived fields of the row of a kept one*
+
+    A kept ``product_frames`` row keeps its ``uuid``, its statuses and its error message. Every column the row holds
+    is a column of the table.
+
+    **Key Arguments:**
+
+    - ``cursor`` -- a cursor on the workspace database, inside a transaction
+    - ``table`` -- ``product_frames`` or ``raw_frame_sets``
+    - ``row`` -- the row, by column name
+    - ``isKept`` -- *True* when the database already holds a row for this SOF
+    """
+    columns = [column for column in _table_columns(cursor, table) if column in row]
+    if not isKept:
+        cursor.execute(
+            f"INSERT INTO {table} ({', '.join(_quoted(c) for c in columns)}) "  # noqa: S608
+            f"VALUES ({', '.join('?' for _ in columns)})",
+            [row[column] for column in columns],
+        )
+        return
+    refreshed = [
+        column for column in columns if column != "sof" and not (table == "product_frames" and _is_preserved(column))
+    ]
+    cursor.execute(
+        f"UPDATE {table} SET {', '.join(_quoted(c) + ' = ?' for c in refreshed)} "  # noqa: S608
+        "WHERE recipe = ? AND sof = ?",
+        [row[column] for column in refreshed] + [JOIN_RECIPE, row["sof"]],
+    )
+
+
+def _join_sofs_in(cursor: sqlite3.Cursor, table: str) -> set[str]:
+    """*list the SOFs that a table holds a join row for*
+
+    **Key Arguments:**
+
+    - ``cursor`` -- a cursor on the workspace database
+    - ``table`` -- ``product_frames`` or ``raw_frame_sets``
+
+    **Return:**
+
+    - ``sofs`` -- the SOF names
+    """
+    table = validate_sql_identifier(table, "table name")
+    return {row[0] for row in cursor.execute(f"SELECT DISTINCT sof FROM {table} WHERE recipe = ?", (JOIN_RECIPE,))}  # noqa: S608
+
+
+def _listed_by_other_sessions(cursor: sqlite3.Cursor, sofMapTable: str, sofs: set[str]) -> set[str]:
+    """*find the SOFs that the SOF map of another session lists*
+
+    **Key Arguments:**
+
+    - ``cursor`` -- a cursor on the workspace database
+    - ``sofMapTable`` -- the table of this session, which is not searched
+    - ``sofs`` -- the SOF names to look for
+
+    **Return:**
+
+    - ``listed`` -- the names that another session lists
+    """
+    otherTables = [
+        row[0]
+        for row in cursor.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'sof_map_*' AND name != ?",
+            (sofMapTable,),
+        )
+    ]
+    listed: set[str] = set()
+    for table in otherTables:
+        table = validate_sql_identifier(table, "sof map table name")
+        for sof in sofs:
+            if cursor.execute(f"SELECT 1 FROM {table} WHERE sof = ? LIMIT 1", (sof,)).fetchone():  # noqa: S608
+                listed.add(sof)
+    return listed
+
+
+def write_join_plans(conn: sqlite3.Connection, plans: list[join_plan], sofMapTable: str, recipeOrder: int) -> list[str]:
+    """*write the join SOFs into the session's SOF map and the shared product and set tables, in one transaction*
+
+    ``product_frames`` and ``raw_frame_sets`` are shared by every session. The session's SOF map holds nothing but the
+    lines of the SOFs it wants, rewritten at every build, as the merged spectra they list can move. A join SOF that
+    this session lists and no longer wants is set incomplete, unless another session lists it too. A join SOF no
+    session of this build touches is left alone. A SOF with a row in one table and not the other is a broken write: its
+    rows are deleted and written again. A failure rolls back every change.
 
     **Key Arguments:**
 
@@ -483,62 +690,55 @@ def write_join_plans(
     - ``plans`` -- the join SOFs this session wants
     - ``sofMapTable`` -- the name of the session's ``sof_map_<id>`` table
     - ``recipeOrder`` -- the ``recipe_order`` of the join recipe: after every recipe of the SOF map
-    - ``writeFrame`` -- the organiser's ``_dataframe_to_sqlite``
 
     **Return:**
 
-    - ``rewritten`` -- the names of every join SOF the database knows, whose SOF files are rewritten from the map
+    - ``rewritten`` -- the names of the join SOFs of this session, whose SOF files the caller deletes and writes again
+      from the SOF map once this has committed
     """
     sofMapTable = validate_sql_identifier(sofMapTable, "sof map table name")
     wanted = {plan.sof for plan in plans}
-    known = {row[0] for row in conn.execute("SELECT DISTINCT sof FROM product_frames WHERE recipe = ?", (JOIN_RECIPE,))}
-    stale = sorted(known - wanted)
+    with write_transaction(conn):
+        cursor = conn.cursor()
+        inProducts = _join_sofs_in(cursor, "product_frames")
+        inSets = _join_sofs_in(cursor, "raw_frame_sets")
+        for table in ("product_frames", "raw_frame_sets"):
+            cursor.executemany(
+                f"DELETE FROM {table} WHERE recipe = ? AND sof = ?",  # noqa: S608
+                [(JOIN_RECIPE, sof) for sof in sorted(inProducts ^ inSets)],
+            )
+        known = inProducts & inSets
+        listed = {
+            row[0]
+            for row in cursor.execute(
+                f"SELECT DISTINCT sof FROM {sofMapTable} WHERE sof IN "  # noqa: S608
+                "(SELECT sof FROM product_frames WHERE recipe = ? "
+                "UNION SELECT sof FROM raw_frame_sets WHERE recipe = ?)",
+                (JOIN_RECIPE, JOIN_RECIPE),
+            )
+        } | (inProducts ^ inSets)
+        dropped = (listed - wanted) & known
+        retired = dropped - _listed_by_other_sessions(cursor, sofMapTable, dropped)
+        for table in ("product_frames", "raw_frame_sets"):
+            cursor.executemany(
+                f"UPDATE {table} SET complete = 0 WHERE recipe = ? AND sof = ?",  # noqa: S608
+                [(JOIN_RECIPE, sof) for sof in sorted(retired)],
+            )
+        cursor.executemany(f"DELETE FROM {sofMapTable} WHERE sof = ?", [(sof,) for sof in sorted(listed | wanted)])  # noqa: S608
+        for plan in plans:
+            productRow = _join_product_row(cursor, plan, recipeOrder)
+            _write_row(cursor, "product_frames", productRow, plan.sof in known)
+            _write_row(cursor, "raw_frame_sets", _join_set_row(cursor, plan, productRow), plan.sof in known)
+            for arm in plan.arms:
+                cursor.execute(
+                    f"INSERT INTO {sofMapTable} (file, tag, sof, filepath, complete) VALUES (?, ?, ?, ?, 1)",  # noqa: S608
+                    (os.path.basename(arm.filepath), arm.tag, plan.sof, arm.filepath),
+                )
+        cursor.close()
+    return sorted(listed | wanted)
 
-    cursor = conn.cursor()
-    for table in ("product_frames", "raw_frame_sets"):
-        cursor.executemany(
-            f"UPDATE {table} SET complete = 0 WHERE recipe = ? AND sof = ?",  # noqa: S608
-            [(JOIN_RECIPE, sof) for sof in stale],
-        )
-        cursor.executemany(
-            f"UPDATE {table} SET complete = 1 WHERE recipe = ? AND sof = ?",  # noqa: S608
-            [(JOIN_RECIPE, sof) for sof in sorted(wanted & known)],
-        )
-    cursor.executemany(f"DELETE FROM {sofMapTable} WHERE sof = ?", [(sof,) for sof in sorted(known | wanted)])  # noqa: S608
-    cursor.close()
-    conn.commit()
 
-    newPlans = [plan for plan in plans if plan.sof not in known]
-    productRows = [_join_product_row(conn, plan, recipeOrder) for plan in newPlans]
-    _insert_rows(conn, "product_frames", productRows, writeFrame)
-    _insert_rows(
-        conn,
-        "raw_frame_sets",
-        [_join_set_row(conn, plan, row) for plan, row in zip(newPlans, productRows, strict=True)],
-        writeFrame,
-    )
-    mapRows = [
-        {
-            "file": os.path.basename(arm.filepath),
-            "tag": arm.tag,
-            "sof": plan.sof,
-            "filepath": arm.filepath,
-            "complete": 1,
-        }
-        for plan in plans
-        for arm in plan.arms
-    ]
-    _insert_rows(conn, sofMapTable, mapRows, writeFrame)
-    return sorted(known | wanted)
-
-
-def build_join_sofs(
-    conn: sqlite3.Connection,
-    log: logging.Logger,
-    sofMapTable: str,
-    recipeOrder: int,
-    writeFrame: Callable[..., None],
-) -> list[str]:
+def build_join_sofs(conn: sqlite3.Connection, log: logging.Logger, sofMapTable: str, recipeOrder: int) -> list[str]:
     """*plan and write the ``soxs-join`` SOFs of the session, and log what the pairing found*
 
     **Key Arguments:**
@@ -547,7 +747,6 @@ def build_join_sofs(
     - ``log`` -- logger. A spectrum that cannot be paired is logged as a warning
     - ``sofMapTable`` -- the name of the session's ``sof_map_<id>`` table
     - ``recipeOrder`` -- the ``recipe_order`` of the join recipe
-    - ``writeFrame`` -- the organiser's ``_dataframe_to_sqlite``
 
     **Return:**
 
@@ -556,10 +755,14 @@ def build_join_sofs(
     **Usage:**
 
     ```python
-    stale = build_join_sofs(conn, log, "sof_map_base", 15, self._dataframe_to_sqlite)
+    rewritten = build_join_sofs(conn, log, "sof_map_base", 15)
     ```
     """
-    plans, warnings = plan_join_sofs(read_science_arms(conn, sofMapTable))
-    for warning in warnings:
+    log.debug("starting the ``build_join_sofs`` function")
+    arms, readWarnings = read_science_arms(conn, sofMapTable)
+    plans, planWarnings = plan_join_sofs(arms, read_existing_names(conn, sofMapTable))
+    for warning in [*readWarnings, *planWarnings]:
         log.warning(warning)
-    return write_join_plans(conn, plans, sofMapTable, recipeOrder, writeFrame)
+    rewritten = write_join_plans(conn, plans, sofMapTable, recipeOrder)
+    log.debug("completed the ``build_join_sofs`` function")
+    return rewritten

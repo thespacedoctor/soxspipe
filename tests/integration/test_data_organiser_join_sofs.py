@@ -56,9 +56,11 @@ def _seed_science_sof(
     objectName: str = "SN2024abc",
     first: str = "03:05:00",
     status: str | None = None,
+    suffix: str = "",
+    dateObs: str | None = None,
 ) -> str:
     """Add one complete science SOF, its raw frames and its merged spectrum, and return the SOF name."""
-    stem = f"20240102T{first.replace(':', '')}_{arm}_{recipe.upper()}_{objectName}"
+    stem = f"20240102T{first.replace(':', '')}_{arm}_{recipe.upper()}_{objectName}{suffix}"
     sof = f"{stem}.sof"
     product = f"{stem}_SPECTRUM.fits"
     frames = [
@@ -67,7 +69,7 @@ def _seed_science_sof(
             "filepath": f"./raw/2024-01-01/{stem}-{index}.fits",
             "eso obs id": obsId,
             "eso tpl start": tplStart,
-            "date-obs": f"2024-01-02T{first}.{index:03d}",
+            "date-obs": dateObs or f"2024-01-02T{first}.{index:03d}",
             "mjd-obs": 60311.2 + index * 0.0001,
             "mjd-date": "2024-01-01",
             "night start mjd": 60310,
@@ -116,6 +118,28 @@ def _seed_science_sof(
         ],
     )
     return sof
+
+
+def _seed_2d_product(organiser, sof: str, arm: str, catg: str) -> None:
+    """Add a `product_frames` row for a 2D spectrum of a science SOF, as DY-2367 will."""
+    _insert(
+        organiser,
+        "product_frames",
+        [
+            {
+                "instrume": "SOXS",
+                "eso seq arm": arm,
+                "file": f"{sof}-{catg}.fits",
+                "sof": sof,
+                "night start date": "2024-01-01",
+                "eso pro catg": catg,
+                "recipe": "stare_obj",
+                "object": "SN2024abc",
+                "complete": 1,
+                "filepath": f"./reduced/2024-01-01/soxs-stare/{sof}-{catg}.fits",
+            }
+        ],
+    )
 
 
 def _build(organiser) -> None:
@@ -373,3 +397,232 @@ def test_the_reducer_selects_a_join_sof_until_it_passes(organiser, log) -> None:
         }
     ]
     assert after.empty
+
+
+def test_a_2d_spectrum_product_row_is_not_taken_for_a_merged_spectrum(organiser) -> None:
+    # ARRANGE
+    for catg in ("SCI_SLIT_FLUX_2D_VIS", "SCI_SLIT_FLUX_2D_NOSKYSUB_VIS"):
+        _insert(
+            organiser,
+            "product_frames",
+            [
+                {
+                    "instrume": "SOXS",
+                    "eso seq arm": "VIS",
+                    "file": f"{catg}.fits",
+                    "sof": "20240102T030500_VIS_STARE_OBJ_SN2024abc.sof",
+                    "eso pro catg": catg,
+                    "recipe": "stare_obj",
+                    "object": "SN2024abc",
+                    "complete": 1,
+                    "filepath": f"./reduced/2024-01-01/soxs-stare/{catg}.fits",
+                }
+            ],
+        )
+    sof = _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    assert sof == "20240102T030500_VIS_STARE_OBJ_SN2024abc.sof"
+    files = _join_sof_files(organiser)
+    assert [line[1] for line in next(iter(files.values()))] == ["SCI_SLIT_FLUX_VIS"]
+    assert all("2D" not in line[0] for line in next(iter(files.values())))
+
+
+def _counts(organiser) -> dict[str, int]:
+    """Count the join rows of each table, to compare before and after a failed write."""
+    return {
+        "product_frames": len(_rows(organiser, "product_frames")),
+        "raw_frame_sets": len(_rows(organiser, "raw_frame_sets")),
+        "map": len(_rows(organiser, f"sof_map_{SESSION}", "sof LIKE '%_JOIN_%'")),
+    }
+
+
+def test_a_failure_while_writing_leaves_the_database_as_it_was_and_the_next_build_repairs_it(
+    organiser, monkeypatch
+) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    before = _counts(organiser)
+    _seed_science_sof(organiser, arm="NIR", runs=[(101, TPL_B)], first="05:05:00")
+
+    def failing_set_row(*_args, **_kwargs):
+        raise RuntimeError("the disk is full")
+
+    monkeypatch.setattr("soxspipe.commonutils.join_sofs._join_set_row", failing_set_row)
+
+    # ACT
+    with pytest.raises(RuntimeError, match="disk is full"):
+        organiser._build_join_sofs(f"sof_map_{SESSION}")
+    afterFailure = _counts(organiser)
+    monkeypatch.undo()
+    _build(organiser)
+
+    # ASSERT
+    assert afterFailure == before
+    assert not organiser.conn.in_transaction
+    assert sorted(_join_sof_files(organiser)) == [
+        "20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof",
+        "20240102T050500_NIR_JOIN_STARE_SN2024ABC.sof",
+    ]
+    assert _counts(organiser) == {"product_frames": 2, "raw_frame_sets": 2, "map": 2}
+
+
+def test_a_failed_write_deletes_no_sof_file(organiser, monkeypatch) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    monkeypatch.setattr("soxspipe.commonutils.join_sofs._join_set_row", lambda *_a, **_k: 1 / 0)
+    _seed_science_sof(organiser, arm="NIR", runs=[(101, TPL_B)], first="05:05:00")
+
+    # ACT
+    with pytest.raises(ZeroDivisionError):
+        organiser._build_join_sofs(f"sof_map_{SESSION}")
+
+    # ASSERT
+    assert list(_join_sof_files(organiser)) == ["20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"]
+
+
+def test_a_join_sof_with_no_raw_frame_sets_row_is_repaired_by_the_next_build(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    organiser.conn.execute("DELETE FROM raw_frame_sets WHERE recipe = 'join'")
+    organiser.conn.execute("UPDATE product_frames SET recipe_order = 0 WHERE recipe = 'join'")
+    organiser.conn.commit()
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    assert _counts(organiser) == {"product_frames": 1, "raw_frame_sets": 1, "map": 1}
+    assert [row["complete"] for row in _rows(organiser, "raw_frame_sets")] == [1]
+    assert [row["recipe_order"] for row in _rows(organiser, "product_frames")] == [len(organiser.sofMapLookup)]
+
+
+def test_another_sessions_join_sof_is_left_alone(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    otherSof = "20231231T010101_VIS_JOIN_STARE_OTHER.sof"
+    _insert(organiser, "product_frames", [{"file": "o.fits", "sof": otherSof, "recipe": "join", "complete": 1}])
+    _insert(organiser, "raw_frame_sets", [{"sof": otherSof, "recipe": "join", "complete": 1}])
+    organiser._ensure_session_database_objects("other")
+    _insert(
+        organiser, "sof_map_other", [{"file": "o.fits", "tag": "T", "sof": otherSof, "filepath": "./o", "complete": 1}]
+    )
+    organiser._ensure_session_database_objects(SESSION)
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    others = [row for row in _rows(organiser, "product_frames") if row["sof"] == otherSof]
+    assert [row["complete"] for row in others] == [1]
+    assert [row["complete"] for row in _rows(organiser, "raw_frame_sets") if row["sof"] == otherSof] == [1]
+    assert len(_rows(organiser, "sof_map_other", "sof = '" + otherSof + "'")) == 1
+
+
+def test_a_join_sof_this_session_drops_stays_complete_while_another_session_still_lists_it(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    organiser._ensure_session_database_objects("other")
+    _insert(
+        organiser,
+        "sof_map_other",
+        [
+            {
+                "file": "v.fits",
+                "tag": "T",
+                "sof": "20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof",
+                "filepath": "./v",
+                "complete": 1,
+            }
+        ],
+    )
+    organiser._ensure_session_database_objects(SESSION)
+    _seed_science_sof(organiser, arm="NIR", runs=[(101, TPL_A)], first="03:05:11")
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    completeBySof = {row["sof"]: row["complete"] for row in _rows(organiser, "product_frames")}
+    assert completeBySof["20240102T030500_VIS_JOIN_STARE_SN2024ABC.sof"] == 1
+    assert completeBySof["20240102T030500_VISNIR_JOIN_STARE_SN2024ABC.sof"] == 1
+
+
+def test_a_kept_join_sof_has_its_derived_fields_refreshed_but_keeps_its_status(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    organiser.conn.execute(
+        f"UPDATE product_frames SET recipe_order = 0, {STATUS_COLUMN} = 'pass' WHERE recipe = 'join'"  # noqa: S608
+    )
+    organiser.conn.execute(
+        "UPDATE raw_frame_sets SET recipe_order = 0, counts = 9, object = 'OLD' WHERE recipe = 'join'"
+    )
+    organiser.conn.commit()
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    [product] = _rows(organiser, "product_frames")
+    [sets] = _rows(organiser, "raw_frame_sets")
+    assert product["recipe_order"] == len(organiser.sofMapLookup)
+    assert product[STATUS_COLUMN] == "pass"
+    assert (sets["recipe_order"], sets["counts"], sets["object"]) == (len(organiser.sofMapLookup), 1, "SN2024abc")
+
+
+def test_an_added_observation_does_not_rename_the_join_sofs_of_the_ones_already_built(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    before = sorted(_join_sof_files(organiser))
+    _seed_science_sof(organiser, arm="VIS", runs=[(202, TPL_B)], suffix="B")
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    after = sorted(_join_sof_files(organiser))
+    assert before[0] in after
+    assert len(after) == 2
+
+
+def test_a_malformed_first_frame_time_skips_that_sof_with_a_warning_and_joins_the_rest(organiser, log) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)], dateObs="2024-01-02T03:05:00; rm -rf")
+    _seed_science_sof(organiser, arm="VIS", runs=[(202, TPL_B)], first="05:05:00")
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    assert list(_join_sof_files(organiser)) == ["20240102T050500_VIS_JOIN_STARE_SN2024ABC.sof"]
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert len(warnings) == 1
+    assert "date-obs" in warnings[0]
+    assert "20240102T030500_VIS_STARE_OBJ_SN2024abc.sof" in warnings[0]
+
+
+def test_an_arm_filter_selects_only_the_single_arm_join_sofs_of_that_arm_and_says_so(organiser, log) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)], first="03:05:00")
+    _seed_science_sof(organiser, arm="NIR", runs=[(101, TPL_A)], first="03:05:11")
+    _seed_science_sof(organiser, arm="VIS", runs=[(202, TPL_B)], first="05:05:00")
+    _build(organiser)
+    collection = _reducer(organiser, log)
+
+    # ACT
+    selected = collection.select_sof_files_to_process(recipe="join", reductionTarget="all", arm="VIS")
+
+    # ASSERT
+    assert selected["sof"].tolist() == ["20240102T050500_VIS_JOIN_STARE_SN2024ABC.sof"]
+    infos = [message for level, message in log.messages if level == "info"]
+    assert any("VISNIR" in message and "arm filter" in message for message in infos)

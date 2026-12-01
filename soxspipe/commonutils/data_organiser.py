@@ -3878,7 +3878,7 @@ class data_organiser:
 
         return
 
-    def _build_join_sofs(self, sofMapTableName):
+    def _build_join_sofs(self, sofMapTableName: str) -> None:
         """*write the ``soxs-join`` SOFs of this session from the science products in ``product_frames``*
 
         A UV-VIS and a NIR merged spectrum with the same observing mode and the same set of ``(OBS ID, TPL START)``
@@ -3894,13 +3894,7 @@ class data_organiser:
 
         if "SOXS" not in self.instrument.upper():
             return
-        rewritten = build_join_sofs(
-            self.conn,
-            self.log,
-            sofMapTableName,
-            recipeOrder=len(self.sofMapLookup),
-            writeFrame=self._dataframe_to_sqlite,
-        )
+        rewritten = build_join_sofs(self.conn, self.log, sofMapTableName, recipeOrder=len(self.sofMapLookup))
         self._delete_sof_files(Path(self.sessionPath) / "sof", rewritten)
 
     def _delete_sof_files(self, sofDir, sofs):

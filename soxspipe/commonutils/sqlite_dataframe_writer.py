@@ -65,6 +65,10 @@ def _write_transaction(conn):
         raise
 
 
+# THE PUBLIC NAME OF THE TRANSACTION, FOR WRITERS THAT NEED SEVERAL STATEMENTS IN ONE TRANSACTION (DY-2370)
+write_transaction = _write_transaction
+
+
 def _delete_rows(conn, log, tableName, whereColumn=None, whereValues=()):
     """*delete every row of a table, or the rows whose column value is in a list, treating a missing table as empty*"""
     # THE TABLE AND COLUMN NAMES HAVE PASSED `validate_sql_identifier` (A NAME CANNOT BE A BOUND PARAMETER);

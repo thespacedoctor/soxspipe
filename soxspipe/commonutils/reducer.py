@@ -371,7 +371,8 @@ class reducer:
             - ``recipe`` -- the name of the recipe to filter by (optional)
             - ``reductionTarget`` -- target for reduction: "all", "sof", "ob" (default: False)
             - ``batch`` -- number of SOF files to return (default: False, all)
-            - ``arm`` -- filter by arm (default: False, all)
+            - ``arm`` -- filter by arm (default: False, all). The filter matches ``eso seq arm`` exactly, so it leaves
+              out the ``VISNIR`` join SOFs, which list both arms; it keeps the single-arm join SOFs of that arm
 
         **Return:**
 
@@ -404,6 +405,11 @@ class reducer:
         if arm:
             armText = " and `eso seq arm` = :arm "
             allBranchParams["arm"] = arm
+            if recipe in (False, "join"):
+                self.log.info(
+                    f"The arm filter `{arm}` leaves out the VISNIR join SOFs, which list both arms; "
+                    "the single-arm join SOFs of that arm are still selected"
+                )
         else:
             armText = ""
 
