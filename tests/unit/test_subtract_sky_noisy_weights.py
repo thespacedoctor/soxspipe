@@ -53,7 +53,7 @@ def test_noisy_low_flux_region_is_not_pulled_toward_zero(log: Any) -> None:
 
     # ACT
     for seed in SEEDS:
-        subtractor = _subtractor(log, iterationLimit=8, pointsPerKnot=1000, noiseSigma=3)
+        subtractor = _subtractor(log, iterationLimit=8, noiseSigma=3)
         subtractor.recipeSettings["sky-subtraction"]["min_points_per_knot"] = 155
         modelled, _, _, _, _ = subtractor.fit_bspline_curve_to_sky(_low_flux_order(seed))
         assert int(modelled["flagged_noisy_region"].sum()) == 1000

@@ -579,7 +579,7 @@ def _sky_order_with_object(
 
 def _fit_after_masking(log: Any, order: pd.DataFrame, restoreSetting: Any) -> pd.DataFrame:
     """Fit the sky of one order after the real pre-fit clip and aggressive object masking."""
-    subtractor = _fit_subtractor(log, arm="NIR", iterationLimit=25, pointsPerKnot=1000, noiseSigma=5)
+    subtractor = _fit_subtractor(log, arm="NIR", iterationLimit=25, noiseSigma=5)
     skySettings = subtractor.recipeSettings["sky-subtraction"]
     skySettings.update(
         {
@@ -677,7 +677,7 @@ def _order_with_clipped_end(side: str) -> pd.DataFrame:
 
 def _fit_with_clipped_end(log: Any, side: str) -> pd.DataFrame:
     order = _order_with_clipped_end(side)
-    subtractor = _fit_subtractor(log, arm="NIR", iterationLimit=25, pointsPerKnot=1000, noiseSigma=5)
+    subtractor = _fit_subtractor(log, arm="NIR", iterationLimit=25, noiseSigma=5)
     subtractor.recipeSettings["sky-subtraction"].update({"min_points_per_knot": 155, "residual_floor_percentile": 90})
     return subtractor.fit_bspline_curve_to_sky(order)[0]
 

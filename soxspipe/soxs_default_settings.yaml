@@ -431,8 +431,6 @@ soxs-stare-std:
             object_wing_min_sky_sigma: 1.0
             # THE ORDER OF THE BSPLINE USED TO FIT THE SKY SPECTRUM
             bspline_order: 3
-            # WHEN FITTING BSPLINE TO SKY DATA, ADD A MINIMUM SET OF KNOTS BEFORE ADDING MORE WHERE NEEDED
-            starting_points_per_knot: 500
             # CAN NOT ADD ANOTHER KNOT TO A GROUP OF DATA POINTS SMALLER THAN min_points_per_knot (WHEN FITTING BSPLINE)
             min_points_per_knot: 77
             # THE SIZE OF THE ROLLING WINDOW (IN PIXELS) USED TO DETERMINE IF THE SKY-DATA RESIDUALS ARE JUST NOISE (EDGE OF ORDERS) 
@@ -553,8 +551,6 @@ soxs-stare-std:
             object_wing_min_sky_sigma: 1.0
             # THE ORDER OF THE BSPLINE USED TO FIT THE SKY SPECTRUM
             bspline_order: 3
-            # WHEN FITTING BSPLINE TO SKY DATA, ADD A MINIMUM SET OF KNOTS BEFORE ADDING MORE WHERE NEEDED
-            starting_points_per_knot: 1000   
             # CAN NOT ADD ANOTHER KNOT TO A GROUP OF DATA POINTS SMALLER THAN min_points_per_knot (WHEN FITTING BSPLINE)
             min_points_per_knot: 15
             # THE SIZE OF THE ROLLING WINDOW (IN PIXELS) USED TO DETERMINE IF THE SKY-DATA RESIDUALS ARE JUST NOISE (EDGE OF ORDERS) 
@@ -697,8 +693,6 @@ soxs-stare:
             object_wing_min_sky_sigma: 1.0
             # THE ORDER OF THE BSPLINE USED TO FIT THE SKY SPECTRUM
             bspline_order: 3
-            # WHEN FITTING BSPLINE TO SKY DATA, ADD A MINIMUM SET OF KNOTS BEFORE ADDING MORE WHERE NEEDED
-            starting_points_per_knot: 500
             # CAN NOT ADD ANOTHER KNOT TO A GROUP OF DATA POINTS SMALLER THAN min_points_per_knot (WHEN FITTING BSPLINE)
             min_points_per_knot: 20
             # THE SIZE OF THE ROLLING WINDOW (IN PIXELS) USED TO DETERMINE IF THE SKY-DATA RESIDUALS ARE JUST NOISE (EDGE OF ORDERS) 
@@ -819,8 +813,6 @@ soxs-stare:
             object_wing_min_sky_sigma: 1.0
             # THE ORDER OF THE BSPLINE USED TO FIT THE SKY SPECTRUM
             bspline_order: 3
-            # WHEN FITTING BSPLINE TO SKY DATA, ADD A MINIMUM SET OF KNOTS BEFORE ADDING MORE WHERE NEEDED
-            starting_points_per_knot: 1000   
             # CAN NOT ADD ANOTHER KNOT TO A GROUP OF DATA POINTS SMALLER THAN min_points_per_knot (WHEN FITTING BSPLINE)
             min_points_per_knot: 15
             # THE SIZE OF THE ROLLING WINDOW (IN PIXELS) USED TO DETERMINE IF THE SKY-DATA RESIDUALS ARE JUST NOISE (EDGE OF ORDERS) 

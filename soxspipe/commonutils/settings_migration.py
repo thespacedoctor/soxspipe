@@ -21,6 +21,11 @@ REGISTRY_PATH = PACKAGE_DIR / "resources" / "settings_migrations.yaml"
 INSTRUMENTS = ("soxs", "xsh")
 PATH_SEPARATOR = "/"
 SUPERSEDED_KIND = "superseded"
+# THE KIND OF A DELETED KEY, AND THE `new` VALUE LOGGED FOR IT
+REMOVED_KIND = "removed"
+REMOVED = "removed"
+# THE REGISTRY SECTION THAT LISTS THE SETTINGS NO RELEASE READS ANY MORE
+REMOVED_SECTION = "removed"
 # THE KIND OF A KEY ADDED AT ITS DEFAULT, AND THE `old` VALUE LOGGED FOR IT
 MISSING = "missing"
 # VALUES THAT BELONG TO ONE WORKSPACE, SO THE DEFAULTS MUST NEVER FILL THEM IN
@@ -36,8 +41,15 @@ class superseded_default(NamedTuple):
     ticket: str
 
 
+class removed_setting(NamedTuple):
+    """One setting that a later release no longer reads."""
+
+    path: str
+    ticket: str
+
+
 class settings_change(NamedTuple):
-    """One edit made to a settings mapping: a superseded value rewritten or a missing key added."""
+    """One edit made to a settings mapping: a superseded value rewritten, a missing key added or a key deleted."""
 
     kind: str
     path: str
@@ -62,6 +74,14 @@ def _instrument_key(instrument: str) -> str:
     return key
 
 
+def _load_registry() -> dict[str, Any]:
+    """Return the packaged registry of superseded defaults and removed settings."""
+    import yaml
+
+    with open(REGISTRY_PATH, encoding="utf-8") as stream:
+        return yaml.safe_load(stream)
+
+
 def superseded_defaults(instrument: str) -> tuple[superseded_default, ...]:
     """*return the superseded default values of an instrument, oldest first*
 
@@ -81,12 +101,33 @@ def superseded_defaults(instrument: str) -> tuple[superseded_default, ...]:
     entries = superseded_defaults("soxs")
     ```
     """
-    import yaml
-
     key = _instrument_key(instrument)
-    with open(REGISTRY_PATH, encoding="utf-8") as stream:
-        registry = yaml.safe_load(stream)
+    registry = _load_registry()
     return tuple(superseded_default(item["path"], item["old"], item["new"], item["ticket"]) for item in registry[key])
+
+
+def removed_settings(instrument: str) -> tuple[removed_setting, ...]:
+    """*return the settings of an instrument that no release reads any more*
+
+    **Key Arguments:**
+
+    - ``instrument`` -- `soxs` or `xsh` (any letter case)
+
+    **Return:**
+
+    - the `removed_setting` entries of the `removed` section of the packaged `resources/settings_migrations.yaml`
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.settings_migration import removed_settings
+
+    entries = removed_settings("soxs")
+    ```
+    """
+    key = _instrument_key(instrument)
+    section = _load_registry().get(REMOVED_SECTION) or {}
+    return tuple(removed_setting(item["path"], item["ticket"]) for item in section.get(key) or [])
 
 
 def _same_value(left: Any, right: Any) -> bool:
@@ -146,6 +187,18 @@ def _rewrite_superseded(settings: dict[str, Any], superseded: Sequence[supersede
     return changes
 
 
+def _delete_removed(settings: dict[str, Any], removed: Sequence[removed_setting]) -> list[settings_change]:
+    """Delete each removed setting that the settings hold, whatever its value, since nothing reads it."""
+    changes = []
+    for item in removed:
+        found = _parent_and_key(settings, item.path)
+        if found is None:
+            continue
+        node, key = found
+        changes.append(settings_change(REMOVED_KIND, item.path, node.pop(key), REMOVED, item.ticket))
+    return changes
+
+
 def _without_per_workspace(default: Any, path: str) -> Any:
     """Return a copy of a default value without the per-workspace paths beneath `path`."""
     import copy
@@ -188,19 +241,23 @@ def _add_missing(
 
 
 def apply_migration(
-    settings: Mapping[str, Any], defaults: Mapping[str, Any], superseded: Sequence[superseded_default]
+    settings: Mapping[str, Any],
+    defaults: Mapping[str, Any],
+    superseded: Sequence[superseded_default],
+    removed: Sequence[removed_setting] = (),
 ) -> migration_result:
     """*migrate a settings mapping to the current defaults*
 
-    A value equal to a superseded default becomes the new default. A key that the defaults have and the settings
-    lack is added at its default. Every other key and value stays as it is, including keys the defaults no longer
-    have and values the user chose. Neither input is changed.
+    A value equal to a superseded default becomes the new default. A removed setting is deleted, whatever its value.
+    A key that the defaults have and the settings lack is added at its default. Every other key and value stays as it
+    is, including other keys the defaults no longer have and values the user chose. Neither input is changed.
 
     **Key Arguments:**
 
     - ``settings`` -- the settings of the session
     - ``defaults`` -- the current default settings of the instrument
     - ``superseded`` -- the superseded defaults of the instrument (see `superseded_defaults`)
+    - ``removed`` -- the removed settings of the instrument (see `removed_settings`). Default: none
 
     **Return:**
 
@@ -210,15 +267,16 @@ def apply_migration(
     **Usage:**
 
     ```python
-    from soxspipe.commonutils.settings_migration import apply_migration, superseded_defaults
+    from soxspipe.commonutils.settings_migration import apply_migration, removed_settings, superseded_defaults
 
-    result = apply_migration(settings, defaults, superseded_defaults("soxs"))
+    result = apply_migration(settings, defaults, superseded_defaults("soxs"), removed_settings("soxs"))
     ```
     """
     import copy
 
     migrated = copy.deepcopy(dict(settings))
     changes = _rewrite_superseded(migrated, superseded)
+    changes.extend(_delete_removed(migrated, removed))
     added, notMappings = _add_missing(migrated, defaults)
     changes.extend(added)
     return migration_result(migrated, tuple(changes), tuple(notMappings))
@@ -280,8 +338,9 @@ def _log_result(log: Any, result: migration_result, yamlPath: Path) -> None:
             f"settings migration: `{path}` in `{yamlPath}` is not a mapping, so its default keys were not added"
         )
     superseded = sum(change.kind == SUPERSEDED_KIND for change in result.changes)
-    missing = len(result.changes) - superseded
-    summary = f"`{yamlPath}`: {superseded} superseded and {missing} missing settings changed"
+    removed = sum(change.kind == REMOVED_KIND for change in result.changes)
+    missing = sum(change.kind == MISSING for change in result.changes)
+    summary = f"`{yamlPath}`: {superseded} superseded, {missing} missing and {removed} removed settings changed"
     if result.changes:
         log.print(f"Brought {summary}")
     else:
@@ -291,8 +350,9 @@ def _log_result(log: Any, result: migration_result, yamlPath: Path) -> None:
 def migrate_session_settings(yamlPath: str | os.PathLike[str], instrument: str, log: Any) -> migration_result:
     """*bring a session's `soxspipe.yaml` up to date with the current defaults*
 
-    Rewrites the values that equal a superseded default (see `superseded_defaults`) and adds the keys that the
-    instrument's default settings file has and the yaml lacks. Other keys and values are not changed. Comments in the
+    Rewrites the values that equal a superseded default (see `superseded_defaults`), deletes the removed settings
+    (see `removed_settings`) and adds the keys that the instrument's default settings file has and the yaml lacks.
+    Other keys and values are not changed. Comments in the
     yaml do not survive a rewrite, and no backup is written. The file is not touched when nothing changes.
 
     **Key Arguments:**
@@ -330,7 +390,7 @@ def migrate_session_settings(yamlPath: str | os.PathLike[str], instrument: str, 
     with open(PACKAGE_DIR / f"{key}_default_settings.yaml", encoding="utf-8") as stream:
         defaults = yaml.safe_load(stream)
 
-    result = apply_migration(settings, defaults, superseded_defaults(key))
+    result = apply_migration(settings, defaults, superseded_defaults(key), removed_settings(key))
     if result.changes:
         _write_yaml_atomically(resolvedPath, result.settings)
     _log_result(log, result, resolvedPath)

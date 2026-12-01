@@ -727,8 +727,9 @@ class data_organiser:
     def _migrate_session_settings(self) -> None:
         """*bring the `soxspipe.yaml` of the active session up to date with the current default settings*
 
-        Rewrites the values that equal a superseded default and adds the keys that the instrument's default settings
-        file has and the yaml lacks (see `settings_migration.migrate_session_settings`). A session without a yaml is
+        Rewrites the values that equal a superseded default, deletes the settings that no release reads any more, and
+        adds the keys that the instrument's default settings file has and the yaml lacks (see
+        `settings_migration.migrate_session_settings`). A session without a yaml is
         left as it is, and so is one whose instrument is not known yet (a warning says so). A session that `prepare` has
         just created is already current, so nothing changes in it. A migration that fails logs a warning, and `prepare`
         carries on with the yaml as it is.

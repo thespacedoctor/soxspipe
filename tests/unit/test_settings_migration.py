@@ -16,8 +16,10 @@ import soxspipe
 from soxspipe.commonutils.settings_migration import (
     apply_migration,
     migrate_session_settings,
+    removed_settings,
     superseded_defaults,
 )
+from soxspipe.commonutils.settings_migration import removed_setting as removal
 from soxspipe.commonutils.settings_migration import superseded_default as entry
 
 pytestmark = pytest.mark.unit
@@ -28,6 +30,14 @@ OWN_CORRECTION_PATHS = [
     f"{recipe}/nir/sky-tuning/own-correction-orders"
     for recipe in ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
 ]
+STARTING_KNOT_PATHS = {
+    "soxs": [
+        f"{recipe}/{arm}/sky-subtraction/starting_points_per_knot"
+        for recipe in ["soxs-stare", "soxs-stare-std"]
+        for arm in ["vis", "nir"]
+    ],
+    "xsh": [f"soxs-stare/{arm}/sky-subtraction/starting_points_per_knot" for arm in ["uvb", "vis", "nir"]],
+}
 RAMP_SLOPE_PATHS = {
     order: f"soxs-spat-solution/nir/wavelength-ramps/orders/{order}/slope-angstrom-per-nm" for order in (13, 14)
 }
@@ -290,6 +300,34 @@ def test_a_value_that_is_not_a_mapping_where_the_defaults_have_one_is_left_alone
     assert result.not_mappings == ("stare",)
 
 
+def test_a_removed_setting_is_deleted_whatever_its_value() -> None:
+    # ARRANGE
+    settings = {"stare": {"knots": 150, "kept": 1}}
+    defaults = {"stare": {"kept": 1}}
+
+    # ACT
+    result = apply_migration(settings, defaults, (), (removal("stare/knots", "DY-2505"),))
+
+    # ASSERT
+    assert result.settings == {"stare": {"kept": 1}}
+    assert [(change.kind, change.path, change.old, change.ticket) for change in result.changes] == [
+        ("removed", "stare/knots", 150, "DY-2505")
+    ]
+    assert settings == {"stare": {"knots": 150, "kept": 1}}
+
+
+def test_a_removed_setting_that_the_settings_lack_gives_no_change() -> None:
+    # ARRANGE
+    settings = {"stare": {"kept": 1}}
+
+    # ACT
+    result = apply_migration(settings, {"stare": {"kept": 1}}, (), (removal("stare/knots", "DY-2505"),))
+
+    # ASSERT
+    assert result.changes == ()
+    assert result.settings == {"stare": {"kept": 1}}
+
+
 # THE REGISTRY
 
 
@@ -367,6 +405,34 @@ def test_the_xsh_registry_may_be_empty() -> None:
 
     # ASSERT
     assert isinstance(registry, tuple)
+
+
+@pytest.mark.parametrize("instrument", ["soxs", "xsh"])
+def test_no_removed_setting_is_in_the_current_defaults_or_the_superseded_registry(instrument: str) -> None:
+    # ARRANGE
+    defaults = _shipped_defaults(instrument)
+    supersededPaths = {item.path for item in superseded_defaults(instrument)}
+
+    # ACT
+    removed = removed_settings(instrument)
+
+    # ASSERT
+    for item in removed:
+        assert item.ticket.startswith("DY-"), item.path
+        assert item.path not in supersededPaths, item.path
+        with pytest.raises(KeyError):
+            _value_at(defaults, item.path)
+
+
+@pytest.mark.parametrize("instrument", ["soxs", "xsh"])
+def test_starting_points_per_knot_is_removed_from_every_stare_arm(instrument: str) -> None:
+    # ACT
+    removed = {item.path: item.ticket for item in removed_settings(instrument)}
+
+    # ASSERT
+    assert {path: removed.get(path) for path in STARTING_KNOT_PATHS[instrument]} == dict.fromkeys(
+        STARTING_KNOT_PATHS[instrument], "DY-2505"
+    )
 
 
 # THE FILE MIGRATION
@@ -738,7 +804,7 @@ def test_an_up_to_date_yaml_logs_a_zero_count_summary_at_debug_level(log: Any, t
 
     # ASSERT
     debugLines = [message for level, message in log.messages if level == "debug"]
-    assert any("0 superseded and 0 missing" in line for line in debugLines)
+    assert any("0 superseded, 0 missing and 0 removed" in line for line in debugLines)
 
 
 def test_a_symlinked_yaml_stays_a_symlink_and_its_target_is_rewritten(log: Any, tmp_path: Path) -> None:
@@ -959,3 +1025,22 @@ def test_a_date_value_in_the_settings_is_compared_without_error() -> None:
     # ASSERT
     assert result.settings == defaults
     assert [c.path for c in result.changes] == ["limit", "observed"]
+
+
+@pytest.mark.parametrize("instrument", ["soxs", "xsh"])
+def test_a_removed_setting_is_deleted_from_the_yaml_and_logged(log: Any, tmp_path: Path, instrument: str) -> None:
+    # ARRANGE
+    settings = _shipped_defaults(instrument)
+    for path in STARTING_KNOT_PATHS[instrument]:
+        _set_at(settings, path, 150)
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, instrument, log)
+
+    # ASSERT
+    assert yaml.safe_load(yamlPath.read_text()) == _shipped_defaults(instrument)
+    logged = [line for line in _info_lines(log) if "starting_points_per_knot" in line]
+    assert len(logged) == len(STARTING_KNOT_PATHS[instrument])
+    assert all("150" in line and "removed" in line and "DY-2505" in line for line in logged)
+    assert f"{len(STARTING_KNOT_PATHS[instrument])} removed" in _print_lines(log)[0]

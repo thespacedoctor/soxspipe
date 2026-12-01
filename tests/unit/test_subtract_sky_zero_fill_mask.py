@@ -183,7 +183,6 @@ def _fitter(log: Any) -> subtract_sky:
             "min_points_per_knot": 4,
             "noise_sigma": 0,
             "residual_floor_percentile": 50,
-            "starting_points_per_knot": 100,
         }
     }
     return subtractor

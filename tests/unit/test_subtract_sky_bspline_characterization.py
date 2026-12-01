@@ -31,7 +31,6 @@ def _subtractor(
     *,
     arm: str = "VIS",
     iterationLimit: int = 8,
-    pointsPerKnot: int = 100,
     noiseSigma: float = 0,
     debug: bool = False,
     binning: int = 1,
@@ -53,7 +52,6 @@ def _subtractor(
             "min_points_per_knot": 4,
             "noise_sigma": noiseSigma,
             "residual_floor_percentile": 50,
-            "starting_points_per_knot": pointsPerKnot,
         }
     }
     return subtractor
@@ -61,7 +59,7 @@ def _subtractor(
 
 def _default_like_subtractor(log: Any) -> subtract_sky:
     # THE PRE-DY-1977 VIS DEFAULTS OF soxs_default_settings.yaml FOR THE SETTINGS THAT DRIVE KNOT PLACEMENT
-    subtractor = _subtractor(log, iterationLimit=25, pointsPerKnot=1000, noiseSigma=5)
+    subtractor = _subtractor(log, iterationLimit=25, noiseSigma=5)
     subtractor.recipeSettings["sky-subtraction"].update({"min_points_per_knot": 155, "residual_floor_percentile": 90})
     return subtractor
 
@@ -123,31 +121,34 @@ def _approx_list(values: list[float], rel: float = 1e-12) -> list[Any]:
         (
             "VIS",
             {
-                "knotCount": 270,
-                "knotEnds": [500.3225806451613, 509.9337961171194],
-                "coefficientKnots": 278,
-                "ratioSum": -985.3530432551374,
-                "ratioEnds": [-11.419277057048266, 10.18980345793799],
-                "modelSum": 689048.6006098258,
-                "model": [174.74608674747722, 192.86804214647503, 196.7791613425638, 225.86930966138416],
-                "subtractedSum": -16.42140450779459,
-                "subtracted": [4.284941318843067, -5.207069078611795, -4.779611629836637, -5.88112066208879],
-                "skyLineCounts": {"line": 2780, "none": 217, "peak": 3},
+                "knotCount": 252,
+                "knotEnds": [500.518603262486, 509.89081287486084],
+                "coefficientKnots": 260,
+                "ratioSum": 4587.162934279112,
+                "ratioEnds": [-9.029660462080003, 7.8967683589955175],
+                "modelSum": 689025.0437422529,
+                "model": [174.7460867474874, 191.76729571069558, 195.76041696609207, 225.8693096613875],
+                "subtractedSum": 7.135463065192425,
+                "subtracted": [4.284941318832892, -4.106322642832339, -3.760867253364893, -5.8811206620921155],
+                "skyLineCounts": {"line": 2782, "none": 215, "peak": 3},
+                "messages": ["\t\tNo new knots added on iteration 8. Stopping iterations.\n"],
             },
         ),
         (
             "NIR",
             {
-                "knotCount": 269,
+                "knotCount": 255,
                 "knotEnds": [500.1902216826421, 509.96127668734664],
-                "coefficientKnots": 277,
-                "ratioSum": -533.9120929191216,
-                "ratioEnds": [-0.047179127624909944, 3.2073283972073354],
-                "modelSum": 689048.1267636037,
-                "model": [174.86477575821786, 188.84856909025592, 196.61711894592233, 226.43588573952812],
-                "subtractedSum": -15.947558285668038,
-                "subtracted": [4.166252308102429, -1.1875960223926825, -4.617569233195155, -6.447696740232743],
-                "skyLineCounts": {"line": 2861, "none": 139},
+                "coefficientKnots": 263,
+                "ratioSum": 1172.8890595554503,
+                "ratioEnds": [-0.45703870828968635, 0.36606596599633096],
+                "modelSum": 689046.1069956605,
+                "model": [174.86477575821735, 188.76271912397812, 197.53887377172617, 226.43588573952698],
+                "subtractedSum": -13.927790342444382,
+                "subtracted": [4.166252308102941, -1.1017460561148766, -5.539324058999, -6.447696740231606],
+                "skyLineCounts": {"line": 2866, "none": 134},
+                # THE NOISE-GATED SPLIT (DY-2505) STILL ADDS KNOTS ON THE LAST ITERATION, SO THE LIMIT ENDS THE LOOP
+                "messages": [],
             },
         ),
     ],
@@ -160,6 +161,9 @@ def test_skylines_drive_knot_insertion_until_an_iteration_adds_none(
     The residual clip after each fit (DY-1281) moved these pins: in this order a skyline spans only about
     6 pixels, so a coarse early fit clips some of its pixels until knots resolve it. Against the true sky the
     model is as good as before (rms 0.32σ against 0.33σ for VIS), with about 50 fewer knots.
+
+    The noise-gated knot split that replaced ``starting_points_per_knot`` (DY-2505) moved them again. Against the
+    true sky the rms is 0.307σ against 0.322σ for VIS, and 0.297σ for NIR on both.
     """
     subtractor = _subtractor(log, arm=arm)
 
@@ -188,13 +192,13 @@ def test_skylines_drive_knot_insertion_until_an_iteration_adds_none(
     assert modelled["flagged_sky_line"].astype(str).value_counts().to_dict() == expected["skyLineCounts"]
     assert int(modelled["flagged_noisy_region"].sum()) == 0
     assert (modelled["slit_normalisation_ratio"] == 1).all()
-    assert _info_messages(log) == ["\t\tNo new knots added on iteration 8. Stopping iterations.\n"]
+    assert _info_messages(log) == expected["messages"]
 
 
 def test_debug_binned_order_twelve_prints_knot_budgets_and_plots_every_fit(
     log: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """2x2 binning divides both knot budgets by four; debug prints them and plots order 12."""
+    """2x2 binning divides the starter knot budget by four; debug prints it and plots order 12."""
     subtractor = _subtractor(log, debug=True, binning=2)
     plotCalls: list[tuple[str, int]] = []
     subtractor.plot_order_skymodel_fitting_quicklook = lambda frame, spline, title=None, knots=False: plotCalls.append(
@@ -204,66 +208,36 @@ def test_debug_binned_order_twelve_prints_knot_budgets_and_plots_every_fit(
     modelled, spline, knots, fluxErrorRatio, _ = subtractor.fit_bspline_curve_to_sky(_skyline_order(orderNumber=12))
 
     printed = capsys.readouterr().out.replace("\x1b[1A\x1b[2K", "").splitlines()
-    assert "defaultPointsPerKnot: 25.0, order: 12" in printed
     assert "min_points_per_knot: 4, order: 12" in printed
     assert "starterPointsPerKnot: 250.0, order: 12" in printed
-    assert "default knot count 120" in printed
     assert "starter knot count 12" in printed
     assert printed.count("base knot count 12 -2") == 1
-    # ONE PLOT PER ITERATION FROM 1 TO 7
-    assert len(plotCalls) == 7
+    # ONE PLOT PER ITERATION FROM 1 TO 8
+    assert len(plotCalls) == 8
     assert plotCalls[:2] == [
         ("Fitting the sky model for order 12\niteration 1. #knots: 12. \ninfo", 12),
         ("Fitting the sky model for order 12\niteration 2. #knots: 28. \ninfo", 28),
     ]
-    # THREE PROPOSED KNOTS BOUND AN INTERVAL WITH NO SAMPLE AND ARE DROPPED BEFORE THE FIT (DY-697)
-    assert knots.size == 389
-    assert spline[0].size == 397
-    assert float(fluxErrorRatio.sum()) == pytest.approx(-917.061462243036, rel=ANCHORED_FIT_REL, abs=0)
-    assert float(modelled["sky_model"].sum()) == pytest.approx(689027.7406678388, rel=ANCHORED_FIT_REL, abs=0)
+    assert knots.size == 302
+    assert spline[0].size == 310
+    assert float(fluxErrorRatio.sum()) == pytest.approx(-3325.8098158706443, rel=ANCHORED_FIT_REL, abs=0)
+    assert float(modelled["sky_model"].sum()) == pytest.approx(688970.8308199239, rel=ANCHORED_FIT_REL, abs=0)
     assert modelled["sky_model"].iloc[SAMPLED_ROWS].tolist() == _approx_list(
-        [174.38726371691968, 191.94400053808815, 197.07228729566532, 226.28339257051974], ANCHORED_FIT_REL
+        [174.38726371694437, 192.50100361699893, 197.7299899980493, 226.28339257052625], ANCHORED_FIT_REL
     )
 
 
-def test_zero_points_per_knot_drops_the_default_knots_from_iteration_five(log: Any) -> None:
-    """A zero knot budget leaves only knots added from residuals once the starters retire."""
-    subtractor = _subtractor(log, pointsPerKnot=0)
+def test_knot_placement_does_not_read_starting_points_per_knot(log: Any) -> None:
+    """The knots come from the data, so a workspace that still carries the removed setting fits the same (DY-2505)."""
+    withSetting = _subtractor(log)
+    withSetting.recipeSettings["sky-subtraction"]["starting_points_per_knot"] = 1
+    withoutSetting = _subtractor(log)
 
-    modelled, spline, knots, fluxErrorRatio, _ = subtractor.fit_bspline_curve_to_sky(_skyline_order())
+    _, _, knotsWithSetting, _, _ = withSetting.fit_bspline_curve_to_sky(_skyline_order())
+    modelled, _, knotsWithoutSetting, _, _ = withoutSetting.fit_bspline_curve_to_sky(_skyline_order())
 
-    assert knots.size == 240
-    assert spline[0].size == 248
-    assert float(fluxErrorRatio.sum()) == pytest.approx(1014.3424011475747, rel=ANCHORED_FIT_REL, abs=0)
-    assert float(modelled["sky_model"].sum()) == pytest.approx(689025.0437293509, rel=ANCHORED_FIT_REL, abs=0)
-    assert modelled["sky_model"].iloc[SAMPLED_ROWS].tolist() == _approx_list(
-        [174.74608674748697, 191.36802596853948, 197.0972889084182, 225.8693096613875], ANCHORED_FIT_REL
-    )
-    assert _info_messages(log) == ["\t\tNo new knots added on iteration 8. Stopping iterations.\n"]
-
-
-def test_a_poor_fitpack_fit_reverts_the_spline_and_returns_the_knots_of_the_reverted_spline(log: Any) -> None:
-    """One default knot per pixel makes FITPACK report ier=10 on iteration 5.
-
-    The spline reverts to iteration 4 and the returned knots are the 63 interior
-    knots of that spline, not the knots of the rejected fit (DY-594). The final refit without the
-    3 residual outliers (DY-1281) keeps those knots.
-    """
-    subtractor = _subtractor(log, pointsPerKnot=1)
-
-    modelled, spline, knots, fluxErrorRatio, _ = subtractor.fit_bspline_curve_to_sky(_skyline_order())
-
-    assert _info_messages(log) == ["\t\tpoor fit on iteration 5 for order 10. Reverting to last iteration.\n"]
-    assert knots.size == 63
-    # FITPACK PADS THE INTERIOR KNOTS WITH k + 1 BOUNDARY KNOTS AT EACH END
-    assert np.array_equal(spline[0][4:-4], knots)
-    assert spline[0].size == 71
-    assert int(modelled["flagged_bspline_clipped"].sum()) == 3
-    assert float(fluxErrorRatio.sum()) == pytest.approx(-269690.0559182061, rel=ANCHORED_FIT_REL, abs=0)
-    assert float(modelled["sky_model"].sum()) == pytest.approx(683718.7773754147, rel=ANCHORED_FIT_REL, abs=0)
-    assert modelled["sky_model"].iloc[SAMPLED_ROWS].tolist() == _approx_list(
-        [174.7460867474869, 189.4606420622539, 194.83522948762084, 225.8693096614308], ANCHORED_FIT_REL
-    )
+    np.testing.assert_array_equal(knotsWithSetting, knotsWithoutSetting)
+    assert int(modelled["sky_model"].isna().sum()) == 0
 
 
 def _stub_splrep_poor_from_call(monkeypatch: pytest.MonkeyPatch, *, poorCall: int, ier: int) -> list[np.ndarray]:
@@ -350,7 +324,7 @@ def test_coincident_starter_knots_are_collapsed_so_the_first_fit_succeeds(log: A
     poor first fit is pinned with a stubbed splrep in
     ``test_a_poor_fitpack_fit_on_the_first_iteration_raises_a_value_error_naming_the_fit``.
     """
-    worker = _subtractor(log, arm="NIR", iterationLimit=7, pointsPerKnot=25)
+    worker = _subtractor(log, arm="NIR", iterationLimit=7)
     worker.recipeSettings["sky-subtraction"]["min_points_per_knot"] = 5
     rng = np.random.default_rng(1)
     wavelength = np.concatenate([np.full(900, 1000.0), np.linspace(1000.1, 1010.0, 300)])
@@ -554,20 +528,20 @@ def test_blue_end_noise_prunes_only_the_first_knot(log: Any, monkeypatch: pytest
     # DUPLICATE KNOT, FITPACK REJECTED IT (ier=30) AND THE FIT REVERTED; THAT KNOT IS NOW DROPPED BEFORE
     # THE FIT (DY-697), SO NO ITERATION IS REJECTED AND THE KNOTS ARE THOSE OF THE RETURNED SPLINE
     assert _info_messages(log) == []
-    assert knots.size == 194
+    assert knots.size == 201
     assert np.array_equal(spline[0][4:-4], knots)
-    assert knots[[0, -1]].tolist() == _approx_list([500.3225806451613, 509.6774193548387])
+    assert knots[[0, -1]].tolist() == _approx_list([500.135045015005, 509.4736600214474])
     # THE FIT IS ILL-CONDITIONED, SO THESE NUMBERS ARE PINNED AT 1e-6, NOT 1e-12
     # THE NOISY BLOCK SHARES A KNOT INTERVAL WITH THE BRIGHT 502.0 NM SKYLINE. ITS MODEL ONCE HUMPED TO ~2400
     # AGAINST A TRUE ~182 SKY, BECAUSE ITS PIXELS WERE DOWN-WEIGHTED BY 1/abs(flux) (DY-695). THE INVERSE-NOISE
     # WEIGHTS OF DY-1282 REMOVED THAT REWEIGHT, AND THE BLOCK NOW SITS NEAR THE TRUE SKY. THE RESIDUAL CLIP
     # (DY-1281) TAKES SOME OF THE 502.0 NM LINE'S 6 PIXELS FROM THIS ILL-CONDITIONED FIT, SO ITS PEAK IS
     # UNDER-FITTED; AGAINST THE TRUE SKY THE WHOLE-ORDER RMS FELL FROM 3.6σ TO 2.9σ
-    assert float(fluxErrorRatio.sum()) == pytest.approx(-364.24893120144674, rel=1e-6, abs=0)
-    assert float(modelled["sky_model"].sum()) == pytest.approx(661365.360521517, rel=1e-6, abs=0)
+    assert float(fluxErrorRatio.sum()) == pytest.approx(441.8365526340004, rel=1e-6, abs=0)
+    assert float(modelled["sky_model"].sum()) == pytest.approx(661322.5464826596, rel=1e-6, abs=0)
     assert modelled["sky_model"].iloc[[0, 400, 1500, 2999]].tolist() == [
         pytest.approx(value, rel=1e-6, abs=0)
-        for value in [174.74608674747702, 180.9867037807467, 194.89745071871707, 225.8693096614068]
+        for value in [174.74608674748092, 178.48077361323652, 194.56169073390654, 225.8693096614223]
     ]
 
 
@@ -731,7 +705,7 @@ def test_an_empty_sample_list_keeps_no_knot(log: Any) -> None:
     ("subtractorFactory", "stopIteration"),
     [
         pytest.param(lambda log: _subtractor(log, noiseSigma=3, iterationLimit=25), 12, id="test-settings"),
-        pytest.param(_default_like_subtractor, 9, id="default-like-settings"),
+        pytest.param(_default_like_subtractor, 12, id="default-like-settings"),
     ],
 )
 def test_a_dropped_proposal_leaves_the_extra_knots_so_knot_addition_stops_sooner(
