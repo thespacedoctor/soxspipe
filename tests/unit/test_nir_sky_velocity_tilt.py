@@ -308,6 +308,21 @@ def test_the_fit_rms_guard_still_falls_back_when_the_lines_scatter():
     assert "fit rms" in result.fallbackReason
 
 
+def test_lines_at_one_wavelength_fall_back_as_rank_deficient_with_the_tilt_on():
+    # ARRANGE: TWELVE LINES OF ORDER 16 AT ONE WAVELENGTH CANNOT FIX A VELOCITY POLYNOMIAL OF DEGREE 1
+    lines = pd.DataFrame(
+        {"order": 16, "catalogueNm": 1500.2, "observedNm": 1500.0, "pixelScaleNm": _geometry()[16].medianPixelScaleNm},
+        index=range(12),
+    )
+
+    # ACT
+    result = fit_velocity_model(lines, _geometry(), TILT)
+
+    # ASSERT
+    assert result.corrections == {}
+    assert "rank-deficient" in result.fallbackReason
+
+
 def test_the_orders_without_a_tilt_do_not_lose_lines_to_the_slope_fit_of_other_orders():
     # ARRANGE: A LINE OF ORDER 13 FAR FROM THE VELOCITY IS CLIPPED BY THE SHARED FIT, WHATEVER THE RED ORDERS DO
     lines = _lines(tiltsPx=TILTS_PX)
