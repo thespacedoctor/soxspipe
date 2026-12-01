@@ -1,4 +1,4 @@
-"""Only the SOXS NIR spatial solution ships wavelength ramps, and they are the ones of the DY-2473 report."""
+"""Only the SOXS NIR spatial solution ships wavelength ramps: the DY-2473 ramps with the slopes refitted in DY-2503."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _settings(fileName: str) -> dict:
     return yaml.safe_load((PACKAGE_DIR / fileName).read_text())
 
 
-def test_the_soxs_nir_spatial_solution_ships_the_ramps_of_the_report() -> None:
+def test_the_soxs_nir_spatial_solution_ships_the_refitted_ramps() -> None:
     # ARRANGE
     block = _settings("soxs_default_settings.yaml")["soxs-spat-solution"]["nir"]["wavelength-ramps"]
     assert block["apply"] is True
@@ -29,7 +29,7 @@ def test_the_soxs_nir_spatial_solution_ships_the_ramps_of_the_report() -> None:
     ramps = read_ramp_settings(block)
 
     # ASSERT
-    assert ramps == {13: order_end_ramp(1549.097, 0.040), 14: order_end_ramp(1436.499, 0.016)}
+    assert ramps == {13: order_end_ramp(1549.097, 0.010), 14: order_end_ramp(1436.499, 0.002)}
 
 
 def test_the_soxs_vis_spatial_solution_ships_no_ramps() -> None:
@@ -64,7 +64,7 @@ def test_an_older_workspace_settings_file_gets_the_ramps_from_the_migration() ->
 
     # ASSERT
     migrated = result.settings["soxs-spat-solution"]["nir"]["wavelength-ramps"]
-    assert read_ramp_settings(migrated) == {13: order_end_ramp(1549.097, 0.040), 14: order_end_ramp(1436.499, 0.016)}
+    assert read_ramp_settings(migrated) == {13: order_end_ramp(1549.097, 0.010), 14: order_end_ramp(1436.499, 0.002)}
     assert [change.path for change in result.changes] == ["soxs-spat-solution/nir/wavelength-ramps"]
 
 
