@@ -349,3 +349,17 @@ def test_no_rejection_stays_none_through_a_shift() -> None:
 
     # ACT, ASSERT
     assert combine_shifted_rejections(None, {1: 0.5}, object()) is None
+
+
+def test_the_only_order_of_a_frame_is_merged_when_the_1d_merge_had_no_join(full_slit_transformer) -> None:
+    # ARRANGE: ONE ORDER WAS EXTRACTED, SO THE 1D MERGE REPORTED NO JOIN
+    import pandas as pd
+
+    transformer = full_slit_transformer(orderPixelTable=pd.DataFrame({"order": [10]}))
+
+    # ACT
+    merged = rectify_frame(transformer, _frame(), {}, STEP_KMS)
+
+    # ASSERT
+    assert (merged.flux[:, _bin_of(merged, 501.5)] > 0).all()
+    assert merged.wavelength.max() < 504.0
