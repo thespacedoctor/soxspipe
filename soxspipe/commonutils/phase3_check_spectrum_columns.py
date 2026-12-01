@@ -311,7 +311,8 @@ def check_range_keywords_match_the_table(product: Phase3Product) -> list[Finding
     """*report a ``WAVELMIN``, ``WAVELMAX``, ``SPEC_BIN`` or ``SNR`` that the table does not agree with*
 
     ``WAVELMIN`` and ``WAVELMAX`` lie inside the ``WAVE`` array. ``SPEC_BIN`` is the median of ``diff(WAVE)``. ``SNR``
-    is the median of ``FLUX / ERR`` over the bins with ``QUAL`` 0 and an error above 0, as the standard defines it.
+    is the median of ``FLUX / ERR`` over the bins with ``QUAL`` 0, a finite flux and a finite error above 0, as the
+    standard defines it, and is 0 when that median is negative.
 
     **Key Arguments:**
 
@@ -347,9 +348,12 @@ def check_range_keywords_match_the_table(product: Phase3Product) -> list[Finding
     snr = primary.get("SNR")
     if flux is None or err is None or qual is None or not _is_number(snr):
         return findings
-    isGood = (qual == 0) & (err > 0)
+    isGood = (qual == 0) & np.isfinite(flux) & np.isfinite(err) & (err > 0)
     if isGood.any():
-        expected = float(np.median(flux[isGood].astype(np.float64) / err[isGood]))
+        # A NEGATIVE MEDIAN IS WRITTEN AS 0 (DAVE, 2026-12-01)
+        expected = max(float(np.median(flux[isGood].astype(np.float64) / err[isGood])), 0.0)
         if not math.isclose(snr, expected, rel_tol=RELATIVE_TOLERANCE, abs_tol=ABSOLUTE_TOLERANCE):
-            findings.append(fail(f"SNR is {snr}, the median of FLUX / ERR over the bins with QUAL 0 is {expected}"))
+            findings.append(
+                fail(f"SNR is {snr}, the median of FLUX / ERR over the good bins, never below 0, is {expected}")
+            )
     return findings

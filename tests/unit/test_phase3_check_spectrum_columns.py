@@ -347,6 +347,40 @@ def test_the_snr_leaves_out_the_flagged_bins(tmp_path: Path, log: object) -> Non
     assert failures == []
 
 
+def test_a_negative_median_snr_written_as_zero_is_accepted(tmp_path: Path, log: object) -> None:
+    # ARRANGE: EVERY RATIO IS -10, SO THE WRITER CLAMPS THE SNR TO 0 (DAVE, 2026-12-01)
+    flux = _single(-1.0e-16)
+
+    # ACT
+    failures = failure_messages(tmp_path, log, columns={"FLUX": flux}, primary={"SNR": 0.0})
+
+    # ASSERT
+    assert failures == []
+
+
+def test_a_negative_snr_card_is_still_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE: THE CARD CARRIES THE UNCLAMPED MEDIAN
+    flux = _single(-1.0e-16)
+
+    # ACT
+    failures = failure_messages(tmp_path, log, columns={"FLUX": flux}, primary={"SNR": -10.0})
+
+    # ASSERT
+    assert any("SNR" in message and "median" in message for message in failures)
+
+
+def test_the_snr_leaves_out_a_bin_with_a_non_finite_flux(tmp_path: Path, log: object) -> None:
+    # ARRANGE: AN UNFLAGGED BIN WITH A NAN FLUX, THE OTHER FIVE A RATIO OF 10
+    flux = _single(1.0e-16)
+    flux[0] = np.nan
+
+    # ACT
+    failures = failure_messages(tmp_path, log, columns={"FLUX": flux}, primary={"SNR": 10.0})
+
+    # ASSERT
+    assert not any("SNR" in message for message in failures)
+
+
 def test_the_layout_rules_skip_a_merged_spectrum_that_is_not_a_ph3_product(tmp_path: Path, log: object) -> None:
     # ARRANGE: THE INTERNAL SPECTRUM KEEPS THE COUNTS NEXT TO AN UNCALIBRATED FLUX, IN DOUBLE PRECISION
     product = phase3_spectrum_file(
