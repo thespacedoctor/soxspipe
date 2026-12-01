@@ -455,14 +455,15 @@ def test_a_request_hands_its_stack_counts_to_the_rectification(tmp_path, log, sy
     assert (merged.skySubtracted.qual[hasData] & QUAL_STACK_REJECTED).all()
 
 
-def test_the_kept_extraction_is_not_there_until_the_block_has_ended(tmp_path, log, synthetic_map) -> None:
+def test_asking_for_the_kept_extraction_before_the_block_has_ended_is_refused(tmp_path, log, synthetic_map) -> None:
     # ARRANGE
     recipe = _Recipe(tmp_path, log)
 
-    # ACT, ASSERT
+    # ACT, ASSERT: AN EMPTY ANSWER WOULD LOOK LIKE AN EXTRACTION THAT WAS NOT RECTIFIED
     with recipe._rectifying_extractions(None) as kept:
         recipe._keep_requested_extraction(_extractor(), _frame())
-        assert kept() == ()
+        with pytest.raises(RuntimeError, match="still open"):
+            kept()
 
 
 def test_an_extraction_outside_a_request_is_not_kept(tmp_path, log, synthetic_map) -> None:

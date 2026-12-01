@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from soxspipe.commonutils.image_transformer import image_transformer
     from soxspipe.commonutils.nir_sky_refit import order_sky_correction
     from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction, RectifiedMergedSet
-    from soxspipe.commonutils.rectified_spectrum import RectifiedMerged, RectifiedOrder
+    from soxspipe.commonutils.rectified_spectrum import RectifiedOrder
     from soxspipe.commonutils.stack_counts import StackCounts
 
 
@@ -245,7 +245,7 @@ class rectified_2d_output:
 
         **Raises:**
 
-        - ``RuntimeError`` -- if a request is already open
+        - ``RuntimeError`` -- if a request is already open, or if ``kept`` is called before the block has ended
 
         **Usage:**
 
@@ -261,7 +261,11 @@ class rectified_2d_output:
         closed: RectifyRequest | None = None
 
         def kept() -> tuple[RectifiedExtraction, ...]:
-            return () if closed is None or closed.extraction is None else (closed.extraction,)
+            if closed is None:
+                raise RuntimeError(
+                    "The request for the 2D spectrum is still open: ask for its extraction after the block."
+                )
+            return () if closed.extraction is None else (closed.extraction,)
 
         try:
             yield kept
@@ -310,25 +314,23 @@ class rectified_2d_output:
         if merged is None:
             return
         calibration = None if calibrator is None else calibrator.rectified_calibration()
-        kinds = ((True, merged.skySubtracted), (False, merged.noSkySub))
-        for isSkySubtracted, counts in kinds:
-            if counts is not None:
-                self._write_rectified_2d_file(isSkySubtracted, counts, merged, calibration)
+        for isSkySubtracted in (True, False):
+            if isSkySubtracted or merged.noSkySub is not None:
+                self._write_rectified_2d_file(isSkySubtracted, merged, calibration)
 
     def _write_rectified_2d_file(
         self: rectifying_host,
         isSkySubtracted: bool,
-        counts: RectifiedMerged,
         merged: RectifiedMergedSet,
         calibration: RectifiedCalibration | None,
     ) -> None:
-        """*calibrate one merged frame, write it as a 2D file and record it as a product*
+        """*calibrate one merged frame of a set, write it as a 2D file and record it as a product*
 
         **Key Arguments:**
 
-        - ``isSkySubtracted`` -- *True* for the sky-subtracted frame, *False* for the frame before sky subtraction
-        - ``counts`` -- the merged counts of the frame
-        - ``merged`` -- the merged set the frame is from, which gives the grid step and the slit step
+        - ``isSkySubtracted`` -- *True* for the sky-subtracted frame, *False* for the frame before sky subtraction,
+          which the set must have
+        - ``merged`` -- the merged set, which gives the counts of the frame, the grid step and the slit step
         - ``calibration`` -- what the 1D flux calibration used, or *None* for a run with no response
         """
         from astropy.io import fits
@@ -346,6 +348,7 @@ class rectified_2d_output:
         )
         fileName = rectified_2d_file_name(stem, isSkySubtracted)
         filePath = f"{self.productDir}/{fileName}"
+        counts = merged.skySubtracted if isSkySubtracted else merged.noSkySub
         spectrum = calibrate_rectified(counts, calibration, self.log)
         write_rectified_spectrum(
             spectrum, header, filePath, merged.stepKms, merged.slitStepArcsec, self.barycentricCorrection
