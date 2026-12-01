@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import math
 from types import SimpleNamespace
 from typing import Any
 
@@ -110,17 +111,19 @@ def test_dimmed_edge_and_interior_pixels_are_masked_and_plateau_pixels_are_not(
 # FRACTIONAL EDGES: round() GIVES THE SPAN 3:9 BUT THE 2D MAP COVERS floor(2.6):ceil(9.4) = 2:10
 FRACTIONAL_EDGE_LOW = 2.6
 FRACTIONAL_EDGE_UP = 9.4
-MAP_LOW_PIXEL = 2
-MAP_UP_PIXEL = 9
-OFF_MAP_LOW_PIXEL = 1
-OFF_MAP_UP_PIXEL = 10
+ROUNDED_LOW = round(FRACTIONAL_EDGE_LOW)
+ROUNDED_UP = round(FRACTIONAL_EDGE_UP)
+MAP_LOW_PIXEL = math.floor(FRACTIONAL_EDGE_LOW)
+MAP_UP_PIXEL = math.ceil(FRACTIONAL_EDGE_UP) - 1
+OFF_MAP_LOW_PIXEL = MAP_LOW_PIXEL - 1
+OFF_MAP_UP_PIXEL = MAP_UP_PIXEL + 1
 
 
 def _fractional_edge_frame(axis: str, mapLowFraction: float, mapUpFraction: float) -> CCDData:
     """Build a plateau over the rounded span with a pixel of the given fraction on the map just outside each end."""
     data = np.ones(SHAPE, dtype=float)
     for b, level in enumerate(ROW_LEVELS):
-        data[b, 3:9] = level
+        data[b, ROUNDED_LOW:ROUNDED_UP] = level
         data[b, MAP_LOW_PIXEL] = level * mapLowFraction
         data[b, MAP_UP_PIXEL] = level * mapUpFraction
         data[b, OFF_MAP_LOW_PIXEL] = level * EDGE_DIM_FRACTION
@@ -145,6 +148,32 @@ def test_partly_lit_pixel_on_the_map_outside_the_rounded_edge_is_masked_and_a_pl
     expected = np.zeros(SHAPE, dtype=bool)
     expected[:, MAP_LOW_PIXEL] = True
     np.testing.assert_array_equal(masked.mask, expected if axis == "x" else expected.T)
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_order_row_median_is_taken_over_the_rounded_span_only(
+    monkeypatch: pytest.MonkeyPatch, log: Any, axis: str
+) -> None:
+    # ARRANGE: THE ROUNDED SPAN HOLDS ONE PIXEL AT 0.475 OF THE LEVEL, TWO AT 0.8 AND THREE AT 1.0, SO ITS MEDIAN IS 0.9
+    # AND THE THRESHOLD 0.45. THE TWO MAP PIXELS OUTSIDE IT ARE AT 1.0, SO A MEDIAN OVER THE WHOLE MAP SPAN WOULD BE 1.0
+    # AND THE THRESHOLD 0.5. THE 0.475 PIXEL IS KEPT BY THE FIRST AND WOULD BE MASKED BY THE SECOND
+    data = np.ones(SHAPE, dtype=float)
+    for b, level in enumerate(ROW_LEVELS):
+        data[b, ROUNDED_LOW:ROUNDED_UP] = level
+        data[b, ROUNDED_LOW] = level * 0.475
+        data[b, ROUNDED_LOW + 1 : ROUNDED_LOW + 3] = level * 0.8
+        data[b, MAP_LOW_PIXEL] = level
+        data[b, MAP_UP_PIXEL] = level
+    if axis == "y":
+        data = data.T.copy()
+    frame = CCDData(data, mask=np.zeros(data.shape, dtype=bool), unit=u.electron)
+    orderTable = _order_table(axis, FRACTIONAL_EDGE_LOW, FRACTIONAL_EDGE_UP)
+
+    # ACT
+    masked, _ = _run(monkeypatch, log, axis, frame, orderTable=orderTable)
+
+    # ASSERT
+    assert not masked.mask.any()
 
 
 @pytest.mark.parametrize("axis", ["x", "y"])
