@@ -144,6 +144,87 @@ ERROR_INFLATION_STEPS = 4
 # THE FEWEST FINITE RESIDUALS THAT GIVE A SCATTER; WITH FEWER THE ERRORS ARE NOT INFLATED
 ERROR_INFLATION_MIN_SAMPLES = 30
 
+# NOISE-GATED KNOT SPLIT (DY-2505). A KNOT INTERVAL IS CUT INTO STRUCTURE_SUB_BINS EQUAL-COUNT SUB-BINS; IT IS SPLIT
+# WHEN THE CHI-SQUARED OF THEIR MEAN RESIDUALS IS ABOVE WHAT PURE NOISE GIVES WITH STRUCTURE_FALSE_SPLIT_PROBABILITY
+STRUCTURE_SUB_BINS = 4
+STRUCTURE_FALSE_SPLIT_PROBABILITY = 1e-3
+# THE SPLIT STARTS ONCE THE SKYLINE KNOT RULE HAS HAD THE STARTER ITERATIONS TO PLACE ITS KNOTS
+STRUCTURE_START_ITERATION = 5
+# AN INTERVAL NARROWER THAN THIS MANY DISPERSION-AXIS PIXELS IS NEVER SPLIT, WHICH CAPS THE KNOTS OF AN ORDER
+STRUCTURE_MIN_INTERVAL_DISPERSION_PIXELS = 6
+# AN INTERVAL IS SPLIT ONLY WHEN EACH HALF CAN STILL HOLD min_points_per_knot SAMPLES
+STRUCTURE_MIN_HALVES_PER_INTERVAL = 2
+# A RESIDUAL BEYOND THIS MANY TIMES THE NOISE SCALE (A COSMIC RAY OR A HOT PIXEL) IS LEFT TO THE RESIDUAL CLIP
+STRUCTURE_OUTLIER_SIGMA = 5
+
+
+def _structure_chi2_limit():
+    """*the chi-squared above which a knot interval's sub-bin mean residuals are not pure noise*"""
+    from scipy.stats import chi2
+
+    return float(chi2.isf(STRUCTURE_FALSE_SPLIT_PROBABILITY, STRUCTURE_SUB_BINS))
+
+
+def _structure_split_knots(wavelength, z, knots, minPointsPerInterval, noiseScale):
+    """*the new knots that split each knot interval whose residuals show structure the spline does not follow (DY-2505)*
+
+    Each interval between knots (and the two end intervals outside them) is cut into ``STRUCTURE_SUB_BINS`` sub-bins
+    of equal pixel count. With ``z`` in units of the noise model, the mean of ``n`` pure-noise residuals has a
+    variance of ``noiseScale**2 / n``, so ``sum(n_m * mean_m**2) / noiseScale**2`` follows a chi-squared distribution
+    with ``STRUCTURE_SUB_BINS`` degrees of freedom. An interval is split when it is above ``_structure_chi2_limit()``.
+    The test is against the noise, so a misfit that covers the whole order still splits every interval it is in.
+
+    A misfit too weak to fail any one interval can still fail the order as a whole. The intervals that pass on their
+    own are pooled: when their summed chi-squared is above what pure noise gives with
+    ``STRUCTURE_FALSE_SPLIT_PROBABILITY``, each of them above its noise expectation (``STRUCTURE_SUB_BINS``) is split
+    too. The intervals that already fail are left out of the pool, so a few strong misfits, such as unresolved
+    skylines, do not split the intervals that hold only noise.
+
+    **Key Arguments:**
+
+    - ``wavelength`` -- 1D array of the wavelengths of the fitted pixels, in any order
+    - ``z`` -- 1D array of their residuals (data minus spline) in units of the noise model. Non-finite values, and
+      values beyond ``STRUCTURE_OUTLIER_SIGMA * noiseScale``, are left out
+    - ``knots`` -- the current interior knots, sorted
+    - ``minPointsPerInterval`` -- an interval with fewer finite residuals is never split
+    - ``noiseScale`` -- the measured scatter of ``z``; a noise model that underestimates the noise raises the gate
+
+    **Return:**
+
+    - ``newKnots`` -- sorted array of the median wavelength of each interval to split
+    """
+    import numpy as np
+    from scipy.stats import chi2
+
+    wavelength = np.asarray(wavelength, dtype=float)
+    z = np.asarray(z, dtype=float)
+    isFinite = np.isfinite(wavelength) & np.isfinite(z)
+    isFinite[isFinite] = np.abs(z[isFinite]) <= STRUCTURE_OUTLIER_SIGMA * noiseScale
+    byWavelength = np.argsort(wavelength[isFinite], kind="stable")
+    wavelength = wavelength[isFinite][byWavelength]
+    z = z[isFinite][byWavelength]
+
+    bounds = np.searchsorted(wavelength, np.asarray(knots, dtype=float), side="left")
+    starts = np.concatenate(([0], bounds)).astype(int)
+    ends = np.concatenate((bounds, [wavelength.size])).astype(int)
+    medians = []
+    intervalChi2 = []
+    for start, end in zip(starts, ends, strict=True):
+        if end - start < max(minPointsPerInterval, STRUCTURE_SUB_BINS):
+            continue
+        parts = np.array_split(z[start:end], STRUCTURE_SUB_BINS)
+        intervalChi2.append(sum(part.sum() ** 2 / part.size for part in parts) / noiseScale**2)
+        medians.append(np.median(wavelength[start:end]))
+    intervalChi2 = np.array(intervalChi2)
+    medians = np.array(medians)
+
+    isSplit = intervalChi2 > _structure_chi2_limit()
+    isPooled = ~isSplit
+    pooledLimit = chi2.isf(STRUCTURE_FALSE_SPLIT_PROBABILITY, STRUCTURE_SUB_BINS * max(int(isPooled.sum()), 1))
+    if isPooled.any() and intervalChi2[isPooled].sum() > pooledLimit:
+        isSplit |= isPooled & (intervalChi2 > STRUCTURE_SUB_BINS)
+    return np.sort(medians[isSplit]).astype(float)
+
 
 def _is_number(value):
     """*True for a real number that is not a boolean, Python or NumPy*"""
@@ -2534,40 +2615,24 @@ class subtract_sky:
 
         # FOR WEIGHTED BSPLINES WE ONLY NEED *INTERIOR* KNOTS (DON'T GO BEYOND RANGE OF DATA)
         # CAN'T HAVE MORE KNOTS THAN DATA POINTS
-        # NUMBER OF 'DEFAULT' KNOTS
-        defaultPointsPerKnot = self.recipeSettings["sky-subtraction"]["starting_points_per_knot"]
-
-        # STARTER KNOTS USED TO MEASURE THE RESIDUAL FLOOR BEFORE REVERTING TO defaultPointsPerKnot
+        # THE STARTER KNOTS ARE A COARSE SEED; EVERY LATER KNOT IS PLACED BY THE DATA (THE SKYLINE RULE AND THE
+        # NOISE-GATED SPLIT, DY-2505)
         if self.arm.upper() == "NIR":
             starterPointsPerKnot = 300
         else:
             starterPointsPerKnot = 1000
 
         if self.binx > 1:
-            defaultPointsPerKnot /= self.binx
             starterPointsPerKnot /= self.binx
         if self.biny > 1:
-            defaultPointsPerKnot /= self.biny
             starterPointsPerKnot /= self.biny
 
         if self.debug:
-            print(f"defaultPointsPerKnot: {defaultPointsPerKnot}, order: {order}")
             print(f"min_points_per_knot: {min_points_per_knot}, order: {order}")
             print(f"starterPointsPerKnot: {starterPointsPerKnot}, order: {order}")
 
-        defaultPointsPerKnot = int(defaultPointsPerKnot)
         starterPointsPerKnot = int(starterPointsPerKnot)
-
-        if defaultPointsPerKnot:
-            n_interior_knots = int(goodWl.values.shape[0] / defaultPointsPerKnot)
-            # QUANTILE SPACES - i.e. PERCENTAGE VALUES TO PLACE THE KNOTS, FROM 0-1, ALONG WAVELENGTH RANGE
-            qs = np.linspace(0, 1, n_interior_knots + 2)[1:-1]
-            defaultKnots = np.quantile(goodWl, qs)
-        else:
-            defaultKnots = np.array([])
-
-        if self.debug:
-            print("default knot count", len(defaultKnots))
+        structureMinPoints = self._structure_min_points(imageMapOrder, ~mask_all_clipped, min_points_per_knot)
 
         n_interior_knots = int(goodWl.values.shape[0] / starterPointsPerKnot)
         # QUANTILE SPACES - i.e. PERCENTAGE VALUES TO PLACE THE KNOTS, FROM 0-1, ALONG WAVELENGTH RANGE
@@ -2589,6 +2654,8 @@ class subtract_sky:
         if "flagged_bspline_clipped" not in imageMapOrder.columns:
             imageMapOrder["flagged_bspline_clipped"] = False
 
+        # THE STARTER GRID STAYS AS THE COARSE BASE; RETIRING IT LEAVES LINE-FREE ORDERS TOO FEW KNOTS (DY-2505)
+        baseKnots = starterKnots
         lastExtraKnotCount = -1
         tck_previous = None
         allKnotsPrevious = None
@@ -2600,12 +2667,6 @@ class subtract_sky:
             imageMapOrder["weights"] = self._fit_weights(imageMapOrder, noiseModelSky)
 
             goodWl, goodFlux, goodWeights = self._spline_fit_samples(imageMapOrder, mask_all_clipped, starterKnots)
-
-            if iterationCount < 5:
-                baseKnots = starterKnots
-
-            if iterationCount == 5:
-                baseKnots = defaultKnots
 
             if self.debug:
                 print("base knot count", len(baseKnots), iterationCount)
@@ -2654,8 +2715,12 @@ class subtract_sky:
                     allKnots = np.sort(np.concatenate((nk, allKnots)))
                     extraKnots = np.sort(np.concatenate((nk, extraKnots)))
 
-                # if order == self.qcPlotOrder:
-                #     print(f"EXTRA KNOTS: {len(newKnots)} .... {len(allKnots)} ... {iterationCount}")
+            if iterationCount >= STRUCTURE_START_ITERATION and tck_previous is not None:
+                structureKnots = self._structure_knots(
+                    imageMapOrder, ~mask_all_clipped, tck_previous, allKnots, structureMinPoints
+                )
+                allKnots = np.sort(np.concatenate((structureKnots, allKnots)))
+                extraKnots = np.sort(np.concatenate((structureKnots, extraKnots)))
 
             knotsBeforeDrop = allKnots
             allKnots = self._drop_knots_without_samples(allKnots, goodWl.values, order)
@@ -2977,6 +3042,67 @@ class subtract_sky:
                 "Fitting without knots.\n"
             )
         return np.array(keptKnots, dtype=float)
+
+    @staticmethod
+    def _structure_min_points(imageMapOrder, isFitted, minPointsPerKnot):
+        """*the fewest fitted pixels a knot interval needs before the noise-gated split may cut it in two (DY-2505)*
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- order dataframe; ``x`` and ``y`` columns give the dispersion-axis pixel count
+        - ``isFitted`` -- boolean series, True for the pixels the fit uses
+        - ``minPointsPerKnot`` -- the ``min_points_per_knot`` setting
+
+        **Return:**
+
+        - ``minPoints`` -- twice ``minPointsPerKnot``, or the pixels of ``STRUCTURE_MIN_INTERVAL_DISPERSION_PIXELS``
+          dispersion-axis pixels when that is more. Without ``x`` and ``y`` columns only the first applies
+        """
+        minPoints = STRUCTURE_MIN_HALVES_PER_INTERVAL * minPointsPerKnot
+        if not {"x", "y"} <= set(imageMapOrder.columns):
+            return minPoints
+        fitted = imageMapOrder.loc[isFitted]
+        dispersionPixels = max(fitted["x"].nunique(), fitted["y"].nunique())
+        if dispersionPixels == 0:
+            return minPoints
+        pixelsPerDispersionPixel = len(fitted) / dispersionPixels
+        return max(minPoints, int(STRUCTURE_MIN_INTERVAL_DISPERSION_PIXELS * pixelsPerDispersionPixel))
+
+    @staticmethod
+    def _structure_knots(imageMapOrder, isFitted, tck, knots, minPoints):
+        """*the knots the noise-gated split adds where the residual of the last fit is not noise (DY-2505)*
+
+        The residual of each fitted pixel outside a noisy region is taken in units of its fit weight (the noise model),
+        and the order's robust scatter of those residuals, never below 1, scales the gate.
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- order dataframe with ``flux``, ``slit_normalisation_ratio``, ``weights``,
+          ``wavelength`` and ``flagged_noisy_region`` columns
+        - ``isFitted`` -- boolean series, True for the pixels the fit uses
+        - ``tck`` -- the last fitted spline
+        - ``knots`` -- the current interior knots, sorted
+        - ``minPoints`` -- from ``_structure_min_points``
+
+        **Return:**
+
+        - ``newKnots`` -- sorted array of new knots, possibly empty
+        """
+        import numpy as np
+
+        isNoisy = imageMapOrder["flagged_noisy_region"].to_numpy(dtype=bool)
+        isUsed = isFitted.to_numpy(dtype=bool) & ~isNoisy
+        used = imageMapOrder.loc[isUsed]
+        wavelength = used["wavelength"].to_numpy(dtype=float)
+        fitFlux = used["flux"].to_numpy(dtype=float) / used["slit_normalisation_ratio"].to_numpy(dtype=float)
+        weights = used["weights"].to_numpy(dtype=float)
+        z = (fitFlux - _evaluate_sky_spline(wavelength, tck)) * weights
+        z[weights <= 0] = np.nan
+        finite = z[np.isfinite(z)]
+        if finite.size == 0:
+            return np.array([], dtype=float)
+        noiseScale = max(1.0, MAD_TO_SIGMA * float(np.median(np.abs(finite - np.median(finite)))))
+        return _structure_split_knots(wavelength, z, knots, minPoints, noiseScale)
 
     def create_placeholder_images(self):
         """*create placeholder images for the sky model and sky-subtracted frame*

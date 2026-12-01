@@ -55,6 +55,20 @@ changed. (Re-running the synthetic frame gives the VIS model and subtracted fram
 which is float32 rounding.) The VIS ``ERRS`` are now at most 1.43 times the input error, 48% of the pixels are above
 1.01 times it (as NIR), and the median ratio is 1.007.
 
+DY-2505 re-recorded the file on its prototype branch, because the sky fit no longer reads ``starting_points_per_knot``:
+the starter knots stay as the coarse base and a noise-gated split adds the knots where the residual is not noise. Every
+array except the masks changes. Against the stored file, where the change exceeds 1e-3:
+
+- NIR sky model and sky-subtracted frame: 76605 of 76800 pixels change, by at most 9.6 e- (+9.6 up, -6.6 down). The
+  median change over those pixels is -0.025 e- in the model.
+- VIS sky model and sky-subtracted frame: 76176 pixels change, by at most 4.4 e- (+4.4 up, -4.0 down). The median
+  change is -0.011 e- in the model.
+- ``ERRS``: 45233 NIR and 44091 VIS pixels change, by at most 3.3 e- and 1.9 e-, because the DY-1973 inflation follows
+  the residuals of the new sky model.
+- Against the true sky, in units of the input error (mean and rms of model minus truth): NIR order 12 goes from
+  +0.038/0.130 to +0.033/0.100 and order 13 from -0.013/0.093 to -0.013/0.104. VIS order 12 goes from +0.020/0.115 to
+  +0.015/0.111 and order 13 from -0.021/0.123 to -0.021/0.119.
+
 The file pins the default sky subtraction. To re-record it, run ``record_golden(path, log, workDir)`` with ``soxspipe``
 imported from a checkout of the commit that is the new reference and this module imported from its file path. ``log`` is
 the ``log`` fixture of ``tests/conftest.py`` or any object with ``print``, ``debug`` and ``warning``. Recording from
