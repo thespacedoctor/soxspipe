@@ -22,6 +22,8 @@ from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 if TYPE_CHECKING:
     import sqlite3
 
+    import pandas as pd
+
 FAIL_STATUS = "fail"
 FAIL_FLAG = "fail"
 
@@ -64,3 +66,32 @@ def database_failure(conn: sqlite3.Connection | None, session: str | None, armFi
     if failing:
         return f"The SOF {sof} of the merged spectrum {armFile} has a failing quality-control verdict."
     return None
+
+
+def arm_qc_table(conn: sqlite3.Connection | None, armFile: str) -> pd.DataFrame | None:
+    """*read the QC rows of an arm's SOF, which give an uncalibrated stare spectrum its* ``BGFLUX``
+
+    **Key Arguments:**
+
+    - ``conn`` -- a connection to the workspace database, or *None*
+    - ``armFile`` -- the file name of the arm's merged spectrum, which names its ``product_frames`` row
+
+    **Return:**
+
+    - ``table`` -- a data frame with the columns ``qc_name`` and ``qc_value``, or *None* when there is no connection or
+      the database does not know the arm
+
+    **Usage:**
+
+    ```python
+    qc = arm_qc_table(conn, os.path.basename(entry.path))
+    ```
+    """
+    import pandas as pd
+
+    if conn is None:
+        return None
+    row = conn.execute("SELECT sof FROM product_frames WHERE file = ? AND recipe != 'join'", (armFile,)).fetchone()
+    if row is None:
+        return None
+    return pd.read_sql_query("SELECT qc_name, qc_value FROM quality_control WHERE sof_name = ?", conn, params=(row[0],))

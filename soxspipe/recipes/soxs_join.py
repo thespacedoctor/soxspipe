@@ -2,9 +2,10 @@
 """
 *Join the UV-VIS and NIR merged spectra of one observation into the Phase 3 product*
 
-This is a stub. The data organiser writes the ``soxs-join`` SOFs, but the join itself is built by DY-2372, which
-replaces this file. ``reduce all`` skips the join SOFs until then (``RECIPES_SKIPPED_UNTIL_BUILT`` in ``reducer.py``),
-so no join SOF is marked failed. A direct ``soxspipe join`` call raises ``NotImplementedError``.
+The data organiser writes one ``soxs-join`` SOF for each observation. This recipe reads the merged spectra it lists,
+decides which arms are good, and writes the Phase 3 ``_ph3`` product with its preview: a joined product for two good
+arms, a single-arm product for one, and no file (and a failed SOF) for none. The Phase 3 checker is the verdict on each
+file. A failing product is renamed ``_FAILED`` and fails the SOF. The recipe is the only writer of Phase 3 products.
 
 Author
 : David Young
@@ -16,14 +17,54 @@ Date Created
 from __future__ import annotations
 
 import logging
-from typing import Any
+import os
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
+
+from soxspipe.commonutils.join_arm_status import arm_qc_table, database_failure
+from soxspipe.commonutils.join_inputs import JoinInputError, load_arm, read_join_sof
+from soxspipe.commonutils.join_product_rows import remove_orphan_products, set_product_row
+from soxspipe.commonutils.join_products import build_products
+from soxspipe.commonutils.join_settings import read_join_settings
+from soxspipe.commonutils.join_spectra import JoinError
+from soxspipe.commonutils.joined_keywords import JoinedKeywordError, indexed_values
+from soxspipe.commonutils.on_target_frames import PROVENANCE_PATTERN
+from soxspipe.commonutils.phase3_product_writer import (
+    Phase3CollisionError,
+    failures_of,
+    reject_failed_product,
+    write_phase3_product,
+)
+from soxspipe.commonutils.spectrum_names import mode_from_join_sof_name
+from soxspipe.commonutils.workspace_paths import expand_workspace_root
 
 from .base_recipe import base_recipe
+
+if TYPE_CHECKING:
+    import sqlite3
+    from pathlib import Path
+
+    from soxspipe.commonutils.join_inputs import loaded_arm
+    from soxspipe.commonutils.phase3_product import phase3_product
+
+ARMS = ("VIS", "NIR")
+JOIN_QC_NAMES = ("NIR SCALE", "NIR SCALE ERR")
+PRODUCT_LABEL = "PHASE3_SPECTRUM"
+PREVIEW_LABEL = "PHASE3_PREVIEW"
+DATABASE_NAME = "soxspipe.db"
+
+
+class JoinFailedError(RuntimeError):
+    """*the join SOF has no good arm, or a product that the Phase 3 checker fails*"""
+
+
+# THE FAILURES THAT FAIL THE SOF. THE RECIPE MARKS THE SOF FAILED IN THE DATABASE AND RAISES THEM UNCHANGED
+SOF_FAILURES = (JoinInputError, JoinError, JoinedKeywordError, Phase3CollisionError, JoinFailedError)
 
 
 class soxs_join(base_recipe):
     """
-    *The ``soxs_join`` recipe joins the UV-VIS and NIR merged spectra of one observation (not built yet).*
+    *The ``soxs_join`` recipe joins the UV-VIS and NIR merged spectra of one observation into the Phase 3 product.*
 
     **Key Arguments**
 
@@ -40,7 +81,7 @@ class soxs_join(base_recipe):
 
     ```python
     from soxspipe.recipes import soxs_join
-    soxs_join(log=log, settings=settings, inputFrames=sofPath).produce_product()
+    productPath, qc = soxs_join(log=log, settings=settings, inputFrames=sofPath).produce_product()
     ```
     """
 
@@ -69,12 +110,146 @@ class soxs_join(base_recipe):
         self.inputFrames = inputFrames
         return
 
-    def produce_product(self) -> None:
-        """*write the joined spectrum, once DY-2372 builds the join*
+    def produce_product(self) -> tuple[str, Any]:
+        """*write the Phase 3 product of the observation*
+
+        **Return:**
+
+        - ``productPath`` -- the path of the Phase 3 product (the first, when two uncalibrated arms give two)
+        - ``qc`` -- the QC table of the recipe
 
         **Raises:**
 
-        - ``NotImplementedError`` always: the recipe is a stub, so it has no ``completed`` debug line
+        - ``JoinInputError``, ``JoinError``, ``JoinedKeywordError``, ``Phase3CollisionError`` or
+          ``JoinFailedError`` -- the SOF failed. The recipe has marked it failed in the database. It wrote no
+          product, or renamed the product that failed the checker ``_FAILED``
+
+        **Usage:**
+
+        ```python
+        productPath, qc = recipe.produce_product()
+        ```
         """
         self.log.debug("starting the ``produce_product`` method")
-        raise NotImplementedError("soxs-join is a stub: the join is built by DY-2372")
+        conn = self._open_database()
+        try:
+            paths, products = self._join(conn)
+        except SOF_FAILURES as error:
+            self.flag_poor_data()
+            self.clean_up(forceFail=str(error))
+            raise
+        finally:
+            if conn is not None:
+                conn.close()
+        self._report_products(paths, products)
+        qc = self.report_output()
+        self.clean_up()
+        self.log.debug("completed the ``produce_product`` method")
+        return str(paths[0]), qc
+
+    def flag_poor_data(self) -> None:
+        """*mark every QC row as passed: the join has no acceptable ranges, and its failures raise*"""
+        self.qc.loc[self.qc["qc_order"].isna(), "qc_order"] = "-1"
+        self.qc["qc_flag"] = "pass"
+
+    def _open_database(self) -> sqlite3.Connection | None:
+        """*open a connection of the recipe's own to the workspace database, or* None *when the workspace has none*
+
+        The connection of ``base_recipe`` returns its rows as dictionaries, and is absent in a worker, so the join
+        reads and writes through its own.
+        """
+        from soxspipe.commonutils.workspace_database import connect_workspace_database
+
+        path = os.path.join(expand_workspace_root(self.settings["workspace-root-dir"]), DATABASE_NAME)
+        if not self.currentSession or not os.path.isfile(path):
+            return None
+        return connect_workspace_database(path)
+
+    def _join(self, conn: sqlite3.Connection | None) -> tuple[list[Path], list[phase3_product]]:
+        """*read the SOF, build the products, write them and update the database*"""
+        entries = read_join_sof(self.inputFrames, self.workspaceRootPath, self.currentSession)
+        arms = self._load_arms(entries, conn)
+        qcByArm = {arm.arm: arm_qc_table(conn, os.path.basename(arm.path)) for arm in arms if arm.spectrum}
+        result = build_products(
+            arms, read_join_settings(self.settings), mode_from_join_sof_name(self.sofName), self.kw, qcByArm
+        )
+        for text in {*result.failed.values(), *result.warnings}:
+            self.log.warning(text)
+        if not result.products:
+            raise JoinFailedError(
+                f"The join SOF has no good arm, so there is no product. {' '.join(result.failed.values())}"
+            )
+        paths = self._write_products(result.products, {arm.arm: arm for arm in arms})
+        self._update_database(conn, paths, result.products)
+        return paths, list(result.products)
+
+    def _load_arms(self, entries: list[Any], conn: sqlite3.Connection | None) -> list[loaded_arm]:
+        """*load each arm, and fail the arm that the database says failed*"""
+        from soxspipe.commonutils import detector_lookup
+
+        lookup = detector_lookup(log=self.log, settings=self.settings)
+        detectorParams = {arm: lookup.get(arm) for arm in ARMS}
+        arms = []
+        for entry in entries:
+            arm = load_arm(entry, detectorParams, self.kw)
+            reason = database_failure(conn, self.currentSession, os.path.basename(entry.path)) if arm.spectrum else None
+            arms.append(replace(arm, spectrum=None, reason=reason) if reason else arm)
+        return arms
+
+    def _write_products(self, products: Any, armsByName: dict[str, loaded_arm]) -> list[Path]:
+        """*write each product, check it, and rename the ones the checker fails* ``_FAILED``"""
+        paths: list[Path] = []
+        failures: list[str] = []
+        for product in products:
+            path = write_phase3_product(product, self.productDir, self.log, self.settings)
+            problems = failures_of(path, [armsByName[name].path for name in product.arms])
+            if problems:
+                failures.append(f"{reject_failed_product(path).name}: {'; '.join(problems)}")
+            else:
+                paths.append(path)
+        if failures:
+            raise JoinFailedError(f"The Phase 3 checker failed the product(s): {' | '.join(failures)}")
+        return paths
+
+    def _update_database(self, conn: sqlite3.Connection | None, paths: list[Path], products: Any) -> None:
+        """*give the join row the Phase 3 name, and remove the single-arm products that a joined product retires*"""
+        if conn is None:
+            return
+        set_product_row(conn, f"{self.sofName}.sof", paths[0].name)
+        for path, product in zip(paths, products, strict=True):
+            if len(product.arms) > 1:
+                frames = indexed_values(product.header, PROVENANCE_PATTERN)
+                for name in remove_orphan_products(
+                    conn, self.workspaceRootPath, self.currentSession, path.name, frames
+                ):
+                    self.log.info(f"Removed the single-arm product {name}, which the joined product replaces.")
+
+    def _report_products(self, paths: list[Path], products: list[phase3_product]) -> None:
+        """*add the products and the QC rows of the join to the tables the recipe reports*"""
+        from soxspipe.commonutils.toolkit import utcnow_string
+
+        utcnow = utcnow_string()
+        for path, product in zip(paths, products, strict=True):
+            self.add_product(
+                PRODUCT_LABEL,
+                path.name,
+                str(path),
+                f"Phase 3 spectrum of {'+'.join(product.arms)}",
+                utcnow,
+                fileType="FITS",
+                label="PROD",
+            )
+            preview = path.with_name(path.name.replace(".fits", "_preview.png"))
+            self.add_product(
+                PREVIEW_LABEL,
+                preview.name,
+                str(preview),
+                "Preview of the Phase 3 spectrum",
+                utcnow,
+                fileType="PNG",
+                label="QC",
+            )
+            if product.qc is not None:
+                for name, value, comment in product.qc[["qc_name", "qc_value", "qc_comment"]].itertuples(index=False):
+                    if name in JOIN_QC_NAMES:
+                        self.add_qc(name, value, comment, utcnow, toHeader=False)
