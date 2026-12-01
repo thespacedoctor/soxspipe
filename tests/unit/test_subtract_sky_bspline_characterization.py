@@ -31,7 +31,6 @@ def _subtractor(
     *,
     arm: str = "VIS",
     iterationLimit: int = 8,
-    pointsPerKnot: int = 100,
     noiseSigma: float = 0,
     debug: bool = False,
     binning: int = 1,
@@ -53,7 +52,6 @@ def _subtractor(
             "min_points_per_knot": 4,
             "noise_sigma": noiseSigma,
             "residual_floor_percentile": 50,
-            "starting_points_per_knot": pointsPerKnot,
         }
     }
     return subtractor
@@ -61,7 +59,7 @@ def _subtractor(
 
 def _default_like_subtractor(log: Any) -> subtract_sky:
     # THE PRE-DY-1977 VIS DEFAULTS OF soxs_default_settings.yaml FOR THE SETTINGS THAT DRIVE KNOT PLACEMENT
-    subtractor = _subtractor(log, iterationLimit=25, pointsPerKnot=1000, noiseSigma=5)
+    subtractor = _subtractor(log, iterationLimit=25, noiseSigma=5)
     subtractor.recipeSettings["sky-subtraction"].update({"min_points_per_knot": 155, "residual_floor_percentile": 90})
     return subtractor
 
@@ -230,10 +228,10 @@ def test_debug_binned_order_twelve_prints_knot_budgets_and_plots_every_fit(
 
 
 def test_knot_placement_does_not_read_starting_points_per_knot(log: Any) -> None:
-    """The knots come from the data, so the removed setting changes nothing, and the fit runs without it (DY-2505)."""
-    withSetting = _subtractor(log, pointsPerKnot=1)
+    """The knots come from the data, so a workspace that still carries the removed setting fits the same (DY-2505)."""
+    withSetting = _subtractor(log)
+    withSetting.recipeSettings["sky-subtraction"]["starting_points_per_knot"] = 1
     withoutSetting = _subtractor(log)
-    del withoutSetting.recipeSettings["sky-subtraction"]["starting_points_per_knot"]
 
     _, _, knotsWithSetting, _, _ = withSetting.fit_bspline_curve_to_sky(_skyline_order())
     modelled, _, knotsWithoutSetting, _, _ = withoutSetting.fit_bspline_curve_to_sky(_skyline_order())
@@ -326,7 +324,7 @@ def test_coincident_starter_knots_are_collapsed_so_the_first_fit_succeeds(log: A
     poor first fit is pinned with a stubbed splrep in
     ``test_a_poor_fitpack_fit_on_the_first_iteration_raises_a_value_error_naming_the_fit``.
     """
-    worker = _subtractor(log, arm="NIR", iterationLimit=7, pointsPerKnot=25)
+    worker = _subtractor(log, arm="NIR", iterationLimit=7)
     worker.recipeSettings["sky-subtraction"]["min_points_per_knot"] = 5
     rng = np.random.default_rng(1)
     wavelength = np.concatenate([np.full(900, 1000.0), np.linspace(1000.1, 1010.0, 300)])

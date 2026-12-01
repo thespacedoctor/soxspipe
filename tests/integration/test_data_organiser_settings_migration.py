@@ -40,7 +40,7 @@ def _migration_lines(log: Any) -> list[str]:
     return [
         message
         for level, message in log.messages
-        if level != "debug" and ("settings migration" in message.lower() or "superseded and" in message.lower())
+        if level != "debug" and ("settings migration" in message.lower() or "settings changed" in message.lower())
     ]
 
 
@@ -75,6 +75,32 @@ def test_prepare_adds_a_missing_key_before_the_settings_are_loaded(log: Any, tmp
 
     # ASSERT
     assert organiser.settings["nir-max-detector-temp-k"] == 80
+
+
+def test_prepare_deletes_a_removed_setting_before_the_settings_are_loaded(log: Any, tmp_path: Path) -> None:
+    # ARRANGE
+    root = _prepared_workspace(tmp_path, log)
+    _rewrite_yaml(
+        _session_yaml(root),
+        lambda s: s["soxs-stare"]["vis"]["sky-subtraction"].update({"starting_points_per_knot": 500}),
+    )
+    log.messages.clear()
+    organiser = data_organiser(log=log, rootDir=str(root))
+
+    # ACT
+    organiser.prepare(report=False)
+    organiser.close()
+
+    # ASSERT
+    assert (
+        "starting_points_per_knot"
+        not in yaml.safe_load(_session_yaml(root).read_text())["soxs-stare"]["vis"]["sky-subtraction"]
+    )
+    assert "starting_points_per_knot" not in organiser.settings["soxs-stare"]["vis"]["sky-subtraction"]
+    assert any(
+        "soxs-stare/vis/sky-subtraction/starting_points_per_knot" in line and "DY-2505" in line
+        for line in _migration_lines(log)
+    )
 
 
 def test_prepare_with_refresh_migrates_the_session_yaml_too(log: Any, tmp_path: Path) -> None:

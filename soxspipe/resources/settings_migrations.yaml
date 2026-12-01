@@ -47,14 +47,6 @@ soxs:
     old: 0.3
     new: 0.45
     ticket: DY-1958
-  - path: soxs-stare/vis/sky-subtraction/starting_points_per_knot
-    old: 1000
-    new: 500
-    ticket: DY-1977
-  - path: soxs-stare-std/vis/sky-subtraction/starting_points_per_knot
-    old: 1000
-    new: 500
-    ticket: DY-1977
   - path: soxs-stare/vis/sky-subtraction/min_points_per_knot
     old: 15
     new: 20
@@ -97,3 +89,25 @@ soxs:
     ticket: DY-2503
 
 xsh: []
+
+# SETTINGS THAT NO RELEASE READS ANY MORE, PER INSTRUMENT. `SOXSPIPE PREP` DELETES EACH ONE FROM A SESSION
+# `SOXSPIPE.YAML`, WHATEVER ITS VALUE, AND LOGS THE VALUE IT DELETED. A REMOVED PATH IS NOT IN THE INSTRUMENT'S
+# DEFAULT SETTINGS FILE, AND THE `SOXS` AND `XSH` LISTS ABOVE DO NOT NAME IT.
+
+removed:
+  soxs:
+    - path: soxs-stare/vis/sky-subtraction/starting_points_per_knot
+      ticket: DY-2505
+    - path: soxs-stare/nir/sky-subtraction/starting_points_per_knot
+      ticket: DY-2505
+    - path: soxs-stare-std/vis/sky-subtraction/starting_points_per_knot
+      ticket: DY-2505
+    - path: soxs-stare-std/nir/sky-subtraction/starting_points_per_knot
+      ticket: DY-2505
+  xsh:
+    - path: soxs-stare/uvb/sky-subtraction/starting_points_per_knot
+      ticket: DY-2505
+    - path: soxs-stare/vis/sky-subtraction/starting_points_per_knot
+      ticket: DY-2505
+    - path: soxs-stare/nir/sky-subtraction/starting_points_per_knot
+      ticket: DY-2505
