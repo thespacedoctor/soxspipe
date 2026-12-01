@@ -319,7 +319,7 @@ def _raw_frame_cards(visHeader: Header, nirHeader: Header) -> Cards:
     return cards
 
 
-def _slit_width_deg(header: Header, kw: KeywordLookup, arm: str) -> float:
+def slit_width_deg(header: Header, kw: KeywordLookup, arm: str) -> float:
     """*the slit width of an arm in degrees, from its slit name, or raise a* ``JoinedKeywordError`` *for the arm*"""
     name = header.get(kw(f"SLIT_{arm}"))
     match = SLIT_PATTERN.fullmatch(slit_key(name))
@@ -548,8 +548,8 @@ def build_joined_keywords(
 
     _check_same_observation(visHeader, nirHeader)
     warnings = target_mismatches(visHeader, nirHeader)
-    visApertureDeg = _slit_width_deg(visHeader, kw, VIS_ARM)
-    nirApertureDeg = _slit_width_deg(nirHeader, kw, NIR_ARM)
+    visApertureDeg = slit_width_deg(visHeader, kw, VIS_ARM)
+    nirApertureDeg = slit_width_deg(nirHeader, kw, NIR_ARM)
     timeCards = _time_cards(visHeader, nirHeader)
     extension = _extension_cards(timeCards, visApertureDeg)
     cards = timeCards + _provenance_cards(visHeader, nirHeader) + _raw_frame_cards(visHeader, nirHeader)

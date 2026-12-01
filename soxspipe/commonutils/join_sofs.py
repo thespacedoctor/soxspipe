@@ -68,6 +68,9 @@ NAME_DIGEST_LENGTH = 8
 
 # THE `product_frames` COLUMNS OF A JOIN SOF THAT A REBUILD NEVER OVERWRITES: ITS KEY AND ITS RUN HISTORY
 PRESERVED_PRODUCT_COLUMNS = ("uuid", "error_message")
+# THE `product_frames` COLUMNS OF A KEPT JOIN SOF THAT THE `soxs-join` RECIPE SETS TO THE PHASE 3 FILE NAME AND PATH IN
+# PLACE OF THE PLACEHOLDER (DY-2372), SO A REBUILD LEAVES THEM. A NEW ROW STILL GETS THE PLACEHOLDER
+RECIPE_SET_PRODUCT_COLUMNS = ("file", "filepath")
 
 
 @dataclass(frozen=True)
@@ -639,10 +642,27 @@ def _is_preserved(column: str) -> bool:
     return column in PRESERVED_PRODUCT_COLUMNS or column == "status" or column.startswith("status_")
 
 
+def _is_kept_on_refresh(table: str, column: str) -> bool:
+    """*say whether the refresh of a kept join SOF leaves a column of its row as it is*
+
+    **Key Arguments:**
+
+    - ``table`` -- ``product_frames`` or ``raw_frame_sets``
+    - ``column`` -- the column name
+
+    **Return:**
+
+    - ``isKept`` -- *True* for a ``product_frames`` column that is preserved or that the recipe sets (the file name
+      and path)
+    """
+    return table == "product_frames" and (_is_preserved(column) or column in RECIPE_SET_PRODUCT_COLUMNS)
+
+
 def _write_row(cursor: sqlite3.Cursor, table: str, row: dict[str, Any], isKept: bool) -> None:
     """*insert the row of a new join SOF, or refresh the derived fields of the row of a kept one*
 
-    A kept ``product_frames`` row keeps its ``uuid``, its statuses and its error message. Every column the row holds
+    A kept ``product_frames`` row keeps its ``uuid``, its statuses, its error message and the file name and path that
+    the ``soxs-join`` recipe gave it. Every column the row holds
     is a column of the table.
 
     **Key Arguments:**
@@ -660,9 +680,7 @@ def _write_row(cursor: sqlite3.Cursor, table: str, row: dict[str, Any], isKept: 
             [row[column] for column in columns],
         )
         return
-    refreshed = [
-        column for column in columns if column != "sof" and not (table == "product_frames" and _is_preserved(column))
-    ]
+    refreshed = [column for column in columns if column != "sof" and not _is_kept_on_refresh(table, column)]
     cursor.execute(
         f"UPDATE {table} SET {', '.join(_quoted(c) + ' = ?' for c in refreshed)} "  # noqa: S608
         "WHERE recipe = ? AND sof = ?",

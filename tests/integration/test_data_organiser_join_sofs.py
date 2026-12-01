@@ -581,6 +581,26 @@ def test_a_kept_join_sof_has_its_derived_fields_refreshed_but_keeps_its_status(o
     assert (sets["recipe_order"], sets["counts"], sets["object"]) == (len(organiser.sofMapLookup), 1, "SN2024abc")
 
 
+def test_a_kept_join_sof_keeps_the_phase_3_file_name_that_the_join_recipe_gave_its_row(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    phase3Name = "SOXS_VIS_20240102T030500_STARE_ph3.fits"
+    organiser.conn.execute(
+        "UPDATE product_frames SET file = ?, filepath = ? WHERE recipe = 'join'",
+        (phase3Name, f"./reduced/2024-01-01/soxs-join/{phase3Name}"),
+    )
+    organiser.conn.commit()
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    [product] = _rows(organiser, "product_frames")
+    assert product["file"] == phase3Name
+    assert product["filepath"] == f"./reduced/2024-01-01/soxs-join/{phase3Name}"
+
+
 def test_an_added_observation_does_not_rename_the_join_sofs_of_the_ones_already_built(organiser) -> None:
     # ARRANGE
     _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
@@ -706,9 +726,7 @@ class _RecordingOrganiser:
         return None
 
 
-def test_reduce_all_skips_the_join_sofs_leaves_their_status_alone_and_says_so_once(
-    organiser, log, monkeypatch, tmp_path
-) -> None:
+def test_reduce_all_runs_the_join_sofs_after_the_offset_sofs(organiser, log, monkeypatch, tmp_path) -> None:
     # ARRANGE
     _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
     _build(organiser)
@@ -739,11 +757,9 @@ def test_reduce_all_skips_the_join_sofs_leaves_their_status_alone_and_says_so_on
     collection.reduce()
 
     # ASSERT
-    assert ranRecipes == ["offset"]
-    assert [row[STATUS_COLUMN] for row in _rows(organiser, "product_frames")] == ["fail"]
-    skipped = [message for level, message in log.messages if "soxs-join recipe exists" in message]
-    assert len(skipped) == 1
-    assert "DY-2372" in skipped[0]
+    assert ranRecipes == ["offset", "join"]
+    skipped = [message for level, message in log.messages if "skipped" in message]
+    assert not skipped
 
 
 def test_a_broken_join_sof_this_session_drops_keeps_its_rows_while_another_session_lists_it(organiser) -> None:
