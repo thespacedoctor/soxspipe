@@ -457,7 +457,9 @@ def _table_findings(joinedPath: str | Path, joined: Header) -> list[Finding]:
         flux, err, qual = columns[FLUX_COLUMN], columns[ERR_COLUMN], columns[QUAL_COLUMN]
         isGood = (qual == 0) & np.isfinite(flux) & np.isfinite(err) & (err > 0)
         if isGood.any():
-            findings += _compare(joined, SNR_CARD, float(np.median(flux[isGood] / err[isGood])), "median of FLUX / ERR")
+            # A NEGATIVE MEDIAN IS WRITTEN AS 0 (DAVE, 2026-12-01)
+            expected = max(float(np.median(flux[isGood] / err[isGood])), 0.0)
+            findings += _compare(joined, SNR_CARD, expected, "median of FLUX / ERR, never below 0")
     return findings
 
 

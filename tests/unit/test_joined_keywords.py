@@ -322,6 +322,18 @@ def test_snr_leaves_out_bins_with_no_error_even_when_their_quality_is_zero(kw: A
     assert header["SNR"] == pytest.approx(10.0, abs=1e-9)
 
 
+def test_a_negative_median_snr_is_written_as_zero(kw: Any, joined: Any) -> None:
+    # ARRANGE: A FAINT TARGET WHOSE FLUX IS BELOW ZERO (DAVE, 2026-12-01: CLAMP AT 0, AS FOR EACH ARM)
+    size = len(joined.table)
+    changed = _with_table(joined, FLUX=np.full(size, -100.0), ERR=np.full(size, 10.0))
+
+    # ACT
+    header = _build(kw, changed).header
+
+    # ASSERT
+    assert header["SNR"] == 0.0
+
+
 def test_a_joined_spectrum_with_no_good_bin_has_no_snr_and_cannot_be_made(kw: Any, joined: Any) -> None:
     # ARRANGE
     changed = _with_table(joined, QUAL=np.ones(len(joined.table), dtype=np.int32))

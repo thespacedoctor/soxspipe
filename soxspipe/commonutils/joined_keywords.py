@@ -329,7 +329,10 @@ def _slit_width_deg(header: Header, kw: KeywordLookup, arm: str) -> float:
 
 
 def median_snr(joined: joined_spectrum) -> float | None:
-    """*the median of* ``FLUX / ERR`` *over the bins with* ``QUAL`` *0 and a positive error*
+    """*the* ``SNR`` *of the joined array, by the same rule as each arm* (``phase3_spectrum.median_snr``)
+
+    The median of ``FLUX / ERR`` over the good bins (``QUAL`` 0, a finite flux and a finite error above 0), never below
+    0 (Dave, 2026-12-01).
 
     **Key Arguments:**
 
@@ -345,13 +348,13 @@ def median_snr(joined: joined_spectrum) -> float | None:
     snr = median_snr(joined)
     ```
     """
-    import numpy as np
+    from soxspipe.commonutils import phase3_spectrum
 
     table = joined.table
-    flux = np.asarray(table[FLUX_COLUMN], dtype=float)
-    err = np.asarray(table[ERR_COLUMN], dtype=float)
-    isGood = (np.asarray(table[QUAL_COLUMN]) == 0) & np.isfinite(flux) & np.isfinite(err) & (err > 0)
-    return float(np.median(flux[isGood] / err[isGood])) if isGood.any() else None
+    try:
+        return phase3_spectrum.median_snr(table[FLUX_COLUMN], table[ERR_COLUMN], table[QUAL_COLUMN])
+    except ValueError:
+        return None
 
 
 def _array_cards(joined: joined_spectrum) -> Cards:
