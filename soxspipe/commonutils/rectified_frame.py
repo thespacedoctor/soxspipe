@@ -10,9 +10,10 @@ the joins of the 1D merge.
 Two cell flags come from the frame:
 
 - the bad-pixel mask gives ``QUAL`` bit 2, as the transformer flags a cell where the flagged area exceeds 0.2
-- the clipped fraction gives ``QUAL`` bit 8. At each pixel it is the number of frames the sigma clip of the stack
-  removed over the number of frames that contributed (see ``clipped_fraction_of_stacks``). A cell takes the
-  area-weighted mean of the fractions of its pixels, and has bit 8 when that is more than half
+- the stack counts give ``QUAL`` bit 8. At each pixel the sigma clip of the stack removed some frames of the ones that
+  contributed (see ``stack_counts``). A cell takes the area-weighted mean of both counts over its pixels, and has bit 8
+  when the clipped frames are more than half of the contributing frames. Several spectra that are averaged (the nod
+  positions of a SOF reduced as stare) add their counts first, and the test is on the sums
 
 ``calibrate_rectified`` then turns the merged counts into the spectrum to write, with the factors of the 1D flux
 calibration (see ``flux_calibration.calibration_factors``).
@@ -27,9 +28,11 @@ calibration (see ``flux_calibration.calibration_factors``).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
+
+from soxspipe.commonutils.stack_counts import StackCounts, counts_of_single_frame
 
 if TYPE_CHECKING:
     import logging
@@ -43,120 +46,43 @@ if TYPE_CHECKING:
     from soxspipe.commonutils.rectified_spectrum import RectifiedMerged, RectifiedOrder, RectifiedSpectrum
     from soxspipe.commonutils.slit_alignment import two_d_map_images
 
-# A CELL IS STACK-REJECTED WHEN MORE THAN THIS FRACTION OF ITS CONTRIBUTING FRAMES WERE CLIPPED
-CLIPPED_FRACTION_LIMIT = 0.5
-# A MEAN OF EXACTLY HALF CAN COME OUT A ROUNDING ERROR ABOVE IT, SO THE LIMIT HAS THIS MARGIN
-CLIPPED_FRACTION_MARGIN = 1e-6
 # THE SLIT POSITION (ARCSEC) THE FULL-SLIT GRID IS CENTRED ON: THE MIDDLE OF THE SLIT, AS THE WCS OF THE 2D FILE ASSUMES
 SLIT_CENTRE_ARCSEC = 0.0
 # THE NAMES OF THE IMAGES THE FRAME IS RECTIFIED INTO, IN THE CACHE OF THE TRANSFORMER
 FLUX_IMAGE = "flux"
 VARIANCE_IMAGE = "variance"
-CLIPPED_IMAGE = "clippedFraction"
+CLIPPED_IMAGE = "clippedFrames"
+CONTRIBUTING_IMAGE = "contributingFrames"
 COVERAGE_IMAGE = "coverage"
 
 
-def clipped_count_of(stack: CCDData) -> np.ndarray | None:
-    """*the number of frames the sigma clip removed at each pixel of a stack, or *None* when it carries none*
-
-    ``base_recipe.clip_and_stack`` puts the count on the stack it returns. A single frame is returned as it is, with
-    no count, and so is anything that is not a stacked frame.
-
-    **Key Arguments:**
-
-    - ``stack`` -- the frame ``clip_and_stack`` returned
-
-    **Return:**
-
-    - ``count`` -- the integer image of clipped frames, or *None*
-    """
-    return getattr(stack, "clippedCount", None)
-
-
-def contributing_count_of(stack: CCDData) -> np.ndarray | None:
-    """*the number of frames that went into the sigma clip at each pixel of a stack, or *None* when it carries none*
-
-    A frame that an input mask left out at a pixel did not contribute there. ``base_recipe.clip_and_stack`` puts the
-    count on the stack it returns, beside the clip count.
-
-    **Key Arguments:**
-
-    - ``stack`` -- the frame ``clip_and_stack`` returned
-
-    **Return:**
-
-    - ``count`` -- the integer image of contributing frames, or *None*
-    """
-    return getattr(stack, "contributingCount", None)
-
-
-def clipped_fraction_of_stacks(stacks: Sequence[CCDData]) -> np.ndarray | None:
-    """*the fraction of the contributing frames the sigma clip removed at each pixel, pooled over the stacks of a pair*
-
-    A difference frame (A-B, ON-OFF) is built from two stacks, so its frames are those of both. The fraction at a pixel
-    is the frames the clips removed in the two stacks over the frames that contributed to the two: one rule for the
-    frame, not a flag for each stack. A stack of one frame carries no counts: it adds one contributing frame, never
-    clipped, where it is not masked. A pixel that no frame contributes to has fraction 0.
-
-    **Key Arguments:**
-
-    - ``stacks`` -- the frames ``clip_and_stack`` returned for the stacks of one difference frame, or the one stack of
-      a stare frame
-
-    **Return:**
-
-    - ``fraction`` -- the float32 image of the clipped fraction, or *None* when no stack carries counts (so nothing
-      was clipped)
-
-    **Usage:**
-
-    ```python
-    fraction = clipped_fraction_of_stacks([aFrame, bFrame])
-    ```
-    """
-    if all(clipped_count_of(stack) is None for stack in stacks):
-        return None
-    clipped = contributing = 0
-    for stack in stacks:
-        count = clipped_count_of(stack)
-        if count is None:
-            isMasked = (
-                np.zeros(np.shape(stack.data), dtype=bool) if stack.mask is None else np.asarray(stack.mask, bool)
-            )
-            contributing = contributing + (~isMasked).astype(np.int64)
-            continue
-        clipped = clipped + np.asarray(count, dtype=np.int64)
-        contributing = contributing + np.asarray(contributing_count_of(stack), dtype=np.int64)
-    fraction = np.divide(clipped, contributing, out=np.zeros(np.shape(contributing)), where=contributing > 0)
-    return fraction.astype(np.float32)
-
-
-def combine_shifted_fractions(
-    fraction: np.ndarray | None, orderShifts: Mapping[int, float], mapImages: two_d_map_images
-) -> np.ndarray | None:
-    """*the clipped fraction of a frame that averages a difference with the same difference shifted along the slit*
+def combine_shifted_counts(
+    counts: StackCounts, orderShifts: Mapping[int, float], mapImages: two_d_map_images
+) -> StackCounts:
+    """*the counts of a frame that averages a difference with the same difference shifted along the slit*
 
     A nod pair that is shifted and added makes one frame from the A-B and the B-A differences. They are made of the same
-    frames, so they carry the same clipped fraction, but the B-A half is shifted onto the A-B frame and so is its
-    fraction. The combined frame is the mean of the two halves, so its clipped fraction is the mean of the fraction of
-    the A-B half and the (interpolated) fraction of the shifted half. A pixel whose shifted source lies off the order or
-    the detector has no second half and keeps its own fraction. The shift scales values by the ratio of pixel areas, and
-    the same shift of an image of ones takes that scale out.
+    frames, so they carry the same counts, but the B-A half is shifted onto the A-B frame and so are its counts. The
+    combined frame is the mean of the two halves, so its frames are those of both halves: the counts of the A-B half
+    plus the (interpolated) counts of the shifted half. Adding the counts, not averaging the two fractions, keeps the
+    clipped fraction the clipped frames over all the frames when the halves hold different numbers of frames. A pixel
+    whose shifted source lies off the order or the detector has no second half and keeps its own counts. The shift
+    scales values by the ratio of pixel areas, and the same shift of an image of ones takes that scale out.
 
     **Key Arguments:**
 
-    - ``fraction`` -- the pooled clipped fraction of the pair (see ``clipped_fraction_of_stacks``), or *None*
+    - ``counts`` -- the pooled counts of the pair (see ``stack_counts.pool_stack_counts``)
     - ``orderShifts`` -- the slit shift in arcsec of each order, from the B-A frame to the A-B frame
     - ``mapImages`` -- the ``two_d_map_images`` of the frames' binning
 
     **Return:**
 
-    - ``combined`` -- the float32 clipped fraction of the combined frame, or *None* when ``fraction`` is *None*
+    - ``combined`` -- the float32 ``StackCounts`` of the combined frame
 
     **Usage:**
 
     ```python
-    fraction = combine_shifted_fractions(fraction, shiftAndAdd.orderShifts, shiftAndAdd.mapImages)
+    counts = combine_shifted_counts(counts, shiftAndAdd.orderShifts, shiftAndAdd.mapImages)
     ```
     """
     from astropy import units as u
@@ -164,17 +90,19 @@ def combine_shifted_fractions(
 
     from soxspipe.commonutils.slit_alignment import shift_frame_along_slit
 
-    if fraction is None:
-        return None
-    fraction = np.asarray(fraction, dtype=np.float32)
-
     def shifted(image: np.ndarray) -> CCDData:
         return shift_frame_along_slit(CCDData(image, unit=u.electron), orderShifts, mapImages)
 
-    values, ones = shifted(fraction), shifted(np.ones_like(fraction))
+    clipped = np.asarray(counts.clipped, dtype=np.float32)
+    contributing = np.asarray(counts.contributing, dtype=np.float32)
+    ones = shifted(np.ones_like(clipped))
     hasSource = ~np.asarray(ones.mask, dtype=bool) & (ones.data > 0)
-    shiftedFraction = np.divide(values.data, ones.data, out=fraction.copy(), where=hasSource)
-    return np.where(hasSource, (fraction + shiftedFraction) / 2, fraction).astype(np.float32)
+
+    def pooled(image: np.ndarray) -> np.ndarray:
+        shiftedImage = np.divide(shifted(image).data, ones.data, out=np.zeros_like(image), where=hasSource)
+        return np.where(hasSource, image + shiftedImage, image).astype(np.float32)
+
+    return StackCounts(clipped=pooled(clipped), contributing=pooled(contributing))
 
 
 def build_full_slit_transformer(
@@ -273,8 +201,8 @@ def _order_numbers(
     return sorted(named)
 
 
-def _cache_frame(transformer: image_transformer, frame: CCDData, clippedFraction: np.ndarray | None) -> None:
-    """*rectify the counts, the squared-weight variance, the bad-pixel mask and the clipped fraction of a frame*
+def _cache_frame(transformer: image_transformer, frame: CCDData, stackCounts: StackCounts) -> None:
+    """*rectify the counts, the squared-weight variance, the bad-pixel mask and the stack counts of a frame*
 
     A frame with no mask is given an empty one, so that a mask cached for an earlier frame never carries over.
 
@@ -282,39 +210,25 @@ def _cache_frame(transformer: image_transformer, frame: CCDData, clippedFraction
 
     - ``transformer`` -- the full-slit transformer
     - ``frame`` -- the frame, with an uncertainty
-    - ``clippedFraction`` -- the image of the fraction of the contributing frames the clip removed at each pixel, or
-      *None* when no frame was clipped
+    - ``stackCounts`` -- the clipped and contributing frames at each pixel
     """
     mask = np.zeros(np.shape(frame.data), dtype=bool) if frame.mask is None else np.asarray(frame.mask, dtype=bool)
     transformer.cache_image(FLUX_IMAGE, frame.data, associatedMask=mask)
     transformer.cache_image(VARIANCE_IMAGE, frame.uncertainty.array**2, associatedMask=mask, squaredWeights=True)
-    clipped = np.zeros(mask.shape, dtype=np.float32) if clippedFraction is None else np.asarray(clippedFraction, float)
-    transformer.cache_image(CLIPPED_IMAGE, clipped)
-    # THE CELL TAKES THE AREA-WEIGHTED MEAN OF THE FRACTIONS OF ITS PIXELS, SO IT NEEDS THE SUM OF THE WEIGHTS TOO
+    transformer.cache_image(CLIPPED_IMAGE, np.asarray(stackCounts.clipped, dtype=np.float32))
+    transformer.cache_image(CONTRIBUTING_IMAGE, np.asarray(stackCounts.contributing, dtype=np.float32))
+    # THE CELL TAKES THE AREA-WEIGHTED MEAN OF THE COUNTS OF ITS PIXELS, SO IT NEEDS THE SUM OF THE WEIGHTS TOO
     transformer.cache_image(COVERAGE_IMAGE, np.ones(mask.shape, dtype=np.float32))
 
 
-def _clipped_cells(image: Mapping[str, np.ndarray]) -> np.ndarray:
-    """*the cells of one order where more than half of the contributing frames were clipped*
-
-    The cell fraction is the weighted sum of the pixel fractions over the sum of the weights, so a cell that covers
-    parts of several pixels takes the area-weighted mean of their fractions.
-
-    **Key Arguments:**
-
-    - ``image`` -- the rectified images of the order, with the clipped fraction and the coverage
-
-    **Return:**
-
-    - ``isRejected`` -- boolean image, *True* where the cell fraction is more than ``CLIPPED_FRACTION_LIMIT``
-    """
+def _mean_count(image: Mapping[str, np.ndarray], name: str) -> np.ndarray:
+    """*the area-weighted mean over the pixels of a cell of a count image, 0 where no pixel falls in the cell*"""
     coverage = image[COVERAGE_IMAGE]
-    fraction = np.divide(image[CLIPPED_IMAGE], coverage, out=np.zeros(np.shape(coverage)), where=coverage > 0)
-    return fraction > CLIPPED_FRACTION_LIMIT + CLIPPED_FRACTION_MARGIN
+    return np.divide(image[name], coverage, out=np.zeros(np.shape(coverage)), where=coverage > 0)
 
 
 def rectify_orders(
-    transformer: image_transformer, frame: CCDData, clippedFraction: np.ndarray | None = None
+    transformer: image_transformer, frame: CCDData, stackCounts: StackCounts | None = None
 ) -> dict[int, RectifiedOrder]:
     """*rectify a frame on the full slit, one image set for each order of the transformer*
 
@@ -329,23 +243,23 @@ def rectify_orders(
     - ``transformer`` -- the full-slit ``image_transformer``
     - ``frame`` -- the frame to rectify: flat-fielded counts (electrons) with a standard-deviation uncertainty and a
       bad-pixel mask
-    - ``clippedFraction`` -- the image of the fraction of the contributing frames the clip removed at each pixel (see
-      ``clipped_fraction_of_stacks``). Default *None*, for a frame that is not a stack. A cell is stack-rejected when
-      the area-weighted mean of that fraction over its pixels is more than 0.5
+    - ``stackCounts`` -- the frames the clip of the stack removed and the frames that contributed at each pixel. Default
+      *None*, for a frame that is not a stack: it is one frame, which no clip removed
 
     **Return:**
 
-    - ``orders`` -- the ``RectifiedOrder`` of each order number
+    - ``orders`` -- the ``RectifiedOrder`` of each order number. Each holds the cell means of the two counts, from which
+      the merge sets ``QUAL`` bit 8
 
     **Usage:**
 
     ```python
-    orders = rectify_orders(transformer, skySubtractedFrame, clippedFraction)
+    orders = rectify_orders(transformer, skySubtractedFrame, stackCounts)
     ```
     """
     from soxspipe.commonutils.rectified_spectrum import RectifiedOrder
 
-    _cache_frame(transformer, frame, clippedFraction)
+    _cache_frame(transformer, frame, counts_of_single_frame(frame) if stackCounts is None else stackCounts)
     images = dict(
         zip((int(order) for order in transformer.uniqueOrders), transformer.get_order_rectified(), strict=True)
     )
@@ -355,7 +269,8 @@ def rectify_orders(
             flux=image[FLUX_IMAGE],
             variance=image[VARIANCE_IMAGE],
             badPixel=image["bpMask"],
-            stackRejected=_clipped_cells(image),
+            clippedFrames=_mean_count(image, CLIPPED_IMAGE),
+            contributingFrames=_mean_count(image, CONTRIBUTING_IMAGE),
         )
         for number, image in images.items()
     }
@@ -389,45 +304,6 @@ def merge_extracted_orders(
 
     chosen = _order_numbers(list(orders), orderJoins, orderNumbers)
     return merge_rectified_orders({number: orders[number] for number in chosen}, orderJoins, stepKms)
-
-
-def rectify_frame(
-    transformer: image_transformer,
-    frame: CCDData,
-    orderJoins: Mapping[str, float],
-    stepKms: float,
-    clippedFraction: np.ndarray | None = None,
-    orderNumbers: Sequence[int] | None = None,
-) -> RectifiedMerged:
-    """*rectify a frame on the full slit and merge its orders at the joins of the 1D merge*
-
-    This is ``rectify_orders`` followed by ``merge_extracted_orders``, for a caller that already has the final joins.
-
-    **Key Arguments:**
-
-    - ``transformer`` -- the full-slit ``image_transformer``
-    - ``frame`` -- the frame to rectify (see ``rectify_orders``)
-    - ``orderJoins`` -- the joins the 1D merge returned, keyed ``"<red>-<blue>"``
-    - ``stepKms`` -- the step of the log-wavelength grid of the arm in km/s per bin
-    - ``clippedFraction`` -- the clipped fraction image of the frame (see ``rectify_orders``). Default *None*
-    - ``orderNumbers`` -- the orders to merge. Default *None* takes the orders that the joins chain
-
-    **Return:**
-
-    - ``merged`` -- the ``RectifiedMerged`` array of slit rows by bins, in counts
-
-    **Usage:**
-
-    ```python
-    merged = rectify_frame(transformer, skySubtractedFrame, orderJoins, stepKms, clippedFraction)
-    ```
-
-    **Raises:**
-
-    - ``ValueError`` -- if the joins and the rectified orders do not agree (see ``merge_rectified_orders``)
-    """
-    orders = rectify_orders(transformer, frame, clippedFraction)
-    return merge_extracted_orders(orders, orderJoins, stepKms, orderNumbers)
 
 
 def unsubtracted_frame(detrended: CCDData, skySubtracted: CCDData) -> CCDData:
@@ -496,6 +372,52 @@ class RectifiedMergedSet:
     slitStepArcsec: float
 
 
+class _PlacedPositions(NamedTuple):
+    """The merged positions laid on the union of their bins. Every array has the shape (positions, rows, bins)."""
+
+    isContributing: np.ndarray
+    flux: np.ndarray
+    variance: np.ndarray
+    qual: np.ndarray
+    clipped: np.ndarray
+    contributing: np.ndarray
+
+
+def _place_positions(merged: Sequence[RectifiedMerged], first: int, bins: int) -> _PlacedPositions:
+    """*lay the merged positions on the grid of their union, with zero where a position is not there or has no data*
+
+    A position contributes to a cell when the cell has data (``QUAL`` bit 1 is clear) and a finite flux. Its flux,
+    variance, bits and counts are left out of the cell otherwise.
+
+    **Key Arguments:**
+
+    - ``merged`` -- the merged counts of each position
+    - ``first`` -- the grid index of the first bin of the union
+    - ``bins`` -- the number of bins of the union
+
+    **Return:**
+
+    - ``placed`` -- the ``_PlacedPositions``. The counts are zero for a position with none
+    """
+    from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
+
+    shape = (len(merged), np.shape(merged[0].flux)[0], bins)
+    isContributing = np.zeros(shape, dtype=bool)
+    flux, variance, clipped, contributing = (np.zeros(shape) for _ in range(4))
+    qual = np.zeros(shape, dtype=np.int64)
+    for index, one in enumerate(merged):
+        cells = slice(one.firstIndex - first, one.firstIndex - first + np.shape(one.flux)[1])
+        isOn = ((one.qual & QUAL_NO_DATA) == 0) & np.isfinite(one.flux)
+        isContributing[index, :, cells] = isOn
+        flux[index, :, cells] = np.where(isOn, one.flux, 0.0)
+        variance[index, :, cells] = np.where(isOn, one.variance, 0.0)
+        qual[index, :, cells] = np.where(isOn, one.qual, 0)
+        if one.clippedFrames is not None:
+            clipped[index, :, cells] = np.where(isOn, one.clippedFrames, 0.0)
+            contributing[index, :, cells] = np.where(isOn, one.contributingFrames, 0.0)
+    return _PlacedPositions(isContributing, flux, variance, qual, clipped, contributing)
+
+
 def mean_merged(merged: Sequence[RectifiedMerged], stepKms: float) -> RectifiedMerged:
     """*the mean of the merged 2D counts of several nod positions, cell by cell, as the 1D stack combines two spectra*
 
@@ -503,19 +425,28 @@ def mean_merged(merged: Sequence[RectifiedMerged], stepKms: float) -> RectifiedM
     in each. The 1D stack of two spectra is their mean, with the variance of a mean (sum of variances over N squared),
     so the 2D array is built the same way, and summing its slit rows gives the 1D flux. The positions can cover
     different bins, so the result is on the union of their grids. A cell takes the mean of the positions that
-    contribute to it (they have data and a finite flux), and every bit that a contributor carries. As in the 1D stack,
-    a bin where some but not all of the positions that have a row contribute also gets ``QUAL`` bit 8, a position
-    with no bin there is not rejected, and a bin that no position contributes to has bit 1 alone, with flux 0 and
-    variance 0.
+    contribute to it (they have data and a finite flux), and every bit that a contributor carries, except bit 8. A bin
+    that no position contributes to has bit 1 alone, with flux 0 and variance 0.
+
+    ``QUAL`` bit 8 is set on the pooled frames: the clipped frames of the contributing positions added, and the
+    contributing frames of those positions added, and the cell has the bit when the first sum is more than half of the
+    second (see ``rectified_spectrum.stack_rejected_cells``). A position with no bin in a cell, or no data there, adds
+    none of its frames and does not flag the cell.
 
     **Key Arguments:**
 
-    - ``merged`` -- the merged counts of each position, on the log-wavelength grid of one step
+    - ``merged`` -- the merged counts of each position, on the log-wavelength grid of one step. Every position carries
+      frame counts, or none does
     - ``stepKms`` -- the step of the grid in km/s per bin, which gives the wavelengths of the union
 
     **Return:**
 
-    - ``mean`` -- the ``RectifiedMerged`` mean. One position is returned as it is
+    - ``mean`` -- the ``RectifiedMerged`` mean, whose frame counts are the pooled sums. One position is returned as it
+      is
+
+    **Raises:**
+
+    - ``ValueError`` -- if some of the positions carry frame counts and some do not
 
     **Usage:**
 
@@ -525,38 +456,50 @@ def mean_merged(merged: Sequence[RectifiedMerged], stepKms: float) -> RectifiedM
     """
     from soxspipe.commonutils.log_wavelength_grid import grid_wavelength
     from soxspipe.commonutils.qual_bits import QUAL_NO_DATA, QUAL_STACK_REJECTED
-    from soxspipe.commonutils.rectified_spectrum import RectifiedMerged
+    from soxspipe.commonutils.rectified_spectrum import RectifiedMerged, stack_rejected_cells
 
     if len(merged) == 1:
         return merged[0]
+    hasCounts = {one.clippedFrames is not None for one in merged}
+    if len(hasCounts) != 1:
+        raise ValueError("The frame counts are needed for every position or for none.")
     first = min(one.firstIndex for one in merged)
     bins = max(one.firstIndex + np.shape(one.flux)[1] for one in merged) - first
-    rows = np.shape(merged[0].flux)[0]
-    shape = (len(merged), rows, bins)
-    isPresent, isContributing = np.zeros(shape, dtype=bool), np.zeros(shape, dtype=bool)
-    flux, variance, qual = np.zeros(shape), np.zeros(shape), np.zeros(shape, dtype=np.int64)
-    for index, one in enumerate(merged):
-        cells = slice(one.firstIndex - first, one.firstIndex - first + np.shape(one.flux)[1])
-        isPresent[index, :, cells] = True
-        isOn = ((one.qual & QUAL_NO_DATA) == 0) & np.isfinite(one.flux)
-        isContributing[index, :, cells] = isOn
-        flux[index, :, cells] = np.where(isOn, one.flux, 0.0)
-        variance[index, :, cells] = np.where(isOn, one.variance, 0.0)
-        qual[index, :, cells] = np.where(isOn, one.qual, 0)
-    contributors = isContributing.sum(axis=0)
-    rowCount = isPresent.sum(axis=0)
-    combinedQual = np.bitwise_or.reduce(qual, axis=0)
-    combinedQual = np.where(
-        (contributors > 0) & (contributors < rowCount), combinedQual | QUAL_STACK_REJECTED, combinedQual
-    )
+    placed = _place_positions(merged, first, bins)
+    contributors = placed.isContributing.sum(axis=0)
     safeCount = np.maximum(contributors, 1)
+    qual = np.bitwise_or.reduce(placed.qual & ~QUAL_STACK_REJECTED, axis=0)
+    clipped, contributing = (
+        (placed.clipped.sum(axis=0), placed.contributing.sum(axis=0)) if hasCounts == {True} else (None, None)
+    )
+    if clipped is not None:
+        qual = np.where(stack_rejected_cells(clipped, contributing), qual | QUAL_STACK_REJECTED, qual)
     return RectifiedMerged(
         firstIndex=first,
         wavelength=grid_wavelength(first + np.arange(bins), stepKms),
-        flux=flux.sum(axis=0) / safeCount,
-        variance=variance.sum(axis=0) / safeCount**2,
-        qual=np.where(contributors > 0, combinedQual, QUAL_NO_DATA).astype(np.int32),
+        flux=placed.flux.sum(axis=0) / safeCount,
+        variance=placed.variance.sum(axis=0) / safeCount**2,
+        qual=np.where(contributors > 0, qual, QUAL_NO_DATA).astype(np.int32),
         joinWavelengths=merged[0].joinWavelengths,
+        clippedFrames=clipped,
+        contributingFrames=contributing,
+    )
+
+
+def _mean_of_merged_orders(
+    extractions: Sequence[RectifiedExtraction], orderJoins: Mapping[str, float], imageSet: str
+) -> RectifiedMerged:
+    """*merge the orders of one image set of every extraction at the joins, and take the mean of the extractions*
+
+    **Key Arguments:**
+
+    - ``extractions`` -- the rectified orders of each stack
+    - ``orderJoins`` -- the joins the 1D stack used
+    - ``imageSet`` -- ``"skySubtracted"`` or ``"noSkySub"``, the attribute of an extraction that holds the orders
+    """
+    return mean_merged(
+        [merge_extracted_orders(getattr(one, imageSet), orderJoins, one.stepKms) for one in extractions],
+        extractions[0].stepKms,
     )
 
 
@@ -582,18 +525,13 @@ def merge_extractions(
     if not extractions:
         raise ValueError("There is no rectified extraction to merge.")
     first = extractions[0]
-    skySubtracted = mean_merged(
-        [merge_extracted_orders(one.skySubtracted, orderJoins, one.stepKms) for one in extractions], first.stepKms
-    )
     hasNoSkySub = all(one.noSkySub is not None for one in extractions)
-    noSkySub = (
-        mean_merged(
-            [merge_extracted_orders(one.noSkySub, orderJoins, one.stepKms) for one in extractions], first.stepKms
-        )
-        if hasNoSkySub
-        else None
+    return RectifiedMergedSet(
+        skySubtracted=_mean_of_merged_orders(extractions, orderJoins, "skySubtracted"),
+        noSkySub=_mean_of_merged_orders(extractions, orderJoins, "noSkySub") if hasNoSkySub else None,
+        stepKms=first.stepKms,
+        slitStepArcsec=first.slitStepArcsec,
     )
-    return RectifiedMergedSet(skySubtracted, noSkySub, first.stepKms, first.slitStepArcsec)
 
 
 @dataclass(frozen=True)

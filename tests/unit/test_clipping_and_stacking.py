@@ -10,7 +10,7 @@ from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 
 from soxspipe.commonutils import keyword_lookup
-from soxspipe.commonutils.rectified_frame import clipped_count_of, contributing_count_of
+from soxspipe.commonutils.stack_counts import STACK_COUNT_DTYPE, CountedStack
 from soxspipe.recipes import base_recipe
 from tests.factories import instrument_header, pipeline_settings
 
@@ -299,11 +299,11 @@ def test_the_stack_carries_the_number_of_frames_the_clip_removed_at_each_pixel(
     frames = [_frame(arrays[0], inputMask), _frame(arrays[1]), _frame(arrays[2])]
 
     # ACT
-    combined = recipe.clip_and_stack(frames, recipe="soxs_mbias", post_stack_clipping=False)
+    counted = recipe.clip_and_stack_with_counts(frames, recipe="soxs_mbias", post_stack_clipping=False)
 
     # ASSERT: ONLY THE CLIP COUNTS. A FRAME LEFT OUT BY ITS OWN BAD-PIXEL FLAG IS NOT A REJECTION
-    count = clipped_count_of(combined)
-    assert count.dtype == np.uint16
+    count = counted.counts.clipped
+    assert count.dtype == np.dtype(STACK_COUNT_DTYPE)
     assert count[2, 3] == 1
     assert count[0, 1] == 0
     assert int(count.sum()) == 1
@@ -322,23 +322,17 @@ def test_the_stack_counts_the_clipped_frames_when_input_masks_are_ignored(
     frames = [_frame(array) for array in arrays]
 
     # ACT
-    combined = recipe.clip_and_stack(frames, recipe="soxs_mbias", ignore_input_masks=True, post_stack_clipping=False)
+    counted = recipe.clip_and_stack_with_counts(
+        frames, recipe="soxs_mbias", ignore_input_masks=True, post_stack_clipping=False
+    )
 
     # ASSERT
-    count = clipped_count_of(combined)
+    count = counted.counts.clipped
     assert count[5, 5] == 1
     assert int(count.sum()) == 1
 
 
-def test_the_count_does_not_wrap_for_a_stack_of_more_than_255_frames() -> None:
-    # ARRANGE: A COUNT IS AT MOST THE NUMBER OF FRAMES, SO ITS TYPE MUST HOLD A STACK OF THOUSANDS
-    from soxspipe.recipes.base_recipe import CLIPPED_COUNT_TYPE
-
-    # ACT, ASSERT
-    assert np.iinfo(CLIPPED_COUNT_TYPE).max >= 65535
-
-
-def test_a_stack_of_one_frame_carries_no_clip_count(
+def test_a_stack_of_one_frame_is_the_frame_and_its_counts_say_nothing_was_clipped(
     tmp_path: Path,
     log: object,
     monkeypatch: pytest.MonkeyPatch,
@@ -347,11 +341,17 @@ def test_a_stack_of_one_frame_carries_no_clip_count(
     recipe = _recipe(tmp_path, log)
     monkeypatch.setattr("soxspipe.commonutils.toolkit.quicklook_image", lambda **kwargs: None)
 
-    # ACT
-    combined = recipe.clip_and_stack([_frame(np.full((8, 8), 10.0))], recipe="soxs_mbias")
+    frame = _frame(np.full((8, 8), 10.0))
+    frame.mask[0, 0] = True
 
-    # ASSERT
-    assert clipped_count_of(combined) is None
+    # ACT
+    counted = recipe.clip_and_stack_with_counts([frame], recipe="soxs_mbias")
+
+    # ASSERT: THE FRAME IS NOT COPIED, NOTHING WAS CLIPPED, AND IT CONTRIBUTES WHERE IT IS NOT MASKED
+    assert counted.stack is frame
+    assert not counted.counts.clipped.any()
+    assert counted.counts.contributing[0, 0] == 0
+    assert counted.counts.contributing[1, 1] == 1
 
 
 def test_the_stack_carries_the_number_of_frames_that_contributed_at_each_pixel(
@@ -369,11 +369,11 @@ def test_the_stack_carries_the_number_of_frames_that_contributed_at_each_pixel(
     frames = [_frame(arrays[0], inputMask), _frame(arrays[1]), _frame(arrays[2])]
 
     # ACT
-    combined = recipe.clip_and_stack(frames, recipe="soxs_mbias", post_stack_clipping=False)
+    counted = recipe.clip_and_stack_with_counts(frames, recipe="soxs_mbias", post_stack_clipping=False)
 
     # ASSERT: A FRAME THAT AN INPUT MASK LEAVES OUT DID NOT CONTRIBUTE. A CLIPPED FRAME DID, BEFORE THE CLIP
-    contributing = contributing_count_of(combined)
-    assert contributing.dtype == np.uint16
+    contributing = counted.counts.contributing
+    assert contributing.dtype == np.dtype(STACK_COUNT_DTYPE)
     assert contributing[0, 1] == 2
     assert contributing[2, 3] == 3
     assert contributing[5, 5] == 3
@@ -392,7 +392,28 @@ def test_every_frame_contributes_when_input_masks_are_ignored(
     frames = [_frame(np.full((8, 8), 10.0), inputMask), _frame(np.full((8, 8), 10.0)), _frame(np.full((8, 8), 10.0))]
 
     # ACT
-    combined = recipe.clip_and_stack(frames, recipe="soxs_mbias", ignore_input_masks=True, post_stack_clipping=False)
+    counted = recipe.clip_and_stack_with_counts(
+        frames, recipe="soxs_mbias", ignore_input_masks=True, post_stack_clipping=False
+    )
 
     # ASSERT
-    assert (contributing_count_of(combined) == 3).all()
+    assert (counted.counts.contributing == 3).all()
+
+
+def test_clip_and_stack_returns_the_stacked_frame_alone(
+    tmp_path: Path,
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE
+    recipe = _recipe(tmp_path, log)
+    monkeypatch.setattr("soxspipe.commonutils.toolkit.quicklook_image", lambda **kwargs: None)
+    frames = [_frame(np.full((8, 8), 10.0)), _frame(np.full((8, 8), 12.0))]
+
+    # ACT
+    combined = recipe.clip_and_stack(frames, recipe="soxs_mbias", post_stack_clipping=False)
+
+    # ASSERT: THE CALLERS THAT WANT NO COUNTS (BIAS, DARK, FLAT) KEEP A FRAME, NOT A PAIR
+    assert isinstance(combined, CCDData)
+    assert not isinstance(combined, CountedStack)
+    assert not hasattr(combined, "clippedCount")

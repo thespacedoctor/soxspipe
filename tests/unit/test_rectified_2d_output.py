@@ -20,8 +20,9 @@ from astropy.nddata import CCDData, StdDevUncertainty
 from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.barycentric_correction import barycentric_correction
 from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT, COUNTS_UNIT
-from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
+from soxspipe.commonutils.qual_bits import QUAL_NO_DATA, QUAL_STACK_REJECTED
 from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction
+from soxspipe.commonutils.stack_counts import StackCounts
 from soxspipe.recipes.rectified_2d_output import rectified_2d_output
 from tests.factories import pipeline_settings
 from tests.factories.flux_calibration import EXPOSURE_TIME, write_response
@@ -307,7 +308,7 @@ def test_a_calibrated_run_writes_flux_in_physical_units_with_the_factors_of_the_
     _write_spectrum_header(tmp_path)
 
     # ACT
-    recipe._note_rectified_calibration(_calibrator(tmp_path, recipe))
+    recipe.rectifiedCalibrator = _calibrator(tmp_path, recipe)
     recipe._write_rectified_2d_products(merged)
 
     # ASSERT
@@ -345,7 +346,7 @@ def test_writing_forgets_the_calibrator_so_the_next_pass_starts_clean(tmp_path, 
     # ARRANGE
     recipe, merged = _merged(tmp_path, log)
     _write_spectrum_header(tmp_path)
-    recipe._note_rectified_calibration(_calibrator(tmp_path, recipe))
+    recipe.rectifiedCalibrator = _calibrator(tmp_path, recipe)
 
     # ACT
     recipe._write_rectified_2d_products(merged)
@@ -383,16 +384,21 @@ def test_the_first_column_of_the_file_is_the_first_bin_of_the_merge(tmp_path, lo
 # THE REQUEST OF THE NOD AND OFFSET RECIPES
 
 
-def test_a_request_is_open_only_inside_its_block_and_carries_the_rejection_map(tmp_path, log) -> None:
+def _counts(clipped: float = 0.0) -> StackCounts:
+    """Return the counts of a stack of 4 frames that clipped ``clipped`` of them at every pixel."""
+    shape = (DETECTOR_ROWS, DETECTOR_COLUMNS)
+    return StackCounts(np.full(shape, clipped), np.full(shape, 4.0))
+
+
+def test_a_request_is_open_only_inside_its_block_and_carries_the_stack_counts(tmp_path, log) -> None:
     # ARRANGE
     recipe = _Recipe(tmp_path, log)
-    rejected = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
+    counts = _counts()
 
-    # ACT, ASSERT: NO REQUEST OUTSIDE THE WITH BLOCK, THE MAP INSIDE IT
+    # ACT, ASSERT: NO REQUEST OUTSIDE THE WITH BLOCK, THE COUNTS INSIDE IT
     assert recipe._rectify_request is None
-    with recipe._rectifying_extractions(rejected) as request:
-        assert recipe._rectify_request is request
-        assert request.clippedFraction is rejected
+    with recipe._rectifying_extractions(counts):
+        assert recipe._rectify_request.stackCounts is counts
     assert recipe._rectify_request is None
 
 
@@ -421,17 +427,42 @@ def test_a_request_opened_inside_a_request_fails_loudly(tmp_path, log) -> None:
         pass
 
 
-def test_the_extraction_inside_a_request_is_kept_on_the_request(tmp_path, log, synthetic_map) -> None:
+def test_the_extraction_inside_a_request_is_kept_for_the_caller_after_the_block(tmp_path, log, synthetic_map) -> None:
     # ARRANGE
     recipe = _Recipe(tmp_path, log)
 
     # ACT
-    with recipe._rectifying_extractions(None) as request:
+    with recipe._rectifying_extractions(None) as kept:
         recipe._keep_requested_extraction(_extractor(), _frame())
 
     # ASSERT
-    assert sorted(request.extraction.skySubtracted) == [10, 11]
-    assert request.extraction.noSkySub is None
+    (extraction,) = kept()
+    assert sorted(extraction.skySubtracted) == [10, 11]
+    assert extraction.noSkySub is None
+
+
+def test_a_request_hands_its_stack_counts_to_the_rectification(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE: THE STACK CLIPPED 4 OF 4 FRAMES AT EVERY PIXEL, SO EVERY CELL IS STACK-REJECTED
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT
+    with recipe._rectifying_extractions(_counts(clipped=4.0)) as kept:
+        recipe._keep_requested_extraction(_extractor(), _frame())
+
+    # ASSERT
+    merged = recipe._merge_rectified(kept(), JOINS)
+    hasData = (merged.skySubtracted.qual & QUAL_NO_DATA) == 0
+    assert (merged.skySubtracted.qual[hasData] & QUAL_STACK_REJECTED).all()
+
+
+def test_the_kept_extraction_is_not_there_until_the_block_has_ended(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT, ASSERT
+    with recipe._rectifying_extractions(None) as kept:
+        recipe._keep_requested_extraction(_extractor(), _frame())
+        assert kept() == ()
 
 
 def test_an_extraction_outside_a_request_is_not_kept(tmp_path, log, synthetic_map) -> None:
@@ -453,34 +484,29 @@ def test_a_second_extraction_inside_one_request_fails_loudly(tmp_path, log, synt
             recipe._keep_requested_extraction(_extractor(), _frame())
 
 
-def test_the_requested_extraction_merges_at_the_joins_the_1d_stack_returned_after_the_block(
+def test_the_kept_extraction_merges_at_the_joins_the_1d_stack_returned_after_the_block(
     tmp_path, log, synthetic_map
 ) -> None:
     # ARRANGE
     recipe = _Recipe(tmp_path, log)
-    with recipe._rectifying_extractions(None) as request:
+    with recipe._rectifying_extractions(None) as kept:
         recipe._keep_requested_extraction(_extractor(), _frame())
 
     # ACT: THE JOINS ARE KNOWN ONLY NOW, AFTER THE A-B AND B-A EXTRACTIONS
-    recipe._merge_requested_rectified(request, {"11-10": 560.0})
-    merged = recipe._take_rectified_merged()
+    merged = recipe._merge_rectified(kept(), {"11-10": 560.0})
 
     # ASSERT
     assert abs(merged.skySubtracted.joinWavelengths[0] - 560.0) < 0.1
-    assert recipe._take_rectified_merged() is None
 
 
 def test_a_request_that_kept_nothing_leaves_nothing_to_write(tmp_path, log) -> None:
     # ARRANGE
     recipe = _Recipe(tmp_path, log)
-    with recipe._rectifying_extractions(None) as request:
+    with recipe._rectifying_extractions(None) as kept:
         pass
 
-    # ACT
-    recipe._merge_requested_rectified(request, JOINS)
-
-    # ASSERT
-    assert recipe._take_rectified_merged() is None
+    # ACT, ASSERT
+    assert recipe._merge_rectified(kept(), JOINS) is None
 
 
 def test_writing_inside_an_open_request_fails_loudly(tmp_path, log) -> None:

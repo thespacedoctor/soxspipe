@@ -12,10 +12,10 @@ A science recipe makes the 2D spectrum in three steps, because the 1D spectrum c
    counts with the factors the 1D calibration used, scales the wavelength axis by the velocity the 1D spectrum took,
    and writes the files beside the merged spectrum.
 
-The stare recipe passes the rectified orders on the ``stack_extraction`` it already hands from step to step. The
-nod and offset recipes extract inside several calls that return the 1D spectra only, so a request
-(``_rectifying_extractions``) collects the rectified orders of the A-B or ON-OFF extraction, and the recipe merges
-them where it knows the joins.
+Every recipe hands the rectified orders and then the merged counts from step to step as values. The stare recipe puts
+the orders on the ``stack_extraction`` it already passes along. The nod and offset recipes extract inside several calls
+that return the 1D spectra only, so a request (``_rectifying_extractions``) collects the rectified orders of the A-B or
+ON-OFF extraction, and the recipe merges them where it knows the joins and passes the merged counts to step 3.
 
 Only the final science spectrum gets a 2D file: a standard star, X-Shooter, a ``--no-stack`` run and the frame of a
 stare ``_F<n>`` product have none.
@@ -30,7 +30,7 @@ Date Created
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from soxspipe.commonutils.spectrum_names import rectified_2d_file_name, rectified_2d_label, rectified_2d_pro_catg
@@ -39,13 +39,15 @@ if TYPE_CHECKING:
     import logging
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
-    import numpy as np
     import pandas as pd
     from astropy.nddata import CCDData
 
     from soxspipe.commonutils.barycentric_correction import barycentric_correction
-    from soxspipe.commonutils.flux_calibration import flux_calibration
-    from soxspipe.commonutils.rectified_frame import RectifiedExtraction, RectifiedMergedSet
+    from soxspipe.commonutils.image_transformer import image_transformer
+    from soxspipe.commonutils.nir_sky_refit import order_sky_correction
+    from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction, RectifiedMergedSet
+    from soxspipe.commonutils.rectified_spectrum import RectifiedMerged, RectifiedOrder
+    from soxspipe.commonutils.stack_counts import StackCounts
 
 
 class extractor_geometry(Protocol):
@@ -55,7 +57,7 @@ class extractor_geometry(Protocol):
     twoDMapPath: str
     dispersionMap: str
     skyShiftsNm: Mapping[int | str, float] | None
-    skyCorrections: Mapping[int, Any] | None
+    skyCorrections: Mapping[int, order_sky_correction] | None
 
 
 class rectifying_host(Protocol):
@@ -77,18 +79,46 @@ class rectifying_host(Protocol):
     def add_product(self, **product: Any) -> None: ...
 
 
-@dataclass
+def _rectify_frames(
+    transformer: image_transformer, frame: CCDData, unsubtractedFrame: CCDData | None, stackCounts: StackCounts | None
+) -> tuple[dict[int, RectifiedOrder], dict[int, RectifiedOrder] | None]:
+    """*rectify the sky-subtracted frame and the frame before sky subtraction, each once*
+
+    **Key Arguments:**
+
+    - ``transformer`` -- the full-slit transformer of the extraction
+    - ``frame`` -- the sky-subtracted frame
+    - ``unsubtractedFrame`` -- the frame before sky subtraction, or *None* for a recipe that writes no such file. When
+      it is ``frame`` itself it is not rectified a second time
+    - ``stackCounts`` -- the counts of the stack, or *None* for a frame that is not a stack
+
+    **Return:**
+
+    - ``skySubtracted`` -- the rectified orders of ``frame``
+    - ``noSkySub`` -- the rectified orders of ``unsubtractedFrame``, or *None*
+    """
+    from soxspipe.commonutils.rectified_frame import rectify_orders
+
+    skySubtracted = rectify_orders(transformer, frame, stackCounts)
+    if unsubtractedFrame is None:
+        return skySubtracted, None
+    if unsubtractedFrame is frame:
+        return skySubtracted, skySubtracted
+    return skySubtracted, rectify_orders(transformer, unsubtractedFrame, stackCounts)
+
+
+@dataclass(frozen=True)
 class RectifyRequest:
     """*a request for the 2D spectrum of the flat-fielded A-B (or ON-OFF) extraction made while it is open*
 
     **Key Arguments:**
 
-    - ``clippedFraction`` -- the fraction of the contributing frames the clips of the extracted frame removed, or
-      *None* when no stack did
+    - ``stackCounts`` -- the frames the clips of the extracted frame removed and the frames that contributed at each
+      pixel, or *None* when the frame is not a stack
     - ``extraction`` -- the rectified orders of the extraction, set when it has been made. Default *None*
     """
 
-    clippedFraction: np.ndarray | None
+    stackCounts: StackCounts | None
     extraction: RectifiedExtraction | None = None
 
 
@@ -100,9 +130,6 @@ class rectified_2d_output:
     lists.
     """
 
-    # THE MERGED 2D COUNTS THE NOD AND OFFSET RECIPES HAND FROM THEIR STACKED PAIR TO THE END OF ``produce_product``,
-    # WHICH CANNOT RETURN THEM, OR None. THE STARE RECIPE PASSES THEM EXPLICITLY
-    rectifiedMerged = None
     # THE ``flux_calibration`` THAT CALIBRATED THE 1D SPECTRUM, OR None WHEN IT DID NOT RUN. THE 2D SPECTRUM IS
     # CALIBRATED WITH THE SAME FACTORS
     rectifiedCalibrator = None
@@ -122,7 +149,7 @@ class rectified_2d_output:
         self: rectifying_host,
         extractor: extractor_geometry,
         frame: CCDData,
-        clippedFraction: np.ndarray | None = None,
+        stackCounts: StackCounts | None = None,
         unsubtractedFrame: CCDData | None = None,
     ) -> RectifiedExtraction | None:
         """*rectify the extracted frame on the full slit, with the sky shifts of the extraction*
@@ -131,7 +158,8 @@ class rectified_2d_output:
 
         - ``extractor`` -- the ``horne_extraction`` that has just extracted ``frame``
         - ``frame`` -- the flat-fielded, sky-subtracted frame that was extracted
-        - ``clippedFraction`` -- the fraction of the contributing frames the clip removed at each pixel. Default *None*
+        - ``stackCounts`` -- the frames the clip removed and the frames that contributed at each pixel. Default *None*,
+          for a frame that is not a stack
         - ``unsubtractedFrame`` -- the same frame before sky subtraction, for the ``_2D_NOSKYSUB`` file. Default *None*
           writes none. When it is ``frame`` itself, which happens when no sky was subtracted, it is rectified once
 
@@ -143,15 +171,11 @@ class rectified_2d_output:
         **Usage:**
 
         ```python
-        kept = self._rectify_extraction(optimalExtractor, skySubtractedFrame, clippedFraction, unsubtractedFrame)
+        kept = self._rectify_extraction(optimalExtractor, skySubtractedFrame, stackCounts, unsubtractedFrame)
         ```
         """
         from soxspipe.commonutils.log_wavelength_grid import grid_step_kms
-        from soxspipe.commonutils.rectified_frame import (
-            RectifiedExtraction,
-            build_full_slit_transformer,
-            rectify_orders,
-        )
+        from soxspipe.commonutils.rectified_frame import RectifiedExtraction, build_full_slit_transformer
         from soxspipe.commonutils.response_basis import dispersion_binning
 
         if not self._rectified_2d_wanted():
@@ -170,13 +194,7 @@ class rectified_2d_output:
             extractor.skyShiftsNm,
             extractor.skyCorrections,
         )
-        skySubtracted = rectify_orders(transformer, frame, clippedFraction)
-        if unsubtractedFrame is None:
-            noSkySub = None
-        elif unsubtractedFrame is frame:
-            noSkySub = skySubtracted
-        else:
-            noSkySub = rectify_orders(transformer, unsubtractedFrame, clippedFraction)
+        skySubtracted, noSkySub = _rectify_frames(transformer, frame, unsubtractedFrame, stackCounts)
         return RectifiedExtraction(skySubtracted, noSkySub, stepKms, transformer.slitGridStepArcsec)
 
     def _merge_rectified(
@@ -210,17 +228,20 @@ class rectified_2d_output:
             return None
 
     @contextmanager
-    def _rectifying_extractions(self, clippedFraction: np.ndarray | None) -> Iterator[RectifyRequest]:
+    def _rectifying_extractions(
+        self, stackCounts: StackCounts | None
+    ) -> Iterator[Callable[[], tuple[RectifiedExtraction, ...]]]:
         """*ask for the 2D spectrum of the flat-fielded A-B (or ON-OFF) extraction made inside the block*
 
         **Key Arguments:**
 
-        - ``clippedFraction`` -- the fraction of the contributing frames the clips of the extracted frame removed, or
-          *None* when no stack did
+        - ``stackCounts`` -- the frames the clips of the extracted frame removed and the frames that contributed at each
+          pixel, or *None* when the frame is not a stack
 
         **Return:**
 
-        - ``request`` -- the ``RectifyRequest``. Its ``extraction`` holds the rectified orders when the block ends
+        - ``kept`` -- a function that returns the rectified orders of the extraction once the block has ended: one
+          extraction, or none when the extraction was not rectified
 
         **Raises:**
 
@@ -229,18 +250,23 @@ class rectified_2d_output:
         **Usage:**
 
         ```python
-        with self._rectifying_extractions(clippedFraction) as request:
+        with self._rectifying_extractions(stackCounts) as kept:
             spectra = self.process_single_ab_nodding_cycle(...)
+        rectified = self._merge_rectified(kept(), orderJoins)
         ```
         """
         if self._rectify_request is not None:
             raise RuntimeError("A request for the 2D spectrum is already open: requests do not nest.")
-        request = RectifyRequest(clippedFraction)
-        self._rectify_request = request
+        self._rectify_request = RectifyRequest(stackCounts)
+        closed: RectifyRequest | None = None
+
+        def kept() -> tuple[RectifiedExtraction, ...]:
+            return () if closed is None or closed.extraction is None else (closed.extraction,)
+
         try:
-            yield request
+            yield kept
         finally:
-            self._rectify_request = None
+            closed, self._rectify_request = self._rectify_request, None
 
     def _keep_requested_extraction(self, extractor: extractor_geometry, frame: CCDData) -> None:
         """*keep the rectified orders of an extraction on the open request, if there is one*
@@ -259,39 +285,9 @@ class rectified_2d_output:
             return
         if request.extraction is not None:
             raise RuntimeError("A second extraction was kept on one request for the 2D spectrum.")
-        request.extraction = self._rectify_extraction(extractor, frame, request.clippedFraction)
-
-    def _merge_requested_rectified(self, request: RectifyRequest, orderJoins: Mapping[str, float] | None) -> None:
-        """*merge the extraction of a closed request at the joins of the 1D stack, for ``produce_product`` to write*
-
-        Sets ``self.rectifiedMerged``.
-
-        **Key Arguments:**
-
-        - ``request`` -- the request that was open around the extractions
-        - ``orderJoins`` -- the joins the 1D stack returned
-        """
-        kept = [] if request.extraction is None else [request.extraction]
-        self.rectifiedMerged = self._merge_rectified(kept, orderJoins)
-
-    def _take_rectified_merged(self) -> RectifiedMergedSet | None:
-        """*the merged counts the stacked pair kept, which are forgotten once taken*
-
-        **Return:**
-
-        - ``merged`` -- the merged counts, or *None* when the recipe kept none
-        """
-        merged, self.rectifiedMerged = self.rectifiedMerged, None
-        return merged
-
-    def _note_rectified_calibration(self, fluxCalibrator: flux_calibration) -> None:
-        """*remember the flux calibration of the 1D spectrum, so the 2D spectrum is calibrated with the same*
-
-        **Key Arguments:**
-
-        - ``fluxCalibrator`` -- the ``flux_calibration`` that has just calibrated the 1D spectrum
-        """
-        self.rectifiedCalibrator = fluxCalibrator
+        self._rectify_request = replace(
+            request, extraction=self._rectify_extraction(extractor, frame, request.stackCounts)
+        )
 
     def _write_rectified_2d_products(self: rectifying_host, merged: RectifiedMergedSet | None) -> None:
         """*calibrate the merged 2D counts, write them beside the merged spectrum and record them as products*
@@ -308,6 +304,33 @@ class rectified_2d_output:
 
         - ``RuntimeError`` -- if a request for the 2D spectrum is still open
         """
+        if self._rectify_request is not None:
+            raise RuntimeError("The 2D spectrum was written inside an open request: write it after the extractions.")
+        calibrator, self.rectifiedCalibrator = self.rectifiedCalibrator, None
+        if merged is None:
+            return
+        calibration = None if calibrator is None else calibrator.rectified_calibration()
+        kinds = ((True, merged.skySubtracted), (False, merged.noSkySub))
+        for isSkySubtracted, counts in kinds:
+            if counts is not None:
+                self._write_rectified_2d_file(isSkySubtracted, counts, merged, calibration)
+
+    def _write_rectified_2d_file(
+        self: rectifying_host,
+        isSkySubtracted: bool,
+        counts: RectifiedMerged,
+        merged: RectifiedMergedSet,
+        calibration: RectifiedCalibration | None,
+    ) -> None:
+        """*calibrate one merged frame, write it as a 2D file and record it as a product*
+
+        **Key Arguments:**
+
+        - ``isSkySubtracted`` -- *True* for the sky-subtracted frame, *False* for the frame before sky subtraction
+        - ``counts`` -- the merged counts of the frame
+        - ``merged`` -- the merged set the frame is from, which gives the grid step and the slit step
+        - ``calibration`` -- what the 1D flux calibration used, or *None* for a run with no response
+        """
         from astropy.io import fits
 
         from soxspipe.commonutils.fits_headers import set_header_card
@@ -316,35 +339,24 @@ class rectified_2d_output:
         from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
         from soxspipe.commonutils.toolkit import utcnow_string
 
-        if self._rectify_request is not None:
-            raise RuntimeError("The 2D spectrum was written inside an open request: write it after the extractions.")
-        calibrator, self.rectifiedCalibrator = self.rectifiedCalibrator, None
-        if merged is None:
-            return
-        calibration = None if calibrator is None else calibrator.rectified_calibration()
         stem = self.filenameTemplate.removesuffix(".fits")
-        spectrumPath = f"{self.productDir}/{stem}{SPECTRUM_SUFFIX}.fits"
-        kinds = ((True, merged.skySubtracted), (False, merged.noSkySub))
-        for isSkySubtracted, counts in kinds:
-            if counts is None:
-                continue
-            header = fits.getheader(spectrumPath, 0)
-            set_header_card(
-                header, self.kw("PRO_CATG"), rectified_2d_pro_catg(self.arm, isSkySubtracted), "Product category"
-            )
-            fileName = rectified_2d_file_name(stem, isSkySubtracted)
-            filePath = f"{self.productDir}/{fileName}"
-            spectrum = calibrate_rectified(counts, calibration, self.log)
-            write_rectified_spectrum(
-                spectrum, header, filePath, merged.stepKms, merged.slitStepArcsec, self.barycentricCorrection
-            )
-            kind = "" if isSkySubtracted else " before sky subtraction"
-            self.add_product(
-                productLabel=rectified_2d_label(isSkySubtracted),
-                fileName=fileName,
-                filePath=filePath,
-                productDesc=f"Rectified 2D spectrum{kind}: FLUX, ERR and QUAL images on a log-wavelength by slit grid",
-                reductionDateUtc=utcnow_string(),
-                fileType="FITS",
-                label="PROD",
-            )
+        header = fits.getheader(f"{self.productDir}/{stem}{SPECTRUM_SUFFIX}.fits", 0)
+        set_header_card(
+            header, self.kw("PRO_CATG"), rectified_2d_pro_catg(self.arm, isSkySubtracted), "Product category"
+        )
+        fileName = rectified_2d_file_name(stem, isSkySubtracted)
+        filePath = f"{self.productDir}/{fileName}"
+        spectrum = calibrate_rectified(counts, calibration, self.log)
+        write_rectified_spectrum(
+            spectrum, header, filePath, merged.stepKms, merged.slitStepArcsec, self.barycentricCorrection
+        )
+        kind = "" if isSkySubtracted else " before sky subtraction"
+        self.add_product(
+            productLabel=rectified_2d_label(isSkySubtracted),
+            fileName=fileName,
+            filePath=filePath,
+            productDesc=f"Rectified 2D spectrum{kind}: FLUX, ERR and QUAL images on a log-wavelength by slit grid",
+            reductionDateUtc=utcnow_string(),
+            fileType="FITS",
+            label="PROD",
+        )

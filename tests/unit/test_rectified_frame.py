@@ -13,7 +13,8 @@ from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
-from soxspipe.commonutils.rectified_frame import clipped_fraction_of_stacks, rectify_frame
+from soxspipe.commonutils.rectified_frame import merge_extracted_orders, rectify_orders
+from soxspipe.commonutils.stack_counts import StackCounts
 from tests.unit._full_slit_scene import (
     DETECTOR_COLUMNS,
     DETECTOR_PARAMS,
@@ -55,6 +56,11 @@ def _frame(flux: float = COUNTS, mask: np.ndarray | None = None) -> CCDData:
     )
 
 
+def _rectify_and_merge(transformer, frame: CCDData, joins, stackCounts: StackCounts | None = None, orderNumbers=None):
+    """Rectify a frame and merge its orders at the given joins, as a recipe does in two steps."""
+    return merge_extracted_orders(rectify_orders(transformer, frame, stackCounts), joins, STEP_KMS, orderNumbers)
+
+
 def _bin_of(merged: object, wavelength: float) -> int:
     return int(np.argmin(np.abs(merged.wavelength - wavelength)))
 
@@ -66,7 +72,7 @@ def test_the_merged_frame_has_one_row_for_each_step_of_the_slit_and_data_only_wh
     transformer = full_slit_transformer()
 
     # ACT
-    merged = rectify_frame(transformer, _frame(), JOINS, STEP_KMS)
+    merged = _rectify_and_merge(transformer, _frame(), JOINS)
 
     # ASSERT: ORDER 10 AND ORDER 11 HOLD FLUX, THE GAP BETWEEN THEM HOLDS NONE
     assert merged.flux.shape == (SLIT_ROWS, len(merged.wavelength))
@@ -87,7 +93,7 @@ def test_a_bad_pixel_sets_the_masked_pixel_bit_of_the_cells_it_falls_in_and_no_o
     transformer = full_slit_transformer()
 
     # ACT
-    merged = rectify_frame(transformer, _frame(mask=mask), JOINS, STEP_KMS)
+    merged = _rectify_and_merge(transformer, _frame(mask=mask), JOINS)
 
     # ASSERT
     flagged = ((merged.qual & QUAL_MASKED_PIXEL) > 0)[:, merged.wavelength < 550.0]
@@ -96,15 +102,18 @@ def test_a_bad_pixel_sets_the_masked_pixel_bit_of_the_cells_it_falls_in_and_no_o
     assert not ((merged.qual & QUAL_STACK_REJECTED) > 0).any()
 
 
-def _fraction_at_one_pixel(fraction: float) -> np.ndarray:
-    """Return a clipped-fraction image that is zero but for a block of pixels at 501.0 nm in order 10.
+FRAMES = 4
+
+
+def _counts_at_one_block(clipped: float) -> StackCounts:
+    """Return the counts of a stack of four frames that clipped ``clipped`` of them in a block of pixels at 501.0 nm.
 
     A cell of order 10 is one detector row wide on this map, but its edges cut through pixel centres, so it is half of
     each of two rows. The block is four rows by three columns, so some cells lie wholly inside it.
     """
     image = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS))
-    image[16:20, 9:12] = fraction
-    return image
+    image[16:20, 9:12] = clipped
+    return StackCounts(image, np.full(image.shape, float(FRAMES)))
 
 
 def test_a_cell_is_stack_rejected_when_more_than_half_of_its_contributing_frames_were_clipped(
@@ -114,7 +123,7 @@ def test_a_cell_is_stack_rejected_when_more_than_half_of_its_contributing_frames
     transformer = full_slit_transformer()
 
     # ACT
-    merged = rectify_frame(transformer, _frame(), JOINS, STEP_KMS, clippedFraction=_fraction_at_one_pixel(0.75))
+    merged = _rectify_and_merge(transformer, _frame(), JOINS, _counts_at_one_block(3.0))
 
     # ASSERT: BIT 8 ONLY, AND ONLY NEXT TO THE PIXEL
     flagged = ((merged.qual & QUAL_STACK_REJECTED) > 0)[:, merged.wavelength < 550.0]
@@ -128,24 +137,25 @@ def test_a_cell_that_is_half_a_clipped_pixel_is_not_stack_rejected(full_slit_tra
     # PIXEL AND ITS UNCLIPPED NEIGHBOUR, ABOUT 0.375, WHICH IS NOT MORE THAN HALF
     transformer = full_slit_transformer()
     image = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS))
-    image[18, 10] = 0.75
+    image[18, 10] = 3.0
+    counts = StackCounts(image, np.full(image.shape, float(FRAMES)))
 
     # ACT
-    merged = rectify_frame(transformer, _frame(), JOINS, STEP_KMS, clippedFraction=image)
+    merged = _rectify_and_merge(transformer, _frame(), JOINS, counts)
 
     # ASSERT
     assert not ((merged.qual & QUAL_STACK_REJECTED) > 0).any()
 
 
-@pytest.mark.parametrize("fraction", [0.25, 0.5])
+@pytest.mark.parametrize("clipped", [1.0, 2.0])
 def test_a_cell_is_not_stack_rejected_when_half_or_fewer_of_its_contributing_frames_were_clipped(
-    full_slit_transformer, fraction: float
+    full_slit_transformer, clipped: float
 ) -> None:
     # ARRANGE: ONE OF FOUR FRAMES, AND TWO OF FOUR, WERE CLIPPED. "MORE THAN HALF" LEAVES BOTH UNFLAGGED
     transformer = full_slit_transformer()
 
     # ACT
-    merged = rectify_frame(transformer, _frame(), JOINS, STEP_KMS, clippedFraction=_fraction_at_one_pixel(fraction))
+    merged = _rectify_and_merge(transformer, _frame(), JOINS, _counts_at_one_block(clipped))
 
     # ASSERT
     assert not ((merged.qual & QUAL_STACK_REJECTED) > 0).any()
@@ -155,11 +165,12 @@ def test_a_cell_takes_the_area_weighted_mean_of_the_clipped_fractions_of_its_pix
     # ARRANGE: EVERY FRAME WAS CLIPPED IN SIX ROWS OF PIXELS AND NONE ELSEWHERE. A CELL ON THE EDGE OF THE BLOCK IS HALF
     # CLIPPED AND HALF NOT, SO ITS MEAN IS EXACTLY HALF, WHICH IS NOT MORE THAN HALF
     transformer = full_slit_transformer()
-    fraction = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS))
-    fraction[16:22, :] = 1.0
+    clipped = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS))
+    clipped[16:22, :] = float(FRAMES)
+    counts = StackCounts(clipped, np.full(clipped.shape, float(FRAMES)))
 
     # ACT
-    merged = rectify_frame(transformer, _frame(), JOINS, STEP_KMS, clippedFraction=fraction)
+    merged = _rectify_and_merge(transformer, _frame(), JOINS, counts)
 
     # ASSERT: THE CELLS INSIDE THE BLOCK ARE FLAGGED AND THE EDGE CELLS ARE NOT: ABOUT FIVE SLIT ROWS OF THE SIX
     flagged = ((merged.qual & QUAL_STACK_REJECTED) > 0)[:, merged.wavelength < 550.0]
@@ -173,10 +184,14 @@ def test_a_transformer_serves_two_frames_without_the_first_frames_flags_leaking_
     flagged = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
     flagged[18, 10] = True
     transformer = full_slit_transformer()
-    first = rectify_frame(transformer, _frame(mask=flagged), JOINS, STEP_KMS, clippedFraction=flagged)
+    block = np.zeros(flagged.shape)
+    block[16:22, :] = float(FRAMES)
+    first = _rectify_and_merge(
+        transformer, _frame(mask=flagged), JOINS, StackCounts(block, np.full(block.shape, float(FRAMES)))
+    )
 
     # ACT
-    second = rectify_frame(transformer, _frame(), JOINS, STEP_KMS)
+    second = _rectify_and_merge(transformer, _frame(), JOINS)
 
     # ASSERT
     assert (first.qual & (QUAL_MASKED_PIXEL | QUAL_STACK_REJECTED)).any()
@@ -188,7 +203,7 @@ def test_the_error_of_a_cell_is_the_squared_weight_sum_of_the_pixel_variances(fu
     transformer = full_slit_transformer()
 
     # ACT
-    merged = rectify_frame(transformer, _frame(), JOINS, STEP_KMS)
+    merged = _rectify_and_merge(transformer, _frame(), JOINS)
 
     # ASSERT: A CELL OF ORDER 10 IS ONE FULL PIXEL (0.5 ARCSEC, 0.1 NM), SO ITS VARIANCE IS ONE PIXEL VARIANCE OR LESS
     # AFTER THE LOG-GRID RESAMPLING AVERAGES NEIGHBOURS
@@ -203,7 +218,7 @@ def test_joins_that_do_not_chain_the_orders_of_the_frame_raise_a_value_error(ful
 
     # ACT, ASSERT
     with pytest.raises(ValueError, match="12"):
-        rectify_frame(transformer, _frame(), {"12-10": 550.0}, STEP_KMS)
+        _rectify_and_merge(transformer, _frame(), {"12-10": 550.0})
 
 
 def test_no_joins_with_several_orders_raise_a_value_error(full_slit_transformer) -> None:
@@ -212,7 +227,7 @@ def test_no_joins_with_several_orders_raise_a_value_error(full_slit_transformer)
 
     # ACT, ASSERT
     with pytest.raises(ValueError, match="no order join"):
-        rectify_frame(transformer, _frame(), {}, STEP_KMS)
+        _rectify_and_merge(transformer, _frame(), {})
 
 
 def test_the_orders_of_the_joins_alone_are_merged_when_the_transformer_holds_more(full_slit_transformer) -> None:
@@ -220,81 +235,11 @@ def test_the_orders_of_the_joins_alone_are_merged_when_the_transformer_holds_mor
     transformer = full_slit_transformer()
 
     # ACT
-    merged = rectify_frame(transformer, _frame(), {}, STEP_KMS, orderNumbers=[10])
+    merged = _rectify_and_merge(transformer, _frame(), {}, orderNumbers=[10])
 
     # ASSERT
     assert (merged.flux[:, _bin_of(merged, 501.5)] > 0).all()
     assert merged.wavelength.max() < 504.0
-
-
-def _small_frame() -> CCDData:
-    """Return a 4 by 4 frame with no mask."""
-    return CCDData(np.ones((4, 4)), unit=u.electron, mask=np.zeros((4, 4), dtype=bool))
-
-
-def _stack(clipped: dict[tuple[int, int], int], frames: int = 4, masked: tuple[tuple[int, int], ...] = ()) -> CCDData:
-    """Return a stack of ``frames`` frames with its counts, and ``masked`` pixels that a mask left out of one frame."""
-    stack = _small_frame()
-    count = np.zeros((4, 4), dtype=np.uint16)
-    for position, number in clipped.items():
-        count[position] = number
-    contributing = np.full((4, 4), frames, dtype=np.uint16)
-    for position in masked:
-        contributing[position] -= 1
-    stack.clippedCount = count
-    stack.contributingCount = contributing
-    return stack
-
-
-def test_the_clipped_fraction_of_a_stack_is_its_clipped_frames_over_its_contributing_frames() -> None:
-    # ARRANGE: AT (0, 0) 3 OF 4 FRAMES WERE CLIPPED. AT (1, 1) 1 OF 3 THAT CONTRIBUTED, A MASK HAVING LEFT ONE OUT
-    stack = _stack({(0, 0): 3, (1, 1): 1}, masked=((1, 1),))
-
-    # ACT
-    fraction = clipped_fraction_of_stacks([stack])
-
-    # ASSERT: THE FRAME THAT AN INPUT MASK LEFT OUT DOES NOT COUNT AS CONTRIBUTING
-    assert fraction[0, 0] == pytest.approx(0.75)
-    assert fraction[1, 1] == pytest.approx(1 / 3)
-    assert fraction[2, 2] == 0.0
-    assert fraction.dtype == np.float32
-
-
-def test_the_two_stacks_of_a_pair_pool_their_clipped_and_contributing_frames() -> None:
-    # ARRANGE: THE A STACK CLIPPED 2 OF 4 FRAMES AT (0, 0), THE B STACK 1 OF 2 THERE, SO THE PAIR CLIPPED 3 OF 6
-    first = _stack({(0, 0): 2, (3, 3): 4})
-    second = _stack({(0, 0): 1, (2, 2): 2}, frames=2)
-
-    # ACT
-    fraction = clipped_fraction_of_stacks([first, second])
-
-    # ASSERT: ONE RULE FOR THE A-B FRAME: CLIPPED FRAMES OVER ALL THE FRAMES OF BOTH STACKS
-    assert fraction[0, 0] == pytest.approx(0.5)
-    assert fraction[3, 3] == pytest.approx(4 / 6)
-    assert fraction[2, 2] == pytest.approx(2 / 6)
-
-
-def test_a_stack_of_one_frame_adds_one_unclipped_contributing_frame_where_it_is_not_masked() -> None:
-    # ARRANGE: THE B SIDE IS ONE FRAME, WHICH CARRIES NO COUNT AND IS MASKED AT (0, 0)
-    first = _stack({(0, 0): 3, (1, 1): 2})
-    single = _small_frame()
-    single.mask[0, 0] = True
-
-    # ACT
-    fraction = clipped_fraction_of_stacks([first, single])
-
-    # ASSERT: AT (1, 1) 2 OF 5 FRAMES, AT (0, 0) 3 OF 4 BECAUSE THE SINGLE FRAME IS MASKED THERE
-    assert fraction[1, 1] == pytest.approx(2 / 5)
-    assert fraction[0, 0] == pytest.approx(3 / 4)
-
-
-def test_the_clipped_fraction_is_none_when_no_frame_was_stacked() -> None:
-    # ARRANGE: A SINGLE FRAME CARRIES NO COUNT
-    single = _small_frame()
-
-    # ACT, ASSERT
-    assert clipped_fraction_of_stacks([single, single]) is None
-    assert clipped_fraction_of_stacks([]) is None
 
 
 def _merged_counts() -> object:
@@ -395,65 +340,85 @@ def alignment_scene(tmp_path):
     return scene, build_two_d_map_images(scene.wavelength, scene.slit, scene.orderMap)
 
 
-def test_a_shifted_frame_averages_the_clipped_fraction_of_the_difference_with_that_of_its_shifted_copy(
-    alignment_scene,
-) -> None:
-    # ARRANGE: ONE PIXEL OF ORDER 1 (ROW 300, COLUMN 40) HAD ALL ITS FRAMES CLIPPED. THE B-A HALF IS SHIFTED 3 PIXELS
-    from soxspipe.commonutils.rectified_frame import combine_shifted_fractions
+def _fraction(counts: StackCounts) -> np.ndarray:
+    """Return the clipped frames over the contributing frames, 0 where none contributed."""
+    return np.divide(
+        counts.clipped, counts.contributing, out=np.zeros(np.shape(counts.clipped)), where=counts.contributing > 0
+    )
+
+
+def test_a_shifted_frame_pools_the_counts_of_the_difference_with_those_of_its_shifted_copy(alignment_scene) -> None:
+    # ARRANGE: ONE PIXEL OF ORDER 1 (ROW 300, COLUMN 40) HAD ALL 4 OF ITS FRAMES CLIPPED. THE B-A HALF IS SHIFTED 3
+    # PIXELS
+    from soxspipe.commonutils.rectified_frame import combine_shifted_counts
     from tests.factories.slit_alignment import PIXEL_ARCSEC
 
     scene, mapImages = alignment_scene
-    fraction = np.zeros(scene.shape, dtype=np.float32)
-    fraction[300, 40] = 1.0
+    clipped = np.zeros(scene.shape, dtype=np.float32)
+    clipped[300, 40] = 4.0
+    counts = StackCounts(clipped, np.full(scene.shape, 4.0, dtype=np.float32))
 
     # ACT
-    combined = combine_shifted_fractions(fraction, {1: 3 * PIXEL_ARCSEC, 2: 0.0, 3: 0.0, 4: 0.0}, mapImages)
+    combined = combine_shifted_counts(counts, {1: 3 * PIXEL_ARCSEC, 2: 0.0, 3: 0.0, 4: 0.0}, mapImages)
 
-    # ASSERT: THE COMBINED FRAME IS THE MEAN OF TWO HALVES. THE PIXEL IS CLIPPED IN ONE HALF AND ITS SHIFTED COPY (3
-    # COLUMNS LOWER) IN THE OTHER, SO NEITHER REACHES MORE THAN HALF OF THE FRAMES THAT CONTRIBUTE
-    assert combined[300, 40] == pytest.approx(0.5, abs=0.05)
-    window = combined[295:306, 30:45]
-    assert window.max() <= 0.5 + 0.05
-    assert combined.sum() < 5
+    # ASSERT: THE PIXEL IS CLIPPED IN ONE HALF AND ITS SHIFTED COPY IN THE OTHER IS NOT, SO 4 OF 8 FRAMES, NOT MORE
+    # THAN HALF
+    fraction = _fraction(combined)
+    assert fraction[300, 40] == pytest.approx(0.5, abs=0.05)
+    assert fraction[295:306, 30:45].max() <= 0.5 + 0.05
+    assert fraction.sum() < 5
+
+
+def test_the_halves_of_a_shifted_frame_pool_by_frames_not_by_the_mean_of_their_fractions(alignment_scene) -> None:
+    # ARRANGE: THE PIXEL CLIPPED 4 OF 4 FRAMES, BUT THE PIXEL 3 AWAY THAT THE SHIFT BRINGS ON TOP OF IT HAD 12 FRAMES
+    # AND
+    # CLIPPED NONE. THE MEAN OF THE TWO FRACTIONS WOULD BE 0.5, BUT THE FRAMES ARE 4 OF 16
+    from soxspipe.commonutils.rectified_frame import combine_shifted_counts
+    from tests.factories.slit_alignment import PIXEL_ARCSEC
+
+    scene, mapImages = alignment_scene
+    clipped = np.zeros(scene.shape, dtype=np.float32)
+    contributing = np.full(scene.shape, 12.0, dtype=np.float32)
+    clipped[300, 40] = 4.0
+    contributing[300, 40] = 4.0
+    counts = StackCounts(clipped, contributing)
+
+    # ACT
+    combined = combine_shifted_counts(counts, {1: 3 * PIXEL_ARCSEC, 2: 0.0, 3: 0.0, 4: 0.0}, mapImages)
+
+    # ASSERT
+    assert combined.clipped[300, 40] / combined.contributing[300, 40] == pytest.approx(4 / 16, abs=0.03)
 
 
 def test_a_pixel_clipped_in_every_frame_of_both_halves_stays_over_half_after_the_shift(alignment_scene) -> None:
     # ARRANGE: EVERY PIXEL IS CLIPPED IN ALL ITS FRAMES, INCLUDING THOSE WHOSE SHIFTED SOURCE IS OFF THE ORDER
-    from soxspipe.commonutils.rectified_frame import combine_shifted_fractions
+    from soxspipe.commonutils.rectified_frame import combine_shifted_counts
     from tests.factories.slit_alignment import PIXEL_ARCSEC
 
     scene, mapImages = alignment_scene
-    fraction = np.ones(scene.shape, dtype=np.float32)
+    counts = StackCounts(np.full(scene.shape, 4.0, dtype=np.float32), np.full(scene.shape, 4.0, dtype=np.float32))
 
     # ACT
-    combined = combine_shifted_fractions(fraction, {1: 3 * PIXEL_ARCSEC, 2: -0.4, 3: 0.0, 4: 1.1}, mapImages)
+    combined = combine_shifted_counts(counts, {1: 3 * PIXEL_ARCSEC, 2: -0.4, 3: 0.0, 4: 1.1}, mapImages)
 
-    # ASSERT: A PIXEL WHOSE SHIFTED SOURCE IS OFF THE ORDER HAS NO SECOND HALF, SO IT KEEPS ITS OWN FRACTION
-    np.testing.assert_allclose(combined, 1.0, atol=1e-5)
+    # ASSERT: A PIXEL WHOSE SHIFTED SOURCE IS OFF THE ORDER HAS NO SECOND HALF, SO IT KEEPS ITS OWN COUNTS
+    np.testing.assert_allclose(_fraction(combined), 1.0, atol=1e-5)
 
 
-def test_a_shift_gives_no_clipped_fraction_where_nothing_was_clipped(alignment_scene) -> None:
+def test_a_shift_gives_no_clipped_frames_where_nothing_was_clipped(alignment_scene) -> None:
     # ARRANGE
-    from soxspipe.commonutils.rectified_frame import combine_shifted_fractions
+    from soxspipe.commonutils.rectified_frame import combine_shifted_counts
     from tests.factories.slit_alignment import PIXEL_ARCSEC
 
     scene, mapImages = alignment_scene
+    counts = StackCounts(np.zeros(scene.shape, dtype=np.float32), np.full(scene.shape, 4.0, dtype=np.float32))
 
     # ACT
-    combined = combine_shifted_fractions(
-        np.zeros(scene.shape, dtype=np.float32), {1: 3 * PIXEL_ARCSEC, 2: -0.4, 3: 0.0, 4: 1.1}, mapImages
-    )
+    combined = combine_shifted_counts(counts, {1: 3 * PIXEL_ARCSEC, 2: -0.4, 3: 0.0, 4: 1.1}, mapImages)
 
     # ASSERT
-    assert not combined.any()
-
-
-def test_no_clipped_fraction_stays_none_through_a_shift() -> None:
-    # ARRANGE
-    from soxspipe.commonutils.rectified_frame import combine_shifted_fractions
-
-    # ACT, ASSERT
-    assert combine_shifted_fractions(None, {1: 0.5}, object()) is None
+    assert not combined.clipped.any()
+    assert (combined.contributing >= 4.0 - 1e-5).all()
 
 
 def test_the_only_order_of_a_frame_is_merged_when_the_1d_merge_had_no_join(full_slit_transformer) -> None:
@@ -463,30 +428,11 @@ def test_the_only_order_of_a_frame_is_merged_when_the_1d_merge_had_no_join(full_
     transformer = full_slit_transformer(orderPixelTable=pd.DataFrame({"order": [10]}))
 
     # ACT
-    merged = rectify_frame(transformer, _frame(), {}, STEP_KMS)
+    merged = _rectify_and_merge(transformer, _frame(), {})
 
     # ASSERT
     assert (merged.flux[:, _bin_of(merged, 501.5)] > 0).all()
     assert merged.wavelength.max() < 504.0
-
-
-def test_the_rectified_orders_merged_later_equal_the_frame_merged_at_once(full_slit_transformer) -> None:
-    # ARRANGE
-    from soxspipe.commonutils.rectified_frame import merge_extracted_orders, rectify_orders
-
-    transformer = full_slit_transformer()
-    rejected = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
-    rejected[18, 10] = True
-
-    # ACT
-    orders = rectify_orders(transformer, _frame(), rejected)
-    later = merge_extracted_orders(orders, JOINS, STEP_KMS)
-
-    # ASSERT: THE JOINS ARE NOT NEEDED UNTIL THE MERGE, SO THE 1D STACK'S FINAL JOINS CAN BE USED
-    atOnce = rectify_frame(transformer, _frame(), JOINS, STEP_KMS, clippedFraction=rejected)
-    assert sorted(orders) == [10, 11]
-    np.testing.assert_array_equal(later.flux, atOnce.flux)
-    np.testing.assert_array_equal(later.qual, atOnce.qual)
 
 
 def test_the_orders_are_cut_at_the_joins_given_at_the_merge(full_slit_transformer) -> None:
@@ -543,7 +489,14 @@ def test_a_frame_with_no_mask_takes_the_mask_of_the_sky_subtracted_frame() -> No
     assert kept.mask.sum() == 1
 
 
-def _merged_row(flux: list[float], variance: list[float], qual: list[int], firstIndex: int = 0) -> object:
+def _merged_row(
+    flux: list[float],
+    variance: list[float],
+    qual: list[int],
+    firstIndex: int = 0,
+    clipped: list[float] | None = None,
+    contributing: list[float] | None = None,
+) -> object:
     from soxspipe.commonutils.log_wavelength_grid import grid_wavelength
     from soxspipe.commonutils.rectified_spectrum import RectifiedMerged
 
@@ -554,6 +507,8 @@ def _merged_row(flux: list[float], variance: list[float], qual: list[int], first
         variance=np.array([variance], dtype=float),
         qual=np.array([qual], dtype=np.int32),
         joinWavelengths=(),
+        clippedFrames=None if clipped is None else np.array([clipped], dtype=float),
+        contributingFrames=None if contributing is None else np.array([contributing], dtype=float),
     )
 
 
@@ -571,9 +526,10 @@ def test_the_mean_of_two_positions_has_the_mean_flux_and_the_variance_of_a_mean(
     np.testing.assert_allclose(mean.flux, [[20.0, 30.0]])
     np.testing.assert_allclose(mean.variance, [[3.0, 3.0]])
     assert (mean.qual == 0).all()
+    assert mean.clippedFrames is None
 
 
-def test_the_mean_leaves_out_a_position_with_no_data_and_flags_the_cell_as_stack_rejected() -> None:
+def test_the_mean_leaves_out_a_position_with_no_data_and_does_not_flag_the_cell_for_that_alone() -> None:
     # ARRANGE: THE SECOND POSITION HAS NO DATA IN THE FIRST CELL, AND NEITHER HAS ANY IN THE SECOND
     from soxspipe.commonutils.rectified_frame import mean_merged
 
@@ -583,14 +539,60 @@ def test_the_mean_leaves_out_a_position_with_no_data_and_flags_the_cell_as_stack
     # ACT
     mean = mean_merged([first, second], STEP_KMS)
 
-    # ASSERT: ONE CONTRIBUTOR GIVES ITS OWN VALUES AND BITS PLUS BIT 8, NONE GIVES BIT 1 ALONE, TWO GIVE THE MEAN
+    # ASSERT: ONE CONTRIBUTOR GIVES ITS OWN VALUES AND BITS, NONE GIVES BIT 1 ALONE, TWO GIVE THE MEAN. A POSITION
+    # THAT IS NOT THERE IS NOT A CLIPPED FRAME
     assert mean.flux[0, 0] == 10.0
     assert mean.variance[0, 0] == 4.0
-    assert mean.qual[0, 0] == QUAL_MASKED_PIXEL | QUAL_STACK_REJECTED
+    assert mean.qual[0, 0] == QUAL_MASKED_PIXEL
     assert mean.flux[0, 1] == 0.0
     assert mean.qual[0, 1] == QUAL_NO_DATA
     assert mean.flux[0, 2] == 6.0
     assert mean.qual[0, 2] == 0
+
+
+def test_the_clipped_and_contributing_frames_of_the_positions_pool_before_the_majority_test() -> None:
+    # ARRANGE: IN CELL 0 POSITION A CLIPPED 3 OF 4 FRAMES AND B NONE OF 4: 3 OF 8. IN CELL 1 B CLIPPED 2 OF 4: 5 OF 8
+    from soxspipe.commonutils.rectified_frame import mean_merged
+
+    first = _merged_row([1.0, 1.0], [1.0, 1.0], [0, 0], clipped=[3.0, 3.0], contributing=[4.0, 4.0])
+    second = _merged_row([1.0, 1.0], [1.0, 1.0], [0, 0], clipped=[0.0, 2.0], contributing=[4.0, 4.0])
+
+    # ACT
+    mean = mean_merged([first, second], STEP_KMS)
+
+    # ASSERT: ONE POSITION OVER HALF DOES NOT FLAG THE CELL, AND THE POOLED FRAMES OVER HALF DO. THE MEAN HOLDS THE SUMS
+    assert not mean.qual[0, 0] & QUAL_STACK_REJECTED
+    assert mean.qual[0, 1] & QUAL_STACK_REJECTED
+    np.testing.assert_allclose(mean.clippedFrames, [[3.0, 5.0]])
+    np.testing.assert_allclose(mean.contributingFrames, [[8.0, 8.0]])
+
+
+def test_a_position_that_is_not_in_a_cell_adds_none_of_its_frames_to_the_pool() -> None:
+    # ARRANGE: B HAS NO DATA IN CELL 0, THOUGH ITS COUNTS THERE ARE 4 OF 4. A CLIPPED 1 OF 4
+    from soxspipe.commonutils.rectified_frame import mean_merged
+
+    first = _merged_row([5.0], [1.0], [0], clipped=[1.0], contributing=[4.0])
+    second = _merged_row([0.0], [0.0], [QUAL_NO_DATA], clipped=[4.0], contributing=[4.0])
+
+    # ACT
+    mean = mean_merged([first, second], STEP_KMS)
+
+    # ASSERT
+    assert mean.qual[0, 0] == 0
+    np.testing.assert_allclose(mean.clippedFrames, [[1.0]])
+    np.testing.assert_allclose(mean.contributingFrames, [[4.0]])
+
+
+def test_positions_with_counts_for_only_some_of_them_are_refused() -> None:
+    # ARRANGE
+    from soxspipe.commonutils.rectified_frame import mean_merged
+
+    counted = _merged_row([1.0], [1.0], [0], clipped=[0.0], contributing=[4.0])
+    bare = _merged_row([1.0], [1.0], [0])
+
+    # ACT, ASSERT
+    with pytest.raises(ValueError, match="every position"):
+        mean_merged([counted, bare], STEP_KMS)
 
 
 def test_the_mean_of_one_position_is_that_position() -> None:
@@ -617,7 +619,7 @@ def test_the_extractions_of_two_positions_merge_with_the_joins_of_the_stack_and_
     merged = merge_extractions(positions, JOINS)
 
     # ASSERT: THE MEAN OF THE TWO LEVELS, AND NO FRAME BEFORE SKY SUBTRACTION
-    single = rectify_frame(transformer, _frame(9.0), JOINS, STEP_KMS)
+    single = _rectify_and_merge(transformer, _frame(9.0), JOINS)
     np.testing.assert_allclose(merged.skySubtracted.flux, single.flux)
     assert merged.noSkySub is None
     assert merged.stepKms == STEP_KMS

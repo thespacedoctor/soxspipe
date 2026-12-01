@@ -14,7 +14,6 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from soxspipe.commonutils.on_target_frames import without_untraced_positions
-from soxspipe.commonutils.rectified_frame import clipped_fraction_of_stacks
 from soxspipe.commonutils.spectrum_names import SPECTRUM_TABLE_LABEL
 
 if TYPE_CHECKING:
@@ -22,6 +21,7 @@ if TYPE_CHECKING:
 
     from soxspipe.commonutils.rectified_frame import RectifiedExtraction
     from soxspipe.commonutils.slit_alignment import two_d_map_images
+    from soxspipe.commonutils.stack_counts import CountedStack, StackCounts
 
 
 class reduction_inputs(NamedTuple):
@@ -76,8 +76,8 @@ class position_stack(NamedTuple):
     """The stacks of the frames of one nod position, with the pixels of the slit that not every frame covers.
 
     ``frameNames`` are the file names of the position's frames, which identify them in the on-target list (DY-2356).
-    ``clippedFraction`` is the image of the fraction of the contributing frames the sigma clip of the flat-fielded stack
-    removed at each pixel, or *None* (DY-2367).
+    ``stackCounts`` are the frames the sigma clip of the flat-fielded stack removed and the frames that contributed to
+    it at each pixel, or *None* (DY-2367).
     """
 
     position: str
@@ -86,7 +86,7 @@ class position_stack(NamedTuple):
     flattened: Any
     uncovered: np.ndarray
     frameNames: tuple[str, ...] = ()
-    clippedFraction: np.ndarray | None = None
+    stackCounts: StackCounts | None = None
 
 
 class nod_stare_stacking:
@@ -238,14 +238,19 @@ class nod_stare_stacking:
             flatFielded = self._flat_field_nod_frames(alignedFrames, masterFlat)
             alignedFrames.clear()
             flattened = self._stack_aligned_frames(flatFielded)
-        clippedFraction = clipped_fraction_of_stacks([flattened])
         return position_stack(
-            position, objectFrames, notFlattened, flattened, uncovered, tuple(frameNames), clippedFraction
+            position,
+            objectFrames,
+            notFlattened.stack,
+            flattened.stack,
+            uncovered,
+            tuple(frameNames),
+            flattened.counts,
         )
 
-    def _stack_aligned_frames(self, frames: list[Any]) -> Any:
+    def _stack_aligned_frames(self, frames: list[Any]) -> CountedStack:
         """*clip and stack the frames of a nod position, leaving each frame's masked pixels out*"""
-        return self.clip_and_stack(
+        return self.clip_and_stack_with_counts(
             frames=frames,
             recipe="soxs_stare",
             ignore_input_masks=False,
@@ -347,7 +352,7 @@ class nod_stare_stacking:
                 inputs,
                 stack.flattened,
                 stack.uncovered,
-                clippedFraction=stack.clippedFraction,
+                stackCounts=stack.stackCounts,
                 isRectified=isRectified,
             )
             extraction = self._extract_not_flattened_of_standard(extraction)

@@ -53,9 +53,6 @@ os.environ["TERM"] = "vt100"
 # ABSORBS FLOAT NOISE IN THE HEADER VALUES; ANY REAL DIFFERENCE IS A MISMATCH.
 EXPTIME_MATCH_TOLERANCE_SECONDS = 1e-3
 
-# THE TYPE OF THE PER-PIXEL COUNT OF FRAMES A STACK CLIPPED. IT HOLDS A STACK OF UP TO 65535 FRAMES
-CLIPPED_COUNT_TYPE = "uint16"
-
 
 # THE FORMER `imstats` CLOSURE INSIDE `qc_ron`. A MODULE-LEVEL FUNCTION RATHER
 # THAN A METHOD, SO THAT THE READ-OUT-NOISE CALCULATION STAYS AS UNOVERRIDEABLE
@@ -2178,6 +2175,31 @@ class base_recipe:
     def clip_and_stack(self, frames, recipe, ignore_input_masks=False, post_stack_clipping=True):
         """*mean combine input frames after sigma-clipping outlying pixels using a median value with median absolute deviation (mad) as the deviation function*
 
+        This is ``clip_and_stack_with_counts`` for a caller that has no use for the clip counts.
+
+        **Key Arguments:**
+
+        - ``frames`` -- an ImageFileCollection of the frames to stack or a list of CCDData objects
+        - ``recipe`` -- the name of recipe needed to read the correct settings from the yaml files
+        - ``ignore_input_masks`` -- ignore the input masks during clip and stacking? Default *False*
+        - ``post_stack_clipping`` -- allow cross-plane clipping on combined frame. Default *True*
+
+        **Return:**
+
+        - ``combined_frame`` -- the combined master frame (with updated bad-pixel and uncertainty maps)
+
+        **Usage:**
+
+        ```python
+        combined_bias_mean = self.clip_and_stack(
+            frames=self.inputFrames, recipe="soxs_mbias", ignore_input_masks=False, post_stack_clipping=True)
+        ```
+        """
+        return self.clip_and_stack_with_counts(frames, recipe, ignore_input_masks, post_stack_clipping).stack
+
+    def clip_and_stack_with_counts(self, frames, recipe, ignore_input_masks=False, post_stack_clipping=True):
+        """*mean combine input frames after sigma-clipping outlying pixels, and return the stack with its clip counts*
+
         **Key Arguments:**
 
         - ``frames`` -- an ImageFileCollection of the frames to stack or a list of CCDData objects
@@ -2191,29 +2213,36 @@ class base_recipe:
 
         **Return:**
 
-        - ``combined_frame`` -- the combined master frame (with updated bad-pixel and uncertainty maps)
+        - ``stack`` -- the combined master frame (with updated bad-pixel and uncertainty maps)
+        - ``counts`` -- the ``StackCounts`` of the clip: the frames it removed and the frames that contributed at each
+          pixel. A stack of one frame is the frame itself, with no frame clipped
 
         **Usage:**
 
-        This snippet can be used within the recipe code to combine individual (using bias frames as an example):
+        This snippet can be used within the recipe code to combine individual frames and keep the clip counts:
 
         ```python
-        combined_bias_mean = self.clip_and_stack(
-            frames=self.inputFrames, recipe="soxs_mbias", ignore_input_masks=False, post_stack_clipping=True)
+        stack, counts = self.clip_and_stack_with_counts(
+            frames=self.inputFrames, recipe="soxs_stare", ignore_input_masks=True, post_stack_clipping=False)
         ```
         """
         self.log.debug("starting the ``clip_and_stack`` method")
 
         import numpy as np
-        from astropy.stats import sigma_clip
 
         from soxspipe.commonutils.combiner import Combiner
+        from soxspipe.commonutils.stack_counts import (
+            STACK_COUNT_DTYPE,
+            CountedStack,
+            StackCounts,
+            counts_of_single_frame,
+        )
 
         if len(frames) == 1:
             self.log.info(
                 "Only 1 frame was sent to the clip and stack method. Returning the frame with no further processing."
             )
-            return frames[0]
+            return CountedStack(frames[0], counts_of_single_frame(frames[0]))
         if len(frames) == 0:
             self.log.critical("No frames were sent to the clip and stack method. Cannot proceed.")
             raise ValueError("No frames were sent to the clip and stack method.")
@@ -2228,13 +2257,6 @@ class base_recipe:
         # UNPACK SETTINGS
         stacked_clipping_sigma = self.recipeSettings["stacked-clipping-sigma"]
         stacked_clipping_iterations = self.recipeSettings["stacked-clipping-iterations"]
-        if post_stack_clipping:
-            frame_clipping_sigma = self.recipeSettings["frame-clipping-sigma"]
-            frame_clipping_iterations = self.recipeSettings["frame-clipping-iterations"]
-        else:
-            frame_clipping_sigma = None
-            frame_clipping_iterations = None
-
         ccds = self._ccds_for_stacking(frames)
 
         imageType = ccds[0].header[kw("DPR_TYPE")].replace(",", "-")
@@ -2271,10 +2293,9 @@ class base_recipe:
             totalPixels=np.size(combinedMask),
         )
         combined_frame = self._mean_combine_frames(combiner, ccds, combinedMask)
-        # THE STACK CARRIES ITS OWN CLIP COUNT AND THE COUNT OF FRAMES THAT CONTRIBUTED BEFORE THE CLIP. A STACK OF ONE
-        # FRAME IS THE FRAME ITSELF AND CARRIES NEITHER
-        combined_frame.clippedCount = clippedCount.astype(CLIPPED_COUNT_TYPE)
-        combined_frame.contributingCount = contributingCount.astype(CLIPPED_COUNT_TYPE)
+        counts = StackCounts(
+            clipped=clippedCount.astype(STACK_COUNT_DTYPE), contributing=contributingCount.astype(STACK_COUNT_DTYPE)
+        )
 
         # MASSIVE FUDGE - NEED TO CORRECTLY WRITE THE HEADER FOR COMBINED
         # IMAGES
@@ -2285,25 +2306,11 @@ class base_recipe:
             self.log.debug(f"clip_and_stack: `combined_frame.wcs = ccds[0].wcs` failed, continuing: {e}")
 
         if post_stack_clipping:
-            maskedFrame = sigma_clip(
-                combined_frame.data.astype(np.float32),
-                sigma=frame_clipping_sigma,
-                maxiters=frame_clipping_iterations,
-                cenfunc="mean",
-                stdfunc="std",
-            )
-            # RECOMBINE THE COMBINED MASK FROM ABOVE
-            combined_frame.mask = combined_frame.mask | maskedFrame.mask
+            self._clip_combined_frame(combined_frame)
 
         # CALCULATE NEW PIXELS ADDED TO MASK
         if imageType != "BIAS":
-            newBadCount = combined_frame.mask.sum()
-            diff = newBadCount - badCount
-            totalPixels = np.size(combinedMask)
-            percent = (float(newBadCount) / float(totalPixels)) * 100.0
-            self.log.print(
-                f"\t{diff} new pixels made it into the combined bad-pixel map (bad pixels now account for {percent:0.2f}% of all pixels)"  # noqa: E501
-            )
+            self._report_new_bad_pixels(combined_frame, badCount, np.size(combinedMask))
 
         from soxspipe.commonutils.toolkit import quicklook_image
 
@@ -2317,7 +2324,45 @@ class base_recipe:
             surfacePlot=True,
         )
         self.log.debug("completed the ``clip_and_stack`` method")
-        return combined_frame
+        return CountedStack(combined_frame, counts)
+
+    def _clip_combined_frame(self, combined_frame):
+        """*mask the outlying pixels of a combined frame, across the plane of the frame*
+
+        The ``frame-clipping-sigma`` and ``frame-clipping-iterations`` recipe settings give the clip.
+
+        **Key Arguments:**
+
+        - ``combined_frame`` -- the combined frame, whose mask gains the clipped pixels
+        """
+        import numpy as np
+        from astropy.stats import sigma_clip
+
+        maskedFrame = sigma_clip(
+            combined_frame.data.astype(np.float32),
+            sigma=self.recipeSettings["frame-clipping-sigma"],
+            maxiters=self.recipeSettings["frame-clipping-iterations"],
+            cenfunc="mean",
+            stdfunc="std",
+        )
+        # RECOMBINE THE COMBINED MASK FROM ABOVE
+        combined_frame.mask = combined_frame.mask | maskedFrame.mask
+
+    def _report_new_bad_pixels(self, combined_frame, badCount, totalPixels):
+        """*print how many pixels the stack added to the bad-pixel map*
+
+        **Key Arguments:**
+
+        - ``combined_frame`` -- the combined frame
+        - ``badCount`` -- the number of pixels flagged bad in every input frame
+        - ``totalPixels`` -- the pixel count of one frame
+        """
+        newBadCount = combined_frame.mask.sum()
+        diff = newBadCount - badCount
+        percent = (float(newBadCount) / float(totalPixels)) * 100.0
+        self.log.print(
+            f"\t{diff} new pixels made it into the combined bad-pixel map (bad pixels now account for {percent:0.2f}% of all pixels)"  # noqa: E501
+        )
 
     def _subtract_dark_frame(self, processedFrame, dark, inputFrame):
         """*subtract a dark frame, scaling an X-Shooter dark first when its exposure time does not match*

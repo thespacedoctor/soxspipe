@@ -17,6 +17,7 @@ import pytest
 
 from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.slit_alignment import WHOLE_FRAME, build_two_d_map_images, slit_alignment_result
+from soxspipe.commonutils.stack_counts import CountedStack
 from soxspipe.recipes import soxs_stare
 from soxspipe.recipes.nod_stare_stacking import position_stack, reduction_inputs
 from tests.factories import pipeline_settings, qc_table
@@ -115,15 +116,15 @@ def _record_detrend(recipe: Any, monkeypatch: pytest.MonkeyPatch) -> list[dict[s
 
 def _record_stack(recipe: Any, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
-    realStack = recipe.clip_and_stack
+    realStack = recipe.clip_and_stack_with_counts
 
     def stack(**kwargs: Any) -> Any:
         result = realStack(**kwargs)
         # THE RECIPE EMPTIES THE LIST AFTER THE STACK, SO KEEP A COPY OF THE FRAMES IT WAS GIVEN
-        calls.append({**kwargs, "frames": list(kwargs["frames"]), "result": result})
+        calls.append({**kwargs, "frames": list(kwargs["frames"]), "result": result.stack})
         return result
 
-    monkeypatch.setattr(recipe, "clip_and_stack", stack)
+    monkeypatch.setattr(recipe, "clip_and_stack_with_counts", stack)
     return calls
 
 
@@ -590,7 +591,9 @@ def test_a_single_frame_is_reduced_without_the_nod_stack(
     tailCalls: list[tuple[Any, ...]] = []
     stackCalls: list[dict[str, Any]] = []
     monkeypatch.setattr(recipe, "_stack_nod_positions", lambda *args: pytest.fail("a single frame needs no alignment"))
-    monkeypatch.setattr(recipe, "clip_and_stack", lambda **kwargs: stackCalls.append(kwargs) or "STACK")
+    monkeypatch.setattr(
+        recipe, "clip_and_stack_with_counts", lambda **kwargs: stackCalls.append(kwargs) or CountedStack("STACK", None)
+    )
     monkeypatch.setattr(
         recipe, "_reduce_stacked_object", lambda *args, **kwargs: tailCalls.append(args) or ("product.fits", False)
     )
@@ -613,7 +616,9 @@ def test_a_stare_recipe_outside_nod_mode_stacks_its_frames_as_before(
     stackCalls: list[dict[str, Any]] = []
     tailCalls: list[tuple[Any, ...]] = []
     monkeypatch.setattr(recipe, "_stack_nod_positions", lambda *args: pytest.fail("not in nod mode"))
-    monkeypatch.setattr(recipe, "clip_and_stack", lambda **kwargs: stackCalls.append(kwargs) or "STACK")
+    monkeypatch.setattr(
+        recipe, "clip_and_stack_with_counts", lambda **kwargs: stackCalls.append(kwargs) or CountedStack("STACK", None)
+    )
     monkeypatch.setattr(
         recipe, "_reduce_stacked_object", lambda *args, **kwargs: tailCalls.append(args) or ("product.fits", False)
     )

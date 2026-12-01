@@ -34,7 +34,8 @@ def _order(
     count: int,
     level: float,
     badPixel: np.ndarray | None = None,
-    stackRejected: np.ndarray | None = None,
+    clippedFrames: np.ndarray | None = None,
+    contributingFrames: np.ndarray | None = None,
     pixelNm: float = PIXEL_NM,
 ) -> RectifiedOrder:
     """Return an order whose slit row ``r`` holds the flux ``level + r``."""
@@ -45,7 +46,8 @@ def _order(
         variance=np.full((SLIT_ROWS, count), SIGMA_SQUARED),
         pixelScale=np.full(count, pixelNm),
         badPixel=badPixel,
-        stackRejected=stackRejected,
+        clippedFrames=clippedFrames,
+        contributingFrames=contributingFrames,
     )
 
 
@@ -225,11 +227,17 @@ def test_a_bad_pixel_sets_bit_2_on_the_bins_it_overlaps_and_on_no_other() -> Non
     assert list(np.flatnonzero(merged.qual.any(axis=1))) == [3]
 
 
-def test_a_frame_rejected_by_the_stack_sets_bit_8_on_the_bins_it_overlaps_and_on_no_other() -> None:
-    # ARRANGE: THE STACK REJECTED A FRAME AT COLUMN 200 (1002.0 NM) OF SLIT ROW 1
-    stackRejected = np.zeros((SLIT_ROWS, 500), dtype=bool)
-    stackRejected[1, 200] = True
-    order = _order(1000.0, 500, level=10.0, stackRejected=stackRejected)
+def _clipped_block(clipped: float, frames: float = 4.0) -> tuple[np.ndarray, np.ndarray]:
+    """Return count images with ``clipped`` of ``frames`` frames clipped at columns 190 to 209 of slit row 1."""
+    clippedFrames = np.zeros((SLIT_ROWS, 500))
+    clippedFrames[1, 190:210] = clipped
+    return clippedFrames, np.full((SLIT_ROWS, 500), frames)
+
+
+def test_a_cell_with_more_than_half_of_its_frames_clipped_sets_bit_8_on_the_bins_it_overlaps_and_on_no_other() -> None:
+    # ARRANGE: THE STACK CLIPPED 3 OF THE 4 FRAMES IN A BLOCK OF CELLS OF SLIT ROW 1 AROUND 1002.0 NM
+    clipped, contributing = _clipped_block(3.0)
+    order = _order(1000.0, 500, level=10.0, clippedFrames=clipped, contributingFrames=contributing)
 
     # ACT
     merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
@@ -237,21 +245,115 @@ def test_a_frame_rejected_by_the_stack_sets_bit_8_on_the_bins_it_overlaps_and_on
     # ASSERT
     flagged = np.flatnonzero((merged.qual[1] & QUAL_STACK_REJECTED) > 0)
     assert len(flagged) >= 1
-    assert np.all(np.abs(merged.wavelength[flagged] - 1002.0) < 0.05)
+    assert np.all(np.abs(merged.wavelength[flagged] - 1002.0) < 0.15)
     assert not (merged.qual[[0, 2, 3, 4]] & QUAL_STACK_REJECTED).any()
     assert not (merged.qual & QUAL_SLIT_EDGE).any()
 
 
+@pytest.mark.parametrize("clipped", [1.0, 2.0])
+def test_a_cell_with_half_or_fewer_of_its_frames_clipped_has_no_bit_8(clipped: float) -> None:
+    # ARRANGE: ONE OF FOUR FRAMES, AND TWO OF FOUR. "MORE THAN HALF" LEAVES BOTH UNFLAGGED
+    clippedFrames, contributing = _clipped_block(clipped)
+    order = _order(1000.0, 500, level=10.0, clippedFrames=clippedFrames, contributingFrames=contributing)
+
+    # ACT
+    merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
+
+    # ASSERT
+    assert not (merged.qual & QUAL_STACK_REJECTED).any()
+
+
+def test_a_frame_that_an_input_mask_left_out_does_not_count_as_contributing() -> None:
+    # ARRANGE: TWO OF THREE CONTRIBUTING FRAMES WERE CLIPPED, THOUGH THE STACK HAD FOUR
+    clipped, contributing = _clipped_block(2.0, frames=3.0)
+    order = _order(1000.0, 500, level=10.0, clippedFrames=clipped, contributingFrames=contributing)
+
+    # ACT
+    merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
+
+    # ASSERT
+    assert ((merged.qual[1] & QUAL_STACK_REJECTED) > 0).any()
+
+
+def test_the_merge_carries_the_frame_counts_of_each_bin_as_the_overlap_weighted_means_of_its_cells() -> None:
+    # ARRANGE: EVERY CELL HAS 1 OF 4 FRAMES CLIPPED
+    order = _order(
+        1000.0,
+        500,
+        level=10.0,
+        clippedFrames=np.full((SLIT_ROWS, 500), 1.0),
+        contributingFrames=np.full((SLIT_ROWS, 500), 4.0),
+    )
+
+    # ACT
+    merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
+
+    # ASSERT
+    hasData = (merged.qual & QUAL_NO_DATA) == 0
+    np.testing.assert_allclose(merged.clippedFrames[hasData], 1.0)
+    np.testing.assert_allclose(merged.contributingFrames[hasData], 4.0)
+    assert not np.isnan(merged.clippedFrames).any()
+    assert not merged.clippedFrames[~hasData].any()
+
+
+def test_orders_with_no_counts_leave_the_merged_counts_empty() -> None:
+    # ARRANGE
+    order = _order(1000.0, 300, level=1.0)
+
+    # ACT
+    merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
+
+    # ASSERT
+    assert merged.clippedFrames is None
+    assert merged.contributingFrames is None
+
+
+def test_counts_given_for_only_some_of_the_orders_are_refused() -> None:
+    # ARRANGE
+    counted = _order(
+        1010.0, 300, level=1.0, clippedFrames=np.zeros((SLIT_ROWS, 300)), contributingFrames=np.ones((SLIT_ROWS, 300))
+    )
+    bare = _order(1000.0, 300, level=1.0)
+
+    # ACT, ASSERT
+    with pytest.raises(ValueError, match="every order"):
+        merge_rectified_orders({2: counted, 1: bare}, {"2-1": 1004.0}, STEP_KMS)
+
+
+def test_clipped_frames_without_contributing_frames_are_refused() -> None:
+    # ARRANGE
+    order = _order(1000.0, 300, level=1.0, clippedFrames=np.zeros((SLIT_ROWS, 300)))
+
+    # ACT, ASSERT
+    with pytest.raises(ValueError, match="together"):
+        merge_rectified_orders({1: order}, {}, STEP_KMS)
+
+
 def test_a_pixel_that_is_lost_does_not_pass_its_flags_to_the_bins() -> None:
-    # ARRANGE: THE BAD PIXEL AND THE REJECTED FRAME SIT IN A CELL WITH NO FINITE FLUX, SO THE CELL IS LEFT OUT
+    # ARRANGE: THE BAD PIXEL AND THE CLIPPED FRAMES SIT IN A CELL WITH NO FINITE FLUX, SO THE CELL IS LEFT OUT
     badPixel = np.zeros((SLIT_ROWS, 500), dtype=bool)
     badPixel[0, 100] = True
-    stackRejected = np.zeros((SLIT_ROWS, 500), dtype=bool)
-    stackRejected[0, 100] = True
-    order = _order(1000.0, 500, level=10.0, badPixel=badPixel, stackRejected=stackRejected)
+    clipped = np.zeros((SLIT_ROWS, 500))
+    clipped[0, 100] = 4.0
+    order = _order(
+        1000.0,
+        500,
+        level=10.0,
+        badPixel=badPixel,
+        clippedFrames=clipped,
+        contributingFrames=np.full((SLIT_ROWS, 500), 4.0),
+    )
     flux = order.flux.copy()
     flux[0, 100] = np.nan
-    order = RectifiedOrder(order.wavelength, flux, order.variance, order.pixelScale, badPixel, stackRejected)
+    order = RectifiedOrder(
+        order.wavelength,
+        flux,
+        order.variance,
+        order.pixelScale,
+        badPixel,
+        order.clippedFrames,
+        order.contributingFrames,
+    )
 
     # ACT
     merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
@@ -339,7 +441,7 @@ def test_orders_with_different_numbers_of_slit_rows_are_refused() -> None:
         merge_rectified_orders({2: short, 1: tall}, {"2-1": 1008.0}, STEP_KMS)
 
 
-@pytest.mark.parametrize("name", ["variance", "badPixel", "stackRejected"])
+@pytest.mark.parametrize("name", ["variance", "badPixel", "clippedFrames", "contributingFrames"])
 def test_an_image_whose_shape_differs_from_the_flux_is_refused(name: str) -> None:
     # ARRANGE
     good = _order(1000.0, 300, level=1.0)
@@ -349,7 +451,8 @@ def test_an_image_whose_shape_differs_from_the_flux_is_refused(name: str) -> Non
         "variance": good.variance,
         "pixelScale": good.pixelScale,
         "badPixel": np.zeros(good.flux.shape, dtype=bool),
-        "stackRejected": np.zeros(good.flux.shape, dtype=bool),
+        "clippedFrames": np.zeros(good.flux.shape),
+        "contributingFrames": np.ones(good.flux.shape),
     }
     fields[name] = np.zeros((SLIT_ROWS, 299))
 

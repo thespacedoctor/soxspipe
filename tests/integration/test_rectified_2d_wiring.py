@@ -2,11 +2,12 @@
 
 The recipes are driven with their collaborators stubbed, as the other recipe characterization tests do. The 2D mixin
 itself is tested in ``tests/unit/test_rectified_2d_output.py``, so here a spy stands in for it. These tests check what
-each recipe hands to it: the frame it extracted, the joins, the stack-rejection map, and the order of the steps.
+each recipe hands to it: the frame it extracted, the joins, the stack counts, and the order of the steps.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,13 +17,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from soxspipe.commonutils.stack_counts import CountedStack, StackCounts
 from soxspipe.recipes import soxs_nod, soxs_offset
 from tests.factories import synthetic_ccd
-from tests.integration.test_barycentric_final_spectrum import _calibrating_nod_recipe, _fake_calibrator, _order_spy
-from tests.integration.test_soxs_offset_reduction_characterization import SINGLE_PAIR as SINGLE_PAIR_OFFSET
-from tests.integration.test_soxs_offset_reduction_characterization import _offset_recipe
-from tests.integration.test_soxs_offset_reduction_characterization import _patch as _patch_offset
-from tests.integration.test_soxs_stare_reduction_characterization import _patch_stare, _stare_recipe
+from tests.factories.flux_calibration import fake_flux_calibrator
+from tests.factories.science_flow import nod_flow_recipe, offset_flow_recipe, order_spy
+from tests.factories.stare_recipes import patch_stare, stare_recipe
 
 pytestmark = pytest.mark.integration
 
@@ -33,9 +33,9 @@ def _spy_2d(recipe: Any, monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> l
     """Replace the mixin's rectify, merge and write steps with spies, and return the arguments of every rectify."""
     kept: list[dict[str, Any]] = []
 
-    def rectify(extractor: Any, frame: Any, clippedFraction: Any = None, unsubtractedFrame: Any = None) -> str:
+    def rectify(extractor: Any, frame: Any, stackCounts: Any = None, unsubtractedFrame: Any = None) -> str:
         calls.append("rectify_2d")
-        kept.append({"frame": frame, "clippedFraction": clippedFraction, "unsubtractedFrame": unsubtractedFrame})
+        kept.append({"frame": frame, "stackCounts": stackCounts, "unsubtractedFrame": unsubtractedFrame})
         return "RECTIFIED"
 
     def merge(extractions: Any, orderJoins: Any) -> str:
@@ -52,20 +52,18 @@ def _spy_2d(recipe: Any, monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> l
     return kept
 
 
-def _stack_with_clip(seed: int, *positions: tuple[int, int]) -> Any:
+def _counts(*positions: tuple[int, int], frames: int = 2, shape: tuple[int, int] = (6, 6)) -> StackCounts:
+    """Return the counts of a stack of ``frames`` frames that clipped one frame at each of the positions."""
+    clipped = np.zeros(shape, dtype=np.uint16)
+    for row, column in positions:
+        clipped[row, column] = 1
+    return StackCounts(clipped, np.full(shape, frames, dtype=np.uint16))
+
+
+def _counted_stack(seed: int, *positions: tuple[int, int]) -> CountedStack:
     """Return a stack of 2 frames that carries a clip count of 1 at each of the positions."""
     frame = synthetic_ccd(seed=seed, prepared=True)
-    frame.clippedCount = _clipped(*positions, shape=frame.data.shape)
-    frame.contributingCount = np.full(frame.data.shape, 2, dtype=np.uint16)
-    return frame
-
-
-def _clipped(*positions: tuple[int, int], shape: tuple[int, int] = (6, 6)) -> np.ndarray:
-    """Return a clip count of one frame removed at each of the positions."""
-    count = np.zeros(shape, dtype=np.uint16)
-    for row, column in positions:
-        count[row, column] = 1
-    return count
+    return CountedStack(frame, _counts(*positions, shape=frame.data.shape))
 
 
 # STARE
@@ -76,20 +74,20 @@ def test_the_stare_recipe_rectifies_the_sky_subtracted_and_the_unsubtracted_fram
 ) -> None:
     # ARRANGE
     recipeSettings = {"use_flat": False, "sky-subtraction": {"subtract_sky": True}}
-    recipe = _stare_recipe(log, tmp_path, recipeSettings=recipeSettings)
+    recipe = stare_recipe(log, tmp_path, recipeSettings=recipeSettings)
     detrended = synthetic_ccd(seed=520, prepared=True)
     skySubtracted = synthetic_ccd(seed=522, prepared=True)
     skySubtracted.mask = np.zeros(skySubtracted.data.shape, dtype=bool)
     skySubtracted.mask[1, 1] = True
-    captured = _patch_stare(
+    captured = patch_stare(
         recipe,
         monkeypatch,
         tmp_path,
         detrended=detrended,
         skyResult=(synthetic_ccd(seed=521, prepared=True), skySubtracted, synthetic_ccd(seed=523, prepared=True)),
     )
-    stack = _stack_with_clip(510, (2, 3))
-    monkeypatch.setattr(recipe, "clip_and_stack", lambda **kwargs: stack)
+    stack = _counted_stack(510, (2, 3))
+    monkeypatch.setattr(recipe, "clip_and_stack_with_counts", lambda **kwargs: stack)
     calls: list[str] = []
     kept = _spy_2d(recipe, monkeypatch, calls)
     monkeypatch.setattr(recipe, "_barycentre_science_spectrum", lambda *_, **__: calls.append("barycentre"))
@@ -100,9 +98,8 @@ def test_the_stare_recipe_rectifies_the_sky_subtracted_and_the_unsubtracted_fram
     # ASSERT: THE EXTRACTION IS RECTIFIED, AND THE FILE IS WRITTEN AFTER THE BARYCENTRIC SHIFT, FROM THE 1D JOINS
     assert len(kept) == 2
     assert kept[0]["frame"] is skySubtracted
-    # ONE OF THE TWO FRAMES OF THE STACK WAS CLIPPED AT (2, 3)
-    assert kept[0]["clippedFraction"][2, 3] == pytest.approx(0.5)
-    assert kept[0]["clippedFraction"].sum() == pytest.approx(0.5)
+    # ONE OF THE TWO FRAMES OF THE STACK WAS CLIPPED AT (2, 3), AND THE COUNTS ARE THE STACK'S OWN
+    assert kept[0]["stackCounts"] is stack.counts
     assert kept[1] == {"extractions": ["RECTIFIED"], "orderJoins": JOINS}
     assert calls == ["rectify_2d", "barycentre", "merge_2d", "write_2d:MERGED"]
     # THE FRAME BEFORE SKY SUBTRACTION HOLDS THE DETRENDED DATA, FLAGGED AS THE SKY-SUBTRACTED FRAME IS
@@ -117,10 +114,8 @@ def test_the_stare_recipe_with_no_sky_model_writes_the_frame_before_sky_subtract
 ) -> None:
     # ARRANGE: NO SKY WAS SUBTRACTED, SO THE EXTRACTED FRAME IS THE FRAME BEFORE SKY SUBTRACTION, AND THE SOF MAP
     # PREDICTS BOTH FILES
-    recipe = _stare_recipe(
-        log, tmp_path, recipeSettings={"use_flat": False, "sky-subtraction": {"subtract_sky": False}}
-    )
-    _patch_stare(recipe, monkeypatch, tmp_path)
+    recipe = stare_recipe(log, tmp_path, recipeSettings={"use_flat": False, "sky-subtraction": {"subtract_sky": False}})
+    patch_stare(recipe, monkeypatch, tmp_path)
     kept = _spy_2d(recipe, monkeypatch, [])
 
     # ACT
@@ -128,17 +123,15 @@ def test_the_stare_recipe_with_no_sky_model_writes_the_frame_before_sky_subtract
 
     # ASSERT
     assert kept[0]["unsubtractedFrame"] is kept[0]["frame"]
-    assert kept[0]["clippedFraction"] is None
+    assert kept[0]["stackCounts"].clipped.sum() == 0
 
 
 def test_the_stare_frames_of_a_run_that_extracts_each_frame_keep_no_2d_spectrum(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE: THE _F<n> SPECTRUM OF ONE FRAME IS NOT THE FINAL ONE
-    recipe = _stare_recipe(
-        log, tmp_path, recipeSettings={"use_flat": False, "sky-subtraction": {"subtract_sky": False}}
-    )
-    _patch_stare(recipe, monkeypatch, tmp_path)
+    recipe = stare_recipe(log, tmp_path, recipeSettings={"use_flat": False, "sky-subtraction": {"subtract_sky": False}})
+    patch_stare(recipe, monkeypatch, tmp_path)
     kept = _spy_2d(recipe, monkeypatch, [])
     recipe.subtractSky = False
     recipe.scienceHeaders = []
@@ -156,14 +149,12 @@ def test_the_stare_flux_calibration_hands_its_factors_to_the_2d_spectrum(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
-    recipe = _stare_recipe(log, tmp_path)
+    recipe = stare_recipe(log, tmp_path)
     recipe.detectorParams = {"extinction": "extinction.dat"}
     recipe.productDir = str(tmp_path)
-    noted: list[Any] = []
-    monkeypatch.setattr(recipe, "_note_rectified_calibration", noted.append)
     monkeypatch.setattr(recipe, "_merged_spectrum_header", lambda header=None: header)
     monkeypatch.setattr(import_module("soxspipe.recipes.soxs_stare"), "get_calibrations_path", lambda **_: "/cal")
-    monkeypatch.setattr(import_module("soxspipe.commonutils"), "flux_calibration", _fake_calibrator(recipe, []))
+    monkeypatch.setattr(import_module("soxspipe.commonutils"), "flux_calibration", fake_flux_calibrator(recipe, []))
     frame = synthetic_ccd(seed=530, prepared=True)
     frame.header["EXPTIME"] = 60.0
     monkeypatch.setattr(import_module("soxspipe.commonutils.sequence_airmass"), "mean_airmass", lambda *_: 1.2)
@@ -175,8 +166,7 @@ def test_the_stare_flux_calibration_hands_its_factors_to_the_2d_spectrum(
     recipe._flux_calibrate_spectrum("RESP.fits", pd.DataFrame(), frame, [frame])
 
     # ASSERT: THE CALIBRATOR THAT RAN IS THE ONE THE MIXIN READS ITS FACTORS FROM
-    assert len(noted) == 1
-    assert type(noted[0]).__name__ == "FakeFluxCalibrator"
+    assert type(recipe.rectifiedCalibrator).__name__ == "FakeFluxCalibrator"
 
 
 # NOD AND OFFSET
@@ -226,10 +216,10 @@ def test_only_the_flat_fielded_a_extraction_inside_a_request_is_kept(
 ) -> None:
     # ARRANGE
     recipe, kept = _extracting_nod(log, tmp_path, monkeypatch)
-    frame, rejected = synthetic_ccd(seed=550, prepared=True), _clipped((1, 1))
+    frame, counts = synthetic_ccd(seed=550, prepared=True), _counts((1, 1), shape=(6, 6))
 
     # ACT: THE A-B FRAME, THE B-A FRAME, THE NOT-FLATTENED REPEAT, AND AN EXTRACTION OUTSIDE ANY REQUEST
-    with recipe._rectifying_extractions(rejected) as request:
+    with recipe._rectifying_extractions(counts) as keptExtractions:
         recipe._extract_difference(frame, frame, frame, "products", (1, "A"), False)
         recipe._extract_difference(frame, frame, frame, "products", (1, "B"), False)
         recipe._extract_difference(frame, frame, frame, "products", (1, "A"), True)
@@ -238,23 +228,18 @@ def test_only_the_flat_fielded_a_extraction_inside_a_request_is_kept(
     # ASSERT: ONE RECTIFICATION, WITH NO JOINS YET, AND THE REQUEST HOLDS ITS RESULT
     assert len(kept) == 1
     assert kept[0]["frame"] is frame
-    assert kept[0]["clippedFraction"] is rejected
-    assert request.extraction == "RECTIFIED"
+    assert kept[0]["stackCounts"] is counts
+    assert keptExtractions() == ("RECTIFIED",)
 
 
-def _stacked_pair_recipe(recipe: Any, monkeypatch: pytest.MonkeyPatch, counts: list[Any]) -> list[Any]:
-    """Stub the stacking and the extraction of a stacked pair, and return what each extraction was asked for."""
+def _stacked_pair_recipe(recipe: Any, monkeypatch: pytest.MonkeyPatch, counts: list[StackCounts]) -> list[Any]:
+    """Stub the stacking and the extraction of a stacked pair, and return the request each extraction found open."""
     asked: list[Any] = []
     stacks = iter(counts)
 
-    def stack(**_: Any) -> Any:
+    def stack(**_: Any) -> CountedStack:
         frame = SimpleNamespace(header={}, data=np.zeros((6, 6)), mask=None)
-        count = next(stacks)
-        # A STACK OF 4 FRAMES CARRIES ITS COUNTS, AND A STACK OF ONE FRAME CARRIES NONE
-        if count is not None:
-            frame.clippedCount = count
-            frame.contributingCount = np.full((6, 6), 4, dtype=np.uint16)
-        return frame
+        return CountedStack(frame, next(stacks))
 
     def extract(**_: Any) -> tuple[Any, Any, dict[str, float]]:
         asked.append(recipe._rectify_request)
@@ -262,7 +247,7 @@ def _stacked_pair_recipe(recipe: Any, monkeypatch: pytest.MonkeyPatch, counts: l
 
     recipe.recipeSettings = {"use_flat": False}
     recipe.generateReponseCurve = False
-    monkeypatch.setattr(recipe, "clip_and_stack", stack)
+    monkeypatch.setattr(recipe, "clip_and_stack_with_counts", stack)
     monkeypatch.setattr(recipe, "update_fits_keywords", lambda **_: None)
     monkeypatch.setattr(recipe, "process_single_ab_nodding_cycle", extract)
     monkeypatch.setattr(recipe, "_record_host_contamination", lambda *_: None)
@@ -271,62 +256,64 @@ def _stacked_pair_recipe(recipe: Any, monkeypatch: pytest.MonkeyPatch, counts: l
     return asked
 
 
-def test_the_nod_recipe_asks_for_the_2d_spectrum_of_the_pair_with_the_rejections_of_both_stacks(
+def test_the_nod_recipe_asks_for_the_2d_spectrum_of_the_pair_with_the_counts_of_both_stacks(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE: THE A STACK CLIPPED A FRAME AT (1, 1), THE B STACK AT (4, 2)
+    # ARRANGE: THE A STACK CLIPPED A FRAME AT (1, 1), THE B STACK AT (4, 2). EACH HAS 4 FRAMES
     recipe, _ = _extracting_nod(log, tmp_path, monkeypatch)
-    asked = _stacked_pair_recipe(recipe, monkeypatch, [_clipped((1, 1)), _clipped((4, 2))])
+    asked = _stacked_pair_recipe(recipe, monkeypatch, [_counts((1, 1), frames=4), _counts((4, 2), frames=4)])
 
     # ACT
     recipe._reduce_stacked_ab_pair([object()], [object()], "order.fits", False)
 
-    # ASSERT: ONE REQUEST, OPEN DURING THE FLAT-FIELDED EXTRACTION AND CLOSED AFTER IT. THE FRACTION IS POOLED OVER THE
+    # ASSERT: ONE REQUEST, OPEN DURING THE FLAT-FIELDED EXTRACTION AND CLOSED AFTER IT. THE COUNTS ARE POOLED OVER THE
     # 8 FRAMES OF THE TWO STACKS: 1 OF 8 CLIPPED AT EACH OF THE TWO PIXELS
     assert len(asked) == 1
-    fraction = asked[0].clippedFraction
-    assert sorted(map(tuple, np.argwhere(fraction))) == [(1, 1), (4, 2)]
-    assert fraction[1, 1] == pytest.approx(1 / 8)
+    counts = asked[0].stackCounts
+    assert sorted(map(tuple, np.argwhere(counts.clipped))) == [(1, 1), (4, 2)]
+    assert counts.clipped[1, 1] / counts.contributing[1, 1] == pytest.approx(1 / 8)
     assert recipe._rectify_request is None
 
 
-def test_a_nod_pair_that_is_shifted_and_added_asks_with_the_clipped_fraction_averaged_with_its_shifted_copy(
+def test_a_nod_pair_that_is_shifted_and_added_asks_with_its_counts_combined_with_those_of_its_shifted_copy(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
     recipe, _ = _extracting_nod(log, tmp_path, monkeypatch)
-    asked = _stacked_pair_recipe(recipe, monkeypatch, [_clipped((1, 1)), None])
+    asked = _stacked_pair_recipe(recipe, monkeypatch, [_counts((1, 1), frames=4), _counts(frames=1)])
     plan = SimpleNamespace(orderShifts={1: 0.4}, mapImages="map images")
-    combined = np.ones((6, 6), dtype=np.float32)
+    combined = _counts(frames=9)
     received: list[Any] = []
 
-    def combine(rejected: Any, orderShifts: Any, mapImages: Any) -> np.ndarray:
-        received.append((rejected, orderShifts, mapImages))
+    def combine(counts: Any, orderShifts: Any, mapImages: Any) -> StackCounts:
+        received.append((counts, orderShifts, mapImages))
         return combined
 
-    monkeypatch.setattr(import_module("soxspipe.recipes.soxs_nod"), "combine_shifted_fractions", combine)
+    monkeypatch.setattr(import_module("soxspipe.recipes.soxs_nod"), "combine_shifted_counts", combine)
 
     # ACT
     recipe._reduce_stacked_ab_pair([object()], [object()], "order.fits", False, shiftAndAdd=plan)
 
     # ASSERT
-    assert asked[0].clippedFraction is combined
+    assert asked[0].stackCounts is combined
     # THE A STACK CLIPPED 1 OF 4 FRAMES AT (1, 1) AND THE B SIDE IS ONE UNCLIPPED FRAME: 1 OF 5
-    assert received[0][0][1, 1] == pytest.approx(1 / 5)
+    pooled = received[0][0]
+    assert pooled.clipped[1, 1] == 1
+    assert pooled.contributing[1, 1] == 5
     assert received[0][1:] == ({1: 0.4}, "map images")
 
 
-def test_the_nod_2d_merges_at_the_joins_the_1d_stack_uses_not_those_of_the_a_b_extraction(
+def test_the_nod_2d_merges_at_the_joins_the_1d_stack_uses_and_hands_the_merge_back_with_the_spectrum(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE: THE A-B EXTRACTION KEEPS ITS ORDERS ON THE REQUEST, AND THE PASS RETURNS THE JOINS OF THE B-A EXTRACTION
     recipe, kept = _extracting_nod(log, tmp_path, monkeypatch)
-    _stacked_pair_recipe(recipe, monkeypatch, [None, None])
+    _stacked_pair_recipe(recipe, monkeypatch, [_counts(), _counts()])
     finalJoins = {"10-11": 99}
     stacked: list[Any] = []
 
     def extract(**_: Any) -> tuple[Any, Any, dict[str, float]]:
-        recipe._rectify_request.extraction = "A-B ORDERS"
+        recipe._rectify_request = replace(recipe._rectify_request, extraction="A-B ORDERS")
         return pd.DataFrame(), False, finalJoins
 
     def stack_extractions(*_: Any, **kwargs: Any) -> tuple[Any, str]:
@@ -337,81 +324,99 @@ def test_the_nod_2d_merges_at_the_joins_the_1d_stack_uses_not_those_of_the_a_b_e
     monkeypatch.setattr(recipe, "stack_extractions", stack_extractions)
 
     # ACT
-    recipe._reduce_stacked_ab_pair([object()], [object()], "order.fits", False)
+    *_, rectified = recipe._reduce_stacked_ab_pair([object()], [object()], "order.fits", False)
 
-    # ASSERT: THE 2D MERGE GETS EXACTLY THE JOINS THE 1D STACK GOT
+    # ASSERT: THE 2D MERGE GETS EXACTLY THE JOINS THE 1D STACK GOT, AND THE MERGE COMES BACK AS A VALUE
     merge = next(call for call in kept if "extractions" in call)
     assert merge == {"extractions": ["A-B ORDERS"], "orderJoins": finalJoins}
     assert stacked == [finalJoins]
-    assert recipe.rectifiedMerged == "MERGED"
+    assert rectified == "MERGED"
+    assert not hasattr(recipe, "rectifiedMerged")
 
 
-def test_a_nod_pair_with_no_rejections_asks_with_no_map(
+def test_a_nod_pair_of_single_frames_asks_with_counts_that_flag_nothing(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE: TWO STACKS OF A SINGLE FRAME EACH HAVE NO CLIP COUNT
+    # ARRANGE: A STACK OF ONE FRAME CLIPPED NOTHING
     recipe, _ = _extracting_nod(log, tmp_path, monkeypatch)
-    asked = _stacked_pair_recipe(recipe, monkeypatch, [None, None])
+    asked = _stacked_pair_recipe(recipe, monkeypatch, [_counts(frames=1), _counts(frames=1)])
 
     # ACT
     recipe._reduce_stacked_ab_pair([object()], [object()], "order.fits", False)
 
     # ASSERT
-    assert asked[0].clippedFraction is None
+    assert asked[0].stackCounts.clipped.sum() == 0
 
 
-def test_the_offset_recipe_asks_for_the_2d_spectrum_of_the_on_off_frame_with_the_rejections_of_both_stacks(
+def test_the_offset_recipe_asks_for_the_2d_spectrum_of_the_on_off_frame_with_the_counts_of_both_stacks(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
     recipe, _ = _extracting_nod(log, tmp_path, monkeypatch)
     recipe.__class__ = soxs_offset
-    asked = _stacked_pair_recipe(recipe, monkeypatch, [_clipped((0, 5)), _clipped((3, 3))])
+    asked = _stacked_pair_recipe(recipe, monkeypatch, [_counts((0, 5)), _counts((3, 3))])
 
     # ACT
-    recipe._reduce_stacked_offset_pair([object()], [object()], "order.fits", False)
+    *_, rectified = recipe._reduce_stacked_offset_pair([object()], [object()], "order.fits", False)
 
-    # ASSERT
-    assert sorted(map(tuple, np.argwhere(asked[0].clippedFraction))) == [(0, 5), (3, 3)]
+    # ASSERT: THE MERGE COMES BACK WITH THE SPECTRUM, NOT THROUGH THE RECIPE
+    assert sorted(map(tuple, np.argwhere(asked[0].stackCounts.clipped))) == [(0, 5), (3, 3)]
     assert recipe._rectify_request is None
+    assert rectified == "MERGED"
 
 
-def test_the_nod_recipe_writes_the_2d_spectrum_after_the_shift_and_the_ascii_file(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_nod_recipe_writes_the_merge_of_its_stacked_pass_after_the_shift_and_the_ascii_file(
+    log: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE
-    recipe, calls = _calibrating_nod_recipe(log, tmp_path, monkeypatch)
-    _order_spy(recipe, monkeypatch, calls)
-    monkeypatch.setattr(recipe, "_write_rectified_2d_products", lambda merged: calls.append("write_2d"))
+    # ARRANGE: THE STACKED PASS HANDS BACK ITS MERGED 2D COUNTS WITH THE SPECTRUM
+    calls: list[str] = []
+    recipe = nod_flow_recipe(log, monkeypatch, "MERGED")
+    order_spy(recipe, monkeypatch, calls)
+    monkeypatch.setattr(recipe, "_write_rectified_2d_products", lambda merged: calls.append(f"write_2d:{merged}"))
 
     # ACT
     recipe.produce_product()
 
     # ASSERT
-    assert calls[calls.index("calibrate") + 1 : calls.index("calibrate") + 4] == ["barycentre", "ascii", "write_2d"]
+    assert calls == ["barycentre", "ascii", "write_2d:MERGED"]
 
 
-def test_the_offset_recipe_writes_the_2d_spectrum_after_the_shift_and_the_ascii_file(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_offset_recipe_writes_the_merge_of_its_stacked_pass_after_the_shift_and_the_ascii_file(
+    log: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
-    recipe, _ = _offset_recipe(log, tmp_path, SINGLE_PAIR_OFFSET)
-    calls, _ = _patch_offset(recipe, monkeypatch, tmp_path)
-    _order_spy(recipe, monkeypatch, calls)
-    monkeypatch.setattr(recipe, "_write_rectified_2d_products", lambda merged: calls.append("write_2d"))
+    calls: list[str] = []
+    recipe = offset_flow_recipe(log, monkeypatch, "MERGED")
+    order_spy(recipe, monkeypatch, calls)
+    monkeypatch.setattr(recipe, "_write_rectified_2d_products", lambda merged: calls.append(f"write_2d:{merged}"))
 
     # ACT
     recipe.produce_product()
 
     # ASSERT
-    assert calls.index("barycentre") < calls.index("ascii") < calls.index("write_2d")
+    assert calls == ["barycentre", "ascii", "write_2d:MERGED"]
+
+
+def test_a_nod_run_with_no_stack_writes_no_2d_spectrum(log: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # ARRANGE: THE RUN EXTRACTS EACH CYCLE ON ITS OWN, WHICH HAS NO STACKED PAIR AND SO NO MERGED COUNTS
+    calls: list[str] = []
+    recipe = nod_flow_recipe(log, monkeypatch, "MERGED")
+    monkeypatch.setattr(recipe, "_should_align_and_stack", lambda: False)
+    monkeypatch.setattr(recipe, "_reduce_each_nodding_cycle", lambda *args, **kwargs: ("STACK", JOINS))
+    monkeypatch.setattr(recipe, "_write_rectified_2d_products", lambda merged: calls.append(f"write_2d:{merged}"))
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert calls == ["write_2d:None"]
 
 
 def test_the_nod_and_offset_flux_calibrations_hand_their_factors_to_the_2d_spectrum(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
-    noted: list[Any] = []
+    calibrators: list[Any] = []
     for recipeClass, method, moduleName in [
         (soxs_nod, "_flux_calibrate_nod_stack", "soxspipe.recipes.soxs_nod"),
         (soxs_offset, "_flux_calibrate_stack", "soxspipe.recipes.soxs_offset"),
@@ -429,10 +434,9 @@ def test_the_nod_and_offset_flux_calibrations_hand_their_factors_to_the_2d_spect
         recipe.debug = False
         recipe.qc = None
         monkeypatch.setattr(recipe, "_merged_spectrum_header", lambda header=None: None)
-        monkeypatch.setattr(recipe, "_note_rectified_calibration", noted.append)
         monkeypatch.setattr(import_module(moduleName), "get_calibrations_path", lambda **_: "/cal")
         monkeypatch.setattr(
-            import_module("soxspipe.commonutils.flux_calibration"), "flux_calibration", _fake_calibrator(recipe, [])
+            import_module("soxspipe.commonutils.flux_calibration"), "flux_calibration", fake_flux_calibrator(recipe, [])
         )
         sequence = import_module("soxspipe.commonutils.sequence_airmass")
         monkeypatch.setattr(sequence, "mean_airmass", lambda *_: 1.2)
@@ -446,6 +450,7 @@ def test_the_nod_and_offset_flux_calibrations_hand_their_factors_to_the_2d_spect
             getattr(recipe, method)("RESP.fits", pd.DataFrame(), [frame], [frame])
         else:
             getattr(recipe, method)("RESP.fits", pd.DataFrame(), [frame])
+        calibrators.append(recipe.rectifiedCalibrator)
 
     # ASSERT
-    assert [type(calibrator).__name__ for calibrator in noted] == ["FakeFluxCalibrator", "FakeFluxCalibrator"]
+    assert [type(calibrator).__name__ for calibrator in calibrators] == ["FakeFluxCalibrator", "FakeFluxCalibrator"]

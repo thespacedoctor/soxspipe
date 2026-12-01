@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import re
-from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -15,16 +14,21 @@ import pytest
 from soxspipe.commonutils.offset_frames import OffsetClassificationError
 from soxspipe.recipes import soxs_nod, soxs_offset, soxs_stare
 from soxspipe.recipes.soxs_offset import STACKED_LOCATION_SET
-from tests.factories.offset_frames import fixed_sky_run
 from tests.factories import (
     grid_point_nm,
     pipeline_settings,
-    product_table,
     qc_row,
     qc_table,
     response_product_fits,
     synthetic_ccd,
 )
+from tests.factories.offset_frames import fixed_sky_run
+from tests.factories.recipe_routes import RouteCollection
+from tests.factories.recipe_routes import empty_products as _empty_products
+from tests.factories.recipe_routes import keyword as _keyword
+from tests.factories.recipe_routes import route as _route
+from tests.factories.recipe_routes import write_prepared_frame as _write_prepared_frame
+from tests.factories.stacks import counted_stack
 
 pytestmark = pytest.mark.integration
 
@@ -37,84 +41,6 @@ def stubbed_ascii_spectrum(monkeypatch: pytest.MonkeyPatch) -> None:
         "write_ascii_spectrum_product",
         lambda spectrumPath, isFluxCalibrated, products, *_: products,
     )
-
-
-@dataclass
-class RouteCollection:
-    """Route image-collection filters to deterministic temporary files."""
-
-    routes: dict[frozenset[tuple[str, object]], list[str]]
-    activePaths: list[str] | None = None
-    calls: list[tuple[str, dict[str, object]]] = field(default_factory=list)
-
-    def files_filtered(
-        self,
-        *,
-        include_path: bool,
-        **filters: object,
-    ) -> list[str]:
-        self.calls.append(("files_filtered", filters))
-        if self.activePaths is not None:
-            return list(self.activePaths)
-        return list(self.routes.get(frozenset(filters.items()), []))
-
-    def filter(self, **filters: object) -> RouteCollection:
-        self.calls.append(("filter", filters))
-        return RouteCollection(
-            routes=self.routes,
-            activePaths=list(self.routes.get(frozenset(filters.items()), [])),
-            calls=self.calls,
-        )
-
-
-def _route(**filters: object) -> frozenset[tuple[str, object]]:
-    """Return the key of a route, naming each filter by the header keyword the recipe's keyword lookup gives it."""
-    return frozenset((_keyword(alias), value) for alias, value in filters.items())
-
-
-def _write_prepared_frame(
-    destination: Path,
-    *,
-    seed: int,
-    headerOverrides: dict[str, object],
-) -> Path:
-    frame = synthetic_ccd(
-        seed=seed,
-        prepared=True,
-        headerOverrides=headerOverrides,
-    )
-    hdus = frame.to_hdu(hdu_mask="QUAL", hdu_uncertainty="ERRS")
-    hdus[0].name = "FLUX"
-    hdus.writeto(destination)
-    return destination
-
-
-def _empty_products() -> pd.DataFrame:
-    return product_table().iloc[0:0].copy()
-
-
-def _keyword(keyword: str) -> str:
-    return {
-        "DATE_OBS": "DATE-OBS",
-        "NOD_CUMULATIVE_OFFSETY": "ESO SEQ CUMOFF Y",
-        "OFFSET_RA": "HIERARCH ESO SEQ FIXOFF RA",
-        "OFFSET_DEC": "HIERARCH ESO SEQ FIXOFF DEC",
-        "NOD_JITTER_BOX": "ESO SEQ JITTER WIDTH",
-        "TPL_START": "ESO TPL START",
-        "TPL_EXPNO": "ESO TPL EXPNO",
-        "DPR_TECH": "ESO DPR TECH",
-        "DPR_TYPE": "ESO DPR TYPE",
-        "AIRMASS_START": "ESO TEL AIRM START",
-        "AIRMASS_END": "ESO TEL AIRM END",
-        "SEQ_EXPTIME": "ESO DET SEQ1 EXPTIME",
-        "MJDOBS": "MJD-OBS",
-        "OBS_ID": "ESO OBS ID",
-        "OBS_PROG_ID": "ESO OBS PROG ID",
-        "DET_DIT": "ESO DET SEQ1 DIT",
-        "DET_NDIT": "ESO DET NDIT",
-        "TEL_TARG_ALPHA": "ESO TEL TARG ALPHA",
-        "TEL_TARG_DELTA": "ESO TEL TARG DELTA",
-    }.get(keyword, keyword)
 
 
 def _spectrum_product(products: pd.DataFrame, path: Path) -> pd.DataFrame:
@@ -256,8 +182,8 @@ def _patch_nodding_collaborators(
 
     monkeypatch.setattr(
         recipe,
-        "clip_and_stack",
-        fake_stack,
+        "clip_and_stack_with_counts",
+        counted_stack(fake_stack),
     )
 
     def fake_keywords(**kwargs: object) -> None:
@@ -867,8 +793,8 @@ def test_stare_success_returns_last_sky_path_and_records_products(
 
     monkeypatch.setattr(
         recipe,
-        "clip_and_stack",
-        fake_stack,
+        "clip_and_stack_with_counts",
+        counted_stack(fake_stack),
     )
 
     def fake_detrend(**kwargs: object) -> Any:
@@ -1162,7 +1088,7 @@ def test_stare_uses_flux_standard_frames_when_object_frames_are_absent(
         assert len(kwargs["frames"]) == 1
         raise StopAfterInputSelection()
 
-    monkeypatch.setattr(recipe, "clip_and_stack", stop_after_stack)
+    monkeypatch.setattr(recipe, "clip_and_stack_with_counts", stop_after_stack)
 
     with pytest.raises(StopAfterInputSelection):
         recipe.produce_product()
@@ -1219,7 +1145,7 @@ def test_stare_selects_supported_non_object_fallbacks(
         assert len(kwargs["frames"]) == 1
         raise StopAfterInputSelection()
 
-    monkeypatch.setattr(recipe, "clip_and_stack", stop_after_stack)
+    monkeypatch.setattr(recipe, "clip_and_stack_with_counts", stop_after_stack)
 
     with pytest.raises(StopAfterInputSelection):
         recipe.produce_product()
@@ -1270,7 +1196,7 @@ def _stare_standard_recipe(
     extractionArguments: list[dict[str, object]] = []
     responseArguments: list[dict[str, object]] = []
 
-    monkeypatch.setattr(recipe, "clip_and_stack", lambda **_: combinedFrame.copy())
+    monkeypatch.setattr(recipe, "clip_and_stack_with_counts", counted_stack(lambda **_: combinedFrame.copy()))
     monkeypatch.setattr(recipe, "detrend", lambda **_: combinedFrame.copy())
     monkeypatch.setattr(recipe, "update_fits_keywords", lambda **_: calls.append("keywords"))
     monkeypatch.setattr(recipe, "report_output", lambda: calls.append("report") or recipe.qc)
@@ -1525,7 +1451,7 @@ def test_stare_flux_calibrates_an_extracted_spectrum_when_response_exists(
     combinedFrame.header["EXPTIME"] = 120.0
     calls: list[str] = []
 
-    monkeypatch.setattr(recipe, "clip_and_stack", lambda **_: combinedFrame.copy())
+    monkeypatch.setattr(recipe, "clip_and_stack_with_counts", counted_stack(lambda **_: combinedFrame.copy()))
     monkeypatch.setattr(recipe, "detrend", lambda **_: combinedFrame.copy())
     monkeypatch.setattr(recipe, "update_fits_keywords", lambda **_: calls.append("keywords"))
     monkeypatch.setattr(recipe, "report_output", lambda: calls.append("report") or recipe.qc)

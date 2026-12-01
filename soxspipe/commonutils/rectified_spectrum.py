@@ -18,11 +18,13 @@ overlap weights as the 1D spectrum. The variance of a cell is the sum of the squ
 - bit 1, ``QUAL_NO_DATA``: no pixel is left for the cell (off the order, in a gap between orders, outside the slit grid,
   past the response range), or none of its pixels is finite. The cell holds flux 0 and error 0
 - bit 2, ``QUAL_MASKED_PIXEL``: a bad pixel contributed to the cell
-- bit 8, ``QUAL_STACK_REJECTED``: the stack clip removed more than half of the contributing frames of the cell (see
-  ``rectified_frame.clipped_fraction_of_stacks``)
+- bit 8, ``QUAL_STACK_REJECTED``: the stack clip removed more than half of the contributing frames of the cell
 
-Bits 2 and 8 reach an output cell when any input cell that overlaps it with a weight above 0 carries them. No array
-that this module returns holds NaN.
+Bit 2 reaches an output cell when any input cell that overlaps it with a weight above 0 carries it. Bit 8 comes from
+the frame counts: each input cell holds the number of frames the clip removed and the number that contributed, the two
+counts are resampled to the output cell like the flux, and the output cell has bit 8 when its clipped frames are more
+than half of its contributing frames (see ``stack_rejected_cells``). A caller that adds the counts of several spectra
+takes the same test on the sums. No array that this module returns holds NaN.
 
 Flux calibration is applied column by column with the factors of the 1D flux calibration, through the same formula. A
 run with no response stays in counts.
@@ -45,6 +47,14 @@ import numpy as np
 if TYPE_CHECKING:
     from soxspipe.commonutils.log_grid_merge import OrderPixels
 
+# A CELL IS STACK-REJECTED WHEN MORE THAN THIS FRACTION OF ITS CONTRIBUTING FRAMES WERE CLIPPED
+CLIPPED_FRACTION_LIMIT = 0.5
+# A MEAN OF EXACTLY HALF CAN COME OUT A ROUNDING ERROR ABOVE IT, SO THE LIMIT HAS THIS MARGIN
+CLIPPED_FRACTION_MARGIN = 1e-6
+# THE NAMES OF THE FRAME COUNTS IN THE VALUES THAT THE LOG-GRID MERGE RESAMPLES
+CLIPPED_KEY = "clippedFrames"
+CONTRIBUTING_KEY = "contributingFrames"
+
 
 @dataclass(frozen=True)
 class RectifiedOrder:
@@ -60,7 +70,10 @@ class RectifiedOrder:
     - ``pixelScale`` -- the width of each column in wavelength (nm). Default *None* takes the half difference of the
       neighbouring column wavelengths as the extraction does, which leaves the two end columns out
     - ``badPixel`` -- *True* for each cell a bad pixel contributed to. Default *None* has no bad cell
-    - ``stackRejected`` -- *True* for each cell where the stack rejected a frame. Default *None* has no rejected cell
+    - ``clippedFrames`` -- the number of frames the sigma clip of the stack removed in each cell, the area-weighted mean
+      over its pixels. Default *None* has no clipped frame, and needs ``contributingFrames`` to be *None* too
+    - ``contributingFrames`` -- the number of frames that went into the clip in each cell, the area-weighted mean over
+      its pixels. A frame that an input mask left out does not count. Default *None*
     """
 
     wavelength: np.ndarray
@@ -68,7 +81,8 @@ class RectifiedOrder:
     variance: np.ndarray
     pixelScale: np.ndarray | None = None
     badPixel: np.ndarray | None = None
-    stackRejected: np.ndarray | None = None
+    clippedFrames: np.ndarray | None = None
+    contributingFrames: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +97,10 @@ class RectifiedMerged:
     - ``variance`` -- the variance of each cell, 0 where ``qual`` has bit 1
     - ``qual`` -- the ``QUAL`` bits of each cell, ``int32``
     - ``joinWavelengths`` -- the wavelength (nm) of each join after it was snapped to a bin edge, from red to blue
+    - ``clippedFrames`` -- the frames the stack clip removed in each cell, 0 where ``qual`` has bit 1. Default *None*
+      when the orders carried no counts
+    - ``contributingFrames`` -- the frames that went into the clip in each cell, 0 where ``qual`` has bit 1. Default
+      *None* when the orders carried no counts. A merge of several spectra holds the sum of their counts
     """
 
     firstIndex: int
@@ -91,6 +109,25 @@ class RectifiedMerged:
     variance: np.ndarray
     qual: np.ndarray
     joinWavelengths: tuple[float, ...]
+    clippedFrames: np.ndarray | None = None
+    contributingFrames: np.ndarray | None = None
+
+
+def stack_rejected_cells(clippedFrames: np.ndarray, contributingFrames: np.ndarray) -> np.ndarray:
+    """*the cells where the stack clip removed more than half of the contributing frames*
+
+    **Key Arguments:**
+
+    - ``clippedFrames`` -- the frames the clip removed in each cell
+    - ``contributingFrames`` -- the frames that went into the clip in each cell
+
+    **Return:**
+
+    - ``isRejected`` -- boolean image, *True* where the clipped frames are more than ``CLIPPED_FRACTION_LIMIT`` of the
+      contributing frames. A cell with no contributing frame is not rejected
+    """
+    limit = CLIPPED_FRACTION_LIMIT + CLIPPED_FRACTION_MARGIN
+    return np.asarray(clippedFrames, dtype=float) > limit * np.asarray(contributingFrames, dtype=float)
 
 
 def _order_sequence(orderNumbers: set[int], orderJoins: Mapping[str, float]) -> tuple[list[int], list[tuple[int, int]]]:
@@ -155,7 +192,14 @@ def _check_image_shapes(number: int, order: RectifiedOrder) -> tuple[int, int]:
     if flux.ndim != 2:
         raise ValueError(f"Order {number}: the flux image needs 2 dimensions (slit rows, columns), got {flux.ndim}.")
     columns = len(np.asarray(order.wavelength))
-    images = {"variance": order.variance, "badPixel": order.badPixel, "stackRejected": order.stackRejected}
+    images = {
+        "variance": order.variance,
+        "badPixel": order.badPixel,
+        "clippedFrames": order.clippedFrames,
+        "contributingFrames": order.contributingFrames,
+    }
+    if (order.clippedFrames is None) != (order.contributingFrames is None):
+        raise ValueError(f"Order {number}: clippedFrames and contributingFrames are needed together.")
     for name, image in images.items():
         if image is not None and np.shape(image) != flux.shape:
             raise ValueError(f"Order {number}: {name} has the shape {np.shape(image)}, the flux has {flux.shape}.")
@@ -176,17 +220,16 @@ def _pixel_scale(order: RectifiedOrder) -> np.ndarray:
 
 
 def _row_flags(order: RectifiedOrder, row: int) -> np.ndarray | None:
-    """*the ``QUAL`` bits of the cells of one slit row of an order, or *None* when no cell carries one*"""
-    from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_STACK_REJECTED
+    """*the ``QUAL`` bits of the cells of one slit row of an order, or *None* when no cell carries one*
 
-    if order.badPixel is None and order.stackRejected is None:
+    Bit 8 is not here: it comes from the merged frame counts.
+    """
+    from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL
+
+    if order.badPixel is None:
         return None
-    columns = len(np.asarray(order.wavelength))
-    flags = np.zeros(columns, dtype=np.int64)
-    if order.badPixel is not None:
-        flags[np.asarray(order.badPixel[row], dtype=bool)] |= QUAL_MASKED_PIXEL
-    if order.stackRejected is not None:
-        flags[np.asarray(order.stackRejected[row], dtype=bool)] |= QUAL_STACK_REJECTED
+    flags = np.zeros(len(np.asarray(order.wavelength)), dtype=np.int64)
+    flags[np.asarray(order.badPixel[row], dtype=bool)] |= QUAL_MASKED_PIXEL
     return flags
 
 
@@ -199,11 +242,15 @@ def _row_pixels(order: RectifiedOrder, pixelScale: np.ndarray, row: int) -> Orde
 
     flux = np.asarray(order.flux[row], dtype=float)
     variance = np.asarray(order.variance[row], dtype=float)
+    values = {FLUX_KEY: flux}
+    if order.clippedFrames is not None:
+        values[CLIPPED_KEY] = np.asarray(order.clippedFrames[row], dtype=float)
+        values[CONTRIBUTING_KEY] = np.asarray(order.contributingFrames[row], dtype=float)
     return OrderPixels(
         wavelength=np.asarray(order.wavelength, dtype=float),
         pixelScale=pixelScale,
         keep=np.isfinite(flux) & np.isfinite(variance) & (variance >= 0),
-        values={FLUX_KEY: flux},
+        values=values,
         variance=variance,
         flags=_row_flags(order, row),
     )
@@ -235,10 +282,11 @@ def merge_rectified_orders(
     **Raises:**
 
     - ``ValueError`` -- if there is no order, the images of an order do not agree in shape, the orders have different
-      numbers of slit rows, or the joins do not chain the orders from red to blue
+      numbers of slit rows, only some of the orders carry frame counts, or the joins do not chain the orders from red
+      to blue
     """
     from soxspipe.commonutils.log_grid_merge import FLUX_KEY, merge_orders_on_log_grid
-    from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
+    from soxspipe.commonutils.qual_bits import QUAL_NO_DATA, QUAL_STACK_REJECTED
     from soxspipe.commonutils.toolkit import order_join_key
 
     if not orders:
@@ -246,6 +294,8 @@ def merge_rectified_orders(
     shapes = {number: _check_image_shapes(number, order) for number, order in orders.items()}
     if len({rows for rows, _ in shapes.values()}) != 1:
         raise ValueError(f"The rectified orders need the same number of slit rows, got {shapes}.")
+    if len({order.clippedFrames is None for order in orders.values()}) != 1:
+        raise ValueError("The frame counts are needed for every order or for none.")
 
     sequence, pairs = _order_sequence(set(orders), orderJoins)
     joinWavelengths = [orderJoins[order_join_key(red, blue)] for red, blue in pairs]
@@ -258,13 +308,21 @@ def merge_rectified_orders(
         for row in range(shapes[sequence[0]][0])
     ]
     first = rowMerges[0]
+    qual = np.vstack([np.where(merged.hasData, merged.flags, QUAL_NO_DATA) for merged in rowMerges])
+    hasCounts = CLIPPED_KEY in first.values
+    clipped = np.vstack([merged.values[CLIPPED_KEY] for merged in rowMerges]) if hasCounts else None
+    contributing = np.vstack([merged.values[CONTRIBUTING_KEY] for merged in rowMerges]) if hasCounts else None
+    if hasCounts:
+        qual = np.where(stack_rejected_cells(clipped, contributing), qual | QUAL_STACK_REJECTED, qual)
     return RectifiedMerged(
         firstIndex=first.firstIndex,
         wavelength=first.wavelength,
         flux=np.vstack([merged.values[FLUX_KEY] for merged in rowMerges]),
         variance=np.vstack([merged.variance for merged in rowMerges]),
-        qual=np.vstack([np.where(merged.hasData, merged.flags, QUAL_NO_DATA) for merged in rowMerges]).astype(np.int32),
+        qual=qual.astype(np.int32),
         joinWavelengths=first.joinWavelengths,
+        clippedFrames=clipped,
+        contributingFrames=contributing,
     )
 
 
