@@ -82,17 +82,18 @@ def _spy_fit_results(monkeypatch: pytest.MonkeyPatch) -> list:
 
 
 def _velocity_rms_px(result) -> float:
-    """The rms (px) of the kept lines of the velocity orders about the velocity, worked out from the raw line columns.
+    """The rms (px) of the kept lines of the velocity orders about the velocity of their order, from the raw columns.
 
-    It does not read ``residualPx`` or ``modelPx``: each line's offset from the velocity is ``catalogueNm - observedNm -
-    observedNm * v(observedNm)``, in px on the line's own ``pixelScaleNm``.
+    It does not read ``residualPx`` or ``modelPx``: each line's offset from the velocity of its order (the shared one,
+    plus the order's own offset and slope from the order given by ``own-tilt-min-order``, DY-2502) is ``catalogueNm -
+    observedNm - observedNm * v(observedNm)``, in px on the line's own ``pixelScaleNm``.
     """
-    velocity = next(c.velocity for c in result.corrections.values() if c.velocity is not None)
-    velocityOrders = [o for o, c in result.corrections.items() if c.velocity is not None]
+    velocities = {o: c.velocity for o, c in result.corrections.items() if c.velocity is not None}
     lines = result.lines
-    kept = lines.loc[lines["order"].isin(velocityOrders) & ~lines["clipped"]]
+    kept = lines.loc[lines["order"].isin(list(velocities)) & ~lines["clipped"]]
     observedNm = kept["observedNm"].to_numpy(dtype=float)
-    offsetNm = kept["catalogueNm"].to_numpy(dtype=float) - observedNm - observedNm * velocity.fraction_at(observedNm)
+    fractions = np.array([velocities[o].fraction_at(w) for o, w in zip(kept["order"], observedNm, strict=True)])
+    offsetNm = kept["catalogueNm"].to_numpy(dtype=float) - observedNm - observedNm * fractions
     return float(np.sqrt(np.mean((offsetNm / kept["pixelScaleNm"].to_numpy(dtype=float)) ** 2)))
 
 

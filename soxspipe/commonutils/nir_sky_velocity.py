@@ -6,6 +6,10 @@ wavelength got a different correction in each. A frame offset is a velocity (Dav
 row is ``wavelength * v(wavelength)``, and ``v`` is one smooth polynomial in wavelength for all the orders that take
 part. The orders named by the ``own-correction-orders`` setting (default 10, 11 and 12) are the exception and keep the
 pixel model.
+
+A shared velocity cannot move two overlapping orders apart, so it cannot follow a tilt along one order. From the order
+named by ``own-tilt-min-order`` (default 15, DY-2502) each velocity order also gets an offset and a slope of its own,
+fitted by the pixel model's helpers and added to its velocity polynomial.
 """
 
 from __future__ import annotations
@@ -13,6 +17,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -22,6 +27,9 @@ from soxspipe.commonutils.nir_sky_refit import (
     MATCH_ITERATIONS,
     MAX_GLOBAL_RMS_PX,
     MIN_GLOBAL_LINES,
+    _fit_order_slopes,
+    _fit_with_offsets,
+    _offsets_px,
     check_lines_have_geometry,
     empty_lines,
     fallback_result,
@@ -29,6 +37,7 @@ from soxspipe.commonutils.nir_sky_refit import (
     match_order_lines,
     nir_order_sky_lines,
     order_geometry,
+    order_offset,
     order_sky_correction,
     robust_fit,
     seed_matches,
@@ -155,6 +164,8 @@ def velocity_correction(
     nLines: int,
     globalSeedLines: int | None = None,
     ownSeedLines: int | None = None,
+    perOrderOffsetPx: float = 0.0,
+    perOrderSlopePx: float = 0.0,
 ) -> order_sky_correction:
     """*the ``order_sky_correction`` of an order that takes the velocity ``velocity``*
 
@@ -170,6 +181,9 @@ def velocity_correction(
     - ``nLines`` -- the lines of this order kept by the fit
     - ``globalSeedLines`` -- see ``order_sky_correction``. Default *None*
     - ``ownSeedLines`` -- see ``order_sky_correction``. Default *None*
+    - ``perOrderOffsetPx`` -- the offset (px) that the order's own tilt term adds, kept for the logs. Default 0
+    - ``perOrderSlopePx`` -- the slope (px per unit position along the order) that the order's own tilt term adds, kept
+      for the logs. Default 0
 
     **Return:**
 
@@ -189,9 +203,10 @@ def velocity_correction(
         order=int(order),
         shiftPx=float(centreShiftPx),
         alongPx=(float((redShiftPx - blueShiftPx) / 2),),
-        perOrderSlopePx=0.0,
+        perOrderSlopePx=float(perOrderSlopePx),
         nLines=int(nLines),
         geometry=geometry,
+        perOrderOffsetPx=float(perOrderOffsetPx),
         globalSeedLines=globalSeedLines,
         ownSeedLines=ownSeedLines,
         velocity=velocity,
@@ -284,26 +299,146 @@ def fit_velocity_model(
     design = np.column_stack([weights * observedNm * position**k for k in range(settings.velocityDeg + 1)])
     residualPx = weights * (lines["catalogueNm"].to_numpy(dtype=float) - observedNm)
 
-    fit = robust_fit(design, residualPx, settings.clipSigma)
+    fit = _fit_velocity_with_tilts(lines, design, residualPx, geometry, settings)
     if fit is None:
         return fallback_result(lines, "the velocity model is rank-deficient (too few distinct wavelengths)")
-    coefficients, kept = fit
-    modelPx = design @ coefficients
-    rmsPx = _kept_rms_px(residualPx - modelPx, kept)
-    clipFraction = float(1.0 - kept.mean())
+    rmsPx = _kept_rms_px(residualPx - fit.modelPx, fit.kept)
+    clipFraction = float(1.0 - fit.kept.mean())
     if rmsPx > MAX_GLOBAL_RMS_PX:
         return fallback_result(lines, f"fit rms {rmsPx:0.2f} px (max {MAX_GLOBAL_RMS_PX})", rmsPx, clipFraction)
 
-    velocity = sky_velocity(centreNm, halfRangeNm, tuple(float(coefficient) for coefficient in coefficients))
-    lines = lines.assign(residualPx=residualPx, modelPx=modelPx, clipped=~kept)
+    velocity = sky_velocity(centreNm, halfRangeNm, tuple(float(coefficient) for coefficient in fit.coefficients))
+    lines = lines.assign(residualPx=residualPx, modelPx=fit.modelPx, clipped=~fit.kept)
     keptCounts = lines.loc[~lines["clipped"], "order"].value_counts()
+    tilts = _tilted_velocities(velocity, geometry, lines["order"].to_numpy(), weights * observedNm, fit)
     corrections = {
-        int(order): velocity_correction(order, velocity, orderGeometry, nLines=int(keptCounts.get(order, 0)))
+        int(order): velocity_correction(
+            order,
+            tilts[order].velocity if order in tilts else velocity,
+            orderGeometry,
+            nLines=int(keptCounts.get(order, 0)),
+            perOrderOffsetPx=tilts[order].offsetPx if order in tilts else 0.0,
+            perOrderSlopePx=tilts[order].slopePx if order in tilts else 0.0,
+        )
         for order, orderGeometry in geometry.items()
     }
     return sky_refit_result(
-        corrections, velocity.coefficients, int(kept.sum()), rmsPx, clipFraction, lines, None, velocity
+        corrections, velocity.coefficients, int(fit.kept.sum()), rmsPx, clipFraction, lines, None, velocity
     )
+
+
+class _velocity_fit(NamedTuple):
+    """The shared velocity's coefficients, the lines kept, the model at each line (px) and each tilted order's terms."""
+
+    coefficients: np.ndarray
+    kept: np.ndarray
+    modelPx: np.ndarray
+    offsets: dict[int, order_offset]
+    slopes: dict[int, float]
+
+
+class _order_tilt(NamedTuple):
+    """The velocity of one tilted order, and the offset and slope (px) that its own terms add to the shared one."""
+
+    velocity: sky_velocity
+    offsetPx: float
+    slopePx: float
+
+
+def _fit_velocity_with_tilts(
+    lines: pd.DataFrame,
+    design: np.ndarray,
+    residualPx: np.ndarray,
+    geometry: Mapping[int, order_geometry],
+    settings: sky_tuning_settings,
+) -> _velocity_fit | None:
+    """*fit the shared velocity, and the offset and slope of each order from ``settings.ownTiltMinOrder`` up (DY-2502)*
+
+    The pixel model's helpers do the work, in px, with its thresholds. The offsets and the velocity are fitted in turn
+    (``_fit_with_offsets``), and each order with enough lines keeps the significant part of its offset. The slope of
+    each order that spans enough of its range (``slope-min-lines``) is then fitted to what is left, and shrunk toward
+    zero. The slope fits re-judge the lines of the tilted orders only, so no other order loses a line to them. With no
+    tilted order in the frame the fit is the plain robust fit of the shared velocity.
+
+    **Key Arguments:**
+
+    - ``lines`` -- the usable matched lines, with a new index
+    - ``design`` -- the design matrix of the shared velocity, one row per line
+    - ``residualPx`` -- the offset of each line from its catalogue wavelength (px)
+    - ``geometry`` -- ``{order: order_geometry}`` of the orders with a usable geometry
+    - ``settings`` -- the ``sky_tuning_settings``
+
+    **Return:**
+
+    - ``fit`` -- the ``_velocity_fit``, or *None* if the design matrix is rank-deficient
+    """
+    orders = lines["order"].to_numpy()
+    minOrder = settings.ownTiltMinOrder
+    isTilted = np.zeros(len(lines), dtype=bool) if minOrder is None else orders >= minOrder
+    if not isTilted.any():
+        fit = robust_fit(design, residualPx, settings.clipSigma)
+        return None if fit is None else _velocity_fit(fit[0], fit[1], design @ fit[0], {}, {})
+    fit = _fit_with_offsets(design, residualPx, orders, settings.clipSigma, offsetOrders=set(orders[isTilted]))
+    if fit is None:
+        return None
+    coefficients, kept, offsets = fit
+    modelPx = design @ coefficients + _offsets_px(offsets, orders)
+    centres = np.array([geometry[o].centreNm for o in orders[isTilted]])
+    halves = np.array([geometry[o].halfRangeNm for o in orders[isTilted]])
+    t = (lines.loc[isTilted, "observedNm"].to_numpy(dtype=float) - centres) / halves
+    leftPx = (residualPx - modelPx)[isTilted]
+    slopes, tiltedKept = _fit_order_slopes(lines[isTilted], t, leftPx, kept[isTilted], settings)
+    kept = kept.copy()
+    kept[isTilted] = tiltedKept
+    modelPx = modelPx.copy()
+    modelPx[isTilted] += np.array([slopes.get(o, 0.0) for o in orders[isTilted]]) * t
+    return _velocity_fit(coefficients, kept, modelPx, offsets, slopes)
+
+
+def _tilted_velocities(
+    velocity: sky_velocity,
+    geometry: Mapping[int, order_geometry],
+    lineOrders: np.ndarray,
+    weightedNm: np.ndarray,
+    fit: _velocity_fit,
+) -> dict[int, _order_tilt]:
+    """*the velocity of each order that has its own offset or slope: the shared one plus the order's own terms*
+
+    A line's offset in px is ``weight * wavelength * velocity``, so an order's offset and slope (px) divide by the mean
+    of ``weight * wavelength`` over its lines, which carries the sign of the order's dispersion, to become a change of
+    velocity. The slope is a change per unit position ``t`` along the order, ``t = a + b x`` in the ``x`` of the shared
+    velocity, so it adds ``slope * a`` to the constant term and ``slope * b`` to the linear one.
+
+    **Key Arguments:**
+
+    - ``velocity`` -- the shared ``sky_velocity``
+    - ``geometry`` -- ``{order: order_geometry}``
+    - ``lineOrders`` -- the order of each fitted line
+    - ``weightedNm`` -- each line's px per unit velocity (``weight * observedNm``)
+    - ``fit`` -- the ``_velocity_fit``, whose ``offsets`` and ``slopes`` are used
+
+    **Return:**
+
+    - ``tilts`` -- ``{order: _order_tilt}``, empty when no order has an offset or slope
+    """
+    tilts = {}
+    for order in set(fit.offsets) | set(fit.slopes):
+        orderGeometry = geometry[order]
+        pxPerVelocity = float(np.mean(weightedNm[lineOrders == order]))
+        offsetPx = fit.offsets[order].valuePx if order in fit.offsets else 0.0
+        slopePx = float(fit.slopes.get(order, 0.0))
+        offsetShift, slopeShift = offsetPx / pxPerVelocity, slopePx / pxPerVelocity
+        a = (velocity.centreNm - orderGeometry.centreNm) / orderGeometry.halfRangeNm
+        b = velocity.halfRangeNm / orderGeometry.halfRangeNm
+        coefficients = list(velocity.coefficients)
+        coefficients[0] += offsetShift + slopeShift * a
+        if slopeShift:
+            coefficients += [0.0] * (2 - len(coefficients))
+            coefficients[1] += slopeShift * b
+        tilts[int(order)] = _order_tilt(
+            sky_velocity(velocity.centreNm, velocity.halfRangeNm, tuple(coefficients)), offsetPx, slopePx
+        )
+    return tilts
 
 
 def _fit_velocity_with_iterated_matching(
