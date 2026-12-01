@@ -65,3 +65,15 @@ You can reduce the frames of a nodding SOF in stare mode (the `--stare` option, 
 | Extraction of one nod position | - | `<SOF>_A_STAREMODE_SPECTRUM_A.fits` and `<SOF>_B_STAREMODE_SPECTRUM_B.fits` |
 
 The recipe stacks the A frames and the B frames apart, so the sky products and the extraction of each nod position carry the position before the marker. The combined spectrum has no position in its name. In `--no-stack` mode, the frame number comes before the marker. The names of the SOF in the database, in the QC metrics and in the status of the SOF do not carry the marker. The data organiser does not predict the stare-mode products, so a later SOF never uses them.
+
+
+## Rectified 2D spectrum
+
+A science SOF that is stacked also gets a rectified 2D spectrum of its arm, named after the SOF.
+
+| Product | Name |
+| ------- | ---- |
+| Rectified 2D spectrum | `<SOF>_2D.fits` |
+| Rectified 2D spectrum before sky subtraction (stare only) | `<SOF>_2D_NOSKYSUB.fits` |
+
+The data organiser predicts both files. A nodding SOF that you reduce in stare mode, a standard star, X-Shooter data and a `--no-stack` run have no 2D file.

@@ -301,6 +301,20 @@ science_stare:
         replace:
           - from: .fits
             to: _SPECTRUM.fits
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,STARE
+        eso pro catg: SCI_SLIT_FLUX_2D
+        replace:
+          - from: .fits
+            to: _2D.fits
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,STARE
+        eso pro catg: SCI_SLIT_FLUX_2D_NOSKYSUB
+        replace:
+          - from: .fits
+            to: _2D_NOSKYSUB.fits
 science_nodding:
   recipe: nod_obj
   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
@@ -331,6 +345,13 @@ science_nodding:
         replace:
           - from: .fits
             to: _SPECTRUM.fits
+  - fits image:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,NODDING
+        eso pro catg: SCI_SLIT_FLUX_2D
+        replace:
+          - from: .fits
+            to: _2D.fits
 science_offset:
   recipe: offset_obj
   eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
@@ -355,3 +376,10 @@ science_offset:
         replace:
           - from: .fits
             to: _SPECTRUM.fits
+  - fits image:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,OFFSET
+        eso pro catg: SCI_SLIT_FLUX_2D
+        replace:
+          - from: .fits
+            to: _2D.fits

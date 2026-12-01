@@ -929,6 +929,8 @@ def test_stare_success_returns_last_sky_path_and_records_products(
 
     class FakeExtractor:
         flatPassHandoff = None
+        # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
+        orderPixelTable = None
         # NO SLIT-EDGE SPILL, MATCHING horne_extraction.slitEdgeOrders
         slitEdgeOrders: list = []
         extractionNotes: list = []
@@ -1280,6 +1282,8 @@ def _stare_standard_recipe(
 
     class FakeExtractor:
         flatPassHandoff = None
+        # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
+        orderPixelTable = None
         # NO SLIT-EDGE SPILL, MATCHING horne_extraction.slitEdgeOrders
         slitEdgeOrders: list = []
         extractionNotes: list = []
@@ -1529,6 +1533,8 @@ def test_stare_flux_calibrates_an_extracted_spectrum_when_response_exists(
 
     class FakeExtractor:
         flatPassHandoff = None
+        # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
+        orderPixelTable = None
         # NO SLIT-EDGE SPILL, MATCHING horne_extraction.slitEdgeOrders
         slitEdgeOrders: list = []
         extractionNotes: list = []

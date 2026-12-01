@@ -23,6 +23,7 @@ from soxspipe.commonutils.on_target_frames import (
     build_on_target_frames,
     frames_named,
 )
+from soxspipe.commonutils.rectified_frame import stack_rejection_map
 from soxspipe.commonutils.slit_illumination_qc import read_rotator_angle
 from soxspipe.commonutils.stare_mode import NOD_STARE_MARKER
 from soxspipe.commonutils.toolkit import (
@@ -704,7 +705,13 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             ignore_input_masks=True,
             post_stack_clipping=False,
         )
-        return self._reduce_stacked_object(combined_object_notflattened, allObjectFrames, rawFrames, isFinal=isFinal)
+        return self._reduce_stacked_object(
+            combined_object_notflattened,
+            allObjectFrames,
+            rawFrames,
+            isFinal=isFinal,
+            stackRejected=stack_rejection_map([self.stackClippedCount]),
+        )
 
     def _read_reduction_inputs(self, kw, arm):
         """*read the master bias, the dark and the master flat, and locate the calibration tables*
@@ -741,6 +748,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         rawFrames: list[str] | bool = False,
         *,
         isFinal: bool = True,
+        stackRejected: np.ndarray | None = None,
     ) -> tuple[str, bool | str]:
         """*detrend, sky-subtract, extract and flux-calibrate the stack of the object frames*
 
@@ -750,8 +758,10 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``allObjectFrames`` -- the object frames in the stack
         - ``rawFrames`` -- the raw file names the product header lists. Default *False* lists every raw frame of
           the SOF
-        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric.
-          Default *True*
+        - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric and has
+          no 2D spectrum. Default *True*
+        - ``stackRejected`` -- boolean image of the pixels where the stack rejected a frame, for ``QUAL`` bit 8 of the
+          2D spectrum. Default *None*
 
         **Return:**
 
@@ -760,7 +770,14 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
           when a standard star has no object trace
         """
         inputs = self._read_reduction_inputs(self.kw, self.arm)
-        extraction = self._extract_stack(combined_object_notflattened, allObjectFrames, rawFrames, inputs)
+        extraction = self._extract_stack(
+            combined_object_notflattened,
+            allObjectFrames,
+            rawFrames,
+            inputs,
+            stackRejected=stackRejected,
+            isRectified=isFinal,
+        )
         forceFailure = self._finish_extraction(
             extraction, allObjectFrames, inputs.responseFunctionPath, isFinal=isFinal
         )
@@ -774,6 +791,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         inputs: reduction_inputs,
         detrended: Any = None,
         uncoveredMask: np.ndarray | None = None,
+        stackRejected: np.ndarray | None = None,
+        isRectified: bool = False,
     ) -> stack_extraction:
         """*detrend, sky-subtract and extract one stack, leaving flux calibration and the response curve undone*
 
@@ -786,6 +805,9 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``detrended`` -- the detrended (and flat-fielded) stack, when the frames were detrended before they were
           stacked. Default *None* detrends ``combined_object_notflattened`` here
         - ``uncoveredMask`` -- boolean image, True for a pixel that not every stacked frame covers. Default *None*
+        - ``stackRejected`` -- boolean image, True for a pixel where the stack rejected a frame. Default *None*
+        - ``isRectified`` -- *True* to keep the rectified 2D spectrum of the extraction for the 2D file (see
+          ``rectified_2d_output``). Default *False*
 
         **Return:**
 
@@ -881,6 +903,15 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             onTargetFrames=self.onTargetFrames,
         )
         self.qc, self.products, mergedSpectumDF, orderJoins, extractionPath = optimalExtractor.extract()
+        if isRectified:
+            # THE FRAME BEFORE SKY SUBTRACTION IS KEPT ONLY WHEN A SKY MODEL WAS SUBTRACTED, OR IT IS THE SAME FRAME
+            self._stash_rectified_2d(
+                optimalExtractor,
+                skySubtractedCCDData,
+                orderJoins,
+                stackRejected,
+                unsubtractedFrame=combined_object if skymodelCCDData is not False else None,
+            )
 
         needsResponse = self.generateReponseCurve and not responseFunctionPath and not optimalExtractor.traceFallback
         responseInputs = None
@@ -953,6 +984,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         if extraction.extractionPath:
             self._barycentre_science_spectrum(extraction.extractionPath, isFinal=isFinal)
         self._write_ascii_spectrum(extraction.extractionPath, bool(filePathFluxcal))
+        self._write_rectified_2d_products()
         self._plot_merged_spectrum_qcs(
             extraction.mergedSpectrum,
             extraction.orderJoins,
@@ -1769,6 +1801,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         )
         filePathFluxcal, prod = fluxCalibrator.calibrate()
         self.products = concat_tables([self.products, prod], ignore_index=True)
+        self._note_rectified_calibration(fluxCalibrator)
         # self.qc, self.products, calibratedSpectrumDF, calibrationPath = fluxCalibrator.calibrate()
         self.log.print("# FLUX CALIBRATION COMPLETED\n")
 

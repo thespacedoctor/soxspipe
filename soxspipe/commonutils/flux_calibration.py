@@ -184,6 +184,54 @@ def load_response_factors(responseFunction: str, wavelengths: Any, log: Any) -> 
     return factors
 
 
+def calibration_factors(
+    wavelengths: Any, responseFunction: str, extinctionPath: str, airmass: float | None, arm: str, log: Any
+) -> tuple[Any, Any]:
+    """*the response factors and the extinction correction factors of a spectrum at its wavelengths*
+
+    The 1D flux calibration and the 2D spectrum both read their factors here, so a column of the 2D spectrum is
+    calibrated with the factors of the 1D spectrum at the same wavelength. The extinction is applied to the UV-VIS arms
+    only: the NIR has none, and its factor is 1.
+
+    **Key Arguments:**
+
+    - ``wavelengths`` -- the wavelengths (nm) to evaluate
+    - ``responseFunction`` -- path to the ``_RESP.fits`` product
+    - ``extinctionPath`` -- path to the observatory extinction curve
+    - ``airmass`` -- the mean airmass of the frames. Only a UV-VIS arm needs it
+    - ``arm`` -- the arm of the spectrum
+    - ``log`` -- logger
+
+    **Return:**
+
+    - ``responseFactors`` -- the response factor at each wavelength, NaN outside the response curve
+    - ``extinctionFactors`` -- the extinction correction at each wavelength, or 1.0 for the NIR
+
+    **Raises:**
+
+    - ``ValueError`` -- if a UV-VIS arm has no airmass, or the response product cannot be used (see
+      ``load_response_factors``)
+
+    **Usage:**
+
+    ```python
+    responseFactors, extinctionFactors = calibration_factors(wave, responsePath, extinctionPath, airmass, arm, log)
+    ```
+    """
+    from soxspipe.commonutils.toolkit import extinction_correction_factor
+
+    if arm == "UVB" or arm == "VIS":
+        if airmass is None:
+            raise ValueError(
+                f"No airmass is known for this {arm} spectrum, so it cannot be corrected for extinction; "
+                "check the ESO TEL AIRM START and END cards of its raw frames"
+            )
+        extinctionFactors = extinction_correction_factor(wavelengths, extinctionPath, airmass)
+    else:
+        extinctionFactors = 1.0
+    return load_response_factors(responseFunction, wavelengths, log), extinctionFactors
+
+
 # OR YOU CAN REMOVE THE CLASS BELOW AND ADD A WORKER FUNCTION ... SNIPPET TRIGGER BELOW
 # xt-worker-def
 
@@ -317,7 +365,6 @@ class flux_calibration:
         from soxspipe.commonutils.fits_headers import set_header_card
         from soxspipe.commonutils.phase3 import PER_ARM_MODE, with_flux_calibration_cards, write_fits_table_to_disk
         from soxspipe.commonutils.response_basis import counts_per_unbinned_pixel, dispersion_binning
-        from soxspipe.commonutils.toolkit import extinction_correction_factor
 
         flux_calibration = None
         isSoxs = is_soxs_instrument(self.settings.get("instrument", "soxs") if self.settings else "soxs")
@@ -326,21 +373,15 @@ class flux_calibration:
         self.log.debug("completed the ``calibrate`` method")
         # STEP TO DO:
 
-        # APPLY EXTINCTION CORRECTION FACTOR
-        if self.arm == "UVB" or self.arm == "VIS":
-            if self.airmass is None:
-                raise ValueError(
-                    f"No airmass is known for this {self.arm} spectrum, so it cannot be corrected for extinction; "
-                    "check the ESO TEL AIRM START and END cards of its raw frames"
-                )
-            extinctionCorrectionFactor = extinction_correction_factor(
-                self.extractedSpectrum["WAVE"], self.extinctionPath, self.airmass
-            )
-        else:
-            extinctionCorrectionFactor = 1.0
-
-        # APPLY RESPNSE FUNCTION
-        responseFactors = load_response_factors(self.responseFunction, self.extractedSpectrum["WAVE"], self.log)
+        # THE EXTINCTION CORRECTION AND THE RESPONSE FUNCTION
+        responseFactors, extinctionCorrectionFactor = calibration_factors(
+            self.extractedSpectrum["WAVE"],
+            self.responseFunction,
+            self.extinctionPath,
+            self.airmass,
+            self.arm,
+            self.log,
+        )
 
         # THE RESPONSE SCALES FLAT-FIELDED ELECTRONS PER UNBINNED PIXEL, SO A BINNED SPECTRUM IS SCALED DOWN FIRST
         binning = dispersion_binning(self.header, self.arm, self.kw)

@@ -169,6 +169,8 @@ def _patch_stare(
         extractionNotes: list = []
         # NO SKY SHIFTS TO HAND ON, MATCHING horne_extraction.flatPassHandoff BEFORE extract() TUNES (DY-1680)
         flatPassHandoff = None
+        # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
+        orderPixelTable = None
 
         def __init__(self, **kwargs: object) -> None:
             captured["extractor"].append(kwargs)

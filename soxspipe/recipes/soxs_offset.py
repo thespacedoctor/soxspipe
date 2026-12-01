@@ -20,6 +20,7 @@ from soxspipe.commonutils.offset_frames import (
     classify_offset_frames,
 )
 from soxspipe.commonutils.on_target_frames import frames_named
+from soxspipe.commonutils.rectified_frame import stack_rejection_map
 from soxspipe.commonutils.toolkit import (
     concat_tables,
     get_calibrations_path,
@@ -238,6 +239,7 @@ class soxs_offset(soxs_nod):
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
+        self._write_rectified_2d_products()
         self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
         if filePathFluxcal:
             productPath = filePathFluxcal
@@ -572,6 +574,7 @@ class soxs_offset(soxs_nod):
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
+        clippedON = self.stackClippedCount
 
         bFrame = self.clip_and_stack(
             frames=allFrameOFF,
@@ -579,6 +582,7 @@ class soxs_offset(soxs_nod):
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
+        stackRejected = stack_rejection_map([clippedON, self.stackClippedCount])
 
         # INJECT KEYWORDS INTO HEADER
         self.update_fits_keywords(frame=aFrame)
@@ -586,13 +590,15 @@ class soxs_offset(soxs_nod):
 
         masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
-        mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(
-            aFrame=aFrame,
-            bFrame=bFrame,
-            locationSetIndex=STACKED_LOCATION_SET,
-            orderTablePath=orderTablePath,
-            masterFlat=masterFlat,
-        )
+        # THE 2D SPECTRUM IS THE ON-OFF FRAME OF THIS FIRST, FLAT-FIELDED PASS
+        with self._rectifying_extractions(stackRejected):
+            mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(
+                aFrame=aFrame,
+                bFrame=bFrame,
+                locationSetIndex=STACKED_LOCATION_SET,
+                orderTablePath=orderTablePath,
+                masterFlat=masterFlat,
+            )
         stackedSpectrum, extractionPath = self.stack_extractions(
             [
                 mergedSpectrumDF_A,
@@ -686,6 +692,7 @@ class soxs_offset(soxs_nod):
         )
         filePathFluxcal, products = fluxCalibrator.calibrate()
         self.products = concat_tables([self.products, products], ignore_index=True)
+        self._note_rectified_calibration(fluxCalibrator)
         self.log.print("# FLUX CALIBRATION COMPLETED\n")
 
         return filePathFluxcal

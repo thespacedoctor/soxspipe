@@ -21,6 +21,7 @@ from typing import Any
 
 from soxspipe.commonutils.offset_frames import SKY_TYPE
 from soxspipe.commonutils.on_target_frames import build_on_target_frames, frames_named, without_untraced_positions
+from soxspipe.commonutils.rectified_frame import combine_shifted_rejections, stack_rejection_map
 from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
 from soxspipe.commonutils.toolkit import (
     concat_tables,
@@ -419,6 +420,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
+        self._write_rectified_2d_products()
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
 
         qcTable = self.report_output()
@@ -1253,6 +1255,7 @@ class soxs_nod(extraction_stacking, base_recipe):
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
+        clippedA = self.stackClippedCount
 
         bFrame = self.clip_and_stack(
             frames=allFrameB,
@@ -1260,6 +1263,10 @@ class soxs_nod(extraction_stacking, base_recipe):
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
+        stackRejected = stack_rejection_map([clippedA, self.stackClippedCount])
+        # THE COMBINED FRAME ALSO HOLDS THE B-A DIFFERENCE, SHIFTED ALONG THE SLIT, WITH THE SAME REJECTIONS
+        if shiftAndAdd is not None:
+            stackRejected = combine_shifted_rejections(stackRejected, shiftAndAdd.orderShifts, shiftAndAdd.mapImages)
 
         # INJECT KEYWORDS INTO HEADER
         self.update_fits_keywords(frame=aFrame)
@@ -1267,14 +1274,16 @@ class soxs_nod(extraction_stacking, base_recipe):
 
         masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
-        mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
-            aFrame=aFrame,
-            bFrame=bFrame,
-            locationSetIndex=1,
-            orderTablePath=orderTablePath,
-            masterFlat=masterFlat,
-            shiftAndAdd=shiftAndAdd,
-        )
+        # THE 2D SPECTRUM IS THE A-B FRAME (OR THE COMBINED FRAME) OF THIS FIRST, FLAT-FIELDED PASS
+        with self._rectifying_extractions(stackRejected):
+            mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
+                aFrame=aFrame,
+                bFrame=bFrame,
+                locationSetIndex=1,
+                orderTablePath=orderTablePath,
+                masterFlat=masterFlat,
+                shiftAndAdd=shiftAndAdd,
+            )
         self._record_host_contamination(aFrame)
         self._leave_untraced_frames_out(
             (mergedSpectrumDF_A, mergedSpectrumDF_B), frameNames, ("stacked A frames", "stacked B frames")
@@ -1389,6 +1398,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         )
         filePathFluxcal, products = fluxCalibrator.calibrate()
         self.products = concat_tables([self.products, products], ignore_index=True)
+        self._note_rectified_calibration(fluxCalibrator)
         self.log.print("# FLUX CALIBRATION COMPLETED\n")
 
         return filePathFluxcal
@@ -2028,6 +2038,9 @@ class soxs_nod(extraction_stacking, base_recipe):
             readNoise=self._extraction_read_noise(skySubtractedFrame),
         )
         self.qc, theseProducts, mergedSpectrumDF, orderJoins, _ = optimalExtractor.extract()
+        # ONLY THE FLAT-FIELDED A-B (OR COMBINED) FRAME OF A STACKED PAIR GIVES THE 2D SPECTRUM, NOT THE B-A FRAME
+        if not notFlattened and extractionKey[1] == "A":
+            self._stash_requested_rectified_2d(optimalExtractor, skySubtractedFrame, orderJoins)
         if not notFlattened:
             self.flatPassHandoffs = MappingProxyType(
                 {**self.flatPassHandoffs, extractionKey: optimalExtractor.flatPassHandoff}

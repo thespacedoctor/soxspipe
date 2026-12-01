@@ -1041,6 +1041,8 @@ class SpillingExtractor:
 
     traceFallback = False
     flatPassHandoff = "flat-pass hand-off"
+    # A STAND-IN THAT HAS NO TRACE TABLE KEEPS NO 2D SPECTRUM, LIKE AN EXTRACTION THAT FOUND NO TRACE
+    orderPixelTable = None
 
     def __init__(self, slitEdgeOrders: list[tuple[int, float, float, float]], **_: object) -> None:
         self.slitEdgeOrders = slitEdgeOrders
