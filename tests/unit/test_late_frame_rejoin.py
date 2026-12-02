@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -423,7 +424,9 @@ STALE_PH3_NAMES = (
 )
 
 
-def _workspace_with_a_product_row(tmp_path, filepath, sof=JOIN_SOF):
+def _workspace_with_a_product_row(
+    tmp_path: Path, filepath: str, sof: str = JOIN_SOF
+) -> tuple[Path, sqlite3.Connection]:
     """Return the workspace root and a connection whose `product_frames` holds one row for `filepath`."""
     reducedDir = tmp_path / "reduced"
     (reducedDir / "product").mkdir(parents=True)
@@ -433,7 +436,7 @@ def _workspace_with_a_product_row(tmp_path, filepath, sof=JOIN_SOF):
     return tmp_path, connection
 
 
-def _stale_names(connection, workspaceRoot, log, sof=JOIN_SOF):
+def _stale_names(connection: sqlite3.Connection, workspaceRoot: Path, log, sof: str = JOIN_SOF) -> set[str]:
     stalePaths = stale_product_paths(connection, [sof], workspaceRoot, _validate_owned_path, log)
     return {path.name for path in stalePaths}
 
@@ -519,3 +522,41 @@ def test_a_phase3_product_in_a_missing_folder_returns_without_raising(tmp_path, 
     # ASSERT
     assert {f"{PH3_STEM}.fits", f"{PH3_STEM}_FAILED.fits"} <= names
     assert not [message for level, message in log.messages if level == "warning"]
+
+
+def test_a_phase3_product_outside_the_reduced_folder_never_has_its_folder_listed(tmp_path, log, monkeypatch) -> None:
+    # ARRANGE
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / f"{PH3_STEM}_preview.png").write_text("not ours")
+    root, connection = _workspace_with_a_product_row(tmp_path, str(outside / f"{PH3_STEM}.fits"))
+    listed = []
+    realListdir = os.listdir
+    monkeypatch.setattr(
+        "soxspipe.commonutils.late_frame_rejoin.os.listdir", lambda path: listed.append(path) or realListdir(path)
+    )
+
+    # ACT
+    stalePaths = stale_product_paths(connection, [JOIN_SOF], root, _validate_owned_path, log)
+
+    # ASSERT
+    assert stalePaths == []
+    assert listed == []
+    assert any("not a safe path" in message for level, message in log.messages if level == "warning")
+
+
+def test_deleting_the_stale_paths_of_a_join_sof_removes_its_phase3_files_and_keeps_other_files(tmp_path, log) -> None:
+    # ARRANGE
+    root, connection = _workspace_with_a_product_row(tmp_path, f"reduced/product/{PH3_STEM}.fits")
+    productDir = root / "reduced" / "product"
+    for name in STALE_PH3_NAMES:
+        (productDir / name).write_text("stale")
+    unrelated = productDir / f"{PH3_STEM}_notes.txt"
+    unrelated.write_text("keep")
+
+    # ACT
+    delete_stale_files(stale_product_paths(connection, [JOIN_SOF], root, _validate_owned_path, log), log)
+
+    # ASSERT
+    assert [name for name in STALE_PH3_NAMES if (productDir / name).exists()] == []
+    assert unrelated.exists()

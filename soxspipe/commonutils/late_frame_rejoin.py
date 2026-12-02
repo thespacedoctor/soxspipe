@@ -22,8 +22,9 @@ from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offs
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, ancillary_file_names
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
-# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers AND offset_frames (WHICH IMPORTS NONE): THE PACKAGE
-# `__init__` IMPORT ORDER IS LOAD-BEARING, AND THIS MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
+# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers, offset_frames AND spectrum_names (EACH IMPORTS NO
+# SOXSPIPE MODULE AT LOAD TIME): THE PACKAGE `__init__` IMPORT ORDER IS LOAD-BEARING, AND THIS MODULE MUST STAY SAFE
+# TO IMPORT FROM ANYWHERE.
 
 # THESE TECHNIQUES ARE GROUPED ONE EXPOSURE AT A TIME, SO A LATE FRAME NEVER JOINS AN EXISTING SET. STARE FRAMES
 # ARE GROUPED BY OB SINCE DY-1611, SO A LATE STARE FRAME REJOINS ITS OB'S SET
@@ -361,11 +362,16 @@ def _clear_product_state(connection: sqlite3.Connection, sofMapTable: str, sofs:
         )
 
 
-def _stale_candidates(productPath: Path) -> list[Path]:
+def _stale_candidates(
+    productPath: Path,
+    reducedPath: Path,
+    validateOwnedPath: Callable[[Path, Path, str], Path],
+) -> list[Path]:
     """*list the files a stale product leaves behind: itself, its `_ERROR.log` and, for a Phase 3 product, its
     ancillary and `_FAILED` files*
 
-    A missing product folder gives no ancillary files. The paths are not checked, and some may not exist.
+    The product folder is listed only when it is inside `reducedPath`; a missing folder gives no ancillary files. The
+    candidates themselves are not checked, and some may not exist.
     """
     candidates = [productPath, productPath.with_name(productPath.stem + "_ERROR.log")]
     stem = productPath.stem
@@ -373,8 +379,9 @@ def _stale_candidates(productPath: Path) -> list[Path]:
         return candidates
     failedStem = stem + FAILED_SUFFIX
     try:
+        validateOwnedPath(productPath.parent, reducedPath, "stale product folder")
         names = os.listdir(productPath.parent)
-    except OSError:
+    except (OSError, ValueError):
         names = []
     candidates.append(productPath.with_name(f"{failedStem}{productPath.suffix}"))
     for ancillaryStem in (stem, failedStem):
@@ -421,7 +428,7 @@ def stale_product_paths(
         )
         for (filepath,) in connection.execute(sqlQuery, (*chunk, PLACEHOLDER_PRODUCT_FILE)).fetchall():
             productPath = rootPath / filepath
-            for candidate in _stale_candidates(productPath):
+            for candidate in _stale_candidates(productPath, reducedPath, validateOwnedPath):
                 if candidate.is_symlink():
                     log.warning(f"late_frame_rejoin: `{candidate}` is a symlink and was not removed")
                     continue
