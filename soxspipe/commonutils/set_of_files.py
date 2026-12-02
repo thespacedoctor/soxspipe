@@ -19,7 +19,7 @@ from ccdproc import ImageFileCollection
 from soxspipe.commonutils.fits_frame_names import is_fits_frame
 from soxspipe.commonutils.fits_headers import read_header
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
-from soxspipe.commonutils.workspace_paths import path_under_root
+from soxspipe.commonutils.workspace_paths import path_under_root, session_reduced_path
 
 # A SOF LINE IS A FRAME PATH THEN ITS TAG; THE PATH MAY END IN .fits (ANY CASE) OR .fits.Z. THE MATCH ENDS AT
 # THE FIRST SUCH SUFFIX FOLLOWED BY WHITESPACE, SO A TRAILING COMMENT NAMING ANOTHER FRAME IS IGNORED
@@ -529,11 +529,8 @@ class set_of_files:
         ]
 
         # PREPEND SESSION PATHS
-        if self.currentSession:
-            fitsFiles[:] = [f.replace("./reduced", f"./sessions/{self.currentSession}/reduced") for f in fitsFiles]
-            supplementaryFilepaths[:] = [
-                f.replace("./reduced", f"./sessions/{self.currentSession}/reduced") for f in supplementaryFilepaths
-            ]
+        fitsFiles[:] = [session_reduced_path(f, self.currentSession) for f in fitsFiles]
+        supplementaryFilepaths[:] = [session_reduced_path(f, self.currentSession) for f in supplementaryFilepaths]
 
         # RELATIVE PATHS BELONG TO THE WORKSPACE, WHEREVER THE PROCESS HAPPENS TO RUN
         fitsFiles = [path_under_root(f, self.rootDir) for f in fitsFiles]

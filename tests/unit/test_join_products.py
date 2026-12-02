@@ -1,0 +1,198 @@
+"""Which Phase 3 products the arms of one join SOF give, and why an arm drops out (DY-2372)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from soxspipe.commonutils.join_inputs import load_arm, loaded_arm, sof_entry
+from soxspipe.commonutils.join_products import build_products
+from soxspipe.commonutils.join_spectra import JoinError
+from soxspipe.commonutils.joined_keywords import JoinedKeywordError
+from soxspipe.commonutils.keyword_lookup import keyword_lookup
+from tests.factories.join_spectra import NIR_STEP_KMS, VIS_STEP_KMS, shipped_join_settings
+from tests.factories.joined_keywords import merged_spectrum_file
+
+pytestmark = pytest.mark.unit
+
+DETECTORS = {
+    "VIS": {"log-wavelength-step-kms": VIS_STEP_KMS},
+    "NIR": {"log-wavelength-step-kms": NIR_STEP_KMS},
+}
+
+
+@pytest.fixture(name="kw")
+def _kw(log: object):
+    return keyword_lookup(log=log, settings={"instrument": "soxs"}).get
+
+
+def _good(tmp_path: Path, kw: object, arm: str, **overrides: object) -> loaded_arm:
+    path = merged_spectrum_file(tmp_path / f"{arm}_SPECTRUM.fits", arm, **overrides)
+    loaded = load_arm(sof_entry(str(path), arm), DETECTORS, kw)
+    assert loaded.reason is None
+    return loaded
+
+
+def _failed(arm: str, reason: str = "The arm failed.") -> loaded_arm:
+    return loaded_arm(arm, f"/missing/{arm}.fits", reason=reason)
+
+
+def _build(arms: list[loaded_arm], kw: object):
+    return build_products(arms, shipped_join_settings(), "STARE", kw)
+
+
+def test_two_good_arms_give_one_joined_product(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("VIS", "NIR")]
+    assert result.failed == {}
+
+
+@pytest.mark.parametrize("good", ["VIS", "NIR"])
+def test_one_good_arm_gives_a_single_arm_product_and_names_the_failed_arm(
+    tmp_path: Path, kw: object, good: str
+) -> None:
+    # ARRANGE
+    bad = "NIR" if good == "VIS" else "VIS"
+    arms = [_good(tmp_path, kw, good), _failed(bad, "The merged spectrum was not found.")]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [(good,)]
+    assert result.failed == {bad: "The merged spectrum was not found."}
+
+
+def test_a_sof_with_one_listed_arm_gives_a_single_arm_product(tmp_path: Path, kw: object) -> None:
+    # ACT
+    result = _build([_good(tmp_path, kw, "VIS")], kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("VIS",)]
+    assert result.failed == {}
+
+
+def test_two_failed_arms_give_no_product(kw: object) -> None:
+    # ACT
+    result = _build([_failed("VIS"), _failed("NIR")], kw)
+
+    # ASSERT
+    assert result.products == ()
+    assert set(result.failed) == {"VIS", "NIR"}
+
+
+def test_an_uncalibrated_arm_next_to_an_absolute_arm_is_treated_as_failed(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR", FLUXCAL="UNCALIBRATED")]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("VIS",)]
+    assert "UNCALIBRATED" in result.failed["NIR"]
+    assert any("UNCALIBRATED" in warning for warning in result.warnings)
+
+
+def test_two_uncalibrated_arms_each_give_a_single_arm_product(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [
+        _good(tmp_path, kw, "VIS", FLUXCAL="UNCALIBRATED"),
+        _good(tmp_path, kw, "NIR", FLUXCAL="UNCALIBRATED"),
+    ]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("VIS",), ("NIR",)]
+    assert {product.header["FLUXCAL"] for product in result.products} == {"UNCALIBRATED"}
+
+
+def test_a_uv_vis_slit_with_no_width_drops_the_arm_and_the_nir_arm_gives_the_product(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS", **{"ESO INS VISE NAME": "BLANK"}), _good(tmp_path, kw, "NIR")]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("NIR",)]
+    assert "slit" in result.failed["VIS"]
+
+
+def test_two_arms_that_both_lack_a_slit_width_give_no_product(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [
+        _good(tmp_path, kw, "VIS", **{"ESO INS VISE NAME": "BLANK"}),
+        _good(tmp_path, kw, "NIR", **{"ESO INS NISE NAME": "BLANK"}),
+    ]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    assert result.products == ()
+    assert set(result.failed) == {"VIS", "NIR"}
+
+
+def test_an_arm_with_no_bin_that_holds_data_is_a_failed_arm(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    vis = _good(tmp_path, kw, "VIS")
+    empty = vis.spectrum.spectrum.assign(FLUX=np.nan, FLUX_COUNTS=np.nan, ERR=np.nan, ERR_COUNTS=np.nan)
+    arms = [replace(vis, spectrum=replace(vis.spectrum, spectrum=empty))]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    assert result.products == ()
+    assert "VIS" in result.failed
+
+
+def test_arms_that_cannot_be_joined_raise_the_join_error(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR", EXPTIME=0.0)]
+
+    # ACT / ASSERT
+    with pytest.raises(JoinError):
+        _build(arms, kw)
+
+
+def test_arms_of_two_observations_raise_the_keyword_error_with_no_arm(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR", **{"ESO TPL START": "2026-01-02T09:09:09"})]
+
+    # ACT / ASSERT
+    with pytest.raises(JoinedKeywordError) as raised:
+        _build(arms, kw)
+    assert raised.value.arm is None
+
+
+def test_an_uncalibrated_stare_arm_gets_its_background_in_counts_from_the_qc_table_of_its_sof(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE
+    import pandas as pd
+
+    vis = _good(tmp_path, kw, "VIS", FLUXCAL="UNCALIBRATED")
+    withSky = vis.spectrum.spectrum.assign(SKY_COUNTS=2.0)
+    arm = replace(vis, spectrum=replace(vis.spectrum, spectrum=withSky))
+    qc = pd.DataFrame({"qc_name": ["EXTRACT APERTURE WIDTH"], "qc_value": ["5"]})
+
+    # ACT
+    result = build_products([arm], shipped_join_settings(), "STARE", kw, {"VIS": qc})
+
+    # ASSERT
+    assert result.products[0].table["BGFLUX"][0] == pytest.approx(10.0)

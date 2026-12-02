@@ -11,6 +11,9 @@ Date Created
 : November 24, 2026
 """
 
+import re
+from datetime import datetime
+
 # THE SUFFIX OF THE MERGED SPECTRUM, `<SOF stem>_SPECTRUM.fits` (DY-2346)
 SPECTRUM_SUFFIX = "_SPECTRUM"
 # THE PRODUCT LABELS OF THE MERGED SPECTRUM TABLE AND OF ITS ASCII VERSION
@@ -29,6 +32,16 @@ RECTIFIED_2D_LABEL = "SPECTRUM_2D"
 RECTIFIED_2D_NOSKYSUB_LABEL = "SPECTRUM_2D_NOSKYSUB"
 RECTIFIED_2D_CATEGORY = "SCI_SLIT_FLUX_2D"
 RECTIFIED_2D_NOSKYSUB_CATEGORY = "SCI_SLIT_FLUX_2D_NOSKYSUB"
+
+# THE FILE NAME OF A PHASE 3 PRODUCT: `SOXS_[<ARM>_]<`ESO TPL START` YYYYMMDDTHHMMSS>_<MODE>_ph3.fits` (DY-2298)
+PHASE3_PRODUCT_PREFIX = "SOXS"
+OBSERVING_MODES = ("STARE", "NOD", "OFFSET")
+JOIN_SOF_MODE_PATTERN = re.compile(rf"_JOIN_({'|'.join(OBSERVING_MODES)})(?:_|$)")
+# THE FORM OF THE TIME STAMP IN THE NAME OF A PRODUCT
+STAMP_FORMAT = "%Y%m%dT%H%M%S"
+
+# THE `PRODCATG` OF A PHASE 3 SPECTRUM, WHICH IS ALSO THE `ESO PRO CATG` OF ITS JOIN ROW IN `product_frames`
+PRODUCT_CATEGORY = "SCIENCE.SPECTRUM"
 
 # THE KIND TAG OF THE PNG PREVIEW, ADDED TO THE `_ph3` STEM OF ITS PRODUCT (DY-2363)
 PREVIEW_SUFFIX = "_preview"
@@ -116,3 +129,122 @@ def preview_file_name(ph3Stem: str) -> str:
     ```
     """
     return f"{ph3Stem}{PREVIEW_SUFFIX}.png"
+
+
+def phase3_product_file_name(stamp: str, mode: str, arm: str | None = None) -> str:
+    """*the file name of a Phase 3 product*
+
+    **Key Arguments:**
+
+    - ``stamp`` -- the ``ESO TPL START`` of the product as ``YYYYMMDDTHHMMSS`` (see ``template_start_stamp``)
+    - ``mode`` -- ``STARE``, ``NOD`` or ``OFFSET``
+    - ``arm`` -- ``VIS`` or ``NIR`` for a single-arm product. Default *None*, for a joined product (no arm field)
+
+    **Return:**
+
+    - ``fileName`` -- ``SOXS_<stamp>_<mode>_ph3.fits``, or ``SOXS_<arm>_<stamp>_<mode>_ph3.fits``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import phase3_product_file_name
+    fileName = phase3_product_file_name("20260102T030405", "STARE", arm="VIS")
+    ```
+    """
+    fields = [PHASE3_PRODUCT_PREFIX, *([arm] if arm else []), stamp, mode]
+    return f"{'_'.join(fields)}{PHASE3_STEM_SUFFIX}.fits"
+
+
+def template_start_stamp(templateStart: str) -> str:
+    """*write the template start of a product, its ``ESO TPL START``, as ``YYYYMMDDTHHMMSS``*
+
+    The fraction of a second is cut, not rounded.
+
+    **Key Arguments:**
+
+    - ``templateStart`` -- the ``ESO TPL START`` of the product, an ISO time such as ``2026-01-02T03:04:05``
+
+    **Return:**
+
+    - ``stamp`` -- the time stamp
+
+    **Raises:**
+
+    - ``ValueError`` -- if ``templateStart`` is not an ISO time
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import template_start_stamp
+    stamp = template_start_stamp("2026-01-02T03:04:05.678")
+    # "20260102T030405"
+    ```
+    """
+    try:
+        return datetime.fromisoformat(str(templateStart)).strftime(STAMP_FORMAT)
+    except ValueError as error:
+        raise ValueError(
+            f"The ESO TPL START {templateStart!r} is not a time, so the product cannot be named."
+        ) from error
+
+
+def mode_from_join_sof_name(sofName: str) -> str:
+    """*read the observing mode from the name of a ``soxs-join`` SOF*
+
+    **Key Arguments:**
+
+    - ``sofName`` -- the SOF file name or path, ``<stamp>_<arms>_JOIN_<mode>_<object>.sof``
+
+    **Return:**
+
+    - ``mode`` -- ``STARE``, ``NOD`` or ``OFFSET``
+
+    **Raises:**
+
+    - ``ValueError`` -- if the name holds no observing mode
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import mode_from_join_sof_name
+    mode = mode_from_join_sof_name("20260102T030405_VISNIR_JOIN_STARE_SN2024ABC.sof")
+    ```
+    """
+    match = JOIN_SOF_MODE_PATTERN.search(sofName.rsplit("/", 1)[-1])
+    if match is None:
+        raise ValueError(
+            f"The SOF name {sofName!r} holds no observing mode ({', '.join(OBSERVING_MODES)}), "
+            "so the Phase 3 product cannot be named."
+        )
+    return match.group(1)
+
+
+def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
+    """*pick the ancillary files of a Phase 3 product from a list of file names*
+
+    An ancillary file takes the ``_ph3`` stem of its product and one known kind tag: the preview PNG, the rectified 2D
+    spectrum, or the rectified 2D spectrum before sky subtraction. No other name is picked, even when it starts with
+    the stem.
+
+    **Key Arguments:**
+
+    - ``ph3Stem`` -- the file name of the product without ``.fits``
+    - ``names`` -- the file names to pick from, for example the content of the product folder
+
+    **Return:**
+
+    - ``ancillary`` -- the names that are one of the known ancillary files of the product, sorted
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import ancillary_file_names
+    found = ancillary_file_names("SOXS_20260102T030405_STARE_ph3", os.listdir(productDir))
+    ```
+    """
+    known = {
+        preview_file_name(ph3Stem),
+        rectified_2d_file_name(ph3Stem, isSkySubtracted=True),
+        rectified_2d_file_name(ph3Stem, isSkySubtracted=False),
+    }
+    return sorted(name for name in names if name in known)

@@ -46,7 +46,7 @@ Options:
     stare_std                              reduce stare mode standard-star frames
     nod_std                                reduce nodding mode standard-star frames
     offset                                 reduce offset mode science frames
-    join                                   join the UV-VIS and NIR spectra of one observation (not built yet)
+    join                                   join the UV-VIS and NIR spectra of one observation
 
     start                                   start the watch daemon
     stop                                    stop the watch daemon

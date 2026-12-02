@@ -16,8 +16,11 @@ Date Created
 """
 
 import os
+from collections.abc import Iterable
+from pathlib import Path
 
 CURRENT_DIRECTORY_ROOTS = (".", "./", "")
+REDUCED_PREFIX = "./reduced"
 
 
 def path_under_root(path: str, rootDir: str) -> str:
@@ -73,3 +76,60 @@ def expand_workspace_root(rootDir: str) -> str:
     ```
     """
     return os.path.expanduser(rootDir)
+
+
+def session_reduced_path(path: str, session: str | None) -> str:
+    """*move a leading ``./reduced`` folder of a workspace path under the session*
+
+    Only the start of the path is changed, and only when ``./reduced`` is the whole first folder, so ``./reduced_old``
+    and an absolute path that holds ``./reduced`` stay as they are.
+
+    **Key Arguments:**
+
+    - ``path`` -- a workspace path, such as ``./reduced/2024-01-01/a.fits``
+    - ``session`` -- the name of the session, or *None* for no change
+
+    **Return:**
+
+    - ``sessionPath`` -- ``./sessions/<session>/reduced/...``, or ``path`` unchanged
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.workspace_paths import session_reduced_path
+    session_reduced_path("./reduced/2024-01-01/a.fits", "base")
+    # "./sessions/base/reduced/2024-01-01/a.fits"
+    ```
+    """
+    rest = path[len(REDUCED_PREFIX) :]
+    if not session or not path.startswith(REDUCED_PREFIX) or (rest and not rest.startswith("/")):
+        return path
+    return f"./sessions/{session}/reduced{rest}"
+
+
+def path_within(path: str | os.PathLike[str], owners: Iterable[str | os.PathLike[str]]) -> Path | None:
+    """*resolve a path, symbolic links included, and return it only when it lies under one of the owner folders*
+
+    **Key Arguments:**
+
+    - ``path`` -- the path to check. It need not exist
+    - ``owners`` -- the folders the path must lie under
+
+    **Return:**
+
+    - ``resolved`` -- the resolved path, or *None* when it lies under none of the owners or cannot be resolved
+
+    **Usage:**
+
+    ```python
+    resolved = path_within(path, [Path(root) / "reduced"])
+    ```
+    """
+    try:
+        resolved = Path(path).resolve()
+        for owner in owners:
+            if resolved.is_relative_to(Path(owner).resolve()):
+                return resolved
+    except (OSError, RuntimeError):
+        return None
+    return None

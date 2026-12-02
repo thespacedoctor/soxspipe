@@ -165,3 +165,16 @@ def joined_product_file(
         extname="SPECTRUM",
     )
     return destination
+
+
+def merged_spectrum_file(destination: Path, arm: str, **overrides: Any) -> Path:
+    """Write a flux-calibrated merged spectrum of one arm, as the arm's recipe leaves it: its header and its table.
+
+    The table is the real calibrated arm spectrum of the join tests. A header card given as ``None`` is left out.
+    """
+    firstNm, lastNm, stepKms = (700.0, 900.0, VIS_STEP_KMS) if arm == "VIS" else (780.0, 1000.0, NIR_STEP_KMS)
+    flux = 100.0 if arm == "VIS" else 50.0
+    header = arm_product_header(arm, **{"ESO DET BINY": 1, **overrides})
+    table = Table.from_pandas(calibrated_arm_spectrum(firstNm, lastNm, stepKms, flux))
+    fits.HDUList([fits.PrimaryHDU(header=header), fits.table_to_hdu(table)]).writeto(destination, overwrite=True)
+    return destination
