@@ -1047,8 +1047,14 @@ class SpillingExtractor:
     # A STAND-IN THAT HAS NO TRACE TABLE KEEPS NO 2D SPECTRUM, LIKE AN EXTRACTION THAT FOUND NO TRACE
     orderPixelTable = None
 
-    def __init__(self, slitEdgeOrders: list[tuple[int, float, float, float]], **_: object) -> None:
+    def __init__(
+        self,
+        slitEdgeOrders: list[tuple[int, float, float, float]],
+        nearSlitEdgeOrders: list[tuple[int, float, float, float]] = (),
+        **_: object,
+    ) -> None:
         self.slitEdgeOrders = slitEdgeOrders
+        self.nearSlitEdgeOrders = list(nearSlitEdgeOrders)
         self.extractionNotes = []
 
     def extract(self) -> tuple[str, str, str, dict[str, float], str]:
@@ -1062,6 +1068,8 @@ def _produce_product_recipe(
     slitEdgeOrders: list[tuple[int, float, float, float]],
     generateResponseCurve: bool,
     responseFailure: bool = False,
+    nearSlitEdgeOrders: list[tuple[int, float, float, float]] = (),
+    recipeSettings: dict[str, Any] | None = None,
 ) -> tuple[soxs_stare, dict[str, Any]]:
     """Return a recipe whose `produce_product` runs for real over recorded collaborators.
 
@@ -1069,7 +1077,7 @@ def _produce_product_recipe(
 
     - the recipe, and a dictionary recording the `clean_up` and `_generate_response_curve` calls.
     """
-    calls: dict[str, Any] = {"clean_up": [], "response": 0, "responseArgs": []}
+    calls: dict[str, Any] = {"clean_up": [], "response": 0, "responseArgs": [], "extractorKwargs": []}
     frame = synthetic_ccd()
     recipe = soxs_stare.__new__(soxs_stare)
     recipe.log = log
@@ -1077,7 +1085,7 @@ def _produce_product_recipe(
     recipe.detectorParams = {"ron": 3.0}
     recipe.kw = keyword_lookup(log=log, settings={"instrument": "soxs"}).get
     recipe.settings = {}
-    recipe.recipeSettings = {"sky-subtraction": {"subtract_sky": True}, "use_flat": True}
+    recipe.recipeSettings = {"sky-subtraction": {"subtract_sky": True}, "use_flat": True, **(recipeSettings or {})}
     recipe.recipeName = "soxs-stare"
     recipe.sofName = "stare"
     recipe.startNightDate = "2024-01-02"
@@ -1108,7 +1116,9 @@ def _produce_product_recipe(
     monkeypatch.setattr(
         commonutils,
         "horne_extraction",
-        lambda **kwargs: SpillingExtractor(slitEdgeOrders, **kwargs),
+        lambda **kwargs: (
+            calls["extractorKwargs"].append(kwargs) or SpillingExtractor(slitEdgeOrders, nearSlitEdgeOrders, **kwargs)
+        ),
     )
     return recipe, calls
 
@@ -1136,6 +1146,110 @@ def test_a_standard_star_that_spills_over_the_slit_edge_fails_the_recipe_and_log
     assert len(errors) == 1
     assert "standard star spills over the slit edge" in errors[0]
     assert "will not be used to flux-calibrate" in errors[0]
+
+
+NEAR_EDGE_ORDERS = [(1, 538.0, 675.0, 0.96)]
+MARGIN_SETTINGS = {"slit-end-margin-arcsec": 1.2}
+
+
+def test_a_standard_star_within_the_slit_end_margin_fails_the_recipe_and_says_why(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DY-2509: the margin check fails the standard as a spill does, even when the response itself passed."""
+    # ARRANGE
+    recipe, calls = _produce_product_recipe(
+        log,
+        monkeypatch,
+        slitEdgeOrders=[],
+        nearSlitEdgeOrders=NEAR_EDGE_ORDERS,
+        generateResponseCurve=True,
+        recipeSettings=MARGIN_SETTINGS,
+    )
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert calls["response"] == 1
+    assert calls["clean_up"] == [True]
+    errors = [message for level, message in log.messages if level == "error"]
+    assert len(errors) == 1
+    assert "slit image moves with the rotator" in errors[0]
+    assert "slit-end-margin-arcsec" in errors[0]
+    assert "will not be used to flux-calibrate" in errors[0]
+
+
+def test_a_standard_star_that_spills_and_is_within_the_margin_logs_both_failures(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE
+    recipe, calls = _produce_product_recipe(
+        log,
+        monkeypatch,
+        slitEdgeOrders=SPILLED_ORDERS,
+        nearSlitEdgeOrders=NEAR_EDGE_ORDERS,
+        generateResponseCurve=True,
+        recipeSettings=MARGIN_SETTINGS,
+    )
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    errors = [message for level, message in log.messages if level == "error"]
+    assert calls["clean_up"] == [True]
+    assert any("spills over the slit edge" in message for message in errors)
+    assert any("slit image moves with the rotator" in message for message in errors)
+
+
+def test_a_science_frame_within_the_slit_end_margin_is_not_failed_and_gets_no_margin(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DY-2509: only flux standards get the margin, so a science frame never gets it, even when the setting is set."""
+    # ARRANGE
+    recipe, calls = _produce_product_recipe(
+        log,
+        monkeypatch,
+        slitEdgeOrders=[],
+        nearSlitEdgeOrders=NEAR_EDGE_ORDERS,
+        generateResponseCurve=False,
+        recipeSettings=MARGIN_SETTINGS,
+    )
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert [kwargs["slitEndMarginArcsec"] for kwargs in calls["extractorKwargs"]] == [None]
+    assert calls["response"] == 0
+    assert calls["clean_up"] == [False]
+    assert [message for level, message in log.messages if level == "error"] == []
+
+
+@pytest.mark.parametrize(("setting", "expected"), [(1.2, 1.2), (None, None)], ids=["margin-set", "margin-null"])
+def test_a_standard_star_extraction_gets_the_margin_of_its_recipe_settings(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: float | None,
+    expected: float | None,
+) -> None:
+    # ARRANGE
+    recipe, calls = _produce_product_recipe(
+        log,
+        monkeypatch,
+        slitEdgeOrders=[],
+        generateResponseCurve=True,
+        recipeSettings={"slit-end-margin-arcsec": setting},
+    )
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert [kwargs["slitEndMarginArcsec"] for kwargs in calls["extractorKwargs"]] == [expected]
 
 
 def test_a_centred_standard_star_keeps_the_response_verdict(
@@ -1187,6 +1301,8 @@ def test_the_not_flattened_response_extraction_is_handed_the_flat_pass(
     class RecordingExtractor:
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
+        nearSlitEdgeOrders = ()
 
         def __init__(self, **kwargs: object) -> None:
             built.append(kwargs)
