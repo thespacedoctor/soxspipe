@@ -178,3 +178,21 @@ def test_arms_of_two_observations_raise_the_keyword_error_with_no_arm(tmp_path: 
     with pytest.raises(JoinedKeywordError) as raised:
         _build(arms, kw)
     assert raised.value.arm is None
+
+
+def test_an_uncalibrated_stare_arm_gets_its_background_in_counts_from_the_qc_table_of_its_sof(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE
+    import pandas as pd
+
+    vis = _good(tmp_path, kw, "VIS", FLUXCAL="UNCALIBRATED")
+    withSky = vis.spectrum.spectrum.assign(SKY_COUNTS=2.0)
+    arm = replace(vis, spectrum=replace(vis.spectrum, spectrum=withSky))
+    qc = pd.DataFrame({"qc_name": ["EXTRACT APERTURE WIDTH"], "qc_value": ["5"]})
+
+    # ACT
+    result = build_products([arm], shipped_join_settings(), "STARE", kw, {"VIS": qc})
+
+    # ASSERT
+    assert result.products[0].table["BGFLUX"][0] == pytest.approx(10.0)
