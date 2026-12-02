@@ -17,7 +17,7 @@ from tests.factories.phase3_products import (
     phase3_spectrum_file,
     rewrite_product,
 )
-from tests.factories.rectified_2d_files import rectified_2d_file
+from tests.factories.rectified_2d_files import product_2d_file
 
 pytestmark = pytest.mark.unit
 
@@ -175,7 +175,7 @@ def _ancillary_files(folder: Path, *, fitsCards: dict[str, object] | None = None
     md5 sum too, although the standard asks for them for a non-FITS file only.
     """
     (folder / PREVIEW_NAME).write_bytes(PREVIEW_BYTES)
-    twoD = rectified_2d_file(folder / TWO_D_NAME)
+    twoD = product_2d_file(folder / TWO_D_NAME)
     if fitsCards:
         rewrite_product(twoD, lambda hdus: hdus[0].header.update(fitsCards))
     return {

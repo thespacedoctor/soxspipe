@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.join_arm_status import arm_qc_table, database_failure
 from soxspipe.commonutils.join_inputs import load_arm, read_join_sof
-from soxspipe.commonutils.join_product_rows import remove_orphan_products, set_product_rows
+from soxspipe.commonutils.join_product_rows import reduced_folders, remove_orphan_products, set_product_rows
 from soxspipe.commonutils.join_products import build_products
 from soxspipe.commonutils.join_settings import read_join_settings
 from soxspipe.commonutils.join_spectra import NIR_ARM, VIS_ARM
@@ -35,8 +35,9 @@ from soxspipe.commonutils.phase3_product_writer import (
     reject_failed_product,
     write_phase3_product,
 )
+from soxspipe.commonutils.phase3_rectified_files import RectifiedFilesError, find_rectified_sources
 from soxspipe.commonutils.spectrum_names import mode_from_join_sof_name, preview_file_name
-from soxspipe.commonutils.workspace_paths import expand_workspace_root
+from soxspipe.commonutils.workspace_paths import expand_workspace_root, path_within
 
 from .base_recipe import base_recipe
 
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
 
     from soxspipe.commonutils.join_inputs import loaded_arm, sof_entry
     from soxspipe.commonutils.phase3_product import phase3_product
+    from soxspipe.commonutils.phase3_rectified_files import rectified_source
 
 ARMS = (VIS_ARM, NIR_ARM)
 JOIN_QC_NAMES = ("NIR SCALE", "NIR SCALE ERR")
@@ -124,9 +126,9 @@ class soxs_join(base_recipe):
 
         **Raises:**
 
-        - ``JoinInputError``, ``JoinError``, ``JoinedKeywordError``, ``Phase3CollisionError`` or
-          ``JoinFailedError`` -- the SOF failed. The recipe has marked it failed in the database. It wrote no
-          product, or renamed the product that failed the checker ``_FAILED``
+        - ``JoinInputError``, ``JoinError``, ``JoinedKeywordError``, ``Phase3CollisionError``,
+          ``RectifiedFilesError`` or ``JoinFailedError`` -- the SOF failed. The recipe has marked it failed in the
+          database. It wrote no product, or renamed the product that failed the checker ``_FAILED``
 
         **Usage:**
 
@@ -183,7 +185,7 @@ class soxs_join(base_recipe):
             raise JoinFailedError(
                 f"The join SOF has no good arm, so there is no product. {' '.join(result.failed.values())}"
             )
-        paths = self._write_products(result.products, {arm.arm: arm for arm in arms})
+        paths = self._write_products(result.products, {arm.arm: arm for arm in arms}, conn)
         self._update_database(conn, paths, result.products)
         return paths, list(result.products)
 
@@ -200,12 +202,55 @@ class soxs_join(base_recipe):
             arms.append(replace(arm, spectrum=None, reason=reason) if reason else arm)
         return arms
 
-    def _write_products(self, products: Sequence[phase3_product], armsByName: dict[str, loaded_arm]) -> list[Path]:
-        """*write each product, check it, and rename the ones the checker fails* ``_FAILED``"""
+    def _rectified_sources(
+        self, conn: sqlite3.Connection | None, product: phase3_product, armsByName: dict[str, loaded_arm]
+    ) -> list[rectified_source]:
+        """*find the 2D files of the arms of a product through* ``product_frames``
+
+        **Raises:**
+
+        - ``RectifiedFilesError`` -- if there is no database, or an arm lacks a 2D file. A product never ships without
+          its 2D files, so the join fails before it writes anything
+        """
+        if conn is None:
+            raise RectifiedFilesError(
+                "The workspace has no database to find the 2D files of the arms in, so the product is not written."
+            )
+        sources: list[rectified_source] = []
+        for name in product.arms:
+            sources.extend(
+                find_rectified_sources(
+                    conn, os.path.basename(armsByName[name].path), self.workspaceRootPath, self.currentSession, name
+                )
+            )
+        return sources
+
+    def _check_product_folder(self) -> None:
+        """*raise a* ``RectifiedFilesError`` *unless the product folder, links resolved, is below a reduced folder*"""
+        owners = reduced_folders(self.workspaceRootPath, self.currentSession)
+        if path_within(self.productDir, owners) is None:
+            raise RectifiedFilesError(
+                f"The product folder {self.productDir} does not lie below a reduced folder of the workspace, "
+                "so the product and its 2D files are not written."
+            )
+
+    def _write_products(
+        self,
+        products: Sequence[phase3_product],
+        armsByName: dict[str, loaded_arm],
+        conn: sqlite3.Connection | None = None,
+    ) -> list[Path]:
+        """*write each product with its 2D files, check it, and rename the ones the checker fails* ``_FAILED``
+
+        The folder of the products must lie below a ``reduced`` folder of the workspace, and the 2D files of every
+        product are found first, so a folder outside it or a missing file fails the SOF before any product is written.
+        """
+        self._check_product_folder()
+        sourcesByProduct = [self._rectified_sources(conn, product, armsByName) for product in products]
         paths: list[Path] = []
         failures: list[str] = []
-        for product in products:
-            path = write_phase3_product(product, self.productDir, self.log, self.settings)
+        for product, sources in zip(products, sourcesByProduct, strict=True):
+            path = write_phase3_product(product, self.productDir, self.log, self.settings, rectified=sources)
             problems = failures_of(path, [armsByName[name].path for name in product.arms])
             if problems:
                 failures.append(f"{self._reject(path)}: {'; '.join(problems)}")

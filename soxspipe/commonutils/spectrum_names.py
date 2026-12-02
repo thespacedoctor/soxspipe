@@ -34,6 +34,8 @@ RECTIFIED_2D_LABEL = "SPECTRUM_2D"
 RECTIFIED_2D_NOSKYSUB_LABEL = "SPECTRUM_2D_NOSKYSUB"
 RECTIFIED_2D_CATEGORY = "SCI_SLIT_FLUX_2D"
 RECTIFIED_2D_NOSKYSUB_CATEGORY = "SCI_SLIT_FLUX_2D_NOSKYSUB"
+# THE ARM FIELD THAT A JOINED PRODUCT ADDS TO THE NAME OF THE 2D FILE IT COPIES FROM EACH ARM, BY ARM (DY-2328, DY-2373)
+ARM_FIELDS = {"VIS": "UVVIS", "NIR": "NIR"}
 
 # THE FILE NAME OF A PHASE 3 PRODUCT: `SOXS_[<ARM>_]<`ESO TPL START` YYYYMMDDTHHMMSS>_<MODE>_ph3.fits` (DY-2298)
 PHASE3_PRODUCT_PREFIX = "SOXS"
@@ -49,7 +51,7 @@ PRODUCT_CATEGORY = "SCIENCE.SPECTRUM"
 PREVIEW_SUFFIX = "_preview"
 
 
-def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True) -> str:
+def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True, arm: str | None = None) -> str:
     """*the file name of the rectified 2D spectrum that goes with a Phase 3 product*
 
     **Key Arguments:**
@@ -57,10 +59,17 @@ def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True) -> str:
     - ``ph3Stem`` -- the file name of the Phase 3 product without ``.fits``, ending in ``_ph3``
     - ``isSkySubtracted`` -- *True* for the sky-subtracted spectrum, *False* for the stare spectrum before sky
       subtraction. Default *True*
+    - ``arm`` -- ``VIS`` or ``NIR`` (in any case), for a joined product that carries the 2D files of both arms. A
+      single-arm product has the arm in its stem already. Default *None*
 
     **Return:**
 
-    - ``fileName`` -- ``<ph3Stem>_2D.fits`` or ``<ph3Stem>_2D_NOSKYSUB.fits``
+    - ``fileName`` -- ``<ph3Stem>_2D.fits`` or ``<ph3Stem>_2D_NOSKYSUB.fits``, with ``_UVVIS`` (VIS) or ``_NIR``
+      before the kind tag when ``arm`` is given
+
+    **Raises:**
+
+    - ``ValueError`` -- if ``arm`` is not ``VIS`` or ``NIR``
 
     **Usage:**
 
@@ -70,7 +79,10 @@ def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True) -> str:
     ```
     """
     suffix = RECTIFIED_2D_SUFFIX if isSkySubtracted else RECTIFIED_2D_NOSKYSUB_SUFFIX
-    return f"{ph3Stem}{suffix}.fits"
+    if arm and arm.upper() not in ARM_FIELDS:
+        raise ValueError(f"The arm {arm!r} is not one of {', '.join(ARM_FIELDS)}, so the 2D file cannot be named.")
+    armField = f"_{ARM_FIELDS[arm.upper()]}" if arm else ""
+    return f"{ph3Stem}{armField}{suffix}.fits"
 
 
 def rectified_2d_label(isSkySubtracted: bool = True) -> str:
@@ -298,8 +310,8 @@ def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
     """*pick the ancillary files of a Phase 3 product from a list of file names*
 
     An ancillary file takes the ``_ph3`` stem of its product and one known kind tag: the preview PNG, the rectified 2D
-    spectrum, or the rectified 2D spectrum before sky subtraction. No other name is picked, even when it starts with
-    the stem.
+    spectrum, or the rectified 2D spectrum before sky subtraction. A joined product has the two 2D files of each arm,
+    with the arm field before the kind tag. No other name is picked, even when it starts with the stem.
 
     **Key Arguments:**
 
@@ -317,9 +329,8 @@ def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
     found = ancillary_file_names("SOXS_20260102T030405_STARE_ph3", os.listdir(productDir))
     ```
     """
-    known = {
-        preview_file_name(ph3Stem),
-        rectified_2d_file_name(ph3Stem, isSkySubtracted=True),
-        rectified_2d_file_name(ph3Stem, isSkySubtracted=False),
-    }
+    known = {preview_file_name(ph3Stem)}
+    for arm in (None, *ARM_FIELDS):
+        known.add(rectified_2d_file_name(ph3Stem, isSkySubtracted=True, arm=arm))
+        known.add(rectified_2d_file_name(ph3Stem, isSkySubtracted=False, arm=arm))
     return sorted(name for name in names if name in known)

@@ -20,10 +20,12 @@ import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.join_inputs import JoinInputError
 from soxspipe.commonutils.join_spectra import JoinError
 from soxspipe.commonutils.phase3_product_writer import Phase3CollisionError, failures_of
+from soxspipe.commonutils.phase3_rectified_files import RectifiedFilesError
 from soxspipe.recipes import base_recipe, soxs_join
 from soxspipe.recipes.soxs_join import JoinFailedError
 from tests.factories.join_spectra import SHIPPED_SETTINGS_PATH
 from tests.factories.joined_keywords import merged_spectrum_file
+from tests.factories.rectified_2d_files import NIR_FLUX, VIS_FLUX, rectified_2d_file
 
 pytestmark = pytest.mark.integration
 
@@ -34,6 +36,7 @@ SOF_NAME = "20260102T030405_VISNIR_JOIN_STARE_TARGET"
 NIGHT_FOLDER = "reduced/2026-01-01"
 VIS_FILE = "20260102T030405_VIS_STARE_OBJ_TARGET_SPECTRUM.fits"
 NIR_FILE = "20260102T030405_NIR_STARE_OBJ_TARGET_SPECTRUM.fits"
+TWO_D_TAGS = ("_UVVIS_2D", "_NIR_2D", "_UVVIS_2D_NOSKYSUB", "_NIR_2D_NOSKYSUB")
 
 
 class IsolatedOrganiser:
@@ -68,10 +71,44 @@ def _arm_path(workspace: Path, file: str) -> Path:
     return workspace / "sessions" / SESSION / NIGHT_FOLDER / "soxs-stare" / file
 
 
-def _write_arm(workspace: Path, arm: str, **overrides: object) -> Path:
+def _arm_2d_files(workspace: Path, arm: str, skip2d: tuple[str, ...] = (), recipe: str = "stare_obj") -> None:
+    """Write the 2D files of an arm and the rows of them and of its merged spectrum, replacing the rows of a run before.
+
+    A stare arm has the sky-subtracted file and the one before sky subtraction, and any other arm only the first.
+    ``skip2d`` names the files that get a row and no file on disk (``_2D`` or ``_2D_NOSKYSUB``).
+    """
+    mergedFile = VIS_FILE if arm == "VIS" else NIR_FILE
+    sof = mergedFile.replace("_SPECTRUM.fits", ".sof")
+    stem = mergedFile.removesuffix("_SPECTRUM.fits")
+    rows = [(mergedFile, f"SCI_SLIT_FLUX_{arm}")]
+    kinds = [("_2D", f"SCI_SLIT_FLUX_2D_{arm}", True)]
+    if recipe == "stare_obj":
+        kinds.append(("_2D_NOSKYSUB", f"SCI_SLIT_FLUX_2D_NOSKYSUB_{arm}", False))
+    for suffix, catg, isSkySubtracted in kinds:
+        rows.append((f"{stem}{suffix}.fits", catg))
+        if suffix not in skip2d:
+            rectified_2d_file(_arm_path(workspace, f"{stem}{suffix}.fits"), arm, isSkySubtracted)
+    conn = _database(workspace)
+    conn.execute("DELETE FROM product_frames WHERE sof = ?", (sof,))
+    for file, catg in rows:
+        conn.execute(
+            "INSERT INTO product_frames (sof, recipe, file, filepath, complete, `eso pro catg`) "
+            "VALUES (?, ?, ?, ?, 1, ?)",
+            (sof, recipe, file, f"./{NIGHT_FOLDER}/soxs-stare/{file}", catg),
+        )
+    conn.commit()
+    conn.close()
+
+
+def _write_arm(
+    workspace: Path, arm: str, *, skip2d: tuple[str, ...] = (), recipe: str = "stare_obj", **overrides: object
+) -> Path:
+    """Write the merged spectrum of an arm, with its 2D files and their rows as its recipe leaves them."""
     path = _arm_path(workspace, VIS_FILE if arm == "VIS" else NIR_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    return merged_spectrum_file(path, arm, **overrides)
+    merged = merged_spectrum_file(path, arm, **overrides)
+    _arm_2d_files(workspace, arm, skip2d, recipe)
+    return merged
 
 
 def _sof(workspace: Path, arms: tuple[str, ...] = ("VIS", "NIR")) -> Path:
@@ -130,7 +167,10 @@ def test_two_good_arms_give_a_joined_product_with_a_preview_that_passes_the_chec
     # ASSERT
     assert Path(productPath).name.startswith("SOXS_2")
     assert "VIS" not in Path(productPath).name
-    assert _products(workspace) == [Path(productPath).name, Path(productPath).name.replace(".fits", "_preview.png")]
+    stem = Path(productPath).stem
+    assert _products(workspace) == sorted(
+        [Path(productPath).name, f"{stem}_preview.png", *(f"{stem}{tag}.fits" for tag in TWO_D_TAGS)]
+    )
     assert failures_of(productPath, [vis, nir]) == []
     assert set(qc["qc_flag"]) == {"pass"}
 
@@ -199,7 +239,7 @@ def test_a_product_that_fails_the_checker_is_renamed_failed_and_fails_the_sof(lo
     # ACT / ASSERT
     with pytest.raises(JoinFailedError, match="TEXPTIME"):
         _run(log, workspace, arms=("VIS",))
-    [failed] = _products(workspace)
+    [failed] = [name for name in _products(workspace) if name.endswith(".fits") and "_2D" not in name]
     assert failed.endswith("_ph3_FAILED.fits")
 
 
@@ -275,15 +315,15 @@ def test_the_same_observation_reduced_again_replaces_its_product(log: Any, works
 
 
 def _database(workspace: Path) -> sqlite3.Connection:
-    """A workspace database with the rows the join recipe reads and writes."""
+    """The workspace database with the rows the join recipe reads and writes, made when it is not there yet."""
     conn = sqlite3.connect(workspace / "soxspipe.db")
     conn.execute(
-        "CREATE TABLE product_frames (uuid INTEGER PRIMARY KEY AUTOINCREMENT, sof TEXT, recipe TEXT, file TEXT, "
-        "filepath TEXT, complete INTEGER, `eso pro catg` TEXT, "
-        "status_base TEXT)"
+        "CREATE TABLE IF NOT EXISTS product_frames (uuid INTEGER PRIMARY KEY AUTOINCREMENT, sof TEXT, recipe TEXT, "
+        "file TEXT, filepath TEXT, complete INTEGER, `eso pro catg` TEXT, status_base TEXT)"
     )
     conn.execute(
-        "CREATE TABLE quality_control (sof_name TEXT, qc_name TEXT, qc_flag TEXT, qc_order TEXT, qc_value TEXT)"
+        "CREATE TABLE IF NOT EXISTS quality_control "
+        "(sof_name TEXT, qc_name TEXT, qc_flag TEXT, qc_order TEXT, qc_value TEXT)"
     )
     return conn
 
@@ -308,7 +348,7 @@ def test_the_join_row_of_the_database_takes_the_phase_3_name_of_the_product(log:
     productPath, _ = _run(log, workspace)
 
     # ASSERT
-    row = conn.execute("SELECT file, filepath FROM product_frames").fetchone()
+    row = conn.execute("SELECT file, filepath FROM product_frames WHERE recipe = 'join'").fetchone()
     assert row == (Path(productPath).name, f"./{NIGHT_FOLDER}/soxs-join/{Path(productPath).name}")
 
 
@@ -327,7 +367,8 @@ def test_two_uncalibrated_arms_give_two_products_that_each_have_a_row_in_the_dat
     # ASSERT
     names = [Path(path).name for path in paths]
     assert len(names) == 2
-    assert sorted(row[0] for row in conn.execute("SELECT file FROM product_frames")) == sorted(names)
+    joinRows = conn.execute("SELECT file FROM product_frames WHERE recipe = 'join'")
+    assert sorted(row[0] for row in joinRows) == sorted(names)
     assert all(Path(path).exists() for path in paths)
 
 
@@ -336,11 +377,7 @@ def test_an_arm_whose_sof_failed_in_the_database_is_a_failed_arm(log: Any, works
     _write_arm(workspace, "VIS")
     _write_arm(workspace, "NIR")
     conn = _database(workspace)
-    conn.execute(
-        "INSERT INTO product_frames (sof, recipe, file, filepath, complete, status_base) "
-        "VALUES ('nir.sof', 'stare_obj', ?, '', 1, 'fail')",
-        (NIR_FILE,),
-    )
+    conn.execute("UPDATE product_frames SET status_base = 'fail' WHERE file = ?", (NIR_FILE,))
     conn.commit()
 
     # ACT
@@ -367,7 +404,8 @@ def test_a_joined_product_removes_the_single_arm_product_that_its_retired_join_s
     # ASSERT
     assert not Path(orphanPath).exists()
     assert not Path(orphanPath.replace(".fits", "_preview.png")).exists()
-    assert [row[0] for row in conn.execute("SELECT sof FROM product_frames")] == [f"{SOF_NAME}.sof"]
+    joinSofs = conn.execute("SELECT sof FROM product_frames WHERE recipe = 'join'")
+    assert [row[0] for row in joinSofs] == [f"{SOF_NAME}.sof"]
     assert Path(productPath).exists()
 
 
@@ -379,3 +417,147 @@ def test_a_header_value_over_68_characters_fails_the_sof_and_writes_no_product(l
     with pytest.raises(ValueError, match="68"):
         _run(log, workspace, arms=("VIS",))
     assert _products(workspace) == []
+
+
+def _copies(path: str) -> list[str]:
+    """The names of the 2D copies beside a product, from the ``ASSON`` cards of its header."""
+    header = fits.getheader(path, 0)
+    return [header[key] for key in header if key.startswith("ASSON") and key != "ASSON1"]
+
+
+def test_a_joined_stare_product_copies_the_2d_files_of_both_arms_and_scales_the_nir_ones(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE
+    vis, nir = _write_arm(workspace, "VIS"), _write_arm(workspace, "NIR")
+
+    # ACT
+    productPath, _ = _run(log, workspace)
+
+    # ASSERT
+    stem = Path(productPath).stem
+    names = _copies(productPath)
+    assert names == [f"{stem}_{field}{tag}.fits" for tag in ("_2D", "_2D_NOSKYSUB") for field in ("UVVIS", "NIR")]
+    assert _products(workspace) == sorted([Path(productPath).name, f"{stem}_preview.png", *names])
+    header = fits.getheader(productPath, 0)
+    folder = Path(productPath).parent
+    assert fits.getdata(folder / names[0], "FLUX")[1, 1] == pytest.approx(VIS_FLUX)
+    assert fits.getdata(folder / names[1], "FLUX")[1, 1] == pytest.approx(NIR_FLUX * header["ESO QC NIR SCALE"])
+    assert fits.getheader(folder / names[1], 0)["ORIGFILE"] == names[1]
+    assert failures_of(productPath, [vis, nir]) == []
+
+
+def test_a_joined_nod_product_copies_only_the_sky_subtracted_2d_file_of_each_arm(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    vis, nir = _write_arm(workspace, "VIS", recipe="nod_obj"), _write_arm(workspace, "NIR", recipe="nod_obj")
+    sof = _sof(workspace)
+    sof.rename(sof.with_name(sof.name.replace("_STARE_", "_NOD_")))
+
+    # ACT
+    productPath, _ = _recipe(log, workspace, sof.with_name(sof.name.replace("_STARE_", "_NOD_"))).produce_product()
+    path = productPath[0]
+
+    # ASSERT
+    stem = Path(path).stem
+    assert _copies(path) == [f"{stem}_UVVIS_2D.fits", f"{stem}_NIR_2D.fits"]
+    assert failures_of(path, [vis, nir]) == []
+
+
+def test_a_single_arm_product_copies_only_the_2d_files_of_its_own_arm(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    nir = _write_arm(workspace, "NIR")
+    _arm_2d_files(workspace, "VIS")
+
+    # ACT
+    productPath, _ = _run(log, workspace)
+
+    # ASSERT
+    stem = Path(productPath).stem
+    assert _copies(productPath) == [f"{stem}_2D.fits", f"{stem}_2D_NOSKYSUB.fits"]
+    folder = Path(productPath).parent
+    assert fits.getdata(folder / f"{stem}_2D.fits", "FLUX")[1, 1] == pytest.approx(NIR_FLUX)
+    assert failures_of(productPath, [nir]) == []
+
+
+def test_two_uncalibrated_arms_give_each_product_the_2d_files_of_its_own_arm(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS", FLUXCAL="UNCALIBRATED")
+    _write_arm(workspace, "NIR", FLUXCAL="UNCALIBRATED")
+
+    # ACT
+    paths, _ = _run_all(log, workspace)
+
+    # ASSERT
+    assert len(paths) == 2
+    for path in paths:
+        stem = Path(path).stem
+        assert _copies(path) == [f"{stem}_2D.fits", f"{stem}_2D_NOSKYSUB.fits"]
+
+
+@pytest.mark.parametrize("skip", ["_2D", "_2D_NOSKYSUB"])
+def test_a_2d_file_that_is_not_on_disk_fails_the_sof_and_writes_no_file(log: Any, workspace: Path, skip: str) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS", skip2d=(skip,))
+
+    # ACT / ASSERT
+    with pytest.raises(RectifiedFilesError, match="not found"):
+        _run(log, workspace, arms=("VIS",))
+    assert _products(workspace) == []
+
+
+def test_a_stare_arm_that_the_database_gives_no_unsubtracted_2d_row_fails_the_sof_and_writes_no_file(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS")
+    conn = _database(workspace)
+    conn.execute("DELETE FROM product_frames WHERE `eso pro catg` = 'SCI_SLIT_FLUX_2D_NOSKYSUB_VIS'")
+    conn.commit()
+
+    # ACT / ASSERT
+    with pytest.raises(RectifiedFilesError, match="SCI_SLIT_FLUX_2D_NOSKYSUB_VIS"):
+        _run(log, workspace, arms=("VIS",))
+    assert _products(workspace) == []
+
+
+def test_a_missing_2d_file_of_the_second_product_fails_the_sof_before_the_first_product_is_written(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS", FLUXCAL="UNCALIBRATED")
+    _write_arm(workspace, "NIR", FLUXCAL="UNCALIBRATED", skip2d=("_2D",))
+
+    # ACT / ASSERT
+    with pytest.raises(RectifiedFilesError, match="NIR"):
+        _run_all(log, workspace)
+    assert _products(workspace) == []
+
+
+def test_a_workspace_with_no_database_fails_the_sof_because_the_2d_files_cannot_be_found(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS")
+    (workspace / "soxspipe.db").unlink()
+
+    # ACT / ASSERT
+    with pytest.raises(RectifiedFilesError, match="no database"):
+        _run(log, workspace, arms=("VIS",))
+    assert _products(workspace) == []
+
+
+def test_a_product_folder_that_leads_outside_the_reduced_folder_fails_the_sof_and_writes_no_file(
+    log: Any, workspace: Path, tmp_path: Path
+) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    folder = workspace / "sessions" / SESSION / NIGHT_FOLDER / "soxs-join"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.symlink_to(outside)
+
+    # ACT / ASSERT
+    with pytest.raises(RectifiedFilesError, match="reduced folder"):
+        _run(log, workspace, arms=("VIS",))
+    assert list(outside.iterdir()) == []

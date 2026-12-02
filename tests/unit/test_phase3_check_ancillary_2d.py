@@ -16,7 +16,7 @@ from astropy.io import fits
 
 from soxspipe.commonutils.phase3_check import FAILURE, WARNING, check_phase3
 from tests.factories.phase3_products import PRODUCT_NAME, finding_messages, phase3_spectrum_file, rewrite_product
-from tests.factories.rectified_2d_files import rectified_2d_file
+from tests.factories.rectified_2d_files import product_2d_file
 
 pytestmark = pytest.mark.unit
 
@@ -37,7 +37,7 @@ def _findings(
 
     ``damage`` changes the bytes of the file after ``change``, and ``category`` is the ``ASSOC1`` of the link.
     """
-    twoD = rectified_2d_file(tmp_path / TWO_D_NAME, **factoryArguments)
+    twoD = product_2d_file(tmp_path / TWO_D_NAME, **factoryArguments)
     if change is not None:
         rewrite_product(twoD, change)
     if damage is not None:
@@ -315,7 +315,7 @@ def test_a_joined_product_links_four_2d_files_in_the_order_of_the_join(tmp_path:
     ]
     links = {}
     for number, name in enumerate(names, start=2):
-        written = rectified_2d_file(tmp_path / name)
+        written = product_2d_file(tmp_path / name)
         links[f"ASSON{number}"] = name
         links[f"ASSOC{number}"] = "ANCILLARY.2DSPECTRUM"
         links[f"ASSOM{number}"] = hashlib.md5(written.read_bytes(), usedforsecurity=False).hexdigest()

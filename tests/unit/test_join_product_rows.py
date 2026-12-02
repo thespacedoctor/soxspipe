@@ -13,8 +13,10 @@ from soxspipe.commonutils.join_product_rows import remove_orphan_products, set_p
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.commonutils.phase3_product import build_single_arm_product
 from soxspipe.commonutils.phase3_product_writer import write_phase3_product
+from soxspipe.commonutils.phase3_rectified_files import rectified_source
 from tests.factories.join_spectra import NIR_STEP_KMS, VIS_STEP_KMS
 from tests.factories.joined_keywords import merged_spectrum_file
+from tests.factories.rectified_2d_files import rectified_2d_file
 from tests.factories.settings import pipeline_settings
 
 pytestmark = pytest.mark.unit
@@ -381,3 +383,29 @@ def test_a_failed_row_delete_leaves_the_files_in_place(tmp_path: Path, log: obje
         remove_orphan_products(conn, str(tmp_path / "workspace"), None, NEW_NAME, FRAMES)
     assert orphan.exists()
     assert list(orphan.parent.glob("*_preview.png"))
+
+
+def test_a_retired_single_arm_product_is_removed_with_the_2d_files_copied_beside_it(
+    tmp_path: Path, log: object, conn: sqlite3.Connection
+) -> None:
+    # ARRANGE
+    kw = keyword_lookup(log=log, settings={"instrument": "soxs"}).get
+    merged = merged_spectrum_file(tmp_path / "VIS_SPECTRUM.fits", "VIS")
+    loaded = load_arm(sof_entry(str(merged), "VIS"), DETECTORS, kw)
+    product = build_single_arm_product(loaded, "STARE", kw)
+    sources = [
+        rectified_source(rectified_2d_file(tmp_path / "arm" / "VIS_2D.fits", "VIS"), "VIS", True),
+        rectified_source(rectified_2d_file(tmp_path / "arm" / "VIS_2D_NOSKY.fits", "VIS", False), "VIS", False),
+    ]
+    orphan = write_phase3_product(
+        product, tmp_path / "workspace" / JOIN_DIRECTORY, log, pipeline_settings(tmp_path), rectified=sources
+    )
+    _row(conn, OLD_SOF, orphan.name, 0)
+    _row(conn, NEW_SOF, NEW_NAME, 1)
+    frames = {"SOXS.2026-01-02T03:04:05.678", "SOXS.2026-01-02T03:14:05.678", "SOXS.2026-01-02T03:04:16.678"}
+
+    # ACT
+    remove_orphan_products(conn, str(tmp_path / "workspace"), None, NEW_NAME, frames)
+
+    # ASSERT
+    assert list(orphan.parent.iterdir()) == []
