@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.data_organiser import _UnsafePathError
-from soxspipe.commonutils.interrupted_run import INTERRUPTED_MESSAGE, interrupted_sofs
+from soxspipe.commonutils.interrupted_run import interrupted_sofs, write_interrupted_marker
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from tests.factories import raw_frame_table, workspace_organiser
 
@@ -217,15 +217,33 @@ def test_restored_fail_with_passing_quality_control_rows_stays_fail(two_session_
     assert _read_statuses(organiser, "science")[MBIAS_ONE] == "fail"
 
 
-def test_refresh_keeps_the_interrupted_marker_of_a_restored_fail(two_session_workspace) -> None:
-    # ARRANGE: ONE RUN WAS CUT OFF BEFORE ITS VERDICT (DY-2512), THE OTHER RAISED
+def _mark_interrupted(organiser, sessionId, sof):
+    write_interrupted_marker(organiser.conn.cursor(), sessionId, sof)
+
+
+def test_refresh_keeps_the_interrupted_marker_of_a_restored_fail_in_its_own_session(two_session_workspace) -> None:
+    # ARRANGE: ONE RUN WAS CUT OFF BEFORE ITS VERDICT (DY-2512). THE SAME SOF FAILED ITS QC IN THE OTHER SESSION
     organiser = two_session_workspace
     _seed_statuses(organiser, "science", {MBIAS_ONE: "fail", MBIAS_TWO: "fail"})
-    for sof, message in ((MBIAS_ONE, INTERRUPTED_MESSAGE), (MBIAS_TWO, "RuntimeError: boom")):
-        organiser.conn.execute("UPDATE product_frames SET error_message = ? WHERE sof = ?", (message, sof))
+    _seed_archive_session(organiser, {MBIAS_ONE: "fail"})
+    _mark_interrupted(organiser, "science", MBIAS_ONE)
 
     # ACT
     organiser.prepare(refresh=True, report=False)
+
+    # ASSERT
+    assert interrupted_sofs(organiser.conn, "science") == frozenset({MBIAS_ONE})
+    assert interrupted_sofs(organiser.conn, "archive") == frozenset()
+
+
+def test_prepare_without_a_refresh_keeps_the_interrupted_markers(two_session_workspace) -> None:
+    # ARRANGE
+    organiser = two_session_workspace
+    _seed_statuses(organiser, "science", {MBIAS_ONE: "fail"})
+    _mark_interrupted(organiser, "science", MBIAS_ONE)
+
+    # ACT
+    organiser.prepare(refresh=False, report=False)
 
     # ASSERT
     assert interrupted_sofs(organiser.conn, "science") == frozenset({MBIAS_ONE})

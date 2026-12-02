@@ -4,13 +4,16 @@
 
 A recipe writes ``fail`` to its ``status_<session>`` column when it starts, and writes ``pass`` or ``fail`` again
 in ``clean_up`` once it has a verdict. A run killed in between leaves ``fail`` with no verdict, and that looks the
-same as a run that failed its QC. The marker removes the doubt. At the start of a run the recipe stores
-``INTERRUPTED_MESSAGE`` in the ``error_message`` column of the SOF's ``product_frames`` rows. Every verdict
-replaces it. A SOF is *interrupted* when its session status is ``fail`` and its ``error_message`` starts with
-``INTERRUPTED_PREFIX``.
+same as a run that failed its QC. The marker removes the doubt.
 
-To read the marker in SQL, test ``error_message LIKE INTERRUPTED_PATTERN`` together with the session status.
-To read it in Python, call ``interrupted_sofs``.
+The marker is a row ``(session_id, sof)`` in the ``interrupted_runs`` table of the workspace database. A run
+inserts it when it starts and every verdict deletes it. A SOF is *interrupted* in a session when its
+``status_<session>`` is ``fail`` and the table has a row for that session and SOF. The table is keyed by session,
+as the statuses are, so a run in one session never changes how another session reads a SOF.
+
+To read the marker in SQL, join ``interrupted_runs`` to ``product_frames`` on ``sof`` and test the session's status
+column. To read it in Python, call ``interrupted_sofs``. The table is created by ``prepare`` and, for a workspace
+that has none, by the first write.
 
 This module imports nothing from soxspipe except ``sql_identifiers``, so any module can import it without creating
 an import cycle.
@@ -29,62 +32,70 @@ from collections.abc import Iterable
 
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
-# EVERY INTERRUPTED MESSAGE STARTS WITH THIS PREFIX, SO NO RECIPE EXCEPTION OR QC MESSAGE CAN BE TAKEN FOR ONE
-INTERRUPTED_PREFIX = "Interrupted run:"
+# THE TABLE THAT HOLDS ONE ROW FOR EACH RUN THAT STARTED AND HAS NOT YET RECORDED A VERDICT
+INTERRUPTED_RUNS_TABLE = "interrupted_runs"
 
-# THE `LIKE` PATTERN THAT SELECTS THE PREFIX (THE PREFIX HAS NO WILDCARD CHARACTER)
-INTERRUPTED_PATTERN = f"{INTERRUPTED_PREFIX}%"
+_CREATE_TABLE = (
+    f"create table if not exists {INTERRUPTED_RUNS_TABLE} "
+    "(session_id text not null, sof text not null, primary key (session_id, sof))"
+)
 
-# THE TEXT THE REPORT OF `reduce all` SHOWS IN ITS DETAIL COLUMN FOR A SOF THAT STAYS INTERRUPTED
+# THE TEXT THE `reduce all` REPORT SHOWS IN ITS DETAIL COLUMN FOR A SOF THAT IS STILL INTERRUPTED
 INTERRUPTED_MESSAGE = (
-    f"{INTERRUPTED_PREFIX} the recipe started but never recorded a result "
-    "(it was killed or cancelled). Run `soxspipe reduce all` again to rebuild it."
+    "Interrupted run: the recipe started but never recorded a result (it was killed or cancelled). "
+    "Run `soxspipe reduce all` again to rebuild it."
 )
 
 
-def is_interrupted_message(message: str | None) -> bool:
-    """*say whether an* ``error_message`` *value is the interrupted-run marker*
-
-    **Key Arguments:**
-
-    - ``message`` -- the stored ``error_message``, or *None*
-
-    **Return:**
-
-    - ``isInterrupted`` -- *True* when the message starts with ``INTERRUPTED_PREFIX``
-    """
-    return bool(message) and str(message).startswith(INTERRUPTED_PREFIX)
-
-
-def write_interrupted_marker(cursor: sqlite3.Cursor, statusColumn: str, sofName: str) -> None:
-    """*write* ``fail`` *and the interrupted marker to every product row of a SOF*
+def ensure_interrupted_runs_table(cursor: sqlite3.Cursor) -> None:
+    """*create the* ``interrupted_runs`` *table when the workspace database has none*
 
     **Key Arguments:**
 
     - ``cursor`` -- a cursor on the workspace database
-    - ``statusColumn`` -- the ``status_<session>`` column
+    """
+    cursor.execute(_CREATE_TABLE)
+
+
+def write_interrupted_marker(cursor: sqlite3.Cursor, sessionId: str, sofName: str) -> None:
+    """*record that a run of a SOF has started and has not yet recorded a verdict*
+
+    The caller writes ``fail`` to the session status itself. A marker that is already there stays.
+
+    **Key Arguments:**
+
+    - ``cursor`` -- a cursor on the workspace database
+    - ``sessionId`` -- the session the run belongs to
     - ``sofName`` -- the SOF file name, with its ``.sof`` suffix
     """
-    statusColumn = validate_sql_identifier(statusColumn, "session status column")
-    sqlQuery = f"update product_frames set {statusColumn} = 'fail', error_message = ? where sof = ?"  # noqa: S608
-    cursor.execute(sqlQuery, (INTERRUPTED_MESSAGE, sofName))
+    ensure_interrupted_runs_table(cursor)
+    cursor.execute(
+        f"insert or ignore into {INTERRUPTED_RUNS_TABLE} (session_id, sof) values (?, ?)",  # noqa: S608
+        (sessionId, sofName),
+    )
 
 
-def clear_interrupted_marker(cursor: sqlite3.Cursor, sofNames: Iterable[str]) -> None:
-    """*clear the interrupted marker from the product rows of the named SOFs*
+def clear_interrupted_marker(cursor: sqlite3.Cursor, sessionId: str, sofNames: Iterable[str]) -> None:
+    """*delete the markers of the named SOFs in one session, because each has recorded a verdict*
 
-    A message that is not the marker (an exception text, say) is left as it is.
+    Other sessions keep theirs.
 
     **Key Arguments:**
 
     - ``cursor`` -- a cursor on the workspace database
+    - ``sessionId`` -- the session the verdicts belong to
     - ``sofNames`` -- the SOF file names, with their ``.sof`` suffixes
     """
     for sofName in sofNames:
-        cursor.execute(
-            "update product_frames set error_message = null where sof = ? and error_message like ?",
-            (sofName, INTERRUPTED_PATTERN),
-        )
+        try:
+            cursor.execute(
+                f"delete from {INTERRUPTED_RUNS_TABLE} where session_id = ? and sof = ?",  # noqa: S608
+                (sessionId, sofName),
+            )
+        except sqlite3.OperationalError as error:
+            # A WORKSPACE WITH NO TABLE HAS NO MARKER TO DELETE. ANY OTHER ERROR IS REAL
+            if "no such table" not in str(error):
+                raise
 
 
 def interrupted_sofs(connection: sqlite3.Connection, sessionId: str) -> frozenset[str]:
@@ -93,19 +104,22 @@ def interrupted_sofs(connection: sqlite3.Connection, sessionId: str) -> frozense
     **Key Arguments:**
 
     - ``connection`` -- an open connection to the workspace database
-    - ``sessionId`` -- the session whose status column is read
+    - ``sessionId`` -- the session whose status column and markers are read
 
     **Return:**
 
     - ``sofNames`` -- the SOF file names, with their ``.sof`` suffixes. Empty when the database has no
-      ``error_message`` or no ``status_<session>`` column, so an old workspace reads as having none
+      ``interrupted_runs`` table or no ``status_<session>`` column, so an old workspace reads as having none
     """
     statusColumn = validate_sql_identifier(f"status_{sessionId}", "session status column")
+    hasTable = connection.execute(
+        "select 1 from sqlite_master where type = 'table' and name = ?", (INTERRUPTED_RUNS_TABLE,)
+    ).fetchone()
     columns = {row[1] for row in connection.execute("PRAGMA table_info(product_frames);")}
-    if not {statusColumn, "error_message"} <= columns:
+    if not hasTable or statusColumn not in columns:
         return frozenset()
     sqlQuery = (
-        f"select distinct sof from product_frames where {statusColumn} = 'fail' "  # noqa: S608
-        "and error_message like ? and sof is not null"
+        f"select distinct r.sof from {INTERRUPTED_RUNS_TABLE} r "  # noqa: S608
+        f"join product_frames p on p.sof = r.sof where r.session_id = ? and p.{statusColumn} = 'fail'"
     )
-    return frozenset(row[0] for row in connection.execute(sqlQuery, (INTERRUPTED_PATTERN,)))
+    return frozenset(row[0] for row in connection.execute(sqlQuery, (sessionId,)))

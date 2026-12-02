@@ -74,7 +74,9 @@ def _settings(workspace: Path) -> dict[str, Any]:
     return {"workspace-root-dir": str(workspace), **logging_settings(workspace / "reduce.log")}
 
 
-def _start_run(log: Any, workspace: Path, overwrite: bool, turnOffMP: bool = False) -> base_recipe:
+def _start_run(
+    log: Any, workspace: Path, overwrite: bool, turnOffMP: bool = False, sofName: str = SOF_NAME
+) -> base_recipe:
     """Run the real start of a recipe: the product-exists check, then the start-of-run status write."""
     recipe = base_recipe.__new__(base_recipe)
     recipe.log = log
@@ -82,7 +84,7 @@ def _start_run(log: Any, workspace: Path, overwrite: bool, turnOffMP: bool = Fal
     recipe.recipeName = "soxs-mflat"
     recipe.productNameMarker = ""
     recipe.workspaceRootPath = str(workspace)
-    recipe._resolve_product_path(log, f"{workspace}/sessions/{SESSION_ID}/sof/{SOF_NAME}", False, overwrite)
+    recipe._resolve_product_path(log, f"{workspace}/sessions/{SESSION_ID}/sof/{sofName}", False, overwrite)
     recipe.currentSession = SESSION_ID
     recipe.conn = None
     recipe.status = None
@@ -103,13 +105,22 @@ def _product_content(workspace: Path) -> str:
     return str(fits.getheader(productPath)["CONTENT"])
 
 
-def _stored(workspace: Path) -> tuple[str | None, str | None]:
+def _stored(workspace: Path, sofName: str = SOF_NAME) -> tuple[str | None, str | None]:
     """Return the session status and the error message stored for the SOF."""
     with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection:
         return connection.execute(  # type: ignore[no-any-return]
             f"SELECT {STATUS_COLUMN}, error_message FROM product_frames WHERE sof = ?",  # noqa: S608
-            (SOF_NAME,),
+            (sofName,),
         ).fetchone()
+
+
+def _markers(workspace: Path) -> set[tuple[str, str]]:
+    """Return the `(session, sof)` rows of the `interrupted_runs` table, or none when the table is not there."""
+    with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection:
+        try:
+            return set(connection.execute("SELECT session_id, sof FROM interrupted_runs"))
+        except sqlite3.OperationalError:
+            return set()
 
 
 def _install_recipe_body(monkeypatch: pytest.MonkeyPatch, workspace: Path, observed: _Observed) -> None:
@@ -117,7 +128,7 @@ def _install_recipe_body(monkeypatch: pytest.MonkeyPatch, workspace: Path, obser
     reducerModule = import_module("soxspipe.commonutils.reducer")
 
     def run_recipe(log: Any, recipe: str, sof: str, settings: dict, overwrite: bool, **kwargs: Any) -> tuple[str, Any]:
-        run = _start_run(log, workspace, overwrite, turnOffMP=bool(kwargs.get("turnOffMP")))
+        run = _start_run(log, workspace, overwrite, turnOffMP=bool(kwargs.get("turnOffMP")), sofName=Path(sof).name)
         observed.overwrites.append(overwrite)
         _write_product(run, "rebuilt")
         run.qc = pd.DataFrame({"qc_flag": [observed.qcFlag], "qc_name": ["RON"]})
@@ -157,6 +168,7 @@ def _leave_k4_state(log: Any, workspace: Path) -> None:
     _write_product(interrupted, "from the interrupted run")
     interrupted.conn.close()
     assert _stored(workspace)[0] == "fail"
+    assert _markers(workspace) == {(SESSION_ID, SOF_NAME)}
 
 
 @pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
@@ -175,6 +187,7 @@ def test_reduce_all_rebuilds_a_recipe_interrupted_after_its_product_was_written(
     assert observed.overwrites == [True]
     assert _product_content(workspace) == "rebuilt"
     assert _stored(workspace) == ("pass", None)
+    assert _markers(workspace) == set()
 
 
 def test_reduce_all_says_which_recipe_it_is_rebuilding_and_why(
@@ -192,24 +205,71 @@ def test_reduce_all_says_which_recipe_it_is_rebuilding_and_why(
     assert any(SOF_NAME in message and "interrupted" in message for message in printed)
 
 
-@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
 def test_reduce_all_does_not_rerun_a_recipe_that_failed_its_qc(
-    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, multiprocess: bool
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
     observed = _Observed()
     observed.qcFlag = "fail"
     _install_recipe_body(monkeypatch, workspace, observed)
-    _reducer(log, workspace).reduce(multiprocess=multiprocess)
-    assert _stored(workspace)[0] == "fail"
+    _reducer(log, workspace).reduce()
     assert observed.overwrites == [False]
+    assert _stored(workspace) == ("fail", None)
+    assert _markers(workspace) == set()
 
     # ACT
-    _reducer(log, workspace).reduce(multiprocess=multiprocess)
+    _reducer(log, workspace).reduce()
 
     # ASSERT
     assert observed.overwrites == [False]
     assert _product_content(workspace) == "rebuilt"
+    assert _stored(workspace) == ("fail", None)
+    assert _markers(workspace) == set()
+
+
+def test_reduce_all_multiprocess_does_not_rerun_a_recipe_that_failed_its_qc(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    observed = _Observed()
+    observed.qcFlag = "fail"
+    _install_recipe_body(monkeypatch, workspace, observed)
+    _reducer(log, workspace).reduce(multiprocess=True)
+    assert _stored(workspace) == ("fail", "The following QC values are outside of acceptable limits: RON.")
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT
+    assert observed.overwrites == [False]
+    assert _product_content(workspace) == "rebuilt"
+
+
+def test_reduce_all_does_not_rerun_a_recipe_that_raised_after_it_was_interrupted(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE REBUILD OF A CUT-OFF RUN RAISES, WHICH IS A VERDICT
+    observed = _Observed()
+    _install_recipe_body(monkeypatch, workspace, observed)
+    _leave_k4_state(log, workspace)
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    realRunRecipe = reducerModule.run_recipe
+
+    def raising_run_recipe(*args: Any, **kwargs: Any) -> None:
+        _start_run(log, workspace, kwargs["overwrite"])
+        raise RuntimeError("plot failed")
+
+    monkeypatch.setattr(reducerModule, "run_recipe", raising_run_recipe)
+    _reducer(log, workspace).reduce()
+    assert _stored(workspace) == ("fail", "plot failed")
+    assert _markers(workspace) == set()
+    monkeypatch.setattr(reducerModule, "run_recipe", realRunRecipe)
+
+    # ACT
+    _reducer(log, workspace).reduce()
+
+    # ASSERT
+    assert observed.overwrites == []
 
 
 def test_reduce_all_names_the_recipe_and_the_remedy_when_it_skips_a_failed_recipe(
@@ -231,3 +291,48 @@ def test_reduce_all_names_the_recipe_and_the_remedy_when_it_skips_a_failed_recip
     assert "mflat" in skipped[0]
     assert SOF_NAME in skipped[0]
     assert "-x" in skipped[0]
+
+
+def test_reduce_all_prints_nothing_for_a_product_that_passed(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE SOF PASSED, AND A TARGETED REDUCTION SELECTS IT AGAIN
+    observed = _Observed()
+    _install_recipe_body(monkeypatch, workspace, observed)
+    collection = _reducer(log, workspace)
+    collection.reduce()
+    assert _stored(workspace) == ("pass", None)
+
+    # ACT
+    hasRun = collection._run_serial_recipe(
+        "mflat", f"{workspace}/sof/{SOF_NAME}", {"sof": SOF_NAME, "command": "mflat"}, collection._stored_run_state
+    )
+
+    # ASSERT
+    assert hasRun is False
+    assert not [message for level, message in log.messages if level == "print" and "Skipped" in message]
+
+
+def test_reduce_all_reads_the_stored_run_state_once_for_a_group_of_skipped_recipes(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: TWO SOFS THAT FAILED THEIR QC
+    otherSof = "20261022T120100_VIS_1X1_1_MFLAT_SOXS.sof"
+    with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection, connection:
+        connection.execute("INSERT INTO raw_frame_sets VALUES (1, 1, 'mflat', ?, 'VIS')", (otherSof,))
+        connection.execute("INSERT INTO product_frames (sof, file, complete) VALUES (?, 'flat2.fits', 1)", (otherSof,))
+    observed = _Observed()
+    observed.qcFlag = "fail"
+    _install_recipe_body(monkeypatch, workspace, observed)
+    _reducer(log, workspace).reduce()
+    reads: list[int] = []
+    collection = _reducer(log, workspace)
+    realRead = collection._stored_run_state
+    monkeypatch.setattr(collection, "_stored_run_state", lambda: reads.append(1) or realRead())
+
+    # ACT
+    collection.reduce()
+
+    # ASSERT
+    assert len(reads) == 1
+    assert len([message for level, message in log.messages if level == "print" and "Skipped" in message]) == 2

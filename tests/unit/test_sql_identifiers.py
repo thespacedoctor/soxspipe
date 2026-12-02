@@ -258,7 +258,7 @@ def test_clean_up_binds_an_injection_shaped_sof_name_as_a_parameter(
     assert len(conn.executedQueries) == 2
     for sqlQuery, params in conn.executedQueries:
         assert hostileSofName not in sqlQuery
-        assert params[0] == f"{hostileSofName}.sof"
+        assert f"{hostileSofName}.sof" in params
 
 
 def test_clean_up_binds_an_injection_shaped_force_fail_message_as_a_parameter(
@@ -274,8 +274,8 @@ def test_clean_up_binds_an_injection_shaped_force_fail_message_as_a_parameter(
     recipe.clean_up(forceFail=hostileMessage)
 
     # ASSERT
-    assert len(conn.executedQueries) == 1
-    sqlQuery, params = conn.executedQueries[0]
+    assert len(conn.executedQueries) == 2
+    sqlQuery, params = conn.executedQueries[1]
     assert hostileMessage not in sqlQuery
     assert params == (hostileMessage, "synthetic.sof")
 

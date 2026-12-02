@@ -11,6 +11,7 @@ Date Created
 
 # from memory_profiler import profile
 import contextlib
+import functools
 import gc
 import logging
 import os
@@ -205,7 +206,7 @@ class reducer:
                     conn = connect_workspace_database(databasePath)
 
                     sofList = rawGroups["sof"].tolist()
-                    interrupted = frozenset() if self.overwrite else self._interrupted_sof_names()
+                    interrupted = frozenset() if self.overwrite else self._stored_run_state()[0]
                     for sofName in sorted(interrupted.intersection(sofList)):
                         self.log.print(_rebuild_message(rootRecipe, sofName))
                     sofList = [self.sessionPath + "/sof/" + sof for sof in sofList]
@@ -231,6 +232,8 @@ class reducer:
                     break
 
                 fail = False
+                # READ ONCE FOR THE GROUP, AND ONLY WHEN A RECIPE REFUSES TO RUN OVER ITS PRODUCT
+                runState = functools.cache(self._stored_run_state)
                 for index, row in rawGroups.iterrows():
                     if batchCount >= batch:
                         self.log.print(f"Batch limit of {batch} reached, pausing reductions.")
@@ -243,7 +246,7 @@ class reducer:
 
                     try:
                         try:
-                            if not self._run_serial_recipe(recipe, sof, row):
+                            if not self._run_serial_recipe(recipe, sof, row, runState):
                                 continue
                             batchCount += 1
                         except Exception as error:
@@ -302,36 +305,43 @@ class reducer:
         self.log.debug("completed the ``reduce`` method")
         return
 
-    def _interrupted_sof_names(self):
-        """*list the SOFs of this session whose last run was cut off before it recorded a verdict*
+    def _stored_run_state(self):
+        """*read which SOFs of this session were cut off before a verdict, and which are stored as failed*
 
         **Return:**
 
-        - ``sofNames`` -- the SOF file names. They are rerun over their existing product (see ``interrupted_run``)
+        - ``interrupted`` -- the SOF file names whose last run was cut off (see ``interrupted_run``). They are rerun
+          over their existing product
+        - ``failed`` -- the SOF file names whose session status is ``fail``, interrupted ones included
         """
         from soxspipe.commonutils.data_organiser import _validate_owned_path
+        from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
         from soxspipe.commonutils.workspace_database import connect_workspace_database
 
         databasePath = _validate_owned_path(self.sessionDB, self.workspaceDirectory, "database path")
+        statusColumn = validate_sql_identifier(f"status_{self.sessionId}", "status column")
         conn = connect_workspace_database(databasePath)
         try:
-            return interrupted_sofs(conn, self.sessionId)
+            sqlQuery = f"select distinct sof from product_frames where {statusColumn} = 'fail'"  # noqa: S608
+            failed = frozenset(row[0] for row in conn.execute(sqlQuery))
+            return interrupted_sofs(conn, self.sessionId), failed
         finally:
             conn.close()
 
-    def _run_serial_recipe(self, recipe, sof, row):
+    def _run_serial_recipe(self, recipe, sof, row, runState):
         """*run one recipe in this process, rebuilding it over its product when its last run was cut off*
 
         A recipe whose product is already in place refuses to run. When the refusal is for a recipe that was
-        interrupted before it recorded a verdict (see ``interrupted_run``), it runs again with ``overwrite``. Any
-        other refusal, such as the product of a recipe that failed its QC, is skipped with a message that names the
-        recipe and the remedy.
+        interrupted before it recorded a verdict (see ``interrupted_run``), it runs again with ``overwrite``. A
+        recipe stored as failed, such as one that failed its QC, is skipped with a message that names the recipe and
+        the remedy. Any other product (one that passed) is skipped without a message.
 
         **Key Arguments:**
 
         - ``recipe`` -- the recipe name
         - ``sof`` -- the path to the SOF file
         - ``row`` -- the ``select_sof_files_to_process`` row of the SOF
+        - ``runState`` -- a callable that returns the ``(interrupted, failed)`` SOF names of ``_stored_run_state``
 
         **Return:**
 
@@ -343,11 +353,14 @@ class reducer:
         try:
             run_recipe(self.log, recipe, sof, overwrite=self.overwrite, **runArguments)
         except RecipeProductExistsError as error:
-            if self.overwrite or row["sof"] not in self._interrupted_sof_names():
+            interrupted, failed = runState()
+            if row["sof"] in interrupted:
+                self.log.print(_rebuild_message(recipe, row["sof"]))
+                run_recipe(self.log, recipe, sof, overwrite=True, **runArguments)
+                return True
+            if row["sof"] in failed:
                 self.log.print(f"Skipped the {recipe} recipe for `{row['sof']}`: {error}")
-                return False
-            self.log.print(_rebuild_message(recipe, row["sof"]))
-            run_recipe(self.log, recipe, sof, overwrite=True, **runArguments)
+            return False
         return True
 
     def _record_failed_sof(self, sof, errorMessage):
@@ -377,6 +390,8 @@ class reducer:
             try:
                 cursor = conn.cursor()
                 _write_sof_statuses(cursor, statusColumn, [], [sofName], {sofName: errorMessage})
+                # THE RAISED ERROR IS THE VERDICT, SO THE RUN IS NO LONGER INTERRUPTED
+                clear_interrupted_marker(cursor, self.sessionId, [sofName])
                 cursor.close()
             finally:
                 conn.close()
@@ -571,8 +586,6 @@ def _write_sof_statuses(cursor, statusColumn, passing, failing, errorMessages=No
         )
     for sqlQuery, sqlParams in sqlQueries:
         cursor.execute(sqlQuery, sqlParams)
-    # A PASS IS A VERDICT, SO IT REPLACES THE INTERRUPTED MARKER A RERUN STARTED WITH (DY-2512)
-    clear_interrupted_marker(cursor, passing)
     if errorMessages:
         cursor.executemany(
             "update product_frames set error_message = ? where sof = ?",
@@ -957,13 +970,17 @@ def _bulk_worker(
 
 
 def _failed_result(inputDict, message):
-    """*the result of a SOF that failed outside the recipe, in the shape ``_bulk_worker`` returns*"""
+    """*the result of a SOF that failed outside the recipe, in the shape ``_bulk_worker`` returns*
+
+    The ``crashed`` key marks it: no verdict was recorded for the SOF, so its interrupted marker stays.
+    """
     return {
         "status": "fail",
         "sof": inputDict["sof"],
         "productPath": None,
         "qcTable": None,
         "error_message": message,
+        "crashed": True,
     }
 
 
@@ -1366,6 +1383,13 @@ def _run_recipe_bulk(  # noqa: PLR0915
     c.execute(sqlQuery, passingParams + failingParams)
     count = c.fetchone()[0]
     _write_sof_statuses(c, statusColumn, passing, failing, dict(zip(errorSOF, errorMessages, strict=True)))
+    # A PASS OR A QC FAILURE FROM A WORKER IS A VERDICT, SO THE SOF IS NO LONGER INTERRUPTED. A CRASH IS NOT ONE
+    recorded = [
+        os.path.basename(result["sof"])
+        for result in results
+        if result["status"] in ("pass", "fail") and not result.get("crashed")
+    ]
+    clear_interrupted_marker(c, sessionId, recorded)
     c.close()
     conn.close()
 

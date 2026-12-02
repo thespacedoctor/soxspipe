@@ -19,6 +19,7 @@ import yaml
 
 import soxspipe
 from soxspipe.commonutils import data_organiser as data_organiser_module
+from soxspipe.commonutils.interrupted_run import INTERRUPTED_MESSAGE, write_interrupted_marker
 from soxspipe.commonutils.missing_calibrations import CALIBRATION_DESCRIPTIONS
 
 pytestmark = pytest.mark.unit
@@ -111,6 +112,7 @@ def _add_calibration(connection: sqlite3.Connection, calibrationType: str, sof: 
 def _organiser(connection: sqlite3.Connection, sofMapLookup: dict[str, Any] | None) -> Any:
     organiser = data_organiser_module.__new__(data_organiser_module)
     organiser.conn = connection
+    organiser.sessionId = "night1"
     # NO `raw_frames` TABLE EXISTS IN THIS FIXTURE, SO A LAZY _select_instrument() CALL ALWAYS HITS ITS
     # OperationalError EXCEPT-PATH, WHICH LOGS VIA self.log -- GIVE IT A DOUBLE SO THAT DOESN'T RAISE
     # ITS OWN AttributeError
@@ -517,6 +519,27 @@ def test_get_blocking_calibration_sets_names_a_failed_run_and_separates_it_from_
     assert byReason["failed run"]["detail"] == "division by zero"
     assert byReason["failed QC"]["sof"] == "MBIAS_QC.sof"
     assert byReason["failed QC"]["detail"] == QC_FAILURE_MESSAGE
+
+
+def test_get_blocking_calibration_sets_says_when_a_failed_run_was_interrupted() -> None:
+    """A run cut off before its verdict has no error message, so the detail column carries the interrupted text."""
+    connection = _connection()
+    connection.execute("CREATE TABLE product_frames (sof TEXT, status_night1 TEXT)")
+    connection.execute("INSERT INTO product_frames VALUES ('MFLAT_CUT.sof', 'fail')")
+    write_interrupted_marker(connection.cursor(), "night1", "MFLAT_CUT.sof")
+    _add_set(connection, "NOD_A.sof")
+    _add_calibration(connection, "mbias", "NOD_A.sof", "pass")
+    _add_calibration(connection, "spat_solution", "NOD_A.sof", "pass")
+    _add_calibration(connection, "std_flux", "NOD_A.sof", "pass")
+    connection.execute(
+        "INSERT INTO failed_products (sof, recipe, \"eso seq arm\") VALUES ('MFLAT_CUT.sof', 'mflat', 'VIS')"
+    )
+
+    blocking = _organiser(connection, _real_sof_map()).get_blocking_calibration_sets()
+    connection.close()
+
+    assert blocking["reason"].tolist() == ["failed run"]
+    assert blocking["detail"].tolist() == [INTERRUPTED_MESSAGE]
 
 
 def test_a_qc_failure_takes_priority_over_a_crash_for_the_same_missing_type() -> None:

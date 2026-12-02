@@ -225,8 +225,8 @@ def test_clean_up_records_the_force_fail_message_with_both_values_bound(
     recipe.clean_up(forceFail="boom: something went wrong")
 
     # ASSERT
-    assert len(conn.executedQueries) == 1
-    sqlQuery, params = conn.executedQueries[0]
+    assert len(conn.executedQueries) == 2
+    sqlQuery, params = conn.executedQueries[1]
     assert sqlQuery == "update product_frames set error_message = ? where sof = ?"
     assert params == (
         "boom: something went wrong",
