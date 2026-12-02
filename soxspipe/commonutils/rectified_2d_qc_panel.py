@@ -29,7 +29,6 @@ Date Created
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -241,7 +240,7 @@ def bin_columns(image: rectified_2d_image, factor: int) -> rectified_2d_image:
     if factor == 1:
         return image
     rows, columns = image.flux.shape
-    blocks = math.ceil(columns / factor)
+    blocks = -(-columns // factor)
     padding = blocks * factor - columns
     isGood = np.pad(_good_cells(image.flux, image.qual), ((0, 0), (0, padding)), constant_values=False)
     flux = np.pad(np.where(isGood[:, :columns], image.flux, 0.0), ((0, 0), (0, padding)), constant_values=0.0)
@@ -260,7 +259,7 @@ def bin_columns(image: rectified_2d_image, factor: int) -> rectified_2d_image:
 
 def _display_factor(columns: int) -> int:
     """*the number of columns to average into one so the image has at most ``DISPLAY_COLUMNS`` columns*"""
-    return max(1, math.ceil(columns / DISPLAY_COLUMNS))
+    return max(1, -(-columns // DISPLAY_COLUMNS))
 
 
 def _good_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[np.bool_]:
@@ -269,17 +268,35 @@ def _good_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[n
 
 
 def _column_values(column: Any) -> npt.NDArray[np.float64]:
-    """*the values of a table column as floats, whether it is a plain column or a ``Quantity``*"""
-    return np.asarray(getattr(column, "value", column), dtype=float)
+    """*the values of a table column as floats, with a masked value as NaN and any unit left out*"""
+    from astropy import units as u
+
+    raw = column.value if isinstance(column, u.Quantity) else column
+    return np.ma.filled(np.ma.asarray(raw, dtype=float), np.nan)
+
+
+def _wavelength_nm(column: Any) -> npt.NDArray[np.float64]:
+    """*the values of a wavelength column in nm: converted from its unit, or taken as nm when it has none*
+
+    **Raises:**
+
+    - ``UnitConversionError`` -- (a ``ValueError``) if the unit is not a length
+    """
+    from astropy import units as u
+
+    values = _column_values(column)
+    unit = getattr(column, "unit", None)
+    return values if unit is None else (values * u.Unit(unit)).to(u.nm).value
 
 
 def trace_columns(waveEdges: npt.NDArray[Any], merged_orders: Any) -> npt.NDArray[np.bool_] | None:
     """*the columns of the image where the SNR of the 1D spectrum is above its median*
 
-    The finite ``SNR`` values of ``merged_orders`` are sorted by ``WAVE`` and interpolated (``np.interp``) onto the
-    centres of the columns, the geometric mean of their edges. A column is on the trace when its SNR is above
-    the ``SNR_COLUMN_PERCENTILE`` percentile of the interpolated values. ``WAVE`` is read as ``_set_wavelength_xlim``
-    does, so a column with a unit is allowed.
+    The rows of ``merged_orders`` with a finite, unmasked ``WAVE`` and ``SNR`` are sorted by ``WAVE`` and interpolated
+    (``np.interp``) onto the centres of the columns, the geometric mean of their edges. A column outside the
+    wavelength range of those rows has no SNR. A column is on the trace when its SNR is above the
+    ``SNR_COLUMN_PERCENTILE`` percentile of the columns that have one. ``WAVE`` is converted from its unit to nm, and
+    is taken as nm when it has none.
 
     **Key Arguments:**
 
@@ -288,20 +305,26 @@ def trace_columns(waveEdges: npt.NDArray[Any], merged_orders: Any) -> npt.NDArra
 
     **Return:**
 
-    - ``isTrace`` -- a boolean for each column, or *None* when the table has no usable SNR (no ``SNR`` or ``WAVE``
-      column, or no row with both finite)
+    - ``isTrace`` -- a boolean for each column (all *False* when no column is above the median), or *None* when the
+      table has no usable SNR for the image: no ``SNR`` or ``WAVE`` column, columns of different lengths, a unit that
+      is not a length, no row with both values, or no overlap with the image
     """
     try:
-        wave, snr = _column_values(merged_orders["WAVE"]), _column_values(merged_orders["SNR"])
+        wave, snr = _wavelength_nm(merged_orders["WAVE"]), _column_values(merged_orders["SNR"])
     except (KeyError, TypeError, ValueError):
         return None
+    if wave.shape != snr.shape:
+        return None
     isUsable = np.isfinite(wave) & np.isfinite(snr)
-    if wave.shape != snr.shape or not isUsable.any():
+    if not isUsable.any():
         return None
     order = np.argsort(wave[isUsable])
     centres = np.sqrt(waveEdges[:-1] * waveEdges[1:])
-    columnSnr = np.interp(centres, wave[isUsable][order], snr[isUsable][order])
-    return columnSnr > np.percentile(columnSnr, SNR_COLUMN_PERCENTILE)
+    columnSnr = np.interp(centres, wave[isUsable][order], snr[isUsable][order], left=np.nan, right=np.nan)
+    hasSnr = np.isfinite(columnSnr)
+    if not hasSnr.any():
+        return None
+    return hasSnr & (columnSnr > np.nanpercentile(columnSnr, SNR_COLUMN_PERCENTILE))
 
 
 def asinh_display_limits(
@@ -347,13 +370,15 @@ def _stretch_limits(image: rectified_2d_image, merged_orders: Any, log: logging.
     With a ``merged_orders`` table, a fall back to all the good cells is logged at debug level, with its reason.
     """
     columns = None if merged_orders is None else trace_columns(image.waveEdges, merged_orders)
-    if columns is not None:
+    if columns is None:
+        reason = "the 1D spectrum has no usable SNR over the wavelengths of the image"
+    elif not columns.any():
+        reason = "no column of the image has an SNR above the median"
+    else:
         limits = asinh_display_limits(image.flux, image.qual, columns)
         if limits is not None:
             return limits
-        reason = "the high-SNR columns hold no good cell or no range of flux"
-    else:
-        reason = "the 1D spectrum has no usable SNR"
+        reason = "the selected columns hold no good cell or no range of flux"
     if merged_orders is not None:
         log.debug(f"The 2D spectrum panel takes its limits from all good cells: {reason}.")
     return asinh_display_limits(image.flux, image.qual)

@@ -16,12 +16,9 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 import pytest
-from astropy import units as u
 from astropy.io import fits
 from astropy.stats import sigma_clipped_stats
-from astropy.table import Table
 from matplotlib.collections import QuadMesh
 
 from soxspipe.commonutils import toolkit
@@ -360,9 +357,24 @@ def _trace_image() -> np.ndarray:
     return flux
 
 
+def _table_wavelengths() -> np.ndarray:
+    """Return the bin centres of the 2D file for a 1D table, with the ends widened by a part in a billion.
+
+    Rounding cannot then put the end columns outside the wavelength range of the table.
+    """
+    centres = grid_wavelength(FIRST_INDEX + np.arange(BINS), STEP_KMS)
+    centres[0] *= 1 - 1e-9
+    centres[-1] *= 1 + 1e-9
+    return centres
+
+
 def _merged_with_snr(snr: object, asQuantity: bool = False) -> object:
     """Return a 1D table with one row per bin of the 2D file, with the given SNR column (or none when *None*)."""
-    centres = grid_wavelength(FIRST_INDEX + np.arange(BINS), STEP_KMS)
+    import pandas as pd
+    from astropy import units as u
+    from astropy.table import Table
+
+    centres = _table_wavelengths()
     columns = {"WAVE": centres * u.nm if asQuantity else centres}
     if snr is not None:
         columns["SNR"] = snr
@@ -397,7 +409,9 @@ def test_the_snr_is_interpolated_onto_the_bin_centres_of_the_image(tmp_path: Pat
     # ARRANGE: A 1D TABLE WITH TWO ROWS ONLY, A LOW SNR AT THE BLUE END AND A HIGH ONE AT THE RED END
     flux = _trace_image()
     path = _write_2d(tmp_path / "files", flux=flux)
-    centres = grid_wavelength(FIRST_INDEX + np.arange(BINS), STEP_KMS)
+    import pandas as pd
+
+    centres = _table_wavelengths()
     merged = pd.DataFrame({"WAVE": [centres[-1], centres[0]], "SNR": [100.0, 1.0]})
 
     # ACT
@@ -442,6 +456,155 @@ def test_limits_fall_back_to_all_good_cells_when_the_selected_columns_hold_none(
     assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, NOISY].ravel()), rel=1e-12, abs=0)
     assert [level for level, _ in log.messages] == ["debug"]
     assert "all good cells" in log.messages[0][1]
+
+
+def _quiet_half_limits(flux: np.ndarray, columns: slice = QUIET) -> tuple[float, float]:
+    return _expected_limits(flux[:, columns].ravel())
+
+
+def test_a_masked_snr_value_does_not_select_columns(tmp_path: Path, log: object) -> None:
+    # ARRANGE: A MASKED SNR OF 1E6 AMONG THE NOISY COLUMNS, WHOSE DATA UNDER THE MASK WOULD RAISE THE NEIGHBOURS
+    from astropy.table import MaskedColumn, Table
+
+    flux = _trace_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+    snr = _snr_high_on_the_quiet_columns()
+    snr[5] = 1.0e6
+    mask = np.zeros(BINS, dtype=bool)
+    mask[5] = True
+    centres = _table_wavelengths()
+    merged = Table({"WAVE": centres, "SNR": MaskedColumn(snr, mask=mask)})
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, merged)
+
+    # ASSERT
+    assert (image.vmin, image.vmax) == pytest.approx(_quiet_half_limits(flux), rel=1e-12, abs=0)
+
+
+def test_a_masked_wavelength_is_not_used(tmp_path: Path, log: object) -> None:
+    # ARRANGE: THE LAST ROW (SNR 100) HAS A MASKED WAVELENGTH WHOSE DATA SITS AMONG THE NOISY COLUMNS
+    from astropy.table import MaskedColumn, Table
+
+    flux = _trace_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+    centres = _table_wavelengths()
+    wave = centres.copy()
+    wave[-1] = centres[10]
+    mask = np.zeros(BINS, dtype=bool)
+    mask[-1] = True
+    merged = Table({"WAVE": MaskedColumn(wave, mask=mask), "SNR": _snr_high_on_the_quiet_columns()})
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, merged)
+
+    # ASSERT: THE ROW IS LEFT OUT, SO THE LAST COLUMN IS OUTSIDE THE 1D RANGE AND THE OTHER QUIET COLUMNS ARE SELECTED
+    assert (image.vmin, image.vmax) == pytest.approx(
+        _quiet_half_limits(flux, slice(BINS // 2, BINS - 1)), rel=1e-12, abs=0
+    )
+
+
+def test_a_wavelength_column_in_angstrom_selects_the_columns_it_selects_in_nm(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    from astropy import units as u
+    from astropy.table import Table
+
+    flux = _trace_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+    centres = _table_wavelengths()
+    snr = _snr_high_on_the_quiet_columns()
+    inNm = Table({"WAVE": centres * u.nm, "SNR": snr})
+    inAngstrom = Table({"WAVE": (centres * u.nm).to(u.AA), "SNR": snr})
+
+    # ACT
+    fromNm = usable_rectified_2d_image(path, log, inNm)
+    fromAngstrom = usable_rectified_2d_image(path, log, inAngstrom)
+
+    # ASSERT
+    assert (fromAngstrom.vmin, fromAngstrom.vmax) == (fromNm.vmin, fromNm.vmax)
+    assert (fromAngstrom.vmin, fromAngstrom.vmax) == pytest.approx(_quiet_half_limits(flux), rel=1e-12, abs=0)
+
+
+def test_a_1d_table_with_columns_of_different_lengths_falls_back_to_all_good_cells(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    flux = _trace_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+    merged = {"WAVE": np.linspace(500.0, 600.0, 5), "SNR": np.ones(7)}
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, merged)
+
+    # ASSERT: THE PANEL IS STILL DRAWN, FROM ALL GOOD CELLS
+    assert image is not None
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
+    assert "no usable SNR" in log.messages[0][1]
+
+
+def test_only_the_columns_inside_the_1d_wavelength_range_can_be_selected(tmp_path: Path, log: object) -> None:
+    # ARRANGE: THE 1D TABLE COVERS THE QUIET HALF ONLY, HIGH SNR AT ITS BLUE END AND LOW AT ITS RED END. CLAMPING THE
+    # SNR OUTSIDE THE RANGE WOULD GIVE THE NOISY HALF THE HIGH VALUE AND MOVE THE MEDIAN ABOVE EVERY COLUMN
+    import pandas as pd
+
+    flux = _trace_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+    centres = grid_wavelength(FIRST_INDEX + np.arange(BINS), STEP_KMS)[QUIET]
+    # THE ENDS ARE WIDENED BY A PART IN A BILLION, SO ROUNDING CANNOT PUT THE END COLUMNS OUTSIDE THE RANGE
+    centres[0] *= 1 - 1e-9
+    centres[-1] *= 1 + 1e-9
+    snr = np.where(np.arange(centres.size) < centres.size // 2, 100.0, 1.0)
+    merged = pd.DataFrame({"WAVE": centres, "SNR": snr})
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, merged)
+
+    # ASSERT: THE SELECTED COLUMNS ARE THE FIRST HALF OF THE COVERED ONES, THE FIRST 10 OF THE QUIET 20
+    assert (image.vmin, image.vmax) == pytest.approx(
+        _quiet_half_limits(flux, slice(BINS // 2, BINS // 2 + 10)), rel=1e-12, abs=0
+    )
+    assert log.messages == []
+
+
+def test_a_1d_table_that_does_not_overlap_the_image_falls_back_to_all_good_cells(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    import pandas as pd
+
+    flux = _trace_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+    merged = pd.DataFrame({"WAVE": [1000.0, 1100.0, 1200.0], "SNR": [1.0, 50.0, 100.0]})
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, merged)
+
+    # ASSERT
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
+    assert [level for level, _ in log.messages] == ["debug"]
+    assert "no usable SNR" in log.messages[0][1]
+
+
+def test_the_fallback_line_names_a_snr_with_no_column_above_its_median(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    path = _write_2d(tmp_path / "files")
+
+    # ACT
+    usable_rectified_2d_image(path, log, _merged_with_snr(np.full(BINS, 5.0)))
+
+    # ASSERT
+    assert "no column" in log.messages[0][1]
+    assert "no good cell" not in log.messages[0][1]
+
+
+def test_the_fallback_line_names_selected_columns_with_no_good_cell(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    qual = np.zeros((SLIT_ROWS, BINS), dtype=np.int32)
+    qual[:, QUIET] = QUAL_NO_DATA
+    path = _write_2d(tmp_path / "files", qual=qual)
+
+    # ACT
+    usable_rectified_2d_image(path, log, _merged_with_snr(_snr_high_on_the_quiet_columns()))
+
+    # ASSERT
+    assert "no good cell" in log.messages[0][1]
+    assert "no column" not in log.messages[0][1]
 
 
 def test_a_flat_image_stays_unusable_with_a_1d_table(tmp_path: Path, log: object) -> None:
@@ -614,6 +777,8 @@ def test_the_trace_columns_are_chosen_on_the_bin_centres_of_the_binned_image(tmp
     flux[:, : columns // 2] *= 50.0
     path = _write_2d(tmp_path / "files", flux=flux)
     edges = read_rectified_2d_image(path).waveEdges
+    import pandas as pd
+
     merged = pd.DataFrame({"WAVE": [edges[0], edges[-1]], "SNR": [1.0, 100.0]})
 
     # ACT
