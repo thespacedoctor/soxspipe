@@ -26,7 +26,8 @@ SHORT_POOL_TIMEOUT_SECONDS = 15
 PROCESS_EXIT_SECONDS = 10
 CRASH_COMMAND = "crash"
 SIBLING_COMMAND = "sibling"
-SIBLING_RUN_SECONDS = 5
+# LONGER THAN ANY CRASHED WORKER TAKES TO DIE. ONLY A POOL THAT NEVER BREAKS WAITS IT OUT, AND THEN THE TEST FAILS
+SIBLING_FIRST_ATTEMPT_SECONDS = 60
 SIGNAL_WAIT_SECONDS = 30
 
 
@@ -67,16 +68,15 @@ def sleep_after_recording_pid(inputDict: dict[str, Any], log: Any, **kwargs: Any
 
 
 def crash_after_sibling_starts(inputDict: dict[str, Any], log: Any, **kwargs: Any) -> dict[str, Any]:
-    """Crash once the sibling task has started, or be the sibling: signal, run for a while, then pass."""
+    """Crash once the sibling task has started, or be the sibling: signal, wait to be killed, and pass when rerun."""
     signalPath = Path(inputDict["signalPath"])
     if inputDict["command"] == SIBLING_COMMAND:
+        isRerun = signalPath.exists()
         signalPath.write_text("started")
-        # THE FIRST ATTEMPT MUST NOT FINISH BEFORE THE CRASH, HOWEVER LATE THE CRASHER'S WORKER STARTS ON A BUSY MACHINE
-        crashedPath = Path(f"{signalPath}.crashed")
-        waitDeadline = time.monotonic() + SIGNAL_WAIT_SECONDS
-        while not crashedPath.exists() and time.monotonic() < waitDeadline:
-            time.sleep(0.05)
-        time.sleep(SIBLING_RUN_SECONDS)
+        if not isRerun:
+            # THE FIRST ATTEMPT MUST OUTLIVE THE CRASH: THE CRASHED WORKER CAN TAKE SECONDS TO DIE (A CORE DUMP ON
+            # LINUX, A LATE START ON A BUSY MACHINE). THE BROKEN POOL KILLS THIS WORKER LONG BEFORE THE SLEEP ENDS
+            time.sleep(SIBLING_FIRST_ATTEMPT_SECONDS)
         return {
             "status": "pass",
             "sof": inputDict["sof"],
@@ -86,7 +86,6 @@ def crash_after_sibling_starts(inputDict: dict[str, Any], log: Any, **kwargs: An
     deadline = time.monotonic() + SIGNAL_WAIT_SECONDS
     while not signalPath.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
-    Path(f"{signalPath}.crashed").write_text("crashing")
     os.kill(os.getpid(), signal.SIGSEGV)
     return {"status": "pass", "sof": inputDict["sof"]}
 
