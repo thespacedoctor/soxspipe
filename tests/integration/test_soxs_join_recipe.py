@@ -285,6 +285,26 @@ def test_a_product_that_fails_again_beside_an_earlier_failed_set_reports_the_che
     assert earlier.read_bytes() == b"from an earlier failure"
 
 
+def test_a_failing_product_in_a_product_folder_that_is_a_symlink_is_not_renamed_and_the_error_says_so(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE: THE JOIN FOLDER IS A LINK TO ANOTHER FOLDER BELOW THE SAME REDUCED FOLDER
+    folder = workspace / "sessions" / SESSION / NIGHT_FOLDER
+    (folder / "real_join").mkdir(parents=True)
+    (folder / "soxs-join").symlink_to(folder / "real_join", target_is_directory=True)
+    _write_arm(workspace, "VIS", TEXPTIME=99999.0)
+
+    # ACT
+    with pytest.raises(JoinFailedError) as error:
+        _run(log, workspace, arms=("VIS",))
+
+    # ASSERT
+    assert "TEXPTIME" in str(error.value)
+    assert "symbolic link" in str(error.value)
+    assert [path.name for path in (folder / "real_join").glob("*_ph3.fits")]
+    assert not list((folder / "real_join").glob("*_FAILED*"))
+
+
 def test_a_product_of_another_observation_under_the_same_name_fails_the_sof_and_stays_as_it_was(
     log: Any, workspace: Path
 ) -> None:

@@ -41,9 +41,10 @@ from soxspipe.commonutils.spectrum_names import (
     failed_file_name,
     preview_file_name,
 )
+from soxspipe.commonutils.workspace_paths import path_within
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from astropy.io.fits import Header
 
@@ -224,6 +225,35 @@ def failures_of(productPath: str | Path, armPaths: Sequence[str | Path]) -> list
     return [f"[{finding.check}] {finding.message}" for finding in findings if finding.severity == FAILURE]
 
 
+def _check_folder_has_no_links(folder: Path, owners: Iterable[Path]) -> None:
+    """*raise ``Phase3RenameError`` unless the folder lies below an owner folder with no symbolic link on the way*
+
+    The owner folders themselves may be links: the ``reduced`` folder of a workspace is a link to that of its session.
+    The folder is followed from the owner down by its own name, so a link between the owner and the product folder, or
+    the product folder itself, is found. The resolved folder must also lie below an owner (``path_within``).
+
+    **Raises:**
+
+    - ``Phase3RenameError`` -- if the folder is below no owner, resolves outside the owners, or has a link below its
+      owner. Nothing has been changed
+    """
+    folder = Path(os.path.abspath(folder))
+    owners = [Path(os.path.abspath(owner)) for owner in owners]
+    owner = next((owner for owner in owners if folder.is_relative_to(owner)), None)
+    if owner is None or path_within(folder, owners) is None:
+        raise Phase3RenameError(
+            f"The folder {str(folder)!r} does not lie below a reduced folder of the workspace, so the failed product "
+            "is not renamed."
+        )
+    for parent in [folder, *folder.parents]:
+        if parent == owner:
+            break
+        if parent.is_symlink():
+            raise Phase3RenameError(
+                f"The folder {str(parent)!r} is a symbolic link, so the failed product is not renamed."
+            )
+
+
 def _rename_pairs(path: Path) -> tuple[list[tuple[Path, Path]], list[Path]]:
     """*pair each file of a failed product with its new name, and list the preview that is to be deleted*
 
@@ -273,7 +303,9 @@ def _rename_all(pairs: list[tuple[Path, Path]]) -> None:
         raise
 
 
-def reject_failed_product(productPath: str | Path, log: logging.Logger | None = None) -> Path:
+def reject_failed_product(
+    productPath: str | Path, log: logging.Logger | None = None, owners: Iterable[str | Path] | None = None
+) -> Path:
     """*rename a failing product and its ancillary files ``_FAILED``, and delete its preview*
 
     The rename is a plain file rename. No file is opened and no header is rewritten, so a renamed file keeps its
@@ -290,6 +322,8 @@ def reject_failed_product(productPath: str | Path, log: logging.Logger | None = 
 
     - ``productPath`` -- the path of the written ``_ph3.fits`` product
     - ``log`` -- the logger that names a preview that cannot be deleted. Default *None*, the logger of this module
+    - ``owners`` -- the ``reduced`` folders of the workspace (see ``join_product_rows.reduced_folders``). When given,
+      the product folder must lie below one of them with no symbolic link between. Default *None*, no check
 
     **Return:**
 
@@ -299,7 +333,8 @@ def reject_failed_product(productPath: str | Path, log: logging.Logger | None = 
     **Raises:**
 
     - ``ValueError`` -- if the file is not a ``_ph3`` product, or is one that is already ``_FAILED``. Nothing is renamed
-    - ``Phase3RenameError`` -- if a file is a symbolic link or a new name is taken. Nothing is renamed
+    - ``Phase3RenameError`` -- if a file or the product folder is a symbolic link, the folder is outside ``owners``, or
+      a new name is taken. Nothing is renamed
     - ``OSError`` -- if a rename fails. The files renamed before it are put back
 
     **Usage:**
@@ -312,6 +347,8 @@ def reject_failed_product(productPath: str | Path, log: logging.Logger | None = 
     stem = path.stem
     if stem.endswith(FAILED_SUFFIX) or not stem.endswith(PHASE3_STEM_SUFFIX):
         raise ValueError(f"The file {path.name!r} is not a Phase 3 product that can be renamed {FAILED_SUFFIX}.")
+    if owners is not None:
+        _check_folder_has_no_links(path.parent, [Path(owner) for owner in owners])
     pairs, previews = _rename_pairs(path)
     _rename_all(pairs)
     for preview in previews:

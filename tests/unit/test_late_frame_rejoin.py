@@ -24,6 +24,7 @@ from soxspipe.commonutils.late_frame_rejoin import (
     session_map_tables,
     stale_product_paths,
 )
+from soxspipe.commonutils.phase3_product_writer import reject_failed_product
 
 pytestmark = pytest.mark.unit
 
@@ -560,3 +561,43 @@ def test_deleting_the_stale_paths_of_a_join_sof_removes_its_phase3_files_and_kee
     # ASSERT
     assert [name for name in STALE_PH3_NAMES if (productDir / name).exists()] == []
     assert unrelated.exists()
+
+
+JOINED_NAMES = (
+    f"{PH3_STEM}.fits",
+    f"{PH3_STEM}_preview.png",
+    f"{PH3_STEM}_UVVIS_2D.fits",
+    f"{PH3_STEM}_NIR_2D.fits",
+    f"{PH3_STEM}_UVVIS_2D_NOSKYSUB.fits",
+    f"{PH3_STEM}_NIR_2D_NOSKYSUB.fits",
+)
+FAILED_JOINED_NAMES = {
+    f"{PH3_STEM}_FAILED.fits",
+    f"{PH3_STEM}_FAILED_UVVIS_2D.fits",
+    f"{PH3_STEM}_FAILED_NIR_2D.fits",
+    f"{PH3_STEM}_FAILED_UVVIS_2D_NOSKYSUB.fits",
+    f"{PH3_STEM}_FAILED_NIR_2D_NOSKYSUB.fits",
+}
+
+
+def test_a_rejoin_removes_the_failed_set_of_a_joined_product_and_the_next_failure_can_be_renamed(tmp_path, log) -> None:
+    # ARRANGE: A JOINED PRODUCT THAT FAILED THE CHECKER, RENAMED BY THE RECIPE'S OWN RENAME
+    root, connection = _workspace_with_a_product_row(tmp_path, f"reduced/product/{PH3_STEM}.fits")
+    folder = root / "reduced" / "product"
+    for name in JOINED_NAMES:
+        (folder / name).write_text("stale")
+    reject_failed_product(folder / f"{PH3_STEM}.fits")
+    assert {path.name for path in folder.iterdir()} == FAILED_JOINED_NAMES
+
+    # ACT: THE REJOIN LISTS THE STALE FILES AND DELETES THEM
+    stalePaths = stale_product_paths(connection, [JOIN_SOF], root, _validate_owned_path, log)
+    delete_stale_files(stalePaths, log)
+
+    # ASSERT: NO FILE OF THE FAILED SET IS LEFT, SO THE REJOINED PRODUCT CAN FAIL AGAIN AND BE RENAMED
+    assert {path.name for path in stalePaths} >= FAILED_JOINED_NAMES
+    assert list(folder.iterdir()) == []
+    for name in JOINED_NAMES:
+        (folder / name).write_text("rejoined")
+    rejected = reject_failed_product(folder / f"{PH3_STEM}.fits")
+    assert rejected.name == f"{PH3_STEM}_FAILED.fits"
+    assert {path.name for path in folder.iterdir()} == FAILED_JOINED_NAMES
