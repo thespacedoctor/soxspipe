@@ -5,7 +5,8 @@
 The writer refuses to replace a product of another observation: a ``_ph3`` file that already exists is replaced only
 when its ``PROV1`` is the one of the new product, which is a re-reduction of the same observation. The preview is
 drawn first, because its name and md5 sum go into the header (``ASSON1``, ``ASSOC1``, ``ASSOM1``). The Phase 3 checker
-is the verdict on the file that is written, and a failing product loses its preview and takes the ``_FAILED`` name.
+is the verdict on the file that is written. A failing product loses its preview, and it and its other ancillary files
+take the ``_FAILED`` name.
 
 Author
 : David Young
@@ -16,6 +17,7 @@ Date Created
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +26,13 @@ from soxspipe.commonutils.phase3 import write_fits_table_to_disk
 from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
 from soxspipe.commonutils.phase3_check_joined import check_joined_against_arms
 from soxspipe.commonutils.phase3_preview import write_preview_png
-from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, preview_file_name
+from soxspipe.commonutils.spectrum_names import (
+    FAILED_SUFFIX,
+    PHASE3_STEM_SUFFIX,
+    ancillary_file_names,
+    failed_file_name,
+    preview_file_name,
+)
 
 if TYPE_CHECKING:
     import logging
@@ -147,9 +155,13 @@ def failures_of(productPath: str | Path, armPaths: Sequence[str | Path]) -> list
 
 
 def reject_failed_product(productPath: str | Path) -> Path:
-    """*rename a failing product ``_FAILED`` and delete its preview*
+    """*rename a failing product and its ancillary files ``_FAILED``, and delete its preview*
 
-    A failed product gets no preview, and its ``ASSON1`` card is not followed.
+    The rename is a plain file rename. No file is opened and no header is rewritten, so a renamed file keeps its
+    ``ORIGFILE``, ``ASSON`` and ``ASSOM`` cards. The ancillary files are the ones ``ancillary_file_names`` picks from
+    the product's folder, so the 2D spectra are covered. Each takes ``_FAILED`` at the end of its own stem, such as
+    ``<ph3 stem>_2D_FAILED.fits``. A failed product gets no preview: the preview is deleted, and its ``ASSON1`` card is
+    not followed.
 
     **Key Arguments:**
 
@@ -158,6 +170,10 @@ def reject_failed_product(productPath: str | Path) -> Path:
     **Return:**
 
     - ``rejected`` -- the path of the ``_ph3_FAILED.fits`` file
+
+    **Raises:**
+
+    - ``ValueError`` -- if the file is not a ``_ph3`` product, or is one that is already ``_FAILED``. Nothing is renamed
 
     **Usage:**
 
@@ -169,7 +185,12 @@ def reject_failed_product(productPath: str | Path) -> Path:
     stem = path.stem
     if stem.endswith(FAILED_SUFFIX) or not stem.endswith(PHASE3_STEM_SUFFIX):
         raise ValueError(f"The file {path.name!r} is not a Phase 3 product that can be renamed {FAILED_SUFFIX}.")
-    rejected = path.with_name(f"{stem}{FAILED_SUFFIX}{path.suffix}")
+    previewName = preview_file_name(stem)
+    for name in ancillary_file_names(stem, os.listdir(path.parent)):
+        if name == previewName:
+            path.with_name(name).unlink(missing_ok=True)
+        else:
+            path.with_name(name).replace(path.with_name(failed_file_name(name)))
+    rejected = path.with_name(failed_file_name(path.name))
     path.replace(rejected)
-    path.with_name(preview_file_name(stem)).unlink(missing_ok=True)
     return rejected

@@ -8,6 +8,8 @@ from soxspipe.commonutils.spectrum_names import (
     FAILED_SUFFIX,
     PHASE3_STEM_SUFFIX,
     SPECTRUM_SUFFIX,
+    failed_file_name,
+    original_file_name,
     preview_file_name,
     rectified_2d_file_name,
     rectified_2d_label,
@@ -102,3 +104,36 @@ def test_the_phase_3_stem_and_failed_suffixes_are_the_ones_the_checker_recognise
     assert FAILED_SUFFIX == "_FAILED"
     assert phase3_check_framework.is_phase3_name(f"SOXS_20260112T012345_STARE{PHASE3_STEM_SUFFIX}.fits")
     assert phase3_check_framework.is_phase3_name(f"SOXS_20260112T012345_STARE{PHASE3_STEM_SUFFIX}{FAILED_SUFFIX}.fits")
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("SOXS_20260102T030405_STARE_ph3.fits", "SOXS_20260102T030405_STARE_ph3_FAILED.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_2D.fits", "SOXS_20260102T030405_STARE_ph3_2D_FAILED.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_preview.png", "SOXS_20260102T030405_STARE_ph3_preview_FAILED.png"),
+    ],
+)
+def test_a_failed_file_name_adds_the_failed_suffix_to_the_stem_of_the_file(name: str, expected: str) -> None:
+    # ACT
+    failedName = failed_file_name(name)
+
+    # ASSERT
+    assert failedName == expected
+    assert failedName.rsplit(".", 1)[0].endswith(FAILED_SUFFIX)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("SOXS_20260102T030405_STARE_ph3.fits", "SOXS_20260102T030405_STARE_ph3.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_FAILED.fits", "SOXS_20260102T030405_STARE_ph3.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_2D_FAILED.fits", "SOXS_20260102T030405_STARE_ph3_2D.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits", "SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits"),
+    ],
+)
+def test_the_original_file_name_removes_the_failed_suffix_from_the_end_of_the_stem_only(
+    name: str, expected: str
+) -> None:
+    # ACT / ASSERT
+    assert original_file_name(name) == expected

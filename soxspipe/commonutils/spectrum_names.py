@@ -219,6 +219,54 @@ def mode_from_join_sof_name(sofName: str) -> str:
     return match.group(1)
 
 
+def failed_file_name(fileName: str) -> str:
+    """*the name a file gets when its product fails the Phase 3 checker: ``_FAILED`` added to the end of its stem*
+
+    **Key Arguments:**
+
+    - ``fileName`` -- the file name of a Phase 3 product or one of its ancillary files
+
+    **Return:**
+
+    - ``failedName`` -- the name with ``_FAILED`` between the stem and the suffix, such as ``<ph3 stem>_FAILED.fits``
+      and ``<ph3 stem>_2D_FAILED.fits``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import failed_file_name
+    failedName = failed_file_name("SOXS_20260102T030405_STARE_ph3_2D.fits")
+    ```
+    """
+    stem, dot, suffix = fileName.rpartition(".")
+    return f"{stem}{FAILED_SUFFIX}{dot}{suffix}" if dot else f"{fileName}{FAILED_SUFFIX}"
+
+
+def original_file_name(fileName: str) -> str:
+    """*the name a file had before ``failed_file_name`` renamed it, which is its ``ORIGFILE``*
+
+    **Key Arguments:**
+
+    - ``fileName`` -- the file name, which may end its stem in ``_FAILED``
+
+    **Return:**
+
+    - ``originalName`` -- the name without the ``_FAILED`` at the end of its stem, or ``fileName`` unchanged when the
+      stem does not end in ``_FAILED``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import original_file_name
+    originalName = original_file_name("SOXS_20260102T030405_STARE_ph3_FAILED.fits")
+    ```
+    """
+    stem, dot, suffix = fileName.rpartition(".")
+    if not dot:
+        return fileName.removesuffix(FAILED_SUFFIX)
+    return f"{stem.removesuffix(FAILED_SUFFIX)}.{suffix}"
+
+
 def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
     """*pick the ancillary files of a Phase 3 product from a list of file names*
 

@@ -39,10 +39,12 @@ from soxspipe.commonutils.phase3_check_framework import (
     Finding,
     Phase3Product,
     fail,
+    is_number,
     is_phase3_product,
     register_check,
     warn,
 )
+from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, original_file_name
 
 if TYPE_CHECKING:
     from astropy.io.fits import Header
@@ -63,6 +65,13 @@ HOUSE_RANGE = "house rule"
 
 # HEADER TIMES ARE ROUNDED, SO TEXPTIME MAY EXCEED TELAPSE BY THIS MANY SECONDS WITHOUT BEING A FAULT
 TIME_TOLERANCE_S = 1e-3
+
+# THE EXTENSION CARDS THAT THE STANDARD SETS FROM THE PRIMARY HEADER (SECTION 5, TABLE 8), AND THE LARGEST DIFFERENCE
+# THAT IS ROUNDING: A MILLISECOND FOR TELAPSE, 86 MILLISECONDS FOR TMID, AND A MILLIONTH OF A NANOMETER FOR THE SPECTRAL
+# CARDS
+SECONDS_PER_DAY = 86400.0
+TMID_TOLERANCE_D = 1e-6
+SPECTRAL_TOLERANCE_NM = 1e-6
 
 # THE MULTI-PROGRAMME VALUE OF PROG_ID, WHICH NEEDS A PROGID1 CARD TO LIST THE PROGRAMMES
 MULTI_PROGRAMME = "MULTI"
@@ -357,9 +366,15 @@ def _header_hygiene_findings(product: Phase3Product) -> list[Finding]:
     """*return the findings for the cards the Phase 3 writer sets or drops: the identification cards and EXTNAME*"""
     primary, extension = product.primary, product.extension
     findings = []
-    name = product.path.name
+    # A FILE THAT THE `_FAILED` RENAME HIT KEEPS THE ORIGFILE IT WAS WRITTEN WITH (DAVE, 2026-12-02, DY-2374)
+    name = original_file_name(product.path.name)
     if primary.get("ORIGFILE") != name:
-        findings.append(fail(f"ORIGFILE is {primary.get('ORIGFILE')!r}, it must be the file's own name {name!r}"))
+        findings.append(
+            fail(
+                f"ORIGFILE is {primary.get('ORIGFILE')!r}, it must be {name!r}, the file name with no "
+                f"{FAILED_SUFFIX} at the end of its stem"
+            )
+        )
     if extension is not None and "ORIGFILE" in extension:
         findings.append(fail("ORIGFILE is in the extension header, it belongs in the primary header only"))
     if "EXTNAME" in primary:
@@ -560,3 +575,55 @@ def check_exposure_within_elapsed_time(product: Phase3Product) -> list[Finding]:
     if texptime > telapse + TIME_TOLERANCE_S:
         return [fail(f"TEXPTIME ({texptime} s) is longer than TELAPSE ({telapse} s)")]
     return []
+
+
+def _number_pair(primary: Header, keywords: tuple[str, str]) -> tuple[float, float] | None:
+    """*the two primary cards as numbers, or None when either is missing or not a number*"""
+    values = (primary.get(keywords[0]), primary.get(keywords[1]))
+    return (values[0], values[1]) if all(is_number(value) for value in values) else None
+
+
+def _follows(extension: Header, keyword: str, expected: float, tolerance: float) -> list[Finding]:
+    """*a failure when an extension card is there and is not the value that the primary header gives*"""
+    value = extension.get(keyword)
+    if value is None or (is_number(value) and math.isclose(value, expected, rel_tol=1e-12, abs_tol=tolerance)):
+        return []
+    return [fail(f"{keyword} is {value!r}, the primary header gives {expected:.12g}")]
+
+
+@register_check
+def check_extension_cards_follow_the_primary_header(product: Phase3Product) -> list[Finding]:
+    """*report a ``TELAPSE``, ``TMID``, ``SPEC_VAL`` or ``SPEC_BW`` that the primary header does not give*
+
+    The standard sets ``TELAPSE`` to ``MJD-END - MJD-OBS`` in seconds, ``TMID`` to the middle of the two,
+    ``SPEC_VAL`` to the middle of ``WAVELMIN`` and ``WAVELMAX`` and ``SPEC_BW`` to their difference. A card or a pair
+    of primary cards that is missing is not checked here: the presence check reports it.
+
+    **Key Arguments:**
+
+    - ``product`` -- the ``Phase3Product`` to check
+
+    **Return:**
+
+    - ``findings`` -- a list of ``Finding`` records, empty when the product is fine
+
+    **Usage:**
+
+    ```python
+    findings = check_extension_cards_follow_the_primary_header(product)
+    ```
+    """
+    if product.extension is None:
+        return []
+    findings = []
+    times = _number_pair(product.primary, ("MJD-OBS", "MJD-END"))
+    if times is not None:
+        start, end = times
+        findings += _follows(product.extension, "TELAPSE", (end - start) * SECONDS_PER_DAY, TIME_TOLERANCE_S)
+        findings += _follows(product.extension, "TMID", (start + end) / 2, TMID_TOLERANCE_D)
+    wavelengths = _number_pair(product.primary, ("WAVELMIN", "WAVELMAX"))
+    if wavelengths is not None:
+        low, high = wavelengths
+        findings += _follows(product.extension, "SPEC_VAL", (low + high) / 2, SPECTRAL_TOLERANCE_NM)
+        findings += _follows(product.extension, "SPEC_BW", high - low, SPECTRAL_TOLERANCE_NM)
+    return findings

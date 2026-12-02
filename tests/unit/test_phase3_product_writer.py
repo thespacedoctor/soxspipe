@@ -179,6 +179,97 @@ def test_a_failing_product_is_renamed_failed_and_loses_its_preview(
     assert not list(path.parent.glob("*_preview.png"))
 
 
+def _write_2d_files(path: Path) -> dict[str, bytes]:
+    """Write the two 2D files beside a product and an unrelated file with the stem, and return their bytes by name."""
+    contents = {}
+    for name in (
+        f"{path.stem}_2D.fits",
+        f"{path.stem}_2D_NOSKYSUB.fits",
+        f"{path.stem}_notes.txt",
+    ):
+        contents[name] = f"content of {name}".encode()
+        (path.parent / name).write_bytes(contents[name])
+    return contents
+
+
+def test_a_failing_product_renames_its_2d_files_failed_with_it(tmp_path: Path, log: object, kw: object, arms) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    contents = _write_2d_files(path)
+
+    # ACT
+    rejected = reject_failed_product(path)
+
+    # ASSERT
+    folder = rejected.parent
+    for name in (f"{path.stem}_2D.fits", f"{path.stem}_2D_NOSKYSUB.fits"):
+        renamed = folder / name.replace(".fits", "_FAILED.fits")
+        assert renamed.read_bytes() == contents[name]
+        assert not (folder / name).exists()
+
+
+def test_a_failing_product_leaves_the_files_that_are_not_its_ancillary_files_alone(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    contents = _write_2d_files(path)
+    other = f"{path.stem}_notes.txt"
+
+    # ACT
+    reject_failed_product(path)
+
+    # ASSERT
+    assert (path.parent / other).read_bytes() == contents[other]
+
+
+def test_the_failed_rename_does_not_rewrite_the_header_of_the_product(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    before = path.read_bytes()
+
+    # ACT
+    rejected = reject_failed_product(path)
+
+    # ASSERT
+    assert rejected.read_bytes() == before
+    assert fits.getheader(rejected, 0)["ORIGFILE"] == product.name
+
+
+def test_an_older_failed_file_is_replaced_by_the_new_one(tmp_path: Path, log: object, kw: object, arms) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    _write_2d_files(path)
+    older = path.parent / f"{path.stem}_2D_FAILED.fits"
+    older.write_bytes(b"from an earlier failure")
+
+    # ACT
+    reject_failed_product(path)
+
+    # ASSERT
+    assert older.read_bytes() == f"content of {path.stem}_2D.fits".encode()
+
+
+def test_the_renamed_product_has_no_origfile_failure_from_the_checker(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+
+    # ACT
+    rejected = reject_failed_product(path)
+
+    # ASSERT
+    assert not [f for f in check_phase3(rejected) if "ORIGFILE" in f.message]
+
+
 def test_the_checker_failures_of_a_broken_product_are_listed(tmp_path: Path, log: object, kw: object, arms) -> None:
     # ARRANGE
     product = build_single_arm_product(arms["VIS"], "STARE", kw)

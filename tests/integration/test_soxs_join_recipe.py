@@ -203,6 +203,26 @@ def test_a_product_that_fails_the_checker_is_renamed_failed_and_fails_the_sof(lo
     assert failed.endswith("_ph3_FAILED.fits")
 
 
+def test_a_failed_product_takes_the_2d_files_beside_it_along_with_the_failed_name(log: Any, workspace: Path) -> None:
+    # ARRANGE: A GOOD RUN, THEN THE SAME OBSERVATION RE-REDUCED INTO A FAILING PRODUCT WITH ITS 2D FILES BESIDE IT
+    _write_arm(workspace, "VIS")
+    productPath, _ = _run(log, workspace, arms=("VIS",))
+    stem = Path(productPath).stem
+    twoDNames = [f"{stem}_2D.fits", f"{stem}_2D_NOSKYSUB.fits"]
+    for name in twoDNames:
+        (Path(productPath).parent / name).write_bytes(b"a 2d spectrum")
+    _write_arm(workspace, "VIS", TEXPTIME=99999.0)
+
+    # ACT
+    with pytest.raises(JoinFailedError, match="TEXPTIME"):
+        _run(log, workspace, arms=("VIS",))
+
+    # ASSERT
+    assert _products(workspace) == sorted(
+        [f"{stem}_FAILED.fits", *(name.replace(".fits", "_FAILED.fits") for name in twoDNames)]
+    )
+
+
 def test_a_product_of_another_observation_under_the_same_name_fails_the_sof_and_stays_as_it_was(
     log: Any, workspace: Path
 ) -> None:
