@@ -16,9 +16,12 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pandas as pd
 import pytest
+from astropy import units as u
 from astropy.io import fits
 from astropy.stats import sigma_clipped_stats
+from astropy.table import Table
 from matplotlib.collections import QuadMesh
 
 from soxspipe.commonutils import toolkit
@@ -140,6 +143,8 @@ MALFORMED_FILES = {
     "FLUX is 3D": _data("FLUX", np.ones((2, SLIT_ROWS, BINS))),
     "QUAL has one row": _data("QUAL", np.zeros((1, BINS), dtype=np.int32)),
     "QUAL has other columns": _data("QUAL", np.zeros((SLIT_ROWS, BINS - 1), dtype=np.int32)),
+    "CTYPE2 is wrong": _card("CTYPE2", "POS"),
+    "CTYPE2 is missing": _card("CTYPE2", None),
     "CRVAL1 is zero": _card("CRVAL1", 0.0),
     "CRVAL1 is negative": _card("CRVAL1", -500.0),
     "CDELT1 is zero": _card("CDELT1", 0.0),
@@ -200,6 +205,18 @@ def test_wavelength_edges_follow_the_barycentric_correction(tmp_path: Path) -> N
     assert np.all(image.waveEdges[:-1] < centres)
     assert np.all(centres < image.waveEdges[1:])
     assert centres == pytest.approx(np.sqrt(image.waveEdges[:-1] * image.waveEdges[1:]), rel=1e-12)
+
+
+def test_two_images_compare_by_identity_not_by_their_arrays(tmp_path: Path) -> None:
+    # ARRANGE
+    path = _write_2d(tmp_path / "files")
+
+    # ACT
+    first, second = read_rectified_2d_image(path), read_rectified_2d_image(path)
+
+    # ASSERT
+    assert first == first
+    assert first != second
 
 
 def test_a_file_whose_first_axis_is_not_awav_log_is_refused(tmp_path: Path) -> None:
@@ -326,6 +343,113 @@ def test_usable_image_is_returned_for_a_calibrated_file_with_good_cells(tmp_path
     # ASSERT
     assert image is not None
     assert image.isCalibrated
+
+
+QUIET = slice(BINS // 2, None)
+NOISY = slice(None, BINS // 2)
+
+
+def _trace_image() -> np.ndarray:
+    """Return an image whose first half of the columns is very noisy and whose second half is a quiet trace."""
+    rng = np.random.default_rng(11)
+    flux = _flux_image()
+    flux[:, NOISY] += rng.normal(0.0, 4.0e-15, (SLIT_ROWS, BINS // 2))
+    return flux
+
+
+def _merged_with_snr(snr: object, asQuantity: bool = False) -> object:
+    """Return a 1D table with one row per bin of the 2D file, with the given SNR column (or none when *None*)."""
+    centres = grid_wavelength(FIRST_INDEX + np.arange(BINS), STEP_KMS)
+    columns = {"WAVE": centres * u.nm if asQuantity else centres}
+    if snr is not None:
+        columns["SNR"] = snr
+    return Table(columns) if asQuantity else pd.DataFrame(columns)
+
+
+def _snr_high_on_the_quiet_columns() -> np.ndarray:
+    return np.where(np.arange(BINS) >= BINS // 2, 100.0, 1.0)
+
+
+@pytest.mark.parametrize("asQuantity", [False, True])
+def test_limits_come_from_the_columns_where_the_1d_snr_is_above_its_median(
+    tmp_path: Path, log: object, asQuantity: bool
+) -> None:
+    # ARRANGE
+    flux = _trace_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+    merged = _merged_with_snr(_snr_high_on_the_quiet_columns(), asQuantity)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, merged)
+
+    # ASSERT
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, QUIET].ravel()), rel=1e-12)
+    allCells = _expected_limits(flux.ravel())
+    assert image.vmax != pytest.approx(allCells[1], rel=0.1, abs=0)
+    assert image.vmin != pytest.approx(allCells[0], rel=0.1, abs=0)
+    assert log.messages == []
+
+
+def test_the_snr_is_interpolated_onto_the_bin_centres_of_the_image(tmp_path: Path, log: object) -> None:
+    # ARRANGE: A 1D TABLE WITH TWO ROWS ONLY, A LOW SNR AT THE BLUE END AND A HIGH ONE AT THE RED END
+    flux = _trace_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+    centres = grid_wavelength(FIRST_INDEX + np.arange(BINS), STEP_KMS)
+    merged = pd.DataFrame({"WAVE": [centres[-1], centres[0]], "SNR": [100.0, 1.0]})
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, merged)
+
+    # ASSERT: THE UNSORTED ROWS ARE SORTED, AND THE SNR RISES ALONG THE IMAGE, SO THE RED HALF IS ABOVE THE MEDIAN
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, QUIET].ravel()), rel=1e-12)
+
+
+@pytest.mark.parametrize("case", ["no SNR column", "SNR not finite", "no table"])
+def test_limits_fall_back_to_all_good_cells_when_the_1d_table_has_no_usable_snr(
+    tmp_path: Path, log: object, case: str
+) -> None:
+    # ARRANGE
+    flux = _trace_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+    merged = {
+        "no SNR column": _merged_with_snr(None),
+        "SNR not finite": _merged_with_snr(np.full(BINS, np.nan)),
+        "no table": None,
+    }[case]
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, merged)
+
+    # ASSERT
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12)
+    assert [level for level, _ in log.messages] == ([] if merged is None else ["debug"])
+
+
+def test_limits_fall_back_to_all_good_cells_when_the_selected_columns_hold_none(tmp_path: Path, log: object) -> None:
+    # ARRANGE: THE HIGH-SNR COLUMNS ARE ALL NO DATA
+    flux = _trace_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    qual[:, QUIET] = QUAL_NO_DATA
+    path = _write_2d(tmp_path / "files", flux=flux, qual=qual)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, _merged_with_snr(_snr_high_on_the_quiet_columns()))
+
+    # ASSERT
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, NOISY].ravel()), rel=1e-12)
+    assert [level for level, _ in log.messages] == ["debug"]
+    assert "all good cells" in log.messages[0][1]
+
+
+def test_a_flat_image_stays_unusable_with_a_1d_table(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    path = _write_2d(tmp_path / "files", flux=np.full((SLIT_ROWS, BINS), 3.0e-16))
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, _merged_with_snr(_snr_high_on_the_quiet_columns()))
+
+    # ASSERT
+    assert image is None
 
 
 def test_usable_image_carries_the_limits_it_was_judged_with_and_is_read_only(tmp_path: Path, log: object) -> None:

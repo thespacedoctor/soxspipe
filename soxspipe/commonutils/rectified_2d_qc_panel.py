@@ -8,6 +8,13 @@ file and turns its ``AWAV-LOG`` by ``SLIT`` WCS into pixel edges. ``asinh_displa
 the whole image from its good cells, and ``draw_rectified_2d_panel`` draws it. ``usable_rectified_2d_image`` decides
 whether the plot has an image to draw, and says at debug level why it has none.
 
+The stretch comes from the columns where the object is, not from the whole image. The noise at the blue end of the
+NIR arm, the telluric bands and the sky-residual stripes of a nodding frame are much larger than the trace, and would
+set the limits. The 1D spectrum says where the object is: ``trace_columns`` takes the columns where its SNR, put on the
+wavelengths of the image, is above its median. ``asinh_display_limits`` takes its statistics from the good cells of
+those columns. A 1D table with no usable SNR, or columns with no good cell or no range of flux, give the limits of all
+the good cells instead, and the debug log says so.
+
 Author
 : David Young
 
@@ -24,7 +31,7 @@ import numpy as np
 
 from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT
 from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
-from soxspipe.commonutils.rectified_spectrum_file import FLUX_EXTNAME, QUAL_EXTNAME, WAVELENGTH_CTYPE
+from soxspipe.commonutils.rectified_spectrum_file import FLUX_EXTNAME, QUAL_EXTNAME, SLIT_CTYPE, WAVELENGTH_CTYPE
 
 if TYPE_CHECKING:
     import logging
@@ -43,6 +50,9 @@ UPPER_LIMIT_PERCENTILE = 99.5
 # THE LIMITS OF A FLAT IMAGE DIFFER BY ROUNDING ALONE. A RANGE UNDER THIS FRACTION OF THE LARGER LIMIT IS NO RANGE
 FLAT_RANGE_FRACTION = 1e-9
 
+# THE COLUMNS OF THE TRACE ARE THOSE WHERE THE 1D SNR IS ABOVE THIS PERCENTILE OF IT (THE MEDIAN)
+SNR_COLUMN_PERCENTILE = 50.0
+
 SLIT_AXIS_LABEL = "slit (arcsec)"
 WAVELENGTH_AXIS_LABEL = "wavelength (nm)"
 PANEL_CAPTION = "sky-subtracted, flux calibrated (asinh)"
@@ -54,7 +64,7 @@ PIXEL_HALF_WIDTH = 0.5
 FIRST_PIXEL = 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class rectified_2d_image:
     """*the 2D spectrum of a 2D file, with the pixel edges of its two axes*
 
@@ -68,7 +78,7 @@ class rectified_2d_image:
     - ``vmin`` -- the lower display limit, set by ``usable_rectified_2d_image``. Default *None*
     - ``vmax`` -- the upper display limit, set by ``usable_rectified_2d_image``. Default *None*
 
-    The arrays are read-only.
+    The arrays are read-only, so two images compare by identity.
     """
 
     waveEdges: npt.NDArray[np.float64]
@@ -126,8 +136,11 @@ def _slit_edges(header: Any, rows: int) -> npt.NDArray[np.float64]:
     **Raises:**
 
     - ``KeyError`` -- if a card is missing
-    - ``ValueError`` -- if ``CDELT2`` is zero, a card is not a finite number, or an edge is not finite
+    - ``ValueError`` -- if the second axis is not ``SLIT``, ``CDELT2`` is zero, a card is not a finite number, or an
+      edge is not finite
     """
+    if header["CTYPE2"] != SLIT_CTYPE:
+        raise ValueError(f"the second axis is {header['CTYPE2']!r}, not {SLIT_CTYPE!r}")
     refValue, step, refPixel = _number(header, "CRVAL2"), _number(header, "CDELT2"), _number(header, "CRPIX2")
     if step == 0:
         raise ValueError("CDELT2 is 0, so the slit axis has no extent")
@@ -147,8 +160,8 @@ def read_rectified_2d_image(path: str | os.PathLike[str]) -> rectified_2d_image:
     """*read the ``FLUX`` and ``QUAL`` images of a 2D file and decode the edges of its two axes*
 
     The file is checked: both images need data, ``FLUX`` needs to be 2D, ``QUAL`` needs its shape, and the WCS cards
-    need to give finite, rising edges. The arrays of the image are read-only, and its display limits are not set (see
-    ``usable_rectified_2d_image``).
+    need to give finite, non-degenerate edges. The arrays of the image are read-only, and its display limits are not
+    set (see ``usable_rectified_2d_image``).
 
     **Key Arguments:**
 
@@ -197,7 +210,45 @@ def _good_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[n
     return np.isfinite(flux) & ((np.asarray(qual, dtype=np.int64) & QUAL_NO_DATA) == 0)
 
 
-def asinh_display_limits(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> tuple[float, float] | None:
+def _column_values(column: Any) -> npt.NDArray[np.float64]:
+    """*the values of a table column as floats, whether it is a plain column or a ``Quantity``*"""
+    return np.asarray(getattr(column, "value", column), dtype=float)
+
+
+def trace_columns(waveEdges: npt.NDArray[Any], merged_orders: Any) -> npt.NDArray[np.bool_] | None:
+    """*the columns of the image where the SNR of the 1D spectrum is above its median*
+
+    The finite ``SNR`` values of ``merged_orders`` are sorted by ``WAVE`` and interpolated (``np.interp``) onto the
+    centres of the columns, the geometric mean of their edges. A column is on the trace when its SNR is above
+    the ``SNR_COLUMN_PERCENTILE`` percentile of the interpolated values. ``WAVE`` is read as ``_set_wavelength_xlim``
+    does, so a column with a unit is allowed.
+
+    **Key Arguments:**
+
+    - ``waveEdges`` -- the ``columns + 1`` wavelength edges of the image in nm
+    - ``merged_orders`` -- the 1D spectrum, with ``WAVE`` and ``SNR`` columns
+
+    **Return:**
+
+    - ``isTrace`` -- a boolean for each column, or *None* when the table has no usable SNR (no ``SNR`` or ``WAVE``
+      column, or no row with both finite)
+    """
+    try:
+        wave, snr = _column_values(merged_orders["WAVE"]), _column_values(merged_orders["SNR"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    isUsable = np.isfinite(wave) & np.isfinite(snr)
+    if wave.shape != snr.shape or not isUsable.any():
+        return None
+    order = np.argsort(wave[isUsable])
+    centres = np.sqrt(waveEdges[:-1] * waveEdges[1:])
+    columnSnr = np.interp(centres, wave[isUsable][order], snr[isUsable][order])
+    return columnSnr > np.percentile(columnSnr, SNR_COLUMN_PERCENTILE)
+
+
+def asinh_display_limits(
+    flux: npt.NDArray[Any], qual: npt.NDArray[Any], columns: npt.NDArray[np.bool_] | None = None
+) -> tuple[float, float] | None:
     """*the display limits of one asinh stretch for the whole image, from its good cells*
 
     A good cell has finite flux and the ``QUAL_NO_DATA`` bit clear. The lower limit is the sigma-clipped median of the
@@ -207,6 +258,8 @@ def asinh_display_limits(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> tupl
 
     - ``flux`` -- the flux image
     - ``qual`` -- the quality image, the shape of ``flux``
+    - ``columns`` -- a boolean for each column: only the good cells of the columns that are *True* count (see
+      ``trace_columns``). Default *None*, for every column
 
     **Return:**
 
@@ -216,7 +269,10 @@ def asinh_display_limits(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> tupl
     """
     from astropy.stats import sigma_clipped_stats
 
-    values = np.asarray(flux, dtype=float)[_good_cells(flux, qual)]
+    isGood = _good_cells(flux, qual)
+    if columns is not None:
+        isGood = isGood & np.asarray(columns, dtype=bool)[np.newaxis, :]
+    values = np.asarray(flux, dtype=float)[isGood]
     if values.size == 0:
         return None
     _, median, std = sigma_clipped_stats(values)
@@ -227,13 +283,33 @@ def asinh_display_limits(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> tupl
     return vmin, vmax
 
 
-def _read_or_explain(path: str | os.PathLike[str] | None) -> tuple[rectified_2d_image | None, str | None]:
+def _stretch_limits(image: rectified_2d_image, merged_orders: Any, log: logging.Logger) -> tuple[float, float] | None:
+    """*the limits from the trace columns, or from all the good cells when there is no trace to use*
+
+    With a ``merged_orders`` table, a fall back to all the good cells is logged at debug level, with its reason.
+    """
+    columns = None if merged_orders is None else trace_columns(image.waveEdges, merged_orders)
+    if columns is not None:
+        limits = asinh_display_limits(image.flux, image.qual, columns)
+        if limits is not None:
+            return limits
+        reason = "the high-SNR columns hold no good cell or no range of flux"
+    else:
+        reason = "the 1D spectrum has no usable SNR"
+    if merged_orders is not None:
+        log.debug(f"The 2D spectrum panel takes its limits from all good cells: {reason}.")
+    return asinh_display_limits(image.flux, image.qual)
+
+
+def _read_or_explain(
+    path: str | os.PathLike[str] | None, merged_orders: Any, log: logging.Logger
+) -> tuple[rectified_2d_image | None, str | None]:
     """*read the 2D file and judge it: the image with its limits and no reason, or no image and the reason*"""
     if path is None:
         return None, "the recipe wrote no 2D file"
     try:
         image = read_rectified_2d_image(path)
-        limits = asinh_display_limits(image.flux, image.qual)
+        limits = _stretch_limits(image, merged_orders, log)
     except (OSError, KeyError, ValueError, TypeError, ZeroDivisionError) as error:
         return None, f"the 2D file {path} cannot be read ({type(error).__name__}: {error})"
     if not image.isCalibrated:
@@ -243,13 +319,17 @@ def _read_or_explain(path: str | os.PathLike[str] | None) -> tuple[rectified_2d_
     return replace(image, vmin=limits[0], vmax=limits[1]), None
 
 
-def usable_rectified_2d_image(path: str | os.PathLike[str] | None, log: logging.Logger) -> rectified_2d_image | None:
+def usable_rectified_2d_image(
+    path: str | os.PathLike[str] | None, log: logging.Logger, merged_orders: Any = None
+) -> rectified_2d_image | None:
     """*the image of a 2D file for the QC plot, with its display limits, or no image and a debug line that says why*
 
     **Key Arguments:**
 
     - ``path`` -- the path of the sky-subtracted 2D file, or *None* when the recipe wrote none
     - ``log`` -- logger
+    - ``merged_orders`` -- the 1D spectrum with ``WAVE`` and ``SNR`` columns, whose high-SNR columns set the display
+      limits (see ``trace_columns``). Default *None*, for the limits of all the good cells
 
     **Return:**
 
@@ -264,7 +344,7 @@ def usable_rectified_2d_image(path: str | os.PathLike[str] | None, log: logging.
     image = usable_rectified_2d_image(rectified2dPath, log)
     ```
     """
-    image, reason = _read_or_explain(path)
+    image, reason = _read_or_explain(path, merged_orders, log)
     if image is None:
         log.debug(f"The QC plot has no 2D spectrum panel: {reason}.")
     return image

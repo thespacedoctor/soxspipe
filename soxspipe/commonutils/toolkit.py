@@ -2975,7 +2975,7 @@ def plot_merged_spectrum_qc(
     skylinesDF = get_skylines_dataframe(log, settings, arm)
 
     # A CALIBRATED PLOT SHOWS THE 2D SPECTRUM IN ROW 1 IN PLACE OF THE LOG PANEL. WITHOUT ONE IT HAS NO ROW 1 AT ALL
-    image = usable_rectified_2d_image(rectified2dPath, log) if fluxCalibrated else None
+    image = usable_rectified_2d_image(rectified2dPath, log, merged_orders) if fluxCalibrated else None
     hasRow1 = not fluxCalibrated or image is not None
 
     fig = plt.figure(figsize=(14, 10), constrained_layout=True, dpi=180)
