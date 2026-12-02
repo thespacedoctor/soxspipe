@@ -28,6 +28,11 @@ def _record_pid(path: Path, pids: list[int]) -> None:
     os.replace(temporaryPath, path)
 
 
+def manager_probe() -> dict[str, bool]:
+    """Run inside the log-queue manager process: say whether that process has imported the `soxspipe` package."""
+    return {"hasSoxspipe": "soxspipe" in sys.modules}
+
+
 def hold(inputDict: dict[str, Any], log: Any, pidDirectory: str, **kwargs: Any) -> dict[str, Any]:
     """Record this worker's pid, then sleep until something kills it."""
     _record_pid(Path(pidDirectory, f"worker-{os.getpid()}.pid"), [os.getpid()])

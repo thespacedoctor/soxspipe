@@ -16,6 +16,7 @@ import gc
 import logging
 import multiprocessing
 import os
+import sqlite3
 import sys
 import time
 from collections.abc import Callable
@@ -1170,6 +1171,19 @@ def _timed_out_result(task, index, hasStarted):
     return _failed_result(task.inputDicts[index], WORKER_TIMEOUT_MESSAGE, crashed=not hasStarted)
 
 
+def _isolated_input(inputDict):
+    """*return the input an isolated rerun uses: it overwrites a product only when the product can be its own*
+
+    The killed first attempt may have written a complete product, which the rerun would refuse and the batch would
+    then take for a finished one. So the rerun overwrites, unless the input says ``productExisted``: a product that
+    was there before the batch is not the killed attempt's, and its refusal (a finished product, or an earlier failure)
+    must stand. An input that already overwrites (an interrupted SOF, or ``-x``) keeps doing so.
+    """
+    if inputDict.get("productExisted") and not inputDict.get("overwrite"):
+        return inputDict
+    return {**inputDict, "overwrite": True}
+
+
 def _settle_in_flight(task, inFlight, deadline):
     """*decide which started inputs crashed the pool, running each of several once more on its own*
 
@@ -1186,10 +1200,8 @@ def _settle_in_flight(task, inFlight, deadline):
             # THE START MARKER IS FROM THE BROKEN ROUND, WHERE ANOTHER WORKER'S CRASH ENDED THIS INPUT
             settled[index] = _timed_out_result(task, index, hasStarted=False)
             continue
-        # THE KILLED FIRST ATTEMPT MAY HAVE WRITTEN A COMPLETE PRODUCT, WHICH THE RERUN WOULD OTHERWISE REFUSE AND
-        # THEN TAKE FOR A FINISHED ONE. ANY PRODUCT THIS INPUT FINDS IS ITS OWN, SO IT IS BUILT OVER
         isolatedInputs = [
-            {**inputDict, "overwrite": True} if i == index else inputDict for i, inputDict in enumerate(task.inputDicts)
+            _isolated_input(inputDict) if i == index else inputDict for i, inputDict in enumerate(task.inputDicts)
         ]
         outcome = _run_pool_round(replace(task, inputDicts=isolatedInputs), [index], 1, deadline - time.monotonic())
         if index in outcome.resolved:
@@ -1299,8 +1311,46 @@ def _immediate_transaction(conn):
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
-            conn.execute("ROLLBACK")
+            # A FAILED ROLLBACK MUST NOT REPLACE THE ERROR THAT CALLED FOR IT
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("ROLLBACK")
         raise
+
+
+def _sofs_with_a_product(conn, workspaceDirectory, sofNames):
+    """*list the SOFs whose product, or error log of an earlier failure, is already on disk*
+
+    A recipe refuses to run over either, so this is what the isolated rerun of ``_settle_in_flight`` must not
+    overwrite. The paths are the ``filepath`` values the data organiser predicted. A database with no ``filepath``
+    column gives no path to look at, so every SOF counts as having a product: the safe reading, as no rerun then builds
+    over a file that may not be its own.
+
+    **Key Arguments:**
+
+    - ``conn`` -- a connection to the workspace database
+    - ``workspaceDirectory`` -- path to the root of the workspace, which a relative ``filepath`` starts from
+    - ``sofNames`` -- the SOF file names of the batch, with their ``.sof`` suffixes
+
+    **Return:**
+
+    - ``sofsWithProduct`` -- the set of SOF file names
+    """
+    if not sofNames:
+        return set()
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(product_frames)")}
+    if "filepath" not in columns:
+        return set(sofNames)
+    clause, params = _sql_in_placeholders(sofNames)
+    rows = conn.execute(f"select sof, filepath from product_frames where sof in ({clause})", params)  # noqa: S608
+    sofsWithProduct = set()
+    for sofName, filePath in rows:
+        if not filePath:
+            continue
+        productPath = os.path.join(workspaceDirectory, filePath)
+        errorLog = os.path.splitext(productPath)[0] + "_ERROR.log"
+        if os.path.exists(productPath) or os.path.exists(errorLog):
+            sofsWithProduct.add(sofName)
+    return sofsWithProduct
 
 
 def _mark_batch_dispatched(conn, statusColumn, sessionId, sofNames):
@@ -1522,8 +1572,11 @@ def _run_recipe_bulk(  # noqa: PLR0915
     from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
     inputDicts = [{"sof": sof, "command": command} for sof, command in zip(sofList, commandList)]
+    existed = _sofs_with_a_product(conn, workspaceDirectory, [os.path.basename(sof) for sof in sofList])
     for inputDict in inputDicts:
-        if os.path.basename(inputDict["sof"]) in interruptedSofs:
+        sofName = os.path.basename(inputDict["sof"])
+        inputDict["productExisted"] = sofName in existed
+        if sofName in interruptedSofs:
             inputDict["overwrite"] = True
 
     wrapperTurnOffMP = True

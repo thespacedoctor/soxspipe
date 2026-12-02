@@ -107,3 +107,23 @@ def test_workers_and_the_log_manager_exit_soon_after_their_parent_is_killed(tmp_
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, signal.SIGKILL)
         shutil.rmtree(scratchDirectory, ignore_errors=True)
+
+
+def test_the_log_manager_does_not_import_the_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The manager only serves a queue, so importing `soxspipe` would cost it about 200 MB for nothing."""
+    from importlib import import_module
+    from multiprocessing.managers import SyncManager
+
+    from tests.unit._orphan_pool_parent import manager_probe
+
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    monkeypatch.setattr(SyncManager, "_registry", dict(SyncManager._registry))
+    SyncManager.register("probe", callable=manager_probe)
+    manager = reducerModule._start_log_manager()
+    try:
+        hasSoxspipe = manager.probe().get("hasSoxspipe")
+    finally:
+        manager.shutdown()
+        monkeypatch.delattr(SyncManager, "probe", raising=False)
+
+    assert hasSoxspipe is False

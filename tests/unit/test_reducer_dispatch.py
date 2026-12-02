@@ -652,3 +652,76 @@ def test_a_manager_that_cannot_start_marks_no_sof(monkeypatch: pytest.MonkeyPatc
 
     assert connection.execute("select sof, status_night1 from product_frames").fetchall() == [("A.sof", "pass")]
     assert connection.execute("select count(*) from sqlite_master where name = 'interrupted_runs'").fetchone() == (0,)
+
+
+def _batch_inputs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any, productPaths: dict | None) -> list:
+    """Run a bulk batch of the SOFs `A.sof` and `B.sof` over a real table, and return the inputs the pool was given.
+
+    `productPaths` maps a SOF to its stored `filepath`. *None* leaves the table without a `filepath` column.
+    """
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    seenInputs: list[dict] = []
+
+    def capture_pool(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
+        seenInputs.extend(inputDicts)
+        return []
+
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", capture_pool)
+    (tmp_path / "reduced").mkdir()
+    (tmp_path / "reduced" / "A.fits").touch()
+    connection = sqlite3.connect(str(tmp_path / "reducer.db"), autocommit=True)
+    pathColumn = "" if productPaths is None else ", filepath text"
+    connection.execute(f"create table product_frames (sof text, status_night1 text, error_message text{pathColumn})")
+    for sofName in ("A.sof", "B.sof"):
+        if productPaths is None:
+            connection.execute("insert into product_frames values (?, null, null)", (sofName,))
+        else:
+            connection.execute("insert into product_frames values (?, null, null, ?)", (sofName, productPaths[sofName]))
+    reducerModule.run_recipe_bulk(
+        log=log,
+        recipe="mbias",
+        sofList=[str(tmp_path / "A.sof"), str(tmp_path / "B.sof")],
+        commandList=["soxspipe mbias A.sof", "soxspipe mbias B.sof"],
+        settings=logging_settings(tmp_path / "bulk.log"),
+        overwrite=False,
+        workspaceDirectory=str(tmp_path),
+        conn=connection,
+        sessionId="night1",
+    )
+    return seenInputs
+
+
+def test_each_input_of_a_batch_says_whether_its_product_existed_before_the_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
+) -> None:
+    """The isolated rerun after a pool break needs this, to tell its own product from one that was already there."""
+    inputs = _batch_inputs(monkeypatch, tmp_path, log, {"A.sof": "./reduced/A.fits", "B.sof": "./reduced/B.fits"})
+
+    assert [(inputDict["sof"].split("/")[-1], inputDict["productExisted"]) for inputDict in inputs] == [
+        ("A.sof", True),
+        ("B.sof", False),
+    ]
+
+
+def test_a_batch_over_a_database_with_no_product_paths_assumes_every_product_existed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
+) -> None:
+    """With no path to look at, the safe reading is that a product is there, so no rerun builds over it."""
+    inputs = _batch_inputs(monkeypatch, tmp_path, log, None)
+
+    assert [inputDict["productExisted"] for inputDict in inputs] == [True, True]
+
+
+def test_a_failed_rollback_does_not_hide_the_error_that_caused_it() -> None:
+    """The caller must see the original error, not the error of the rollback."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    class Connection:
+        in_transaction = True
+
+        def execute(self, statement: str) -> None:
+            if statement == "ROLLBACK":
+                raise sqlite3.OperationalError("cannot rollback - no transaction is active")
+
+    with pytest.raises(ValueError, match="the original error"), reducerModule._immediate_transaction(Connection()):
+        raise ValueError("the original error")

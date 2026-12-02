@@ -71,6 +71,11 @@ def crash_after_sibling_starts(inputDict: dict[str, Any], log: Any, **kwargs: An
     signalPath = Path(inputDict["signalPath"])
     if inputDict["command"] == SIBLING_COMMAND:
         signalPath.write_text("started")
+        # THE FIRST ATTEMPT MUST NOT FINISH BEFORE THE CRASH, HOWEVER LATE THE CRASHER'S WORKER STARTS ON A BUSY MACHINE
+        crashedPath = Path(f"{signalPath}.crashed")
+        waitDeadline = time.monotonic() + SIGNAL_WAIT_SECONDS
+        while not crashedPath.exists() and time.monotonic() < waitDeadline:
+            time.sleep(0.05)
         time.sleep(SIBLING_RUN_SECONDS)
         return {
             "status": "pass",
@@ -81,6 +86,7 @@ def crash_after_sibling_starts(inputDict: dict[str, Any], log: Any, **kwargs: An
     deadline = time.monotonic() + SIGNAL_WAIT_SECONDS
     while not signalPath.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
+    Path(f"{signalPath}.crashed").write_text("crashing")
     os.kill(os.getpid(), signal.SIGSEGV)
     return {"status": "pass", "sof": inputDict["sof"]}
 
@@ -272,6 +278,34 @@ def test_a_started_input_is_run_again_over_its_own_product_when_the_pool_breaks(
     assert results[1]["status"] == "pass"
     assert results[1]["overwrite"] is True
     assert "overwrite" not in inputDicts[1]
+
+
+@pytest.mark.parametrize(
+    ("extraKeys", "expectedOverwrite"),
+    [
+        ({"productExisted": True}, None),
+        ({"productExisted": True, "overwrite": True}, True),
+        ({"productExisted": False}, True),
+    ],
+    ids=["product-before-dispatch", "interrupted-or-overwrite-run", "no-product-before-dispatch"],
+)
+def test_an_isolated_rerun_overwrites_only_a_product_that_the_killed_attempt_can_have_written(
+    tmp_path: Path, log: Any, extraKeys: dict[str, Any], expectedOverwrite: bool | None
+) -> None:
+    # ARRANGE: THE SIBLING WAS RUNNING WHEN THE CRASHER BROKE THE POOL
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    signalPath = str(tmp_path / "sibling-started")
+    inputDicts = [
+        {"sof": "/workspace/sof/crasher.sof", "command": CRASH_COMMAND, "signalPath": signalPath},
+        {"sof": "/workspace/sof/sibling.sof", "command": SIBLING_COMMAND, "signalPath": signalPath, **extraKeys},
+    ]
+
+    # ACT
+    results = reducerModule._run_in_spawn_pool(crash_after_sibling_starts, inputDicts, 2, log)
+
+    # ASSERT: A PRODUCT THAT WAS THERE BEFORE THE BATCH IS NOT THE KILLED ATTEMPT'S, SO ITS REFUSAL STANDS
+    assert results[1]["status"] == "pass"
+    assert results[1]["overwrite"] is expectedOverwrite
 
 
 def test_the_default_pool_deadline_is_ten_hours(bounded_pool: int) -> None:

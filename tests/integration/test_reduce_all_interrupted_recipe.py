@@ -592,3 +592,62 @@ def test_reduce_all_m_does_not_record_an_existing_product_with_no_verdict_as_pas
     assert _markers(workspace) == set()
     printed = [message for level, message in log.messages if level == "print"]
     assert any("Skipped" in message and SOF_NAME in message for message in printed)
+
+
+def _rerun_alone_after_a_pool_break(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path, productBeforeDispatch: bool
+) -> None:
+    """Break the pool after its worker wrote a product, so the worker runs again alone, as `_settle_in_flight` does."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    productPath = next((workspace / "reduced").rglob("*.fits"), None)
+    with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection, connection:
+        connection.execute("ALTER TABLE product_frames ADD COLUMN filepath TEXT")
+        connection.execute(
+            "UPDATE product_frames SET filepath = ? WHERE sof = ?",
+            (str(productPath) if productBeforeDispatch and productPath else "./reduced/none.fits", SOF_NAME),
+        )
+
+    def break_then_run_alone(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
+        # THE KILLED FIRST ATTEMPT WROTE ITS PRODUCT (NO VERDICT, AS A `-m` WORKER WRITES NONE)
+        if not productBeforeDispatch:
+            killed = reducerModule.run_recipe
+            killed(log, "mflat", inputDicts[0]["sof"], {}, False, turnOffMP=True)
+        return [function(reducerModule._isolated_input(inputDict), log=log, **kwargs) for inputDict in inputDicts]
+
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", break_then_run_alone)
+
+
+def test_a_rerun_after_a_pool_break_rebuilds_the_product_its_killed_attempt_wrote(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: NO PRODUCT BEFORE THE DISPATCH
+    observed = _Observed()
+    _install_recipe_body(monkeypatch, workspace, observed)
+    _rerun_alone_after_a_pool_break(monkeypatch, workspace, productBeforeDispatch=False)
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT: THE KILLED ATTEMPT'S PRODUCT WAS BUILT OVER, NOT REFUSED AND TAKEN FOR A FINISHED ONE
+    assert observed.overwrites == [False, True]
+    assert _stored(workspace) == ("pass", None)
+    assert _markers(workspace) == set()
+
+
+def test_a_rerun_after_a_pool_break_keeps_the_refusal_over_a_product_that_was_there_before(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: A PRODUCT THAT NO RUN OF THIS BATCH WROTE, AND NO VERDICT
+    observed = _Observed()
+    _install_recipe_body(monkeypatch, workspace, observed)
+    product = _start_run(log, workspace, overwrite=False, turnOffMP=True)
+    _write_product(product, "from an earlier run")
+    _rerun_alone_after_a_pool_break(monkeypatch, workspace, productBeforeDispatch=True)
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT
+    assert observed.overwrites == []
+    assert _product_content(workspace) == "from an earlier run"
+    assert _stored(workspace) == (None, None)
