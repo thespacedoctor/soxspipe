@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from soxspipe.commonutils.late_frame_rejoin import MAX_BOUND_VALUES
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
 PASSING_STATUS = "pass"
@@ -461,6 +462,18 @@ def _replace_matches(conn, matchesByType, recipe, arm):
     conn.execute("RELEASE refresh_calibration_matches")
 
 
+def _read_recovered_recipes(conn, filepaths):
+    """*the recipe and filepath of each product row in ``filepaths``, read in batches the database can bind*"""
+    frames = []
+    for start in range(0, len(filepaths), MAX_BOUND_VALUES):
+        chunk = filepaths[start : start + MAX_BOUND_VALUES]
+        placeholders = ", ".join("?" for _ in chunk)
+        # THE PLACEHOLDERS ARE LITERAL `?` MARKS; THE VALUES ARE BOUND
+        sqlQuery = f"SELECT recipe, filepath FROM product_frames WHERE filepath IN ({placeholders})"  # noqa: S608
+        frames.append(pd.read_sql(sqlQuery, con=conn, params=tuple(chunk)))
+    return pd.concat(frames, ignore_index=True)
+
+
 def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedSofs=frozenset()):
     """*find the complete SOFs that were built without a calibration that has now recovered*
 
@@ -484,12 +497,7 @@ def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedS
     recoveredFilepaths = set(recoveredFilepaths)
     if not recoveredFilepaths:
         return []
-    placeholders = ", ".join("?" for _ in recoveredFilepaths)
-    recovered = pd.read_sql(
-        f"SELECT recipe, filepath FROM product_frames WHERE filepath IN ({placeholders})",  # noqa: S608
-        con=conn,
-        params=tuple(recoveredFilepaths),
-    )
+    recovered = _read_recovered_recipes(conn, sorted(recoveredFilepaths))
     sqlQuery = (
         f"SELECT {_SELECT_COLUMNS} FROM z_unique_product_sof_files "  # noqa: S608
         f"WHERE complete = 1 AND sof IN (SELECT DISTINCT sof FROM {sofMapTable} WHERE sof IS NOT NULL)"

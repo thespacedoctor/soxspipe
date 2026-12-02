@@ -28,6 +28,7 @@ from soxspipe.commonutils.interrupted_run import (
     passed_sofs,
     write_interrupted_marker,
 )
+from soxspipe.commonutils.recovered_pending import write_recovered_pending
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
 
 os.environ["TERM"] = "vt100"
@@ -1448,6 +1449,28 @@ def _batch_changed_status(priorRows, passing, failing):
     return hasRecovered or hasRegressed
 
 
+def _recovered_sofs(priorRows, passing):
+    """*list the passing SOFs whose stored session status was not null and not* ``pass``
+
+    These SOFs failed or were interrupted before this batch and pass now, so the SOFs built without their products
+    must be built again (see ``calibration_recovery``).
+
+    **Key Arguments:**
+
+    - ``priorRows`` -- the dictionary ``_mark_batch_dispatched`` returned
+    - ``passing`` -- the SOF file names that ended as ``pass``
+
+    **Return:**
+
+    - ``recovered`` -- the SOF file names, sorted
+    """
+    return sorted(
+        sofName
+        for sofName in passing
+        if any(status is not None and status != "pass" for _, status in priorRows.get(sofName, []))
+    )
+
+
 @dataclass(frozen=True)
 class _batch_outcome:
     """What the results of a bulk batch mean for the database, as lists of SOF file names.
@@ -1645,12 +1668,16 @@ def _run_recipe_bulk(  # noqa: PLR0915
     # THE VERDICT WRITES SHARE ONE TRANSACTION: A KILL BETWEEN THE MARKER CLEAR AND THE STATUS WRITE WOULD LEAVE A
     # PASSED SOF STORED AS 'fail' WITH NO MARKER, SO THE NEXT RUN WOULD NEVER REBUILD IT
     c = conn.cursor()
+    recovered = _recovered_sofs(priorRows, outcome.passing)
     with _immediate_transaction(conn):
         # A VERDICT (OR A REFUSAL, WHICH LEAVES THE EARLIER STATE STANDING) ENDS THE INTERRUPTED RUN OF THE DISPATCH. A
         # CRASHED OR TIMED-OUT WORKER RECORDED NONE, SO ITS SOF STAYS INTERRUPTED
         clear_interrupted_marker(c, sessionId, outcome.recorded)
         # THE REFUSED SOFS DID NOT RUN, SO THEY GET BACK THE STATUS THE DISPATCH REPLACED
         _restore_statuses(c, statusColumn, priorRows, outcome.refused)
+        # THE RECOVERY IS RECORDED WITH THE PASS, SO A KILL BEFORE THE REFRESH LOSES NOTHING (DY-2513)
+        if recovered:
+            write_recovered_pending(c, sessionId, recovered)
         _write_sof_statuses(c, statusColumn, outcome.passing, outcome.failing, outcome.errorMessages)
     c.close()
     conn.close()
@@ -1662,7 +1689,7 @@ def _run_recipe_bulk(  # noqa: PLR0915
 
     if count:
         do = data_organiser(log=log, rootDir=workspaceDirectory)
-        reset = do.session_refresh(failure=True)
+        do.session_refresh(failure=True, recoveredSofs=recovered)
         do.close()
 
     if len(outcome.qcTables):

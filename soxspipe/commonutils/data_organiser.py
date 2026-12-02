@@ -54,9 +54,11 @@ from soxspipe.commonutils.missing_calibrations import (
     calibration_match_clause,
     describe_missing,
     find_missing_calibrations,
+    interrupted_reasons,
     missing_reasons,
 )
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
+from soxspipe.commonutils.recovered_pending import prune_recovered_pending
 from soxspipe.commonutils.session_status_restore import (
     classify_session_sofs,
     format_session_summary,
@@ -732,6 +734,7 @@ class data_organiser:
         # AFTER THE RESTORE, SO A RESTORED ROW IS KEPT AND ONLY THE ROW OF A SOF THAT NO LONGER EXISTS GOES
         with closing(self.conn.cursor()) as c:
             prune_interrupted_runs(c)
+            prune_recovered_pending(c)
 
         if report:
             self._print_prepare_report(basename)
@@ -3213,6 +3216,7 @@ class data_organiser:
         missingBySof = find_missing_calibrations(self.conn, rawSets, getattr(self, "sofMapLookup", None))
 
         armIndex = self._INCOMPLETE_SET_DISPLAY_COLUMNS.index("eso seq arm")
+        interrupted = interrupted_sofs(self.conn, self.sessionId)
         groups = []
         for displayValues, group in rawSets.groupby(self._INCOMPLETE_SET_DISPLAY_COLUMNS, sort=False, dropna=False):
             mergedPositions = {}
@@ -3228,6 +3232,11 @@ class data_organiser:
                 if mergedPositions
                 else {}
             )
+            # A SET THAT WAITS FOR AN INTERRUPTED CALIBRATION IS NOT MISSING IT: SAY WHICH SOF IT WAITS FOR
+            reasons = {
+                **reasons,
+                **interrupted_reasons(self.conn, mergedPositions, group["sof"], interrupted),
+            }
             groups.append((displayValues, mergedPositions, reasons, matchContext))
 
         return groups
@@ -3590,7 +3599,8 @@ class data_organiser:
 
         **Raises:**
 
-        - ``UnsafeSqlIdentifierError`` -- if any entry in ``calType`` fails the safe-identifier grammar
+        - ``UnsafeSqlIdentifierError`` -- if any entry in ``calType`` or ``optionalCalTypes`` fails the safe-identifier
+          grammar
         """
         params = [recipe, arm]
 
@@ -3679,6 +3689,38 @@ class data_organiser:
             f"where product_frames.complete = -1 and product_frames.sof={calTable}.sof;"
         )
 
+    def _requeue_recovered_dependents(self, sofMapTableName, recoveredSofs, interruptedSofs):
+        """*queue the SOFs built on a fallback for a calibration that has recovered, and pin their names*
+
+        A calibration that failed its QC made its dependents fall back to the next nearest one. Now that it passes,
+        they are built again from it. The recovered SOFs are ``recoveredSofs`` and the session's pending recoveries
+        (see `recovered_pending`).
+
+        **Key Arguments:**
+
+        - ``sofMapTableName`` -- the current session's validated `sof_map_<id>` table
+        - ``recoveredSofs`` -- the SOF names that went from a failed run to a pass
+        - ``interruptedSofs`` -- the SOFs of the session whose last run was cut off
+
+        **Return:**
+
+        - ``(fallbackSofs, fallbackConsumers)`` -- the queued SOFs, and the SOFs built from them, each as SOF name to
+          (recipe, raw frame filepaths)
+        """
+        fallbackSofs, fallbackConsumers = requeue_fallback_dependents(
+            self.conn,
+            sofMapTableName,
+            self.sessionId,
+            recoveredSofs,
+            interruptedSofs,
+            self.rootDir,
+            _validate_owned_path,
+            self.log,
+        )
+        self.pinnedSofNames = {**self.pinnedSofNames, **fallbackSofs}
+        self.pinnedConsumerNames = {**self.pinnedConsumerNames, **fallbackConsumers}
+        return fallbackSofs, fallbackConsumers
+
     def build_sof_files(self, rejoinLateFrames=False, recoveredSofs=()):  # noqa: PLR0915
         """*scan the raw frame table to generate the listing of products that are expected to be created and then write out all of the needed SOF files*
 
@@ -3721,24 +3763,11 @@ class data_organiser:
         sqlQuery = "update product_frames set complete = 0 where complete = -1;"
         c.execute(sqlQuery)
 
-        # A CALIBRATION THAT FAILED ITS QC MADE ITS DEPENDENTS FALL BACK TO THE NEXT NEAREST ONE. NOW THAT IT PASSES,
-        # THEY ARE BUILT AGAIN FROM IT. THE MAP IS READ BEFORE THE LOOP BELOW DROPS THE SETS THAT USE A FAILED PRODUCT
+        # THE MAP IS READ BEFORE THE LOOP BELOW DROPS THE SETS THAT USE A FAILED PRODUCT
         sofMapTableName = validate_sql_identifier(f"sof_map_{self.sessionId}", "sof map table name")
-        fallbackSofs, fallbackConsumers = (
-            requeue_fallback_dependents(
-                self.conn,
-                sofMapTableName,
-                recoveredSofs,
-                interruptedSofs,
-                self.rootDir,
-                _validate_owned_path,
-                self.log,
-            )
-            if recoveredSofs
-            else ({}, {})
+        fallbackSofs, fallbackConsumers = self._requeue_recovered_dependents(
+            sofMapTableName, recoveredSofs, interruptedSofs
         )
-        self.pinnedSofNames = {**self.pinnedSofNames, **fallbackSofs}
-        self.pinnedConsumerNames = {**self.pinnedConsumerNames, **fallbackConsumers}
 
         # CLEAN UP FAILED FILES
         # DELETE FROM

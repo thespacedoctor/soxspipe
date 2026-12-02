@@ -196,3 +196,53 @@ def test_raw_frames_query_reads_from_the_composed_calibration_table_in_a_real_da
     assert sqlQuery.count("cal_bias") == 5
     assert "cal_bad" not in sqlQuery
     assert rows == [("one.fits", "MASTER_BIAS", "one.sof", "./cal/one.fits", -1)]
+
+
+def _database_with_calibration_rows(requiredStatuses, optionalStatuses=None):
+    """Return a database with one incomplete SOF and the `cal_*` rows it matched, one row per status given."""
+    connection = sqlite3.connect(":memory:")
+    connection.execute(
+        "CREATE TABLE product_frames_plus "
+        '(sof TEXT, complete INT, recipe TEXT, "eso seq arm" TEXT, "eso dpr type" TEXT)'
+    )
+    connection.execute("INSERT INTO product_frames_plus VALUES ('std.sof', 0, 'stare_std', 'VIS', 'STD,FLUX')")
+    for table, statuses in (("cal_required", requiredStatuses), ("cal_optional", optionalStatuses)):
+        connection.execute(f"CREATE TABLE {table} (sof TEXT, upstream_status TEXT)")
+        for status in statuses or []:
+            connection.execute(f"INSERT INTO {table} VALUES ('std.sof', ?)", (status,))  # noqa: S608
+    return connection
+
+
+def _selected(connection, optionalCalTypes=()):
+    sqlQuery, sqlParams = _organiser()._calibration_completeness_select_query(
+        "stare_std", "VIS", "STD,FLUX", ["required"], optionalCalTypes
+    )
+    return [row[0] for row in connection.execute(sqlQuery, sqlParams)]
+
+
+def test_a_sof_waits_when_its_second_nearest_required_calibration_is_interrupted() -> None:
+    """A `pass` row for the nearest calibration does not complete a SOF whose other nearest row is `fail`."""
+    connection = _database_with_calibration_rows(["pass", "fail"])
+
+    assert _selected(connection) == []
+
+
+def test_a_sof_is_selected_when_every_required_calibration_row_passes() -> None:
+    connection = _database_with_calibration_rows(["pass", None])
+
+    assert _selected(connection) == ["std.sof"]
+
+
+def test_a_sof_waits_when_its_optional_calibration_is_interrupted() -> None:
+    """An optional calibration is not needed, but an interrupted one is waited for rather than skipped."""
+    connection = _database_with_calibration_rows(["pass"], ["fail"])
+
+    assert _selected(connection, ["optional"]) == []
+
+
+def test_a_sof_is_selected_when_its_optional_calibration_passes_or_has_no_match() -> None:
+    withMatch = _database_with_calibration_rows(["pass"], ["pass"])
+    withoutMatch = _database_with_calibration_rows(["pass"])
+
+    assert _selected(withMatch, ["optional"]) == ["std.sof"]
+    assert _selected(withoutMatch, ["optional"]) == ["std.sof"]

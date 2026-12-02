@@ -23,6 +23,13 @@ CLEAR_MARKER_STATEMENTS = [
     "delete from interrupted_runs where session_id = ? and sof = ?",
 ]
 
+# A RECIPE THAT PASSES AFTER A FAILURE RECORDS ITS RECOVERY BEFORE THE PASS, SO A KILL IN BETWEEN LOSES NOTHING
+RECORD_RECOVERY_STATEMENTS = [
+    "create table if not exists recovered_pending (session_id text not null, sof text not null, "
+    "primary key (session_id, sof))",
+    "insert or ignore into recovered_pending (session_id, sof) values (?, ?)",
+]
+
 
 @dataclass
 class RecordingCursor:
@@ -142,10 +149,17 @@ def test_clean_up_marks_successful_recipe_complete_and_removes_intermediates(
 
     assert result is None
     assert connection.statements == [
+        *RECORD_RECOVERY_STATEMENTS,
         "update product_frames set status_20240102 = 'pass' where sof = ?",
         *CLEAR_MARKER_STATEMENTS,
     ]
-    assert connection.params == [("synthetic.sof",), None, ("20240102", "synthetic.sof")]
+    assert connection.params == [
+        None,
+        ("20240102", "synthetic.sof"),
+        ("synthetic.sof",),
+        None,
+        ("20240102", "synthetic.sof"),
+    ]
     assert connection.cursors[0].wasClosed
     assert connection.wasClosed
     assert not Path(recipe.outDir).exists()
@@ -173,6 +187,7 @@ def test_clean_up_refreshes_session_once_when_an_unfinished_recipe_now_passes(
     recipe.clean_up()
 
     assert connection.statements == [
+        *RECORD_RECOVERY_STATEMENTS,
         "update product_frames set status_20240102 = 'pass' where sof = ?",
         *CLEAR_MARKER_STATEMENTS,
     ]

@@ -32,6 +32,7 @@ FAILED_RUN = "failed run"
 NOT_YET_REDUCED = "not yet reduced"
 NOT_OBSERVED = "not observed"
 NO_MATCH = "no match"
+INTERRUPTED = "interrupted, waiting for"
 
 # `run_recipe_bulk` (soxspipe/commonutils/reducer.py) WRITES THIS EXACT PREFIX ONLY WHEN A RECIPE COMPLETED
 # BUT ONE OF ITS QC VALUES WAS OUT OF RANGE; ANY OTHER `status = 'fail'` ROW (AN EXCEPTION OR CRASH) CARRIES
@@ -74,8 +75,8 @@ def find_missing_calibrations(conn, incompleteSets, sofMapLookup):
     """*find which required calibrations each incomplete science set lacks*
 
     A calibration is missing when its `cal_<type>` view has no row for the
-    set's sof with a passing (or null) upstream status. This is the same test
-    `build_sof_files` uses to mark a set complete.
+    set's sof with a passing (or null) upstream status, or has a row with status `fail`, which is an
+    interrupted product that the set waits for. This is the same test `build_sof_files` uses to mark a set complete.
 
     **Key Arguments:**
 
@@ -101,15 +102,56 @@ def find_missing_calibrations(conn, incompleteSets, sofMapLookup):
     for calibrationType, sofs in sofsByType.items():
         calTable = validate_sql_identifier(f"cal_{calibrationType}", "calibration table name")
         # IDENTIFIER VALIDATED ABOVE AND NO VALUES ARE INTERPOLATED
+        # A `fail` ROW IN A `cal_<type>` VIEW IS AN INTERRUPTED PRODUCT (THE MATCHER DROPS THE OTHER FAILURES), AND A
+        # SOF WAITS FOR IT EVEN WHEN ANOTHER MATCH PASSES
         sqlQuery = (
             f"SELECT DISTINCT sof FROM {calTable} "  # noqa: S608
-            "WHERE upstream_status = 'pass' OR upstream_status IS NULL"
+            "WHERE (upstream_status = 'pass' OR upstream_status IS NULL) "
+            f"AND sof NOT IN (SELECT sof FROM {calTable} WHERE upstream_status = 'fail' AND sof IS NOT NULL)"
         )
         presentSofs = {row[0] for row in conn.execute(sqlQuery)}
         for sof in sofs:
             if sof not in presentSofs:
                 missingBySof[sof][calibrationType] = requiredBySof[sof].index(calibrationType)
     return missingBySof
+
+
+def interrupted_reasons(conn, calibrationTypes, sofs, interruptedSofs):
+    """*name the interrupted calibrations that the given SOFs wait for, by calibration type*
+
+    A SOF waits for a calibration when its `cal_<type>` match holds a product with status `fail` whose SOF is in
+    ``interruptedSofs`` (see `calibration_matching`). A calibration that failed its QC is not waited for, and is left
+    to `classify_missing_reason`.
+
+    **Key Arguments:**
+
+    - ``conn`` -- the open SQLite connection holding the `cal_<type>` views and `product_frames`
+    - ``calibrationTypes`` -- iterable of calibration types to check
+    - ``sofs`` -- the SOF names of one group of incomplete sets
+    - ``interruptedSofs`` -- the SOFs of the session whose last run was cut off
+
+    **Return:**
+
+    - ``reasonsByType`` -- dict of `{calibration type: "interrupted, waiting for <sof>, ..."}`, with only the types the
+      SOFs wait for
+    """
+    if not interruptedSofs:
+        return {}
+    sofs = set(sofs)
+    reasonsByType = {}
+    for calibrationType in calibrationTypes:
+        calTable = validate_sql_identifier(f"cal_{calibrationType}", "calibration table name")
+        # IDENTIFIER VALIDATED ABOVE AND NO VALUES ARE INTERPOLATED
+        sqlQuery = (
+            f"SELECT DISTINCT c.sof, p.sof FROM {calTable} c "  # noqa: S608
+            "JOIN product_frames p ON p.filepath = c.filepath WHERE c.upstream_status = 'fail'"
+        )
+        waitingFor = sorted(
+            {upstream for sof, upstream in conn.execute(sqlQuery) if sof in sofs} & set(interruptedSofs)
+        )
+        if waitingFor:
+            reasonsByType[calibrationType] = f"{INTERRUPTED} {', '.join(waitingFor)}"
+    return reasonsByType
 
 
 def describe_missing(positionsByType, reasonsByType=None):

@@ -52,7 +52,7 @@ def _connection(calibrationTypes: tuple[str, ...] = CALIBRATION_TYPES) -> sqlite
         "rospeed TEXT, gain REAL, error_message TEXT)"
     )
     for calibrationType in calibrationTypes:
-        connection.execute(f"CREATE TABLE cal_{calibrationType} (sof TEXT, upstream_status TEXT)")  # noqa: S608
+        connection.execute(f"CREATE TABLE cal_{calibrationType} (sof TEXT, filepath TEXT, upstream_status TEXT)")  # noqa: S608
     return connection
 
 
@@ -106,7 +106,7 @@ def _add_set(
 
 
 def _add_calibration(connection: sqlite3.Connection, calibrationType: str, sof: str, status: str | None) -> None:
-    connection.execute(f"INSERT INTO cal_{calibrationType} VALUES (?, ?)", (sof, status))  # noqa: S608
+    connection.execute(f"INSERT INTO cal_{calibrationType} VALUES (?, NULL, ?)", (sof, status))  # noqa: S608
 
 
 def _organiser(connection: sqlite3.Connection, sofMapLookup: dict[str, Any] | None) -> Any:
@@ -524,8 +524,8 @@ def test_get_blocking_calibration_sets_names_a_failed_run_and_separates_it_from_
 def test_get_blocking_calibration_sets_says_when_a_failed_run_was_interrupted() -> None:
     """A run cut off before its verdict has no error message, so the detail column carries the interrupted text."""
     connection = _connection()
-    connection.execute("CREATE TABLE product_frames (sof TEXT, status_night1 TEXT)")
-    connection.execute("INSERT INTO product_frames VALUES ('MFLAT_CUT.sof', 'fail')")
+    connection.execute("CREATE TABLE product_frames (sof TEXT, filepath TEXT, status_night1 TEXT)")
+    connection.execute("INSERT INTO product_frames VALUES ('MFLAT_CUT.sof', NULL, 'fail')")
     write_interrupted_marker(connection.cursor(), "night1", "MFLAT_CUT.sof")
     _add_set(connection, "NOD_A.sof")
     _add_calibration(connection, "mbias", "NOD_A.sof", "pass")
@@ -545,8 +545,8 @@ def test_get_blocking_calibration_sets_says_when_a_failed_run_was_interrupted() 
 def test_get_blocking_calibration_sets_shows_the_crash_text_before_the_interrupted_text() -> None:
     """A SOF whose worker crashed has an error message and a marker, so the detail carries both."""
     connection = _connection()
-    connection.execute("CREATE TABLE product_frames (sof TEXT, status_night1 TEXT)")
-    connection.execute("INSERT INTO product_frames VALUES ('MFLAT_CUT.sof', 'fail')")
+    connection.execute("CREATE TABLE product_frames (sof TEXT, filepath TEXT, status_night1 TEXT)")
+    connection.execute("INSERT INTO product_frames VALUES ('MFLAT_CUT.sof', NULL, 'fail')")
     write_interrupted_marker(connection.cursor(), "night1", "MFLAT_CUT.sof")
     _add_set(connection, "NOD_A.sof")
     _add_calibration(connection, "mbias", "NOD_A.sof", "pass")

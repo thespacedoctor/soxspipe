@@ -652,3 +652,71 @@ def test_a_rerun_after_a_pool_break_keeps_the_refusal_over_a_product_that_was_th
     assert observed.overwrites == []
     assert _product_content(workspace) == "from an earlier run"
     assert _stored(workspace) == (None, None)
+
+
+def _record_refreshes(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Replace the data organiser with a stub that records the arguments of every `session_refresh`."""
+    calls: list[dict[str, Any]] = []
+
+    class RecordingOrganiser:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def session_refresh(self, **kwargs: Any) -> bool:
+            calls.append(kwargs)
+            return False
+
+        def get_incomplete_sets_report(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+            return pd.DataFrame(), pd.DataFrame()
+
+        def _dataframe_to_sqlite(self, *args: object, **kwargs: object) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("soxspipe.commonutils.data_organiser", RecordingOrganiser)
+    return calls
+
+
+def _pending(workspace: Path) -> set[tuple[str, str]]:
+    """Return the `(session, sof)` rows of the `recovered_pending` table, or none when the table is not there."""
+    with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection:
+        try:
+            return set(connection.execute("SELECT session_id, sof FROM recovered_pending"))
+        except sqlite3.OperationalError:
+            return set()
+
+
+def test_a_multiprocess_batch_names_the_interrupted_recipe_that_passed_as_recovered(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    observed = _Observed()
+    _install_recipe_body(monkeypatch, workspace, observed)
+    calls = _record_refreshes(monkeypatch)
+    _leave_k4_state(log, workspace)
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT
+    assert _stored(workspace) == ("pass", None)
+    assert [call for call in calls if call.get("recoveredSofs")] == [{"failure": True, "recoveredSofs": [SOF_NAME]}]
+    assert _pending(workspace) == {(SESSION_ID, SOF_NAME)}
+
+
+def test_a_multiprocess_batch_names_nothing_as_recovered_for_a_recipe_that_never_failed(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    observed = _Observed()
+    _install_recipe_body(monkeypatch, workspace, observed)
+    calls = _record_refreshes(monkeypatch)
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT
+    assert [call for call in calls if call.get("recoveredSofs")] == []
+    assert _pending(workspace) == set()

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from soxspipe.commonutils import detector_lookup, filenamer, keyword_lookup, subtract_background
 from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, write_interrupted_marker
+from soxspipe.commonutils.recovered_pending import write_recovered_pending
 from soxspipe.commonutils.scratch import (
     absolute_path,
     register_scratch_directory,
@@ -1658,8 +1659,17 @@ class base_recipe:
 
         # SET RECIPE PRODUCTS TO 'PASS'
         if self.conn:
+            # SELF.STATUS IS THE STATUS STORED BEFORE THIS RUN, READ BEFORE THE START-OF-RUN WRITE. A RECIPE THAT
+            # WAS NOT 'PASS' (FAILED OR INTERRUPTED) AND HAS NOW PASSED UNBLOCKS ITS DEPENDENTS, SO THE SOF FILES
+            # ARE REBUILT. A FIRST RUN (NO STORED STATUS) OR A REPEAT PASS CHANGES NOTHING DOWNSTREAM, SO IT IS
+            # SKIPPED: THE REBUILD IS EXPENSIVE.
+            isRecovery = self.status not in (None, "pass") and not forceFail
+            isRegression = bool(forceFail) and self.status == "pass"
             if not passToFail and not forceFail:
                 c = self.conn.cursor()
+                if isRecovery:
+                    # THE RECOVERY IS RECORDED BEFORE THE PASS, SO A KILL BEFORE THE REFRESH LOSES NOTHING (DY-2513)
+                    write_recovered_pending(c, self.currentSession, [f"{self.sofName}.sof"])
                 # THE SESSION STATUS COLUMN NAME CANNOT BE A BOUND PARAMETER. THE
                 # SESSION NAME IS NEVER VALIDATED BARE -- IT IS COMPOSED WITH THE
                 # LITERAL `status_` PREFIX FIRST, SO A DIGIT-LEADING SESSION NAME
@@ -1681,12 +1691,6 @@ class base_recipe:
                 c.execute(sqlQuery, (forceFail, f"{self.sofName}.sof"))
             c.close()
 
-            # SELF.STATUS IS THE STATUS STORED BEFORE THIS RUN, READ BEFORE THE START-OF-RUN WRITE. A RECIPE THAT
-            # WAS NOT 'PASS' (FAILED OR INTERRUPTED) AND HAS NOW PASSED UNBLOCKS ITS DEPENDENTS, SO THE SOF FILES
-            # ARE REBUILT. A FIRST RUN (NO STORED STATUS) OR A REPEAT PASS CHANGES NOTHING DOWNSTREAM, SO IT IS
-            # SKIPPED: THE REBUILD IS EXPENSIVE.
-            isRecovery = self.status not in (None, "pass") and not forceFail
-            isRegression = bool(forceFail) and self.status == "pass"
             if isRecovery or isRegression:
                 from soxspipe.commonutils import data_organiser
 

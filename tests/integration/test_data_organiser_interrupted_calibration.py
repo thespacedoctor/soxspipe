@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from soxspipe.commonutils.interrupted_run import write_interrupted_marker
+from soxspipe.commonutils.recovered_pending import pending_recoveries, write_recovered_pending
 from tests.factories import (
     flux_standard_stare,
     pinhole_frame,
@@ -261,9 +262,7 @@ def test_a_recovery_rebuilds_nothing_for_dependents_that_already_use_the_calibra
     _refresh(organiser, failure=False, recoveredSofs=[nearest])
 
     # ASSERT
-    assert _status_row(organiser, standard) == {(None, "pass", None, 1)} or _status_row(organiser, standard) == {
-        ("pass", "pass", None, 1)
-    }
+    assert _status_row(organiser, standard) == {("pass", "pass", None, 1)}
     assert all(path.exists() for path in stale)
 
 
@@ -279,3 +278,173 @@ def test_a_plain_refresh_leaves_a_dependent_on_its_fallback(k4x_workspace) -> No
     # ASSERT: ONLY A RECOVERY REBUILDS, SO A NEARER CALIBRATION THAT ARRIVES LATER DOES NOT CHURN BUILT PRODUCTS
     assert _calibrations(organiser, standard, "spat_solution") == fallback
     assert all(path.exists() for path in stale)
+
+
+def _record_recovery(organiser, sof):
+    """Write the recovery row that a recipe writes together with its `pass`, and stop before the refresh."""
+    write_recovered_pending(organiser.conn.cursor(), SESSION, [sof])
+    organiser.conn.commit()
+
+
+def _set_row_counts(organiser, *sofs):
+    return {
+        sof: organiser.conn.execute("SELECT COUNT(*) FROM raw_frame_sets WHERE sof = ?", (sof,)).fetchone()[0]
+        for sof in sofs
+    }
+
+
+def _warnings(organiser):
+    return [message for level, message in organiser.log.messages if level == "warning"]
+
+
+def _rebuilding_lines(organiser):
+    return [message for level, message in organiser.log.messages if level == "print" and "Rebuilding" in message]
+
+
+def test_a_recovery_recorded_before_a_kill_rebuilds_the_dependents_on_the_next_refresh(k4x_workspace) -> None:
+    # ARRANGE: THE RECIPE PASSED AND WROTE ITS ROW, THEN THE PROCESS DIED BEFORE THE REFRESH
+    organiser = k4x_workspace
+    nearest, standard, stare, _ = _fall_back_then_recover(organiser)
+    fallback = _calibrations(organiser, standard, "spat_solution")
+    _record_recovery(organiser, nearest)
+
+    # ACT: THE NEXT REFRESH IS TOLD NOTHING
+    _refresh(organiser, failure=False)
+
+    # ASSERT
+    assert [_status_row(organiser, sof) for sof in (standard, stare)] == [{(None, None, None, 1)}] * 2
+    assert _calibrations(organiser, standard, "spat_solution").isdisjoint(fallback)
+
+
+def test_a_rebuild_deletes_the_recovery_row_once_it_is_committed(k4x_workspace) -> None:
+    # ARRANGE
+    organiser = k4x_workspace
+    nearest, _, _, _ = _fall_back_then_recover(organiser)
+    _record_recovery(organiser, nearest)
+
+    # ACT
+    _refresh(organiser, failure=False)
+
+    # ASSERT
+    assert pending_recoveries(organiser.conn, SESSION) == frozenset()
+
+
+def test_a_rebuild_leaves_one_set_row_for_each_rebuilt_sof(k4x_workspace) -> None:
+    # ARRANGE
+    organiser = k4x_workspace
+    nearest, standard, stare, _ = _fall_back_then_recover(organiser)
+    before = _set_row_counts(organiser, standard, stare)
+
+    # ACT
+    _refresh(organiser, failure=False, recoveredSofs=[nearest])
+
+    # ASSERT
+    assert before == {standard: 1, stare: 1}
+    assert _set_row_counts(organiser, standard, stare) == before
+
+
+def test_a_dependent_that_is_running_is_not_reset_and_its_recovery_stays_pending(k4x_workspace) -> None:
+    # ARRANGE: THE STANDARD IS RUNNING AGAIN, SO IT HAS A MARKER AND A `fail` STATUS
+    organiser = k4x_workspace
+    nearest, standard, stare, stale = _fall_back_then_recover(organiser)
+    fallback = _calibrations(organiser, standard, "spat_solution")
+    _interrupt(organiser, standard)
+    _record_recovery(organiser, nearest)
+
+    # ACT
+    _refresh(organiser, failure=False)
+
+    # ASSERT
+    assert _calibrations(organiser, standard, "spat_solution") == fallback
+    assert standard not in "".join(_rebuilding_lines(organiser))
+    assert any(standard in message for message in _warnings(organiser))
+    assert pending_recoveries(organiser.conn, SESSION) == frozenset({nearest})
+    assert any(path.exists() for path in stale)
+
+
+def test_a_dependent_that_finished_is_rebuilt_by_a_later_refresh_that_kept_the_recovery_pending(k4x_workspace) -> None:
+    # ARRANGE
+    organiser = k4x_workspace
+    nearest, standard, _, _ = _fall_back_then_recover(organiser)
+    fallback = _calibrations(organiser, standard, "spat_solution")
+    _interrupt(organiser, standard)
+    _record_recovery(organiser, nearest)
+    _refresh(organiser, failure=False)
+    _seed_status(organiser, SESSION, standard, "pass")
+    organiser.conn.execute("DELETE FROM interrupted_runs WHERE sof = ?", (standard,))
+    organiser.conn.commit()
+
+    # ACT
+    _refresh(organiser, failure=False)
+
+    # ASSERT
+    assert _calibrations(organiser, standard, "spat_solution").isdisjoint(fallback)
+    assert pending_recoveries(organiser.conn, SESSION) == frozenset()
+
+
+def test_a_dependent_with_no_frames_in_the_sof_map_is_warned_about_and_not_announced_as_rebuilt(
+    k4x_workspace,
+) -> None:
+    # ARRANGE: AN OLDER BUILD LEFT THE STANDARD WITH PRODUCT LISTINGS BUT NONE OF ITS RAW FRAMES IN THE MAP
+    organiser = k4x_workspace
+    nearest, standard, _, _ = _fall_back_then_recover(organiser)
+    organiser.conn.execute(
+        f"DELETE FROM sof_map_{SESSION} WHERE sof = ? AND filepath IN (SELECT filepath FROM raw_frames)",  # noqa: S608
+        (standard,),
+    )
+    organiser.conn.commit()
+
+    # ACT
+    _refresh(organiser, failure=False, recoveredSofs=[nearest])
+
+    # ASSERT
+    assert not any(standard in line and "passes now" in line for line in _rebuilding_lines(organiser))
+    assert any(standard in message for message in _warnings(organiser))
+    assert pending_recoveries(organiser.conn, SESSION) == frozenset()
+
+
+def test_a_sof_built_from_a_rebuilt_consumer_is_rebuilt_too(k4x_workspace) -> None:
+    # ARRANGE: A THIRD SOF, TWO LEVELS BELOW THE STANDARD, TAKES THE STARE'S PRODUCT AS AN INPUT
+    organiser = k4x_workspace
+    nearest, standard, stare, _ = _fall_back_then_recover(organiser)
+    deeper = "DEEPER.sof"
+    stareProduct = organiser.conn.execute("SELECT filepath FROM product_frames WHERE sof = ?", (stare,)).fetchone()[0]
+    rawFilepath = organiser.conn.execute(
+        f"SELECT filepath FROM sof_map_{SESSION} WHERE sof = ? AND filepath IN (SELECT filepath FROM raw_frames)",  # noqa: S608
+        (stare,),
+    ).fetchone()[0]
+    organiser.conn.executemany(
+        f"INSERT INTO sof_map_{SESSION} (sof, filepath) VALUES (?, ?)",  # noqa: S608
+        [(deeper, rawFilepath), (deeper, stareProduct)],
+    )
+    organiser.conn.execute(
+        "INSERT INTO product_frames (sof, file, filepath, recipe, complete, status_science) "
+        "VALUES (?, 'deeper.fits', './reduced/deeper.fits', 'stare_obj', 1, 'pass')",
+        (deeper,),
+    )
+    organiser.conn.commit()
+
+    # ACT
+    _refresh(organiser, failure=False, recoveredSofs=[nearest])
+
+    # ASSERT
+    assert deeper in "".join(_rebuilding_lines(organiser))
+    assert organiser.conn.execute(
+        "SELECT complete, status_science FROM product_frames WHERE sof = ?", (deeper,)
+    ).fetchall() == [(0, None)]
+
+
+def test_the_incomplete_sets_report_says_which_interrupted_calibration_a_stare_waits_for(k4x_workspace) -> None:
+    # ARRANGE
+    organiser = k4x_workspace
+    nearest = _sof(organiser, "spat_solution", 1)
+    _interrupt(organiser, nearest)
+    _refresh(organiser)
+
+    # ACT
+    groups = organiser._missing_calibrations_by_group()
+
+    # ASSERT
+    reasons = [reasonsByType for _, _, reasonsByType, _ in groups if "spat_solution" in reasonsByType]
+    assert reasons
+    assert all(reason["spat_solution"] == f"interrupted, waiting for {nearest}" for reason in reasons)

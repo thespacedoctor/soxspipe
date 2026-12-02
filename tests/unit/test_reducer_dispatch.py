@@ -34,6 +34,9 @@ class RecordingCursor:
     def fetchone(self) -> tuple[int]:
         return (self.changedRows,)
 
+    def fetchall(self) -> list[tuple[str]]:
+        return []
+
     def close(self) -> None:
         self.isClosed = True
 
