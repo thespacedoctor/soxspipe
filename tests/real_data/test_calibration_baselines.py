@@ -409,7 +409,8 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         values={
             # 0.15177 UNTIL 2026-11-20 (DY-2084, DY-1970)
             "XY RES MEDIAN": level(0.14133),
-            "GOODLINES FRAC": fraction(0.5468),
+            # 0.5468 UNTIL 2026-12-02 (DY-2507)
+            "GOODLINES FRAC": fraction(0.6075),
             "PINHOLE COUNT MIN": count(9),
         },
     ),
@@ -427,8 +428,10 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         sofName="20251128T122217_NIR_3_SSOL_MULTPIN_15_0S_SOXS.sof",
         values={
             # 0.15931 UNTIL 2026-11-20 (DY-2084, DY-1970)
-            "XY RES MEDIAN": level(0.13367),
-            "GOODLINES FRAC": fraction(0.466110),
+            # 0.13367 UNTIL 2026-12-02 (DY-2507)
+            "XY RES MEDIAN": level(0.14656),
+            # 0.46611 UNTIL 2026-12-02 (DY-2507)
+            "GOODLINES FRAC": fraction(0.555247),
             "PINHOLE COUNT MIN": count(9),
         },
     ),
@@ -471,14 +474,19 @@ RESPONSE_BASELINES: tuple[ResponseBaseline, ...] = (
         sofName="20251128T030328_NIR_3_NOD_STD_FLUX_SLIT5_0_150_0S_SOXS.sof",
         gridStart=1000.0,
         gridStop=1800.0,
-        median=level(2.36021e-16),
+        # 2.36021e-16 UNTIL 2026-12-02 (DY-2507)
+        median=level(2.36264e-16),
         points={
-            1050.0: level(2.95881e-16),
-            1250.0: level(2.81404e-16),
-            1650.0: level(1.83182e-16),
+            # 2.95881e-16 UNTIL 2026-12-02 (DY-2507)
+            1050.0: level(2.95853e-16),
+            # 2.81404e-16 UNTIL 2026-12-02 (DY-2507)
+            1250.0: level(2.81403e-16),
+            # 1.83182e-16 UNTIL 2026-12-02 (DY-2507)
+            1650.0: level(1.83223e-16),
             # EXTRAPOLATED, MASKED-REGION GUARD: 2020 NM LIES INSIDE A DY-1647 K-BAND TELLURIC
             # MASK, SO NO DATA CONSTRAIN THE CURVE HERE (DY-1712)
-            2020.0: level(1.00908e-16),
+            # 1.00908e-16 UNTIL 2026-12-02 (DY-2507)
+            2020.0: level(1.00803e-16),
         },
     ),
 )
