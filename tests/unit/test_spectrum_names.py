@@ -110,17 +110,31 @@ def test_the_phase_3_stem_and_failed_suffixes_are_the_ones_the_checker_recognise
     ("name", "expected"),
     [
         ("SOXS_20260102T030405_STARE_ph3.fits", "SOXS_20260102T030405_STARE_ph3_FAILED.fits"),
-        ("SOXS_20260102T030405_STARE_ph3_2D.fits", "SOXS_20260102T030405_STARE_ph3_2D_FAILED.fits"),
-        ("SOXS_20260102T030405_STARE_ph3_preview.png", "SOXS_20260102T030405_STARE_ph3_preview_FAILED.png"),
+        ("SOXS_20260102T030405_STARE_ph3_2D.fits", "SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits", "SOXS_20260102T030405_STARE_ph3_FAILED_UVVIS_2D.fits"),
+        (
+            "SOXS_NIR_20260102T030405_STARE_ph3_NIR_2D_NOSKYSUB.fits",
+            "SOXS_NIR_20260102T030405_STARE_ph3_FAILED_NIR_2D_NOSKYSUB.fits",
+        ),
+        ("SOXS_20260102T030405_STARE_ph3_preview.png", "SOXS_20260102T030405_STARE_ph3_FAILED_preview.png"),
     ],
 )
-def test_a_failed_file_name_adds_the_failed_suffix_to_the_stem_of_the_file(name: str, expected: str) -> None:
+def test_a_failed_file_name_puts_the_failed_suffix_after_the_ph3_stem(name: str, expected: str) -> None:
     # ACT
     failedName = failed_file_name(name)
 
     # ASSERT
     assert failedName == expected
-    assert failedName.rsplit(".", 1)[0].endswith(FAILED_SUFFIX)
+    assert f"{PHASE3_STEM_SUFFIX}{FAILED_SUFFIX}" in failedName
+
+
+@pytest.mark.parametrize(
+    "name", ["SOXS_VIS_SPECTRUM.fits", "SOXS_20260102T030405_STARE_ph3_FAILED.fits", "SOXS_x_ph3x_2D.fits"]
+)
+def test_a_file_that_has_no_open_ph3_stem_or_is_already_failed_cannot_be_given_a_failed_name(name: str) -> None:
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="_ph3"):
+        failed_file_name(name)
 
 
 @pytest.mark.parametrize(
@@ -128,11 +142,13 @@ def test_a_failed_file_name_adds_the_failed_suffix_to_the_stem_of_the_file(name:
     [
         ("SOXS_20260102T030405_STARE_ph3.fits", "SOXS_20260102T030405_STARE_ph3.fits"),
         ("SOXS_20260102T030405_STARE_ph3_FAILED.fits", "SOXS_20260102T030405_STARE_ph3.fits"),
-        ("SOXS_20260102T030405_STARE_ph3_2D_FAILED.fits", "SOXS_20260102T030405_STARE_ph3_2D.fits"),
-        ("SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits", "SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits", "SOXS_20260102T030405_STARE_ph3_2D.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_FAILED_UVVIS_2D.fits", "SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_2D_FAILED.fits", "SOXS_20260102T030405_STARE_ph3_2D_FAILED.fits"),
+        ("VIS_SPECTRUM_FAILED.fits", "VIS_SPECTRUM_FAILED.fits"),
     ],
 )
-def test_the_original_file_name_removes_the_failed_suffix_from_the_end_of_the_stem_only(
+def test_the_original_file_name_removes_the_failed_suffix_that_follows_the_ph3_stem_only(
     name: str, expected: str
 ) -> None:
     # ACT / ASSERT

@@ -28,7 +28,6 @@ from soxspipe.commonutils.phase3_check_framework import (
     is_phase3_product,
     register_check,
     table_columns,
-    warn,
 )
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, failed_file_name
 
@@ -151,6 +150,14 @@ def _associations(header: Header) -> tuple[set[int], set[int], set[int]]:
     return found["N"], found["C"], found["M"]
 
 
+def _failed_name_or_none(name: str) -> str | None:
+    """*the name that the rename of a failed product gives the file, or None when the name cannot be renamed*"""
+    try:
+        return failed_file_name(name)
+    except ValueError:
+        return None
+
+
 def _linked_path(product: Phase3Product, index: int, name: object) -> tuple[Path | None, list[Finding]]:
     """*return the path of the file ``ASSON<index>`` names, or None and the failure when it may not be read*
 
@@ -165,8 +172,9 @@ def _linked_path(product: Phase3Product, index: int, name: object) -> tuple[Path
     path = (folder / name).resolve()
     if path.parent != folder:
         return None, [fail(f"ASSON{index} names {name!r}, which leads outside the folder of the product")]
-    if not path.is_file() and product.path.stem.endswith(FAILED_SUFFIX):
-        path = (folder / failed_file_name(name)).resolve()
+    failedName = _failed_name_or_none(name) if product.path.stem.endswith(FAILED_SUFFIX) else None
+    if not path.is_file() and failedName is not None:
+        path = (folder / failedName).resolve()
         if path.parent != folder:
             return None, [fail(f"ASSON{index} names {name!r}, which leads outside the folder of the product")]
     if not path.is_file():
@@ -196,15 +204,13 @@ def _linked_fits_findings(index: int, path: Path) -> list[Finding]:
 
 
 def _fits_md5_findings(product: Phase3Product, index: int, name: object, path: Path) -> list[Finding]:
-    """*return the findings for the md5 sum of a linked FITS file: a wrong sum fails, no sum is a warning*
+    """*return a failure for an md5 sum on a linked FITS file that is not the sum of the file*
 
-    The standard asks for ``ASSOM`` for a non-FITS file only, and ``soxs-join`` writes it for every file. A sum that is
-    there must be right. One that is missing is a doubt, because the standard does not ask for it.
+    The standard asks for ``ASSOM`` for a non-FITS file only (DY-2299), so a FITS link with no sum is not a finding. A
+    sum that is there must be right.
     """
     md5 = product.primary.get(f"ASSOM{index}")
-    if md5 is None:
-        return [warn(f"ASSOM{index} is missing, the file {name!r} has no md5 sum in the header")]
-    if md5 != md5_of_file(path):
+    if md5 is not None and md5 != md5_of_file(path):
         return [fail(f"ASSOM{index} is not the md5 sum of {name!r}")]
     return []
 

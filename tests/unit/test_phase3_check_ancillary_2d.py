@@ -29,17 +29,24 @@ def _findings(
     change: Callable[[fits.HDUList], fits.HDUList | None] | None = None,
     *,
     fileName: str = TWO_D_NAME,
+    category: str = "ANCILLARY.2DSPECTRUM",
+    damage: Callable[[Path], None] | None = None,
     **factoryArguments: object,
 ) -> list:
-    """Write a product that links a 2D file, put a fault in the file with ``change``, and return the findings."""
+    """Write a product that links a 2D file, put a fault in the file with ``change``, and return the findings.
+
+    ``damage`` changes the bytes of the file after ``change``, and ``category`` is the ``ASSOC1`` of the link.
+    """
     twoD = rectified_2d_file(tmp_path / TWO_D_NAME, **factoryArguments)
     if change is not None:
         rewrite_product(twoD, change)
+    if damage is not None:
+        damage(twoD)
     if fileName != TWO_D_NAME:
         twoD = twoD.rename(tmp_path / fileName)
     links = {
         "ASSON1": fileName,
-        "ASSOC1": "ANCILLARY.2DSPECTRUM",
+        "ASSOC1": category,
         "ASSOM1": hashlib.md5(twoD.read_bytes(), usedforsecurity=False).hexdigest(),
     }
     product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
@@ -127,10 +134,13 @@ def test_a_negative_err_value_is_a_failure(tmp_path: Path, log: object) -> None:
     assert _mentions(failures, "ERR", "negative")
 
 
-def test_a_qual_value_with_a_bit_that_is_not_defined_is_a_failure(tmp_path: Path, log: object) -> None:
+@pytest.mark.parametrize("value", [4, 16, -1])
+def test_a_qual_value_with_a_bit_that_a_2d_file_does_not_use_is_a_failure(
+    tmp_path: Path, log: object, value: int
+) -> None:
     # ARRANGE
     def add_bit(hdus: fits.HDUList) -> None:
-        hdus["QUAL"].data[2, 3] = 16
+        hdus["QUAL"].data[2, 3] = value
 
     # ACT
     failures = _failures(tmp_path, log, add_bit)
@@ -212,7 +222,7 @@ def test_a_2d_file_whose_origfile_is_not_its_name_is_a_failure(tmp_path: Path, l
 
 def test_a_2d_file_renamed_failed_keeps_the_origfile_it_was_written_with(tmp_path: Path, log: object) -> None:
     # ARRANGE
-    failedName = TWO_D_NAME.replace("_2D.fits", "_2D_FAILED.fits")
+    failedName = TWO_D_NAME.replace("_ph3_2D.fits", "_ph3_FAILED_2D.fits")
 
     # ACT
     findings = _findings(tmp_path, log, fileName=failedName)
@@ -223,7 +233,7 @@ def test_a_2d_file_renamed_failed_keeps_the_origfile_it_was_written_with(tmp_pat
 
 def test_a_2d_file_renamed_failed_whose_origfile_has_the_failed_name_is_a_failure(tmp_path: Path, log: object) -> None:
     # ARRANGE
-    failedName = TWO_D_NAME.replace("_2D.fits", "_2D_FAILED.fits")
+    failedName = TWO_D_NAME.replace("_ph3_2D.fits", "_ph3_FAILED_2D.fits")
 
     # ACT
     failures = _failures(
@@ -254,7 +264,65 @@ def test_a_2d_file_with_another_wavelength_frame_than_the_product_is_a_warning(t
 
 def test_a_linked_fits_file_that_is_not_a_2d_spectrum_gets_no_2d_rules(tmp_path: Path, log: object) -> None:
     # ACT
-    findings = _findings(tmp_path, log, lambda hdus: hdus[0].header.update({"PRODCATG": "ANCILLARY.OTHER"}))
+    findings = _findings(
+        tmp_path,
+        log,
+        lambda hdus: hdus[0].header.update({"PRODCATG": "ANCILLARY.OTHER"}),
+        category="ANCILLARY.OTHER",
+    )
 
     # ASSERT
     assert finding_messages(findings, FAILURE) == []
+
+
+def test_a_file_linked_as_a_2d_spectrum_with_another_prodcatg_fails_and_still_gets_the_2d_rules(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    def break_file(hdus: fits.HDUList) -> None:
+        hdus[0].header["PRODCATG"] = "ANCILLARY.OTHER"
+        hdus["ERR"].data[2, 3] = -1.0
+
+    # ACT
+    failures = _failures(tmp_path, log, break_file)
+
+    # ASSERT
+    assert _mentions(failures, "PRODCATG", "ANCILLARY.2DSPECTRUM")
+    assert _mentions(failures, "ERR", "negative")
+
+
+def test_a_2d_file_with_a_good_header_and_corrupt_data_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    def cut_the_data(path: Path) -> None:
+        # THE LAST 2800 BYTES ARE ALL BUT THE FIRST 80 OF THE QUAL DATA BLOCK, WHICH HOLDS 160 BYTES OF DATA
+        path.write_bytes(path.read_bytes()[:-2800])
+
+    # ACT
+    failures = _failures(tmp_path, log, damage=cut_the_data)
+
+    # ASSERT
+    assert _mentions(failures, "cannot be read")
+
+
+def test_a_joined_product_links_four_2d_files_in_the_order_of_the_join(tmp_path: Path, log: object) -> None:
+    # ARRANGE: DY-2328 DECISION 17: ASSON2 TO ASSON5 ARE THE UVVIS AND NIR FILES, THEN THE SAME WITH NO SKY SUBTRACTION
+    stem = PRODUCT_NAME.removesuffix(".fits")
+    names = [
+        f"{stem}_UVVIS_2D.fits",
+        f"{stem}_NIR_2D.fits",
+        f"{stem}_UVVIS_2D_NOSKYSUB.fits",
+        f"{stem}_NIR_2D_NOSKYSUB.fits",
+    ]
+    links = {}
+    for number, name in enumerate(names, start=2):
+        written = rectified_2d_file(tmp_path / name)
+        links[f"ASSON{number}"] = name
+        links[f"ASSOC{number}"] = "ANCILLARY.2DSPECTRUM"
+        links[f"ASSOM{number}"] = hashlib.md5(written.read_bytes(), usedforsecurity=False).hexdigest()
+    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
+
+    # ACT
+    findings = check_phase3(product)
+
+    # ASSERT
+    assert findings == []

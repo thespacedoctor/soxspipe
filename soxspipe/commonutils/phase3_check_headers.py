@@ -372,7 +372,7 @@ def _header_hygiene_findings(product: Phase3Product) -> list[Finding]:
         findings.append(
             fail(
                 f"ORIGFILE is {primary.get('ORIGFILE')!r}, it must be {name!r}, the file name with no "
-                f"{FAILED_SUFFIX} at the end of its stem"
+                f"{FAILED_SUFFIX} after its _ph3 stem"
             )
         )
     if extension is not None and "ORIGFILE" in extension:

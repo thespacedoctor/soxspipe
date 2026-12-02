@@ -45,6 +45,10 @@ PROVENANCE_CARD = "PROV1"
 JOINED_ARM_COUNT = 2
 
 
+class Phase3RenameError(ValueError):
+    """*the files of a failed Phase 3 product cannot be renamed: one is a symbolic link, or a new name is taken*"""
+
+
 class Phase3CollisionError(ValueError):
     """*a Phase 3 product of another observation already has the name of the new product*"""
 
@@ -154,14 +158,67 @@ def failures_of(productPath: str | Path, armPaths: Sequence[str | Path]) -> list
     return [f"[{finding.check}] {finding.message}" for finding in findings if finding.severity == FAILURE]
 
 
+def _rename_pairs(path: Path) -> tuple[list[tuple[Path, Path]], list[Path]]:
+    """*pair each file of a failed product with its new name, and list the preview that is to be deleted*
+
+    **Raises:**
+
+    - ``Phase3RenameError`` -- if a file is a symbolic link, or a new name is already taken. Nothing has been changed
+    """
+    stem = path.stem
+    previewName = preview_file_name(stem)
+    names = ancillary_file_names(stem, os.listdir(path.parent))
+    pairs = [(path.with_name(name), path.with_name(failed_file_name(name))) for name in names if name != previewName]
+    pairs.append((path, path.with_name(failed_file_name(path.name))))
+    previews = [path.with_name(name) for name in names if name == previewName]
+    for source in [source for source, _ in pairs] + previews:
+        if source.is_symlink():
+            raise Phase3RenameError(
+                f"The file {source.name!r} is a symbolic link, so the failed product {path.name!r} is not renamed."
+            )
+    for _, target in pairs:
+        if target.exists() or target.is_symlink():
+            raise Phase3RenameError(
+                f"The file {target.name!r} already exists, so the failed product {path.name!r} is not renamed. "
+                "Remove the files of the earlier failure first."
+            )
+    return pairs, previews
+
+
+def _rename_all(pairs: list[tuple[Path, Path]]) -> None:
+    """*rename each file, and put back the ones already renamed when a rename fails*
+
+    **Raises:**
+
+    - ``OSError`` -- the one that stopped the rename, after the files renamed before it were put back. A file that
+      cannot be put back is named in a note of the error
+    """
+    done: list[tuple[Path, Path]] = []
+    try:
+        for source, target in pairs:
+            source.rename(target)
+            done.append((source, target))
+    except OSError as error:
+        for source, target in reversed(done):
+            try:
+                target.rename(source)
+            except OSError:
+                error.add_note(f"The file {target.name!r} could not be put back as {source.name!r}.")
+        raise
+
+
 def reject_failed_product(productPath: str | Path) -> Path:
     """*rename a failing product and its ancillary files ``_FAILED``, and delete its preview*
 
     The rename is a plain file rename. No file is opened and no header is rewritten, so a renamed file keeps its
     ``ORIGFILE``, ``ASSON`` and ``ASSOM`` cards. The ancillary files are the ones ``ancillary_file_names`` picks from
-    the product's folder, so the 2D spectra are covered. Each takes ``_FAILED`` at the end of its own stem, such as
-    ``<ph3 stem>_2D_FAILED.fits``. A failed product gets no preview: the preview is deleted, and its ``ASSON1`` card is
-    not followed.
+    the product's folder, so the 2D spectra are covered. Every file takes the stem ``<ph3 stem>_FAILED``, such as
+    ``<ph3 stem>_FAILED_2D.fits`` (see ``failed_file_name``). A failed product gets no preview: the preview is deleted
+    after the other files are renamed, and its ``ASSON1`` card is not followed.
+
+    The rename is checked before it starts: no file is changed when one of them is a symbolic link or when a new name
+    is already taken (by the files of an earlier failure, for instance). When a rename fails halfway, the files already
+    renamed are put back and the ``OSError`` is raised.
 
     **Key Arguments:**
 
@@ -174,6 +231,8 @@ def reject_failed_product(productPath: str | Path) -> Path:
     **Raises:**
 
     - ``ValueError`` -- if the file is not a ``_ph3`` product, or is one that is already ``_FAILED``. Nothing is renamed
+    - ``Phase3RenameError`` -- if a file is a symbolic link or a new name is taken. Nothing is renamed
+    - ``OSError`` -- if a rename fails. The files renamed before it are put back
 
     **Usage:**
 
@@ -185,12 +244,8 @@ def reject_failed_product(productPath: str | Path) -> Path:
     stem = path.stem
     if stem.endswith(FAILED_SUFFIX) or not stem.endswith(PHASE3_STEM_SUFFIX):
         raise ValueError(f"The file {path.name!r} is not a Phase 3 product that can be renamed {FAILED_SUFFIX}.")
-    previewName = preview_file_name(stem)
-    for name in ancillary_file_names(stem, os.listdir(path.parent)):
-        if name == previewName:
-            path.with_name(name).unlink(missing_ok=True)
-        else:
-            path.with_name(name).replace(path.with_name(failed_file_name(name)))
-    rejected = path.with_name(failed_file_name(path.name))
-    path.replace(rejected)
-    return rejected
+    pairs, previews = _rename_pairs(path)
+    _rename_all(pairs)
+    for preview in previews:
+        preview.unlink(missing_ok=True)
+    return pairs[-1][1]

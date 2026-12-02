@@ -219,7 +219,7 @@ def test_a_failed_product_takes_the_2d_files_beside_it_along_with_the_failed_nam
 
     # ASSERT
     assert _products(workspace) == sorted(
-        [f"{stem}_FAILED.fits", *(name.replace(".fits", "_FAILED.fits") for name in twoDNames)]
+        [f"{stem}_FAILED.fits", *(name.replace("_ph3_2D", "_ph3_FAILED_2D") for name in twoDNames)]
     )
 
 

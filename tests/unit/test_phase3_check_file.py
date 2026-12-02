@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from soxspipe.commonutils.phase3_check import FAILURE, WARNING, check_phase3
+from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
 from tests.factories.phase3_products import (
     PRODUCT_NAME,
     SPECTRUM_LENGTH,
@@ -399,7 +399,7 @@ def test_an_associated_fits_file_that_changed_after_its_md5_sum_was_written_is_a
     assert any("ASSOM2" in message for message in failures)
 
 
-def test_an_associated_fits_file_with_no_md5_sum_is_a_warning_not_a_failure(tmp_path: Path, log: object) -> None:
+def test_an_associated_fits_file_with_no_md5_sum_is_not_a_finding(tmp_path: Path, log: object) -> None:
     # ARRANGE
     links = {**_ancillary_files(tmp_path), "ASSOM2": None}
     product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
@@ -408,12 +408,11 @@ def test_an_associated_fits_file_with_no_md5_sum_is_a_warning_not_a_failure(tmp_
     findings = check_phase3(product)
 
     # ASSERT
-    assert finding_messages(findings, FAILURE) == []
-    assert any("ASSOM2" in message for message in finding_messages(findings, WARNING))
+    assert findings == []
 
 
 FAILED_PRODUCT_NAME = PRODUCT_NAME.replace("_ph3.fits", "_ph3_FAILED.fits")
-FAILED_TWO_D_NAME = TWO_D_NAME.replace("_2D.fits", "_2D_FAILED.fits")
+FAILED_TWO_D_NAME = TWO_D_NAME.replace("_ph3_2D.fits", "_ph3_FAILED_2D.fits")
 
 
 def _failed_product_with_renamed_2d_file(tmp_path: Path, log: object) -> Path:

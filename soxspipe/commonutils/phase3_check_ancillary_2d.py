@@ -5,11 +5,13 @@
 ``check_ancillary_links`` in ``phase3_check_file`` finds the file that each ``ASSONi`` card names, and calls
 ``rectified_2d_findings`` for each FITS file. The rules are those of ``rectified_spectrum_file``, which writes the file
 (DY-2366): an empty primary HDU, then the ``FLUX``, ``ERR`` and ``QUAL`` images in that order, all of one 2D shape; no
-NaN in ``FLUX`` or ``ERR``; an ``ERR`` of 0 or more; ``QUAL`` an integer image with the bits that the pipeline defines;
-a ``BUNIT`` on ``FLUX`` and ``ERR``; one ``AWAV-LOG`` by ``SLIT`` WCS on every image; and an ``ORIGFILE`` that is the
-name of the file, or the name without ``_FAILED`` for a file that the rename of a failed product hit. A file whose
-``PRODCATG`` is not ``ANCILLARY.2DSPECTRUM`` gets none of these rules. The ``FLUXCAL`` and ``SPECSYS`` of the file are
-compared with those of the product, and a difference is a warning.
+NaN in ``FLUX`` or ``ERR``; an ``ERR`` of 0 or more; ``QUAL`` an integer image with the bits 1, 2 and 8, the ones a 2D
+spectrum uses; a ``BUNIT`` on ``FLUX`` and ``ERR``; one ``AWAV-LOG`` by ``SLIT`` WCS on every image; and an ``ORIGFILE``
+that is the name of the file, or the name without the ``_FAILED`` that follows ``_ph3`` for a file that the rename of a
+failed product hit. A file gets these rules when its ``PRODCATG`` or the ``ASSOC`` card that links it is
+``ANCILLARY.2DSPECTRUM``, and a ``PRODCATG`` that is another one is a failure. The ``FLUXCAL`` and ``SPECSYS`` of the
+file are compared with those of the product, and a difference is a warning. A file that cannot be opened is left to the
+link check, and a file that opens but whose data cannot be read is a failure.
 
 Author
 : David Young
@@ -26,7 +28,6 @@ from soxspipe.commonutils.phase3_check_framework import Finding, Phase3Product, 
 from soxspipe.commonutils.qual_bits import (
     QUAL_MASKED_PIXEL,
     QUAL_NO_DATA,
-    QUAL_SLIT_EDGE,
     QUAL_STACK_REJECTED,
 )
 from soxspipe.commonutils.rectified_spectrum_file import (
@@ -48,7 +49,7 @@ if TYPE_CHECKING:
 
 IMAGE_NAMES = [FLUX_EXTNAME, ERR_EXTNAME, QUAL_EXTNAME]
 UNIT_IMAGE_NAMES = [FLUX_EXTNAME, ERR_EXTNAME]
-DEFINED_QUAL_BITS = QUAL_NO_DATA | QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE | QUAL_STACK_REJECTED
+DEFINED_QUAL_BITS = QUAL_NO_DATA | QUAL_MASKED_PIXEL | QUAL_STACK_REJECTED
 
 # THE WCS CARDS THAT EVERY IMAGE OF THE FILE SHARES, AND THE CARDS THAT MUST HAVE A GIVEN TEXT
 WCS_CARDS = ("CTYPE1", "CUNIT1", "CRPIX1", "CRVAL1", "CDELT1", "CTYPE2", "CUNIT2", "CRPIX2", "CRVAL2", "CDELT2")
@@ -96,7 +97,7 @@ def _value_findings(prefix: str, hdus: HDUList) -> list[Finding]:
     if not np.issubdtype(qual.dtype, np.integer):
         findings.append(fail(f"{prefix} has a QUAL image of type {qual.dtype}, it must be an integer image"))
     elif np.any(qual.astype(np.int64) & ~DEFINED_QUAL_BITS):
-        findings.append(fail(f"{prefix} has a QUAL value with a bit that is not defined (the bits are 1, 2, 4 and 8)"))
+        findings.append(fail(f"{prefix} has a QUAL value with a bit that is not defined (the bits are 1, 2 and 8)"))
     return findings
 
 
@@ -135,7 +136,7 @@ def _identity_findings(prefix: str, path: Path, hdus: HDUList, product: Phase3Pr
         findings.append(
             fail(
                 f"{prefix} has ORIGFILE {primary.get('ORIGFILE')!r}, it must be {name!r}, the file name with no "
-                f"{FAILED_SUFFIX} at the end of its stem"
+                f"{FAILED_SUFFIX} after its _ph3 stem"
             )
         )
     findings.extend(
@@ -169,13 +170,26 @@ def rectified_2d_findings(index: int, path: Path, product: Phase3Product) -> lis
     from astropy.io import fits
 
     prefix = f"ASSON{index}"
+    isLinkedAs2D = product.primary.get(f"ASSOC{index}") == PRODUCT_CATEGORY
     try:
-        with fits.open(path) as hdus:
-            if hdus[0].header.get("PRODCATG") != PRODUCT_CATEGORY:
+        hdus = fits.open(path)
+    except (OSError, ValueError):
+        return []
+    with hdus:
+        try:
+            prodcatg = hdus[0].header.get("PRODCATG")
+            if prodcatg != PRODUCT_CATEGORY and not isLinkedAs2D:
                 return []
-            findings, canReadImages = _structure_findings(prefix, hdus)
+            findings = []
+            if prodcatg != PRODUCT_CATEGORY:
+                findings.append(
+                    fail(f"{prefix} is linked as {PRODUCT_CATEGORY} but its PRODCATG is {prodcatg!r}, it must match")
+                )
+            structure, canReadImages = _structure_findings(prefix, hdus)
+            findings += structure
             if canReadImages:
                 findings += _value_findings(prefix, hdus) + _wcs_findings(prefix, hdus)
             return findings + _identity_findings(prefix, path, hdus, product)
-    except (OSError, ValueError):
-        return []
+        # ASTROPY RAISES A TYPEERROR WHEN THE DATA OF AN IMAGE IS CUT SHORT
+        except (OSError, ValueError, TypeError) as error:
+            return [fail(f"{prefix} cannot be read: {error}")]

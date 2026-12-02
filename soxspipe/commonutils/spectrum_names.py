@@ -23,6 +23,8 @@ SPECTRUM_ASCII_LABEL = "SPECTRUM_ASCII"
 # THE STEM THAT MARKS A PHASE 3 PRODUCT, AND THE SUFFIX A FAILED PRODUCT AND ITS ANCILLARY FILES ARE RENAMED WITH
 PHASE3_STEM_SUFFIX = "_ph3"
 FAILED_SUFFIX = "_FAILED"
+# THE `_ph3` STEM IN A FILE NAME: IT ENDS THE STEM OF THE PRODUCT, AND THE KIND TAG OF AN ANCILLARY FILE FOLLOWS IT
+_PHASE3_STEM_PATTERN = re.compile(rf"{PHASE3_STEM_SUFFIX}(?=[_.]|$)")
 
 # THE KIND TAGS OF THE RECTIFIED 2D SPECTRUM, ADDED TO THE `_ph3` STEM OF ITS PRODUCT (DY-2366)
 RECTIFIED_2D_SUFFIX = "_2D"
@@ -220,7 +222,10 @@ def mode_from_join_sof_name(sofName: str) -> str:
 
 
 def failed_file_name(fileName: str) -> str:
-    """*the name a file gets when its product fails the Phase 3 checker: ``_FAILED`` added to the end of its stem*
+    """*the name a file gets when its product fails the Phase 3 checker: ``_FAILED`` added after its ``_ph3`` stem*
+
+    Every file of a failed product shares the stem ``<ph3 stem>_FAILED`` (Dave, 2026-12-02, DY-2374), so
+    ``ancillary_file_names`` finds them under that stem.
 
     **Key Arguments:**
 
@@ -228,8 +233,12 @@ def failed_file_name(fileName: str) -> str:
 
     **Return:**
 
-    - ``failedName`` -- the name with ``_FAILED`` between the stem and the suffix, such as ``<ph3 stem>_FAILED.fits``
-      and ``<ph3 stem>_2D_FAILED.fits``
+    - ``failedName`` -- the name with ``_FAILED`` after the ``_ph3`` stem: ``<ph3 stem>_FAILED.fits``,
+      ``<ph3 stem>_FAILED_2D.fits`` and ``<ph3 stem>_FAILED_UVVIS_2D.fits``
+
+    **Raises:**
+
+    - ``ValueError`` -- if the name has no ``_ph3`` stem, or already has ``_FAILED`` after it
 
     **Usage:**
 
@@ -238,8 +247,13 @@ def failed_file_name(fileName: str) -> str:
     failedName = failed_file_name("SOXS_20260102T030405_STARE_ph3_2D.fits")
     ```
     """
-    stem, dot, suffix = fileName.rpartition(".")
-    return f"{stem}{FAILED_SUFFIX}{dot}{suffix}" if dot else f"{fileName}{FAILED_SUFFIX}"
+    match = _PHASE3_STEM_PATTERN.search(fileName)
+    if match is None or fileName[match.end() :].startswith(FAILED_SUFFIX):
+        raise ValueError(
+            f"The file name {fileName!r} has no {PHASE3_STEM_SUFFIX} stem that is not already {FAILED_SUFFIX}, "
+            "so it cannot be given a failed name."
+        )
+    return f"{fileName[: match.end()]}{FAILED_SUFFIX}{fileName[match.end() :]}"
 
 
 def original_file_name(fileName: str) -> str:
@@ -247,24 +261,24 @@ def original_file_name(fileName: str) -> str:
 
     **Key Arguments:**
 
-    - ``fileName`` -- the file name, which may end its stem in ``_FAILED``
+    - ``fileName`` -- the file name, which may have ``_FAILED`` after its ``_ph3`` stem
 
     **Return:**
 
-    - ``originalName`` -- the name without the ``_FAILED`` at the end of its stem, or ``fileName`` unchanged when the
-      stem does not end in ``_FAILED``
+    - ``originalName`` -- the name without the ``_FAILED`` that follows ``_ph3``, or ``fileName`` unchanged when it has
+      none
 
     **Usage:**
 
     ```python
     from soxspipe.commonutils.spectrum_names import original_file_name
-    originalName = original_file_name("SOXS_20260102T030405_STARE_ph3_FAILED.fits")
+    originalName = original_file_name("SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits")
     ```
     """
-    stem, dot, suffix = fileName.rpartition(".")
-    if not dot:
-        return fileName.removesuffix(FAILED_SUFFIX)
-    return f"{stem.removesuffix(FAILED_SUFFIX)}.{suffix}"
+    match = _PHASE3_STEM_PATTERN.search(fileName)
+    if match is None or not fileName[match.end() :].startswith(FAILED_SUFFIX):
+        return fileName
+    return f"{fileName[: match.end()]}{fileName[match.end() + len(FAILED_SUFFIX) :]}"
 
 
 def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
