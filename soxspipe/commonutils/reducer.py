@@ -1053,7 +1053,8 @@ def _run_in_spawn_pool(function, inputDicts, poolSize, log, **kwargs):
     Every round settles at least one input or ends the batch, and an input is run in isolation at most once, so the
     loop ends. When no input can start (for example a worker cannot unpickle ``function``), the remaining inputs fail
     with ``WORKER_START_MESSAGE``. When ``POOL_TIMEOUT_SECONDS`` passes, the workers are stopped and the unfinished
-    inputs fail with ``WORKER_TIMEOUT_MESSAGE``. An interrupt stops the workers and is raised again.
+    inputs fail with ``WORKER_TIMEOUT_MESSAGE``. Only an input that had started gets a timeout verdict. The others
+    are ``crashed`` and keep their interrupted marker. An interrupt stops the workers and is raised again.
 
     A SOF that is run again after a crash may meet partial products written by its first, killed run. The
     function must classify those itself, as ``_bulk_worker`` does with its ``FileExistsError`` handling.
@@ -1083,7 +1084,9 @@ def _run_in_spawn_pool(function, inputDicts, poolSize, log, **kwargs):
         task = _pool_task(function, inputDicts, log, kwargs, markerDirectory)
         while pending:
             if deadline - time.monotonic() <= 0:
-                resolved = {index: _timed_out_result(task, index) for index in pending}
+                resolved = {
+                    index: _timed_out_result(task, index, os.path.exists(task.marker_path(index))) for index in pending
+                }
                 unstarted = []
             else:
                 outcome = _run_pool_round(task, pending, poolSize, deadline - time.monotonic())
@@ -1108,14 +1111,13 @@ def _crashed_result(task, index):
     return _failed_result(task.inputDicts[index], WORKER_CRASH_MESSAGE)
 
 
-def _timed_out_result(task, index):
+def _timed_out_result(task, index, hasStarted):
     """*log and return the failure of an input that the batch deadline caught*
 
-    The timeout is a verdict only for an input whose worker started (it left its marker file). An input that never
-    started has no verdict, so its interrupted marker stays and the next run builds it.
+    The timeout is a verdict only for an input that ``hasStarted`` and ran until the deadline stopped it. Any other
+    input has no verdict, so its interrupted marker stays and the next run builds it.
     """
     task.log.error(f"{WORKER_TIMEOUT_MESSAGE} SOF: {task.inputDicts[index]['sof']}")
-    hasStarted = os.path.exists(task.marker_path(index))
     return _failed_result(task.inputDicts[index], WORKER_TIMEOUT_MESSAGE, crashed=not hasStarted)
 
 
@@ -1131,7 +1133,8 @@ def _settle_in_flight(task, inFlight, deadline):
     settled = {}
     for index in inFlight:
         if deadline - time.monotonic() <= 0:
-            settled[index] = _timed_out_result(task, index)
+            # THE START MARKER IS FROM THE BROKEN ROUND, WHERE ANOTHER WORKER'S CRASH ENDED THIS INPUT
+            settled[index] = _timed_out_result(task, index, hasStarted=False)
             continue
         outcome = _run_pool_round(task, [index], 1, deadline - time.monotonic())
         if index in outcome.resolved:
@@ -1207,7 +1210,7 @@ def _collect_round(executor, task, futures, unsubmitted, timeoutSeconds):
         settled = set(resolved) | set(inFlight) | set(unstarted)
         for index in futures.values():
             if index not in settled:
-                resolved[index] = _timed_out_result(task, index)
+                resolved[index] = _timed_out_result(task, index, os.path.exists(task.marker_path(index)))
     return _round_outcome(resolved, sorted(unstarted), sorted(inFlight))
 
 

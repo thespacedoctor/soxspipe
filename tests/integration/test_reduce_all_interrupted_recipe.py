@@ -407,14 +407,15 @@ def test_the_failure_results_mark_a_crash_and_not_a_timeout_of_a_started_worker(
     Path(task.marker_path(0)).touch()
 
     assert reducerModule._crashed_result(task, 0)["crashed"] is True
-    assert reducerModule._timed_out_result(task, 0)["crashed"] is False
+    assert reducerModule._timed_out_result(task, 0, hasStarted=True)["crashed"] is False
+    assert reducerModule._timed_out_result(task, 0, hasStarted=False)["crashed"] is True
     assert reducerModule._failed_result({"sof": "/w/a.sof"}, "start")["crashed"] is True
 
 
 def test_an_interrupted_sof_the_batch_deadline_never_started_keeps_its_marker_and_is_rebuilt_next_run(
     log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE: THE DEADLINE HAS PASSED BEFORE ANY WORKER STARTS, AND THE REAL POOL RUNNER SETTLES THE BATCH
+    # ARRANGE: THE DEADLINE HAS PASSED BEFORE ANY WORKER STARTS, SO THE TOP-LEVEL DEADLINE CHECK SETTLES THE BATCH
     reducerModule = import_module("soxspipe.commonutils.reducer")
     observed = _Observed()
     realPool = reducerModule._run_in_spawn_pool
@@ -467,3 +468,20 @@ def test_the_deadline_gives_a_verdict_only_to_an_input_that_had_started(tmp_path
     # ASSERT
     assert outcome.resolved[0]["crashed"] is False
     assert outcome.resolved[1]["crashed"] is True
+
+
+def test_inputs_left_over_from_a_broken_round_get_no_verdict_when_the_deadline_has_passed(tmp_path: Path) -> None:
+    # ARRANGE: TWO INPUTS WITH START MARKERS FROM THE BROKEN ROUND. THEY NEVER RAN ALONE
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    inputDicts = [{"sof": "/w/a.sof", "command": "c"}, {"sof": "/w/b.sof", "command": "c"}]
+    task = reducerModule._pool_task(
+        lambda: None, inputDicts, import_module("logging").getLogger("t"), {}, str(tmp_path)
+    )
+    for index in (0, 1):
+        Path(task.marker_path(index)).touch()
+
+    # ACT
+    settled = reducerModule._settle_in_flight(task, [0, 1], deadline=0)
+
+    # ASSERT
+    assert [settled[index]["crashed"] for index in (0, 1)] == [True, True]
