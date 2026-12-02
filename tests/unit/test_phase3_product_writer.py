@@ -155,3 +155,28 @@ def test_the_checker_failures_of_a_broken_product_are_listed(tmp_path: Path, log
     # ASSERT
     assert any("FLUXCAL" in message for message in failures)
     assert [f for f in check_phase3(path) if f.severity == FAILURE]
+
+
+def test_a_file_that_is_not_fits_under_the_name_of_the_product_is_not_replaced(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    target = tmp_path / "out" / product.name
+    target.parent.mkdir()
+    target.write_text("not a fits file")
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3CollisionError, match="already exists"):
+        _write(product, tmp_path, log)
+    assert target.read_text() == "not a fits file"
+
+
+def test_a_file_that_is_not_a_phase_3_product_cannot_be_renamed_failed(tmp_path: Path) -> None:
+    # ARRANGE
+    path = tmp_path / "VIS_SPECTRUM.fits"
+    path.write_bytes(b"")
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="not a Phase 3 product"):
+        reject_failed_product(path)

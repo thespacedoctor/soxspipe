@@ -149,3 +149,18 @@ def test_the_new_product_is_never_its_own_orphan(tmp_path: Path, log: object, co
 def test_no_connection_removes_nothing(tmp_path: Path) -> None:
     # ACT / ASSERT
     assert remove_orphan_products(None, str(tmp_path), None, NEW_NAME, {"SOXS.x"}) == []
+
+
+def test_a_retired_product_that_cannot_be_read_is_left_alone(tmp_path: Path, conn: sqlite3.Connection) -> None:
+    # ARRANGE
+    broken = tmp_path / "workspace" / JOIN_DIRECTORY / "SOXS_VIS_20260102T030405_STARE_ph3.fits"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("not a fits file")
+    _row(conn, OLD_SOF, broken.name, 0)
+
+    # ACT
+    removed = remove_orphan_products(conn, str(tmp_path / "workspace"), None, NEW_NAME, {"SOXS.x"})
+
+    # ASSERT
+    assert removed == []
+    assert broken.exists()
