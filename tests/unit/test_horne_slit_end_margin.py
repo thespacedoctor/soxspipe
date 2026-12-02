@@ -426,11 +426,11 @@ def test_the_window_check_names_only_the_narrow_order_and_the_fallback_order_whe
 def test_extract_measures_a_fractional_half_window_as_the_rows_it_builds(
     log: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE: A 3.75 ROW HALF-LENGTH BUILDS FLOOR(2 * 3.75 + 0.5) = 8 ROWS, 4 EACH SIDE, AND 4 * 0.3 ARCSEC
-    # MEETS THE 1.2 ARCSEC MARGIN
+    # ARRANGE: A 3.75 ROW HALF-LENGTH BUILDS FLOOR(2 * 3.75 + 0.5) = 8 ROWS, 4 EACH SIDE, AND 4 * 0.25 ARCSEC
+    # MEETS THE 1.0 ARCSEC MARGIN EXACTLY (3.75 * 0.25 WOULD FALL SHORT)
 
     # ACT
-    warnings = _extract_with_window(log, monkeypatch, slitHalfLength=3.75, rowArcsec=0.3, margin=1.2)
+    warnings = _extract_with_window(log, monkeypatch, slitHalfLength=3.75, rowArcsec=0.25, margin=1.0)
 
     # ASSERT
     assert warnings == []
