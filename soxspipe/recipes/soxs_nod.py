@@ -1042,9 +1042,7 @@ class soxs_nod(extraction_stacking, base_recipe):
 
             require_response_product_basis(responseFunctionPath)
 
-        from soxspipe.commonutils.order_join_levels import response_order_level_factors
-
-        self.orderLevelFactors = response_order_level_factors(responseFunctionPath, self.settings, arm, self.log)
+        self._read_order_level_factors(responseFunctionPath, arm)
 
         return master_flat, orderTablePath, responseFunctionPath
 
@@ -2082,7 +2080,10 @@ class soxs_nod(extraction_stacking, base_recipe):
             # THE "SKY" OF A NOD OR OFFSET DIFFERENCE IS THE OTHER NOD FRAME, SO THERE IS NO SKY MODEL TO CARRY
             carrySkyCounts=False,
             readNoise=self._extraction_read_noise(skySubtractedFrame),
-            # A STANDARD'S FLAT-FIELDED EXTRACTIONS MEASURE THE ORDER LEVELS; A SPECTRUM WITH A RESPONSE APPLIES THEM
+            # A STANDARD'S FLAT-FIELDED EXTRACTIONS MEASURE THE ORDER LEVELS; A SPECTRUM WITH A RESPONSE APPLIES THEM.
+            # EACH NOD POSITION (A-B, B-A) CORRECTS ITS OWN MERGE WITH THE FACTORS IT MEASURED ITSELF, WHILE THE
+            # RESPONSE STORES THE INVERSE-VARIANCE COMBINATION OF THE RATIOS OF ALL THE POSITIONS
+            # (combine_join_ratios), WHICH IS WHAT SCIENCE FRAMES APPLY
             measureOrderLevels=bool(self.generateReponseCurve and not notFlattened),
             orderLevelFactors=self.orderLevelFactors,
         )

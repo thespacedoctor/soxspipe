@@ -147,12 +147,31 @@ class join_ratio:
     @property
     def key(self) -> str:
         """*the join key,* ``"<red order>-<blue order>"``"""
-        return f"{self.redOrder}-{self.blueOrder}"
+        from soxspipe.commonutils.toolkit import order_join_key
+
+        return order_join_key(self.redOrder, self.blueOrder)
 
 
 def _unmeasured(redOrder: int, blueOrder: int, reason: str) -> join_ratio:
     """*a join ratio of 1.0 that could not be measured*"""
     return join_ratio(redOrder, blueOrder, 1.0, math.nan, reason)
+
+
+def unmeasured_join_ratios(orderJoins: Mapping[str, float] | None, reason: str) -> tuple[join_ratio, ...]:
+    """*a ratio of 1.0, not measured, for each join of a merge*
+
+    **Key Arguments:**
+
+    - ``orderJoins`` -- the joins of the merge, keyed ``"<red order>-<blue order>"`` in merge order, or *None*
+    - ``reason`` -- why no ratio was measured
+
+    **Return:**
+
+    - ``ratios`` -- one unmeasured ``join_ratio`` per join, empty when there is no join
+    """
+    from soxspipe.commonutils.toolkit import parse_order_join_key
+
+    return tuple(_unmeasured(*parse_order_join_key(key), reason) for key in (orderJoins or {}))
 
 
 @dataclass(frozen=True)
@@ -414,6 +433,7 @@ def correct_order_levels(
     levelSettings: order_level_settings | None,
     factors: Mapping[int, float] | None,
     log: Any,
+    arm: str = "",
 ) -> tuple[pd.DataFrame, tuple[join_ratio, ...]]:
     """*measure the join ratios of a standard and correct its orders, or apply the factors of a response*
 
@@ -426,6 +446,7 @@ def correct_order_levels(
     - ``factors`` -- the factor of each order, read from the response product, or *None*. Measured ratios take
       precedence
     - ``log`` -- logger
+    - ``arm`` -- the arm, named in the warnings. Default ``""``
 
     **Return:**
 
@@ -438,7 +459,8 @@ def correct_order_levels(
         try:
             chained = chain_order_factors(ratios, levelSettings.referenceOrder)
         except ValueError as error:
-            log.debug(f"The orders keep their levels: {error}")
+            # THE REFERENCE ORDER WAS NOT MERGED, OR THE JOINS DO NOT CHAIN: THE STANDARD'S ORDERS KEEP THEIR LEVELS
+            log.warning(f"The {arm} orders of the flux standard keep their levels before the merge: {error}")
             return extractedOrdersDF, ratios
         factors = {order: one.factor for order, one in chained.items()}
     elif factors:

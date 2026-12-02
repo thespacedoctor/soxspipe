@@ -135,7 +135,7 @@ def test_the_nod_and_offset_recipes_read_the_factors_of_the_response_they_locate
     # ASSERT: THE RECIPES CALL THIS HELPER WHERE THEY LOCATE THE RESPONSE
     assert factors == pytest.approx({4: 1 / 0.9, 1: 1.0, 3: 1.0})
     source = Path(import_module(recipeModule).__file__).read_text()
-    assert "self.orderLevelFactors = response_order_level_factors(responseFunctionPath" in source
+    assert "self._read_order_level_factors(responseFunctionPath, arm)" in source
 
 
 def test_a_response_made_before_the_correction_leaves_every_order_at_one_with_a_warning(

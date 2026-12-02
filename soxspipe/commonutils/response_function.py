@@ -148,6 +148,8 @@ class response_function:
     # THE JOIN RATIOS THE STANDARD'S FLAT-FIELDED EXTRACTIONS MEASURED, AND THE ORDER LEVELS BUILT FROM THEM (DY-2485)
     orderJoinRatios = ()
     orderLevels = None
+    # THE ORDER JOINS OF THE STANDARD'S MERGE, KEYED "<RED>-<BLUE>", OR None (SET BY __init__)
+    orderJoins = None
 
     def __init__(
         self,
@@ -470,22 +472,31 @@ class response_function:
     def _record_order_levels(self) -> None:
         """*combine the standard's join ratios into order levels and record their QCs (DY-2485)*
 
-        Sets ``self.orderLevels``, which stays *None* when the arm's correction is switched off or no join was
-        measured. A join that could not be measured logs a WARNING and its QC reads ``not measured``; the recipe does
-        not fail. Updates ``self.qc``.
+        Sets ``self.orderLevels``, which stays *None* only when the arm's correction is switched off. A join that could
+        not be measured logs a WARNING and its QC reads ``not measured``; the recipe does not fail. When the standard's
+        extractions measured no ratio at all, a WARNING says so and every join of its merge is stored at 1.0, so a
+        science frame that uses this response still finds the extensions. Updates ``self.qc``.
         """
         from soxspipe.commonutils.order_join_levels import (
             levels_from_ratios,
             order_levels_qc_rows,
             read_order_level_settings,
+            unmeasured_join_ratios,
         )
         from soxspipe.commonutils.toolkit import append_qc, utcnow_string
 
         levelSettings = read_order_level_settings(self.settings, self.arm)
-        if levelSettings is None or not self.orderJoinRatios:
+        if levelSettings is None:
             self.orderLevels = None
             return
-        self.orderLevels = levels_from_ratios(self.orderJoinRatios, levelSettings.referenceOrder, self.log)
+        ratios = self.orderJoinRatios
+        if not ratios:
+            self.log.warning(
+                f"No order join level ratio was measured on the {self.arm} flux standard, so every order keeps level "
+                "factor 1.0."
+            )
+            ratios = unmeasured_join_ratios(self.orderJoins, "no ratio was measured on the standard")
+        self.orderLevels = levels_from_ratios(ratios, levelSettings.referenceOrder, self.log)
         reductionDate = utcnow_string()
         for row in order_levels_qc_rows(self.orderLevels):
             self.qc = append_qc(

@@ -1285,9 +1285,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
 
             require_response_product_basis(responseFunctionPath)
 
-        from soxspipe.commonutils.order_join_levels import response_order_level_factors
-
-        self.orderLevelFactors = response_order_level_factors(responseFunctionPath, self.settings, arm, self.log)
+        self._read_order_level_factors(responseFunctionPath, arm)
 
         return orderTablePath, dispMap, twoDMap, responseFunctionPath
 

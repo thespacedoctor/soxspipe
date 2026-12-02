@@ -142,3 +142,19 @@ def test_extract_merges_the_corrected_orders_and_keeps_the_extraction_table_as_m
     # ASSERT: THE MERGE TOOK THE DOUBLED COUNTS, AND THE EXTRACTION TABLE IS AS MEASURED
     np.testing.assert_allclose(captured["mergeInput"]["extractedFluxOptimal"], [2.0, 6.0])
     np.testing.assert_allclose(extraction["extractedFluxOptimal"], [1.0, 2.0, 3.0])
+
+
+def test_a_standard_whose_reference_order_was_not_merged_keeps_its_levels_with_a_warning(log: object) -> None:
+    # ARRANGE: ORDER 3, THE VIS REFERENCE, IS MISSING FROM THE EXTRACTION
+    extractor = _extractor(log)
+    extractor.measureOrderLevels = True
+    orders = _vis_like_orders(redLevel=900.0)
+    orders = orders.loc[orders["order"].isin([4, 1])]
+
+    # ACT
+    corrected = extractor._level_corrected_orders(orders)
+
+    # ASSERT
+    assert corrected is orders
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert any("VIS" in message and "reference order 3" in message for message in warnings)

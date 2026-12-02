@@ -3098,6 +3098,7 @@ class horne_extraction(base_util):
             levelSettings,
             self.orderLevelFactors,
             self.log,
+            arm=self.arm,
         )
         return corrected
 

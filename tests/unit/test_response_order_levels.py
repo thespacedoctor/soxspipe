@@ -84,12 +84,62 @@ def test_an_arm_with_the_correction_switched_off_writes_no_order_levels(tmp_path
         assert [hdu.name for hdu in hdul] == ["PRIMARY", "RESPONSE"]
 
 
-def test_a_standard_that_measured_no_join_writes_no_order_levels(tmp_path: Path, log: object) -> None:
-    # ARRANGE
+def test_a_standard_with_no_joins_at_all_keeps_its_reference_order_at_one(tmp_path: Path, log: object) -> None:
+    # ARRANGE: A ONE-ORDER MERGE HAS NO JOIN
     response = _response(tmp_path, log, LEVEL_SETTINGS, ratios=())
+    response.orderJoins = None
 
     # ACT
     response._record_order_levels()
 
     # ASSERT
-    assert response.orderLevels is None
+    assert response.orderLevels.joins == ()
+    assert response.orderLevels.plain_factors() == {3: 1.0}
+
+
+def test_a_standard_that_measured_no_join_still_writes_every_join_at_one_with_a_warning(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE: THE STANDARD'S MERGE JOINED ORDERS 4-1, 1-3 AND 3-2, BUT NO EXTRACTION MEASURED A RATIO
+    response = _response(tmp_path, log, LEVEL_SETTINGS, ratios=())
+    response.orderJoins = {"4-1": 672.9, "1-3": 539.5, "3-2": 432.0}
+
+    # ACT
+    response._record_order_levels()
+    filePath = _write(response)
+
+    # ASSERT
+    with fits.open(filePath) as hdul:
+        assert [hdu.name for hdu in hdul] == ["PRIMARY", "RESPONSE", "ORDER_JOINS", "ORDER_LEVELS"]
+        joins = hdul["ORDER_JOINS"].data
+        assert [f"{r}-{b}" for r, b in zip(joins["RED_ORDER"], joins["BLUE_ORDER"], strict=True)] == [
+            "4-1",
+            "1-3",
+            "3-2",
+        ]
+        assert not joins["MEASURED"].any()
+        np.testing.assert_array_equal(joins["RATIO"], 1.0)
+    assert read_order_level_factors(filePath) == {1: 1.0, 2: 1.0, 3: 1.0, 4: 1.0}
+    rows = dict(zip(response.qc["qc_name"], response.qc["qc_value"], strict=True))
+    assert rows["N ORDER JOINS UNMEASURED"] == 3
+    assert rows["ORDER JOIN RATIO 4-1"] == "not measured"
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert any("no order join level ratio was measured" in message.lower() for message in warnings)
+
+
+def test_a_science_frame_with_an_all_unmeasured_response_does_not_call_it_old(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    from soxspipe.commonutils.order_join_levels import response_order_level_factors
+
+    response = _response(tmp_path, log, LEVEL_SETTINGS, ratios=())
+    response.orderJoins = {"4-1": 672.9}
+    response._record_order_levels()
+    filePath = _write(response)
+    log.messages.clear()
+
+    # ACT
+    factors = response_order_level_factors(filePath, LEVEL_SETTINGS, "VIS", log)
+
+    # ASSERT
+    assert factors == {4: 1.0, 1: 1.0}
+    assert not [message for level, message in log.messages if level == "warning"]
