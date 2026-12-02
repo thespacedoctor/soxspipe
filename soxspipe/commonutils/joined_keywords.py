@@ -54,7 +54,7 @@ from soxspipe.commonutils.wavelength_keywords import (
     SPEC_ERR_CARD,
     SPEC_RES_CARD,
     SPEC_SYE_CARD,
-    slit_key,
+    slit_width_arcsec,
 )
 
 if TYPE_CHECKING:
@@ -74,8 +74,6 @@ RAW_CATEGORY_PATTERN = re.compile(r"ESO PRO REC1 RAW(\d+) CATG")
 OBSERVATION_BLOCK_PATTERN = re.compile(r"OBID(\d+)")
 PROGRAMME_PATTERN = re.compile(r"PROGID(\d+)")
 
-# THE SLIT NAME OF A SOXS ARM, `SLIT<width in arcsec>`, ONCE THE NIR `JH` SUFFIX IS OFF
-SLIT_PATTERN = re.compile(r"SLIT(\d+(?:\.\d+)?)")
 ARCSEC_PER_DEGREE = 3600.0
 
 # THE CARDS OF THE JOINED SPECTRUM THAT HAVE A FIXED VALUE OR COME FROM THE JOINED ARRAY
@@ -322,10 +320,10 @@ def _raw_frame_cards(visHeader: Header, nirHeader: Header) -> Cards:
 def slit_width_deg(header: Header, kw: KeywordLookup, arm: str) -> float:
     """*the slit width of an arm in degrees, from its slit name, or raise a* ``JoinedKeywordError`` *for the arm*"""
     name = header.get(kw(f"SLIT_{arm}"))
-    match = SLIT_PATTERN.fullmatch(slit_key(name))
-    if match is None or float(match.group(1)) <= 0:
+    widthArcsec = slit_width_arcsec(name)
+    if widthArcsec is None:
         raise JoinedKeywordError(f"The {arm} slit name {name!r} gives no slit width, so APERTURE cannot be set.", arm)
-    return float(match.group(1)) / ARCSEC_PER_DEGREE
+    return widthArcsec / ARCSEC_PER_DEGREE
 
 
 def median_snr(joined: joined_spectrum) -> float | None:

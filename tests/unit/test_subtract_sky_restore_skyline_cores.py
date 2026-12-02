@@ -59,10 +59,15 @@ UNDER_FIT_PEAK_FRACTION = 0.8
 MIN_UNDER_FIT_LINES = 4
 
 
-def _clip_subtractor(log: Any, arm: str, restoreSetting: Any = _MISSING) -> subtract_sky:
+def _clip_subtractor(
+    log: Any, arm: str, restoreSetting: Any = _MISSING, slit: str | None = None, instrument: str = "soxs"
+) -> subtract_sky:
     subtractor = subtract_sky.__new__(subtract_sky)
     subtractor.log = log
     subtractor.arm = arm
+    subtractor.settings = {"instrument": instrument}
+    if slit is not None:
+        subtractor.slit = slit
     subtractor.ron = RON
     skySettings = {"percentile_rolling_window_size": 15, "noise_rolling_window_size": 45}
     if restoreSetting is not _MISSING:
@@ -236,6 +241,87 @@ def test_the_non_aggressive_path_does_not_restore_cores(log: Any) -> None:
     # ASSERT
     for order, before in zip(result, flaggedBefore, strict=True):
         assert order["flagged_object_clipped"].to_numpy().tolist() == before.tolist()
+
+
+@pytest.mark.parametrize("slit", ["SLIT0.5", "SLIT1.0", "SLIT1.5"])
+def test_soxs_vis_restores_cores_by_default_for_a_slit_of_1_5_arcsec_or_less(log: Any, slit: str) -> None:
+    # ARRANGE
+    subtractor = _clip_subtractor(log, "VIS", slit=slit)
+
+    # ACT
+    isOn = subtractor._restore_skyline_cores_enabled()
+
+    # ASSERT
+    assert isOn
+
+
+@pytest.mark.parametrize("slit", ["SLIT5.0", "SLIT1.6", "PINHOLE", "", "SLIT"])
+def test_soxs_vis_does_not_restore_cores_by_default_for_a_wide_or_unreadable_slit(log: Any, slit: str) -> None:
+    # ARRANGE
+    subtractor = _clip_subtractor(log, "VIS", slit=slit)
+
+    # ACT
+    isOn = subtractor._restore_skyline_cores_enabled()
+
+    # ASSERT
+    assert not isOn
+
+
+def test_soxs_vis_does_not_restore_cores_by_default_when_the_slit_is_unknown(log: Any) -> None:
+    # ARRANGE
+    subtractor = _clip_subtractor(log, "VIS")
+
+    # ACT
+    isOn = subtractor._restore_skyline_cores_enabled()
+
+    # ASSERT
+    assert not isOn
+
+
+def test_x_shooter_vis_does_not_restore_cores_by_default_for_a_narrow_slit(log: Any) -> None:
+    # ARRANGE
+    subtractor = _clip_subtractor(log, "VIS", slit="SLIT1.0", instrument="xsh")
+
+    # ACT
+    isOn = subtractor._restore_skyline_cores_enabled()
+
+    # ASSERT
+    assert not isOn
+
+
+@pytest.mark.parametrize(("restoreSetting", "slit"), [(False, "SLIT1.0"), (True, "SLIT5.0")])
+def test_an_explicit_vis_setting_wins_over_the_slit_width(log: Any, restoreSetting: bool, slit: str) -> None:
+    # ARRANGE
+    subtractor = _clip_subtractor(log, "VIS", restoreSetting, slit=slit)
+
+    # ACT
+    isOn = subtractor._restore_skyline_cores_enabled()
+
+    # ASSERT
+    assert isOn is restoreSetting
+
+
+@pytest.mark.parametrize("slit", ["SLIT0.9", "SLIT5.0", "SLIT5.0JH"])
+def test_nir_restores_cores_by_default_at_every_slit_width(log: Any, slit: str) -> None:
+    # ARRANGE
+    subtractor = _clip_subtractor(log, "NIR", slit=slit)
+
+    # ACT
+    isOn = subtractor._restore_skyline_cores_enabled()
+
+    # ASSERT
+    assert isOn
+
+
+def test_a_narrow_vis_slit_clears_skyline_flags_outside_the_object_by_default(log: Any) -> None:
+    # ARRANGE
+    orders = _flagged_orders(hasObject=True)
+
+    # ACT
+    result = _clip_subtractor(log, "VIS", slit="SLIT1.5").clip_object_slit_positions(orders, aggressive=True)
+
+    # ASSERT
+    assert not any((o["flagged_object_clipped"] & _outside_object(o) & _on_line(o)).any() for o in result)
 
 
 @pytest.mark.parametrize("badValue", ["False", "True", 0, 1, None])

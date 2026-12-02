@@ -93,6 +93,20 @@ def test_the_polynomial_wavelengths_take_the_ramp_back_off() -> None:
     np.testing.assert_allclose(recovered, polynomialNm, rtol=0, atol=1e-9)
 
 
+def test_a_negative_slope_reads_lower_beyond_the_joint_and_is_taken_back_off() -> None:
+    # ARRANGE: THE DY-2507 ORDER 14 RAMP, -0.001 A/NM BEYOND XE I 1438.496 NM
+    ramps = {14: order_end_ramp(1438.496, -0.001)}
+    polynomialNm = np.array([1436.0, 1438.496, 1451.496])
+
+    # ACT
+    correction = ramp_correction_angstrom([14, 14, 14], polynomialNm, ramps)
+    recovered = polynomial_wavelengths_nm([14, 14, 14], polynomialNm + correction / 10, ramps)
+
+    # ASSERT
+    np.testing.assert_allclose(correction, [0.0, 0.0, -0.013], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(recovered, polynomialNm, rtol=0, atol=1e-9)
+
+
 def test_the_cards_of_a_ramp_read_back_from_a_header() -> None:
     # ARRANGE
     header = fits.Header()

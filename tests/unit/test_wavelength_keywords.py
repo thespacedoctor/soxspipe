@@ -17,6 +17,7 @@ from astropy.io import fits
 from soxspipe.commonutils.detector_lookup import detector_lookup
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.commonutils.wavelength_keywords import (
+    slit_width_arcsec,
     spec_res_cards,
     wavelength_accuracy_cards,
     with_wavelength_keywords,
@@ -307,3 +308,26 @@ def test_the_cards_survive_a_strict_phase_3_write_with_their_comments_whole(tmp_
         assert written.comments[card] == header.comments[card]
     assert written["LAMNLIN"] == WAVE_NLINES
     assert written["SPEC_ERR"] == pytest.approx(WAVE_RMS_NM / math.sqrt(WAVE_NLINES), rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("slitName", "widthArcsec"),
+    [("SLIT1.0", 1.0), ("SLIT1.5", 1.5), (" SLIT5.0 ", 5.0), ("SLIT0.9JH", 0.9), ("SLIT5", 5.0)],
+)
+def test_slit_width_arcsec_reads_the_width_from_the_slit_name(slitName: str, widthArcsec: float) -> None:
+    # ACT
+    width = slit_width_arcsec(slitName)
+
+    # ASSERT
+    assert width == widthArcsec
+
+
+@pytest.mark.parametrize(
+    "slitName", [None, "", "SLIT", "PINHOLE", "SLIT0", "SLIT1.0X", "MULTPIN", 1.5, float("nan"), object()]
+)
+def test_slit_width_arcsec_is_none_for_a_name_without_a_positive_width(slitName: Any) -> None:
+    # ACT
+    width = slit_width_arcsec(slitName)
+
+    # ASSERT
+    assert width is None
