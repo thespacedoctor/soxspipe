@@ -10,7 +10,8 @@ order per arm keeps factor 1.0, and the factors of the other orders chain from i
 the factors of the standard's response product to their orders before the merge.
 
 A join whose ratio cannot be measured (no overlap, too few good pixels, or a ratio whose error is above the limit)
-takes the ratio 1.0, which is what the merge used before this correction.
+takes the ratio 1.0, which is what the merge used before this correction. A join with no data is logged at WARNING; a
+join whose measured ratio is too uncertain is logged at INFO (DY-2510).
 
 The module holds no recipe state: every function takes and returns numbers, arrays and tables.
 
@@ -26,6 +27,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 import numpy as np
@@ -120,6 +122,17 @@ def read_order_level_settings(settings: Mapping[str, Any], arm: str) -> order_le
     return levelSettings
 
 
+class join_reason_kind(Enum):
+    """*the kind of reason a join ratio was not measured*
+
+    - ``NO_DATA`` -- the overlap holds too little data to measure a ratio
+    - ``TOO_UNCERTAIN`` -- a ratio was measured, but its error is above ``max-ratio-error``
+    """
+
+    NO_DATA = "no data"
+    TOO_UNCERTAIN = "too uncertain"
+
+
 @dataclass(frozen=True)
 class join_ratio:
     """*the level of the red order of a join over that of its blue order, in their overlap*
@@ -131,6 +144,8 @@ class join_ratio:
     - ``ratio`` -- the ratio, 1.0 when it was not measured
     - ``error`` -- the error of the ratio, NaN when it was not measured
     - ``reason`` -- why the ratio was not measured, or *None* when it was
+    - ``reasonKind`` -- the ``join_reason_kind`` of the reason, or *None* when the ratio was measured or no kind was
+      given. A join without a kind is logged as one with no data
     """
 
     redOrder: int
@@ -138,6 +153,7 @@ class join_ratio:
     ratio: float
     error: float
     reason: str | None = None
+    reasonKind: join_reason_kind | None = None
 
     @property
     def is_measured(self) -> bool:
@@ -152,9 +168,9 @@ class join_ratio:
         return order_join_key(self.redOrder, self.blueOrder)
 
 
-def _unmeasured(redOrder: int, blueOrder: int, reason: str) -> join_ratio:
+def _unmeasured(redOrder: int, blueOrder: int, reason: str, reasonKind: join_reason_kind) -> join_ratio:
     """*a join ratio of 1.0 that could not be measured*"""
-    return join_ratio(redOrder, blueOrder, 1.0, math.nan, reason)
+    return join_ratio(redOrder, blueOrder, 1.0, math.nan, reason, reasonKind)
 
 
 def unmeasured_join_ratios(orderJoins: Mapping[str, float] | None, reason: str) -> tuple[join_ratio, ...]:
@@ -163,7 +179,7 @@ def unmeasured_join_ratios(orderJoins: Mapping[str, float] | None, reason: str) 
     **Key Arguments:**
 
     - ``orderJoins`` -- the joins of the merge, keyed ``"<red order>-<blue order>"`` in merge order, or *None*
-    - ``reason`` -- why no ratio was measured
+    - ``reason`` -- why no ratio was measured. Its kind is ``NO_DATA``
 
     **Return:**
 
@@ -171,7 +187,9 @@ def unmeasured_join_ratios(orderJoins: Mapping[str, float] | None, reason: str) 
     """
     from soxspipe.commonutils.toolkit import parse_order_join_key
 
-    return tuple(_unmeasured(*parse_order_join_key(key), reason) for key in (orderJoins or {}))
+    return tuple(
+        _unmeasured(*parse_order_join_key(key), reason, join_reason_kind.NO_DATA) for key in (orderJoins or {})
+    )
 
 
 @dataclass(frozen=True)
@@ -248,11 +266,11 @@ def measure_join_ratio(
       the bins (and at least 2) give a ratio, or when the error is above ``maxRatioError``
     """
     if not len(red.wavelength) or not len(blue.wavelength):
-        return _unmeasured(redOrder, blueOrder, "an order has no good pixels")
+        return _unmeasured(redOrder, blueOrder, "an order has no good pixels", join_reason_kind.NO_DATA)
     lower = max(red.wavelength.min(), blue.wavelength.min())
     upper = min(red.wavelength.max(), blue.wavelength.max())
     if not upper > lower:
-        return _unmeasured(redOrder, blueOrder, "the orders do not overlap")
+        return _unmeasured(redOrder, blueOrder, "the orders do not overlap", join_reason_kind.NO_DATA)
 
     edges = np.linspace(lower, upper, levelSettings.overlapBins + 1)
     edges[-1] = np.nextafter(upper, math.inf)
@@ -260,7 +278,10 @@ def measure_join_ratio(
     minBins = max(2, math.ceil(levelSettings.overlapBins / 2))
     if len(ratios) < minBins:
         return _unmeasured(
-            redOrder, blueOrder, f"{len(ratios)} of {levelSettings.overlapBins} overlap bins have good data"
+            redOrder,
+            blueOrder,
+            f"{len(ratios)} of {levelSettings.overlapBins} overlap bins have good data",
+            join_reason_kind.NO_DATA,
         )
 
     ratio = float(np.median(ratios))
@@ -271,6 +292,7 @@ def measure_join_ratio(
             redOrder,
             blueOrder,
             f"the ratio {ratio:.3f} has error {error:.3f}, above the limit {levelSettings.maxRatioError}",
+            join_reason_kind.TOO_UNCERTAIN,
         )
     return join_ratio(redOrder, blueOrder, ratio, error)
 
@@ -499,8 +521,10 @@ class order_levels:
 def levels_from_ratios(ratios: Sequence[join_ratio], referenceOrder: int, log: Any) -> order_levels:
     """*combine the measured join ratios of a standard and chain the order factors from the reference order*
 
-    Each join that could not be measured logs a WARNING that names it. When the reference order is not one of the
-    merged orders, every factor is 1.0 and a WARNING says so.
+    A join that has no data to measure a ratio (``NO_DATA``) logs a WARNING that names it. A join whose ratio was
+    measured with an error above the limit (``TOO_UNCERTAIN``) logs the same message at INFO, since most NIR overlaps
+    drift and would otherwise warn on every run. Either way the join takes the ratio 1.0. When the reference order is
+    not one of the merged orders, every factor is 1.0 and a WARNING says so.
 
     **Key Arguments:**
 
@@ -514,11 +538,16 @@ def levels_from_ratios(ratios: Sequence[join_ratio], referenceOrder: int, log: A
     """
     joins = combine_join_ratios(ratios)
     for one in joins:
-        if not one.is_measured:
-            log.warning(
-                f"The level ratio of order join {one.key} could not be measured on the flux standard ({one.reason}), "
-                "so the join takes the ratio 1.0."
-            )
+        if one.is_measured:
+            continue
+        message = (
+            f"The level ratio of order join {one.key} could not be measured on the flux standard ({one.reason}), "
+            "so the join takes the ratio 1.0."
+        )
+        if one.reasonKind is join_reason_kind.TOO_UNCERTAIN:
+            log.info(message)
+        else:
+            log.warning(message)
     try:
         factors = chain_order_factors(joins, referenceOrder)
     except ValueError as error:
