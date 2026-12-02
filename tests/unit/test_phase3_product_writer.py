@@ -182,7 +182,7 @@ def test_a_failing_product_is_renamed_failed_and_loses_its_preview(
     path = _write(product, tmp_path, log)
 
     # ACT
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     assert rejected.name == product.name.replace("_ph3.fits", "_ph3_FAILED.fits")
@@ -211,7 +211,7 @@ def test_a_failing_product_renames_its_2d_files_failed_with_it(tmp_path: Path, l
     contents = _write_2d_files(path)
 
     # ACT
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     folder = rejected.parent
@@ -231,7 +231,7 @@ def test_a_failing_product_leaves_the_files_that_are_not_its_ancillary_files_alo
     other = f"{path.stem}_notes.txt"
 
     # ACT
-    reject_failed_product(path)
+    reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     assert (path.parent / other).read_bytes() == contents[other]
@@ -246,7 +246,7 @@ def test_the_failed_rename_does_not_rewrite_the_header_of_the_product(
     before = path.read_bytes()
 
     # ACT
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     assert rejected.read_bytes() == before
@@ -260,7 +260,7 @@ def test_the_renamed_2d_files_are_found_under_the_failed_stem(tmp_path: Path, lo
     _write_2d_files(path)
 
     # ACT
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     found = ancillary_file_names(rejected.stem, os.listdir(rejected.parent))
@@ -280,7 +280,7 @@ def test_an_older_failed_file_stops_the_rename_before_any_file_changes(
 
     # ACT / ASSERT
     with pytest.raises(Phase3RenameError, match="already exists"):
-        reject_failed_product(path)
+        reject_failed_product(path, [tmp_path / "out"])
     assert sorted(os.listdir(path.parent)) == before
     assert older.read_bytes() == b"from an earlier failure"
     assert (path.parent / f"{path.stem}_2D.fits").read_bytes() == contents[f"{path.stem}_2D.fits"]
@@ -298,7 +298,7 @@ def test_an_older_failed_product_stops_the_rename_before_any_file_changes(
 
     # ACT / ASSERT
     with pytest.raises(Phase3RenameError, match="already exists"):
-        reject_failed_product(path)
+        reject_failed_product(path, [tmp_path / "out"])
     assert sorted(os.listdir(path.parent)) == before
 
 
@@ -315,7 +315,7 @@ def test_an_ancillary_file_that_is_a_symlink_stops_the_rename_before_any_file_ch
 
     # ACT / ASSERT
     with pytest.raises(Phase3RenameError, match="symbolic link"):
-        reject_failed_product(path)
+        reject_failed_product(path, [tmp_path / "out"])
     assert sorted(os.listdir(path.parent)) == before
     assert outside.read_bytes() == b"not part of the product"
 
@@ -339,7 +339,7 @@ def test_a_rename_that_fails_midway_puts_back_the_files_it_had_renamed(
 
     # ACT / ASSERT
     with pytest.raises(OSError, match="disk full"):
-        reject_failed_product(path)
+        reject_failed_product(path, [tmp_path / "out"])
     assert sorted(os.listdir(path.parent)) == before
     for name, content in contents.items():
         assert (path.parent / name).read_bytes() == content
@@ -353,7 +353,7 @@ def test_the_preview_is_not_deleted_when_the_rename_is_refused(tmp_path: Path, l
 
     # ACT
     with pytest.raises(Phase3RenameError):
-        reject_failed_product(path)
+        reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     assert (path.parent / f"{path.stem}_preview.png").is_file()
@@ -376,7 +376,7 @@ def test_a_preview_that_cannot_be_deleted_is_a_warning_and_the_failed_path_is_st
 
     # ACT
     with caplog.at_level("WARNING"):
-        rejected = reject_failed_product(path, logging.getLogger("reject-test"))
+        rejected = reject_failed_product(path, [tmp_path / "out"], logging.getLogger("reject-test"))
 
     # ASSERT
     assert rejected.name == path.name.replace("_ph3.fits", "_ph3_FAILED.fits")
@@ -405,7 +405,7 @@ def test_a_product_folder_that_is_a_symlink_stops_the_rename_before_any_file_cha
 
     # ACT / ASSERT
     with pytest.raises(Phase3RenameError, match="symbolic link"):
-        reject_failed_product(tmp_path / "ws" / "reduced" / "linked" / written.name, owners=owners)
+        reject_failed_product(tmp_path / "ws" / "reduced" / "linked" / written.name, owners)
     assert sorted(os.listdir(realFolder)) == before
 
 
@@ -420,7 +420,7 @@ def test_a_parent_of_the_product_folder_below_the_reduced_folder_that_is_a_symli
 
     # ACT / ASSERT
     with pytest.raises(Phase3RenameError, match="symbolic link"):
-        reject_failed_product(tmp_path / "ws" / "reduced" / "linked" / "night" / written.name, owners=owners)
+        reject_failed_product(tmp_path / "ws" / "reduced" / "linked" / "night" / written.name, owners)
     assert written.is_file()
 
 
@@ -434,11 +434,114 @@ def test_a_reduced_folder_that_is_a_symlink_to_the_session_does_not_stop_the_ren
     written, owners = _product_in_a_workspace_folder(tmp_path, log, kw, arms, tmp_path / "ws" / "reduced" / "night")
 
     # ACT
-    rejected = reject_failed_product(written, owners=owners)
+    rejected = reject_failed_product(written, owners)
 
     # ASSERT
     assert rejected.name.endswith("_ph3_FAILED.fits")
     assert rejected.is_file()
+
+
+def _tree_state(root: Path) -> dict[str, bytes | str]:
+    """Every path below ``root`` with its bytes, or its target for a link, so that any change shows."""
+    state: dict[str, bytes | str] = {}
+    for folder, folders, files in os.walk(root):
+        for name in folders + files:
+            path = Path(folder) / name
+            key = str(path.relative_to(root))
+            if path.is_symlink():
+                state[key] = f"-> {os.readlink(path)}"
+            else:
+                state[key] = path.read_bytes() if path.is_file() else b"<folder>"
+    return state
+
+
+def _plain_product_files(folder: Path, stem: str = "SOXS_20260102T030405_STARE_ph3") -> Path:
+    """Write a product and its preview and 2D files as plain bytes, and return the product path."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in (f"{stem}.fits", f"{stem}_preview.png", f"{stem}_2D.fits", f"{stem}_2D_NOSKYSUB.fits"):
+        (folder / name).write_bytes(name.encode())
+    return folder / f"{stem}.fits"
+
+
+def test_a_product_path_with_a_dotdot_behind_a_symlink_is_refused_and_no_file_changes(tmp_path: Path) -> None:
+    # ARRANGE: `lnk/..` IS `out`, NOT `reduced`, SO THE PATH NAMES A FILE OUTSIDE THE WORKSPACE
+    reduced = tmp_path / "ws" / "reduced"
+    reduced.mkdir(parents=True)
+    (tmp_path / "out" / "y").mkdir(parents=True)
+    (reduced / "lnk").symlink_to(tmp_path / "out" / "y", target_is_directory=True)
+    realProduct = _plain_product_files(tmp_path / "out" / "x")
+    _plain_product_files(reduced / "x")
+    before = _tree_state(tmp_path)
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match=r"\.\."):
+        reject_failed_product(reduced / "lnk" / ".." / "x" / realProduct.name, [reduced])
+    assert _tree_state(tmp_path) == before
+
+
+def test_a_product_placed_directly_in_the_owner_folder_is_renamed(tmp_path: Path) -> None:
+    # ARRANGE
+    reduced = tmp_path / "ws" / "reduced"
+    product = _plain_product_files(reduced)
+
+    # ACT
+    rejected = reject_failed_product(product, [reduced])
+
+    # ASSERT
+    assert rejected == reduced / product.name.replace("_ph3.fits", "_ph3_FAILED.fits")
+    assert rejected.read_bytes() == product.name.encode()
+    assert not product.exists()
+
+
+def test_a_relative_product_path_is_renamed_and_returned_as_an_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    reduced = tmp_path / "ws" / "reduced"
+    product = _plain_product_files(reduced / "night")
+    monkeypatch.chdir(tmp_path / "ws")
+
+    # ACT
+    rejected = reject_failed_product(Path("reduced") / "night" / product.name, [Path("reduced")])
+
+    # ASSERT
+    assert rejected == reduced / "night" / product.name.replace("_ph3.fits", "_ph3_FAILED.fits")
+    assert rejected.is_file()
+    assert not product.exists()
+
+
+def test_a_symlink_below_the_reduced_folder_that_points_outside_every_owner_is_refused(tmp_path: Path) -> None:
+    # ARRANGE
+    reduced = tmp_path / "ws" / "reduced"
+    reduced.mkdir(parents=True)
+    product = _plain_product_files(tmp_path / "elsewhere")
+    (reduced / "escape").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    before = _tree_state(tmp_path)
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError):
+        reject_failed_product(reduced / "escape" / product.name, [reduced])
+    assert _tree_state(tmp_path) == before
+
+
+def test_a_joined_product_in_a_symlinked_folder_is_refused_and_no_file_changes(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    realFolder = tmp_path / "ws" / "reduced" / "real"
+    (tmp_path / "ws" / "reduced" / "linked").parent.mkdir(parents=True)
+    (tmp_path / "ws" / "reduced" / "linked").symlink_to(realFolder, target_is_directory=True)
+    product = build_joined_product(arms["VIS"], arms["NIR"], shipped_join_settings(), "STARE", kw)
+    written = write_phase3_product(
+        product, realFolder, log, pipeline_settings(tmp_path), rectified=_rectified_sources(tmp_path, ("VIS", "NIR"))
+    )
+    assert len(ancillary_file_names(written.stem, os.listdir(realFolder))) == 5
+    before = _tree_state(tmp_path)
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match="symbolic link"):
+        reject_failed_product(tmp_path / "ws" / "reduced" / "linked" / written.name, [tmp_path / "ws" / "reduced"])
+    assert _tree_state(tmp_path) == before
 
 
 def test_a_product_folder_outside_the_reduced_folders_stops_the_rename(
@@ -449,7 +552,7 @@ def test_a_product_folder_outside_the_reduced_folders_stops_the_rename(
 
     # ACT / ASSERT
     with pytest.raises(Phase3RenameError, match="reduced folder"):
-        reject_failed_product(written, owners=[tmp_path / "ws" / "reduced"])
+        reject_failed_product(written, [tmp_path / "ws" / "reduced"])
     assert written.is_file()
 
 
@@ -461,7 +564,7 @@ def test_the_renamed_product_has_no_origfile_failure_from_the_checker(
     path = _write(product, tmp_path, log)
 
     # ACT
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     assert not [f for f in check_phase3(rejected) if "ORIGFILE" in f.message]
@@ -503,7 +606,7 @@ def test_a_file_that_is_not_a_phase_3_product_cannot_be_renamed_failed(tmp_path:
 
     # ACT / ASSERT
     with pytest.raises(ValueError, match="not a Phase 3 product"):
-        reject_failed_product(path)
+        reject_failed_product(path, [tmp_path])
 
 
 def _rectified_sources(tmp_path: Path, arms: tuple[str, ...], isStare: bool = True) -> list[rectified_source]:
@@ -591,7 +694,7 @@ def test_a_joined_product_that_fails_the_checker_has_every_file_renamed_to_the_f
     assert failures_of(path, [arms["VIS"].path, arms["NIR"].path])
 
     # ACT
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     expected = {
@@ -613,7 +716,7 @@ def test_the_renamed_files_of_a_failed_joined_product_are_found_under_the_failed
     path = _write_with_2d(product, tmp_path, log, _rectified_sources(tmp_path, ("VIS", "NIR")))
 
     # ACT
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     found = ancillary_file_names(rejected.stem, os.listdir(rejected.parent))

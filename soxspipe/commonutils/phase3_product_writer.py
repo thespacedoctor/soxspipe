@@ -230,14 +230,14 @@ def _check_folder_has_no_links(folder: Path, owners: Iterable[Path]) -> None:
 
     The owner folders themselves may be links: the ``reduced`` folder of a workspace is a link to that of its session.
     The folder is followed from the owner down by its own name, so a link between the owner and the product folder, or
-    the product folder itself, is found. The resolved folder must also lie below an owner (``path_within``).
+    the product folder itself, is found. The resolved folder must also lie below an owner (``path_within``). The folder
+    is used as it is given: it must be absolute and have no ``..`` part, because the caller works on the same path.
 
     **Raises:**
 
     - ``Phase3RenameError`` -- if the folder is below no owner, resolves outside the owners, or has a link below its
       owner. Nothing has been changed
     """
-    folder = Path(os.path.abspath(folder))
     owners = [Path(os.path.abspath(owner)) for owner in owners]
     owner = next((owner for owner in owners if folder.is_relative_to(owner)), None)
     if owner is None or path_within(folder, owners) is None:
@@ -304,7 +304,7 @@ def _rename_all(pairs: list[tuple[Path, Path]]) -> None:
 
 
 def reject_failed_product(
-    productPath: str | Path, log: logging.Logger | None = None, owners: Iterable[str | Path] | None = None
+    productPath: str | Path, owners: Iterable[str | Path], log: logging.Logger | None = None
 ) -> Path:
     """*rename a failing product and its ancillary files ``_FAILED``, and delete its preview*
 
@@ -321,9 +321,9 @@ def reject_failed_product(
     **Key Arguments:**
 
     - ``productPath`` -- the path of the written ``_ph3.fits`` product
+    - ``owners`` -- the ``reduced`` folders of the workspace (see ``join_product_rows.reduced_folders``). The product
+      folder must lie below one of them with no symbolic link between
     - ``log`` -- the logger that names a preview that cannot be deleted. Default *None*, the logger of this module
-    - ``owners`` -- the ``reduced`` folders of the workspace (see ``join_product_rows.reduced_folders``). When given,
-      the product folder must lie below one of them with no symbolic link between. Default *None*, no check
 
     **Return:**
 
@@ -333,22 +333,27 @@ def reject_failed_product(
     **Raises:**
 
     - ``ValueError`` -- if the file is not a ``_ph3`` product, or is one that is already ``_FAILED``. Nothing is renamed
-    - ``Phase3RenameError`` -- if a file or the product folder is a symbolic link, the folder is outside ``owners``, or
-      a new name is taken. Nothing is renamed
+    - ``Phase3RenameError`` -- if the path has a ``..`` part, a file or the product folder is a symbolic link, the
+      folder is outside ``owners``, or a new name is taken. Nothing is renamed
     - ``OSError`` -- if a rename fails. The files renamed before it are put back
 
     **Usage:**
 
     ```python
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, reduced_folders(rootDir, session))
     ```
     """
     path = Path(productPath)
     stem = path.stem
     if stem.endswith(FAILED_SUFFIX) or not stem.endswith(PHASE3_STEM_SUFFIX):
         raise ValueError(f"The file {path.name!r} is not a Phase 3 product that can be renamed {FAILED_SUFFIX}.")
-    if owners is not None:
-        _check_folder_has_no_links(path.parent, [Path(owner) for owner in owners])
+    if ".." in path.parts:
+        raise Phase3RenameError(
+            f"The path {str(path)!r} has a '..' part, which can lead out of the workspace behind a symbolic link, so "
+            "the failed product is not renamed."
+        )
+    path = path.absolute()
+    _check_folder_has_no_links(path.parent, [Path(owner) for owner in owners])
     pairs, previews = _rename_pairs(path)
     _rename_all(pairs)
     for preview in previews:

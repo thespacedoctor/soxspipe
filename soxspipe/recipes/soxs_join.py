@@ -264,7 +264,7 @@ class soxs_join(base_recipe):
         """*rename a failing product* ``_FAILED``, *and name the new file, or say that the rename was refused*"""
         try:
             owners = reduced_folders(self.workspaceRootPath, self.currentSession)
-            return reject_failed_product(path, self.log, owners).name
+            return reject_failed_product(path, owners, self.log).name
         except Phase3RenameError as error:
             return f"{path.name} (not renamed: {error} {path.name} is still on disk although it failed, remove it)"
 

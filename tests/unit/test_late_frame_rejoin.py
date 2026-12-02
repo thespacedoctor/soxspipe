@@ -586,7 +586,7 @@ def test_a_rejoin_removes_the_failed_set_of_a_joined_product_and_the_next_failur
     folder = root / "reduced" / "product"
     for name in JOINED_NAMES:
         (folder / name).write_text("stale")
-    reject_failed_product(folder / f"{PH3_STEM}.fits")
+    reject_failed_product(folder / f"{PH3_STEM}.fits", [root / "reduced"])
     assert {path.name for path in folder.iterdir()} == FAILED_JOINED_NAMES
 
     # ACT: THE REJOIN LISTS THE STALE FILES AND DELETES THEM
@@ -598,6 +598,6 @@ def test_a_rejoin_removes_the_failed_set_of_a_joined_product_and_the_next_failur
     assert list(folder.iterdir()) == []
     for name in JOINED_NAMES:
         (folder / name).write_text("rejoined")
-    rejected = reject_failed_product(folder / f"{PH3_STEM}.fits")
+    rejected = reject_failed_product(folder / f"{PH3_STEM}.fits", [root / "reduced"])
     assert rejected.name == f"{PH3_STEM}_FAILED.fits"
     assert {path.name for path in folder.iterdir()} == FAILED_JOINED_NAMES
