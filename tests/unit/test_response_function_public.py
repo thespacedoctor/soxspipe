@@ -434,6 +434,25 @@ def test_get_builds_empty_qc_and_product_tables_when_none_are_passed(
     assert list(products.columns) == list(product_table().columns)
 
 
+def test_get_writes_an_efficiency_table_whose_wavelength_is_marked_as_air(
+    tmp_path: Path,
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real efficiency write carries the air-wavelength UCD on its WAVE column (DY-2256)."""
+    # ARRANGE
+    response = _build_real_nir_response(tmp_path, log, monkeypatch)
+
+    # ACT
+    response.get()
+
+    # ASSERT
+    with fits.open(tmp_path / "products" / "SYNTHETIC_EFFICIENCY.fits") as hdus:
+        header = hdus[1].header
+        assert header["TTYPE1"] == "WAVE"
+        assert header["TUCD1"] == "em.wl;obs.atmos"
+
+
 def test_plot_response_curve_closes_only_its_own_figure(tmp_path: Path, log: object) -> None:
     """A figure the caller has open survives the QC plot, and the QC figure itself is closed."""
     import matplotlib.pyplot as plt

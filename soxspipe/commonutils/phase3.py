@@ -12,10 +12,14 @@ Date Created
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    import pandas as pd
+    from astropy.io import fits
     from astropy.io.fits import Header
+    from astropy.table import Table
 
 PER_ARM_MODE = "per-arm"
 JOINED_MODE = "joined"
@@ -430,15 +434,15 @@ def _set_identification_cards(header, filePath):
     set_header_card(header, "REFERENC", "", "Reference publication")
 
 
-def _tables_to_hdus(log, settings, tables, dropCards=()):
+def _tables_to_hdus(
+    tables: Sequence[Table | pd.DataFrame], kw: Callable[[str], str], dropCards: Iterable[str] = ()
+) -> list[fits.BinTableHDU]:
     """*convert tables to FITS binary table HDUs, each without the cards in ``dropCards``, with air-wavelength UCDs*"""
     from astropy.io import fits
     from astropy.table import Table
 
     from soxspipe.commonutils.air_wavelength import mark_air_wavelength_columns
-    from soxspipe.commonutils.keyword_lookup import keyword_lookup
 
-    kw = keyword_lookup(log=log, settings=settings).get
     hdus = []
     for table in tables:
         if not isinstance(table, Table):
@@ -487,17 +491,20 @@ def write_fits_table_to_disk(log, settings, header, tables, filePath, qc=None, p
     from astropy.io import fits
 
     from soxspipe.commonutils.atomic_fits import write_hdulist_atomically
+    from soxspipe.commonutils.keyword_lookup import keyword_lookup
 
     if phase3 is None and (extname or strict):
         raise ValueError("write_fits_table_to_disk: extname and strict need phase3")
 
+    # ONE KEYWORD LOOKUP PER WRITE, FOR THE AIR-WAVELENGTH UCD OF EVERY TABLE
+    kw = keyword_lookup(log=log, settings=settings).get
     if phase3 is not None:
-        tableExensions, header = _phase3_parts(log, settings, header, tables, filePath, qc, phase3, extname, strict)
+        tableExensions, header = _phase3_parts(log, settings, header, tables, filePath, qc, phase3, extname, strict, kw)
     else:
         if qc is not None:
             # ADD QC METRICS TO HEADER
             add_qc_to_header(header, qc)
-        tableExensions = _tables_to_hdus(log, settings, tables)
+        tableExensions = _tables_to_hdus(tables, kw)
         header = basic_header_scrubbing(log, settings, header)
         header = sort_keywords(log, header)
 
@@ -509,13 +516,13 @@ def write_fits_table_to_disk(log, settings, header, tables, filePath, qc=None, p
     log.debug("completed the ``write_fits_table_to_disk`` method")
 
 
-def _phase3_parts(log, settings, header, tables, filePath, qc, mode, extname, strict):
+def _phase3_parts(log, settings, header, tables, filePath, qc, mode, extname, strict, kw):
     """*build the table HDUs and primary header of a Phase 3 product, validated when ``strict``*
 
     The caller's QC rows are added after the scrub, so a joined product keeps them while it drops the QC cards that
     came from the arm header.
     """
-    tableExensions = _tables_to_hdus(log, settings, tables, dropCards=TABLE_DROPPED_CARDS)
+    tableExensions = _tables_to_hdus(tables, kw, dropCards=TABLE_DROPPED_CARDS)
     if extname and tableExensions:
         tableExensions[0].name = extname
 

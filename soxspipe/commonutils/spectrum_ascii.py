@@ -13,10 +13,15 @@ Date Created
 : November 19, 2026
 """
 
+from __future__ import annotations
+
 import os
-from typing import Any
+from typing import TYPE_CHECKING
 
 import pandas as pd
+
+if TYPE_CHECKING:
+    from astropy.table import Table
 
 from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL
 
@@ -61,7 +66,7 @@ def write_ascii_spectrum(sourceFitsPath: str, asciiPath: str) -> None:
     write_angstrom_ascii(table, asciiPath)
 
 
-def write_angstrom_ascii(table: Any, asciiPath: str) -> None:
+def write_angstrom_ascii(table: Table, asciiPath: str) -> None:
     """*write a spectrum table, with ``WAVE`` in nm, to an ASCII file with ``WAVE`` in Angstrom*
 
     The first line of the file is a comment that says the wavelengths are in air. Any comments the table already
@@ -71,6 +76,13 @@ def write_angstrom_ascii(table: Any, asciiPath: str) -> None:
 
     - ``table`` -- the astropy table of the spectrum, with a ``WAVE`` column in nm
     - ``asciiPath`` -- the path to the ASCII file. An existing file is replaced
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_ascii import write_angstrom_ascii
+    write_angstrom_ascii(stackedSpectrum, "/path/to/STEM_SPECTRUM_NOTFLAT.txt")
+    ```
     """
     table = table.copy()
     table["WAVE"] = table["WAVE"] * NM_TO_ANGSTROM

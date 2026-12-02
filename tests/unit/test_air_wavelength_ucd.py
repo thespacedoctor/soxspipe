@@ -16,15 +16,20 @@ from astropy.io import ascii as astropy_ascii
 from astropy.io import fits
 from astropy.table import Table
 
+from soxspipe.commonutils import air_wavelength
 from soxspipe.commonutils.air_wavelength import AIR_WAVELENGTH_COLUMNS, mark_air_wavelength_columns
 from soxspipe.commonutils.create_dispersion_map import create_dispersion_map
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
-from soxspipe.commonutils.phase3 import PER_ARM_MODE, write_fits_table_to_disk
+from soxspipe.commonutils.phase3 import JOINED_MODE, PER_ARM_MODE, write_fits_table_to_disk
 from soxspipe.commonutils.response_function import response_function
 from soxspipe.commonutils.spectrum_ascii import write_ascii_spectrum
 from soxspipe.recipes import soxs_nod
-from tests.factories import instrument_header, pipeline_settings, product_table, qc_table
-from tests.unit.test_extraction_stacking import _recipe, _spectrum
+from tests.factories import instrument_header, pipeline_settings, product_table, qc_table, response_product_fits
+from tests.factories.flux_calibration import KEYWORDS as FLUX_CALIBRATION_KEYWORDS
+from tests.factories.flux_calibration import bare_flux_calibration
+from tests.factories.joined_keywords import joined_product_file
+from tests.factories.phase3_products import phase3_spectrum_file
+from tests.factories.stacking_recipes import stacking_recipe, stacking_spectrum
 
 pytestmark = pytest.mark.unit
 
@@ -236,13 +241,13 @@ def test_marking_names_the_wavelength_columns_of_any_position(log: Any) -> None:
 
 @pytest.fixture
 def nod(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    return _recipe(soxs_nod, log, tmp_path, monkeypatch, "")
+    return stacking_recipe(soxs_nod, log, tmp_path, monkeypatch, "")
 
 
 @pytest.mark.parametrize("notFlattened", [False, True], ids=["flattened", "not-flattened"])
 def test_the_stacked_spectrum_marks_its_wavelength_as_air(nod: Any, notFlattened: bool) -> None:
     # ACT
-    _, filePath = nod.stack_extractions([_spectrum(10.0), _spectrum(20.0)], notFlattened=notFlattened)
+    _, filePath = nod.stack_extractions([stacking_spectrum(10.0), stacking_spectrum(20.0)], notFlattened=notFlattened)
 
     # ASSERT
     assert _column_ucds(Path(filePath))["WAVE"] == AIR_UCD
@@ -250,7 +255,7 @@ def test_the_stacked_spectrum_marks_its_wavelength_as_air(nod: Any, notFlattened
 
 def test_the_not_flattened_stack_ascii_says_air_and_keeps_its_columns(nod: Any) -> None:
     # ACT
-    _, filePath = nod.stack_extractions([_spectrum(10.0), _spectrum(20.0)], notFlattened=True)
+    _, filePath = nod.stack_extractions([stacking_spectrum(10.0), stacking_spectrum(20.0)], notFlattened=True)
 
     # ASSERT
     asciiPath = Path(filePath.replace(".fits", ".txt"))
@@ -285,6 +290,42 @@ def test_the_ascii_spectrum_says_its_wavelengths_are_in_air(tmp_path: Path) -> N
     assert list(readBack["WAVE"]) == [5000.0, 5000.2]
     assert list(readBack["FLUX_COUNTS"]) == [20.0, 40.0]
     assert list(readBack["SNR"]) == [5.0, 5.0]
+
+
+# THE FLUX-CALIBRATED SPECTRUM
+
+
+def test_the_flux_calibration_marks_the_calibrated_spectrum_wavelength_as_air(tmp_path: Path, log: Any) -> None:
+    # ARRANGE: THE REAL CALIBRATION, WITH THE KEYWORDS THE NIR ARM NEEDS
+    merged = pd.DataFrame(
+        {
+            "WAVE": [500.0, 600.0, 700.0],
+            "FLUX_COUNTS": [10.0, 20.0, 30.0],
+            "ERR_COUNTS": [1.0, 2.0, 3.0],
+            "SNR": [10.0, 10.0, 10.0],
+        }
+    )
+    calibration = bare_flux_calibration(
+        log=log,
+        settings=pipeline_settings(tmp_path),
+        responseFunction=str(response_product_fits(tmp_path / "RESP.fits")),
+        extractedSpectrum=merged,
+        exptime=10.0,
+        airmass=1.0,
+        extinctionPath="",
+        arm="NIR",
+        header=fits.Header({"DATE-OBS": "2024-01-02T03:04:05"}),
+        recipeName="soxs-stare",
+        sofName="SYNTHETIC",
+        productDir=str(tmp_path),
+        kw=FLUX_CALIBRATION_KEYWORDS.__getitem__,
+    )
+
+    # ACT
+    filePath, _ = calibration.calibrate()
+
+    # ASSERT
+    assert _column_ucds(Path(filePath))["WAVE"] == AIR_UCD
 
 
 # THE RESPONSE FUNCTION
@@ -383,3 +424,60 @@ def test_the_line_table_data_are_the_bytes_table_write_gives(tmp_path: Path, log
         assert written[1].data.tobytes() == reference[1].data.tobytes()
         assert written[1].columns.names == reference[1].columns.names
         assert written[1].columns.formats == reference[1].columns.formats
+
+
+# THE PHASE 3 AND JOINED PRODUCTS
+
+
+def _extension_cards(path: Path) -> dict[str, tuple[Any, str]]:
+    """*the cards of the first table extension, without the checksums, which follow the content*"""
+    with fits.open(path) as hdus:
+        return {
+            card.keyword: (card.value, card.comment)
+            for card in hdus[1].header.cards
+            if card.keyword not in ("CHECKSUM", "DATASUM")
+        }
+
+
+def _write_with_and_without_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: Any
+) -> tuple[dict[str, tuple[Any, str]], dict[str, tuple[Any, str]]]:
+    marked = _extension_cards(write(tmp_path / "marked" / "SYNTHETIC_ph3.fits"))
+    monkeypatch.setattr(air_wavelength, "mark_air_wavelength_columns", lambda hdu, kw: None)
+    unmarked = _extension_cards(write(tmp_path / "unmarked" / "SYNTHETIC_ph3.fits"))
+    return marked, unmarked
+
+
+@pytest.mark.parametrize("mode", [PER_ARM_MODE, JOINED_MODE])
+def test_the_marker_leaves_a_phase3_product_as_it_was(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    # ARRANGE
+    def write(path: Path) -> Path:
+        path.parent.mkdir()
+        return phase3_spectrum_file(path, log, mode=mode)
+
+    # ACT
+    marked, unmarked = _write_with_and_without_the_marker(tmp_path, monkeypatch, write)
+
+    # ASSERT: THE PROJECTION SETS ITS OWN TUCD OF WAVE, SO THE MARKER ADDS NOTHING
+    assert marked == unmarked
+    assert AIR_UCD in [value for value, _ in marked.values()]
+
+
+def test_the_marker_adds_only_the_wave_ucd_to_a_joined_bin_table(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE JOINED BIN TABLE SETS NO COLUMN UCDS OF ITS OWN
+    def write(path: Path) -> Path:
+        path.parent.mkdir()
+        return joined_product_file(path, log)
+
+    # ACT
+    marked, unmarked = _write_with_and_without_the_marker(tmp_path, monkeypatch, write)
+
+    # ASSERT
+    added = {keyword: card for keyword, card in marked.items() if keyword not in unmarked}
+    waveIndex = next(keyword for keyword, (value, _) in unmarked.items() if value == "WAVE")[len("TTYPE") :]
+    assert added == {f"TUCD{waveIndex}": (AIR_UCD, "Air wavelength")}
+    assert {keyword: card for keyword, card in marked.items() if keyword in unmarked} == unmarked

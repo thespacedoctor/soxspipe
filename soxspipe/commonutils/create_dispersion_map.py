@@ -2045,7 +2045,7 @@ class create_dispersion_map:
 
         return goodAndClippedLines, goodLinesTable
 
-    def _write_line_table(self, table, filePath):
+    def _write_line_table(self, table: "Table", filePath: str) -> None:
         """*write a line table to a FITS file, with its wavelength column marked as air (DY-2256)*"""
         from astropy.io import fits
 

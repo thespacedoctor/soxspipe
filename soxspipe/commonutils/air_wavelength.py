@@ -15,7 +15,11 @@ Date Created
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from astropy.io import fits
 
 # THE NAMES OF THE WAVELENGTH COLUMNS OF THE PRODUCT TABLES: SPECTRA AND RESPONSE CURVES (WAVE), EXTRACTED ORDERS
 # (wavelengthMean, wavelength_shifted) AND THE DISPERSION-SOLUTION LINE TABLES (wavelength)
@@ -23,7 +27,7 @@ AIR_WAVELENGTH_COLUMNS = frozenset({"WAVE", "wavelength", "wavelengthMean", "wav
 AIR_WAVELENGTH_COMMENT = "Air wavelength"
 
 
-def mark_air_wavelength_columns(hdu: Any, kw: Any) -> None:
+def mark_air_wavelength_columns(hdu: fits.BinTableHDU, kw: Callable[[str], str]) -> None:
     """*set ``TUCDn`` to the air-wavelength UCD on each wavelength column of a binary table HDU*
 
     A column that already has a ``TUCDn`` keeps it, so a writer that sets its own column cards (the Phase 3
