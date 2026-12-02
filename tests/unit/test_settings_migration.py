@@ -41,6 +41,8 @@ STARTING_KNOT_PATHS = {
 RAMP_SLOPE_PATHS = {
     order: f"soxs-spat-solution/nir/wavelength-ramps/orders/{order}/slope-angstrom-per-nm" for order in (13, 14)
 }
+RAMP_JOINT_PATHS = {order: f"soxs-spat-solution/nir/wavelength-ramps/orders/{order}/joint-nm" for order in (13, 14)}
+NIR_SSOL_DETECTION_PATH = "soxs-spat-solution/nir/pinhole-detection-thres-sigma"
 
 
 def _shipped_defaults(instrument: str) -> dict[str, Any]:
@@ -390,13 +392,40 @@ def test_the_soxs_registry_supersedes_the_own_correction_orders_default_of_order
     assert registry[path] == ([10, 11], [10, 11, 12], "DY-2498")
 
 
-def test_the_soxs_registry_supersedes_the_dy2473_ramp_slopes_of_orders_13_and_14() -> None:
+def _registry_chain(path: str) -> list[tuple[Any, Any, str]]:
+    """*the (old, new, ticket) entries of one registry path, in the order they are applied*"""
+    return [(item.old, item.new, item.ticket) for item in superseded_defaults("soxs") if item.path == path]
+
+
+def test_the_soxs_registry_chains_the_ramp_slopes_of_orders_13_and_14_from_dy2473_to_dy2507() -> None:
+    # ACT
+    chains = {order: _registry_chain(RAMP_SLOPE_PATHS[order]) for order in (13, 14)}
+
+    # ASSERT
+    assert chains[13] == [(0.040, 0.010, "DY-2503"), (0.010, 0.009, "DY-2507")]
+    assert chains[14] == [(0.016, 0.002, "DY-2503"), (0.002, -0.001, "DY-2507")]
+    assert _value_at(_shipped_defaults("soxs"), RAMP_SLOPE_PATHS[13]) == 0.009
+    assert _value_at(_shipped_defaults("soxs"), RAMP_SLOPE_PATHS[14]) == -0.001
+
+
+def test_the_soxs_registry_moves_the_order_14_ramp_joint_to_xe_i_1438_496_nm_and_keeps_the_order_13_joint() -> None:
+    # ACT
+    chains = {order: _registry_chain(RAMP_JOINT_PATHS[order]) for order in (13, 14)}
+
+    # ASSERT
+    assert chains[13] == []
+    assert chains[14] == [(1436.499, 1438.496, "DY-2507")]
+    assert _value_at(_shipped_defaults("soxs"), RAMP_JOINT_PATHS[13]) == 1549.097
+    assert _value_at(_shipped_defaults("soxs"), RAMP_JOINT_PATHS[14]) == 1438.496
+
+
+def test_the_soxs_registry_lowers_the_nir_spatial_solution_detection_threshold_from_5_to_3_sigma() -> None:
     # ACT
     registry = {item.path: (item.old, item.new, item.ticket) for item in superseded_defaults("soxs")}
 
     # ASSERT
-    assert registry[RAMP_SLOPE_PATHS[13]] == (0.040, 0.010, "DY-2503")
-    assert registry[RAMP_SLOPE_PATHS[14]] == (0.016, 0.002, "DY-2503")
+    assert registry[NIR_SSOL_DETECTION_PATH] == (5, 3, "DY-2507")
+    assert _value_at(_shipped_defaults("soxs"), NIR_SSOL_DETECTION_PATH) == 3
 
 
 def test_the_xsh_registry_may_be_empty() -> None:
@@ -583,10 +612,54 @@ def test_old_ramp_slopes_are_migrated_to_the_refit_slopes_and_a_user_slope_stays
     # ACT
     migrate_session_settings(yamlPath, "soxs", log)
 
-    # ASSERT
+    # ASSERT: THE DY-2473 SLOPE RUNS THROUGH THE DY-2503 VALUE TO THE DY-2507 VALUE
     migrated = yaml.safe_load(yamlPath.read_text())
-    assert _value_at(migrated, RAMP_SLOPE_PATHS[13]) == 0.010
+    assert _value_at(migrated, RAMP_SLOPE_PATHS[13]) == 0.009
     assert _value_at(migrated, RAMP_SLOPE_PATHS[14]) == 0.030
+
+
+def test_the_dy2503_ramps_are_migrated_to_the_dy2507_ramps_and_a_user_joint_stays(log: Any, tmp_path: Path) -> None:
+    # ARRANGE: ONE SESSION HOLDS THE DY-2503 DEFAULTS, THE OTHER AN ORDER 14 JOINT THE USER CHOSE
+    oldSettings = _shipped_defaults("soxs")
+    _set_at(oldSettings, RAMP_SLOPE_PATHS[13], 0.010)
+    _set_at(oldSettings, RAMP_SLOPE_PATHS[14], 0.002)
+    _set_at(oldSettings, RAMP_JOINT_PATHS[14], 1436.499)
+    oldPath = _write_yaml(tmp_path / "old.yaml", oldSettings)
+    userSettings = _shipped_defaults("soxs")
+    _set_at(userSettings, RAMP_JOINT_PATHS[14], 1440.0)
+    userPath = _write_yaml(tmp_path / "user.yaml", userSettings)
+
+    # ACT
+    migrate_session_settings(oldPath, "soxs", log)
+    migrate_session_settings(userPath, "soxs", log)
+
+    # ASSERT
+    old = yaml.safe_load(oldPath.read_text())
+    assert _value_at(old, RAMP_SLOPE_PATHS[13]) == 0.009
+    assert _value_at(old, RAMP_SLOPE_PATHS[14]) == -0.001
+    assert _value_at(old, RAMP_JOINT_PATHS[14]) == 1438.496
+    assert _value_at(old, RAMP_JOINT_PATHS[13]) == 1549.097
+    assert _value_at(yaml.safe_load(userPath.read_text()), RAMP_JOINT_PATHS[14]) == 1440.0
+
+
+def test_an_old_nir_spatial_solution_detection_threshold_is_migrated_and_a_user_threshold_stays(
+    log: Any, tmp_path: Path
+) -> None:
+    # ARRANGE: ONE SESSION HOLDS THE OLD DEFAULT, THE OTHER A THRESHOLD THE USER CHOSE
+    oldSettings = _shipped_defaults("soxs")
+    _set_at(oldSettings, NIR_SSOL_DETECTION_PATH, 5)
+    oldPath = _write_yaml(tmp_path / "old.yaml", oldSettings)
+    userSettings = _shipped_defaults("soxs")
+    _set_at(userSettings, NIR_SSOL_DETECTION_PATH, 4)
+    userPath = _write_yaml(tmp_path / "user.yaml", userSettings)
+
+    # ACT
+    migrate_session_settings(oldPath, "soxs", log)
+    migrate_session_settings(userPath, "soxs", log)
+
+    # ASSERT
+    assert _value_at(yaml.safe_load(oldPath.read_text()), NIR_SSOL_DETECTION_PATH) == 3
+    assert _value_at(yaml.safe_load(userPath.read_text()), NIR_SSOL_DETECTION_PATH) == 4
 
 
 def test_a_key_the_defaults_no_longer_have_stays_in_the_file(log: Any, tmp_path: Path) -> None:
