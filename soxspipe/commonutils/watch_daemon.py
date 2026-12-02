@@ -15,6 +15,10 @@ The daemon starts in the workspace directory where you ran `soxspipe watch start
 
 There is no lock between two `watch start` commands that run at the same moment. One soxspipe process per
 workspace is the supported use (DY-1129), so that race is not handled.
+
+A SIGTERM that reaches the child while the new interpreter starts, before `main` installs its early handler,
+kills it with the default action and leaves the pid file. `watch status` and `watch start` then treat the file
+as stale. The window is the interpreter start-up only.
 """
 
 import contextlib
@@ -25,6 +29,8 @@ import sys
 
 WATCH_CHILD_ENV = "SOXSPIPE_WATCH_DAEMON_CHILD"
 DAEMON_UMASK = 0o002
+# THE LARGEST VALUE A pid_t HOLDS; A LARGER NUMBER MAKES os.kill RAISE OverflowError
+MAX_PID = 2**31 - 1
 
 
 def is_watch_child():
@@ -55,9 +61,12 @@ def _read_pid(pidFile):
             content = handle.read().strip()
     except FileNotFoundError:
         return None
-    if not content.isdigit() or int(content) <= 0:
+    if not (content.isascii() and content.isdigit()):
         return None
-    return int(content)
+    pid = int(content)
+    if pid <= 0 or pid > MAX_PID:
+        return None
+    return pid
 
 
 def _process_state(pid):
@@ -106,9 +115,12 @@ def _write_pid_file(pidFile, pid):
     - ``pid`` -- the pid to record
     """
     temporaryFile = f"{pidFile}.{os.getpid()}.tmp"
-    with open(temporaryFile, "w") as handle:
-        handle.write(f"{pid}\n")
-    os.replace(temporaryFile, pidFile)
+    try:
+        with open(temporaryFile, "w") as handle:
+            handle.write(f"{pid}\n")
+        os.replace(temporaryFile, pidFile)
+    finally:
+        _remove_if_present(temporaryFile)
 
 
 def _remove_if_present(path):

@@ -208,6 +208,7 @@ def test_start_launches_a_real_detached_process_that_stops_cleanly(tmp_path: Pat
             if reapedPid:
                 break
             time.sleep(0.05)
+        _ensure_gone(pid)
 
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
@@ -512,7 +513,7 @@ def test_the_launch_command_runs_python_in_isolated_path_mode() -> None:
     assert cl_utils.WATCH_DAEMON_COMMAND[:3] == [sys.executable, "-P", "-c"]
 
 
-@pytest.mark.parametrize("content", ["", "abc", "0", "-5", "12x", "\n"])
+@pytest.mark.parametrize("content", ["", "abc", "0", "-5", "12x", "\n", "\u00b2", "99999999999999999999999"])
 def test_status_treats_an_invalid_pid_file_as_stale(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], content: str
 ) -> None:
@@ -542,7 +543,7 @@ def test_start_replaces_an_invalid_pid_file(
     assert Path(daemon.pidFile).read_text().strip() == str(fakePopen.nextPid)
 
 
-@pytest.mark.parametrize("content", ["0", "-1", "abc", ""])
+@pytest.mark.parametrize("content", ["0", "-1", "abc", "", "99999999999999999999999"])
 def test_stop_never_signals_an_invalid_pid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], content: str
 ) -> None:
@@ -687,3 +688,20 @@ def test_the_early_handler_removes_its_own_pid_file_and_exits(tmp_path: Path, mo
 
     assert error.value.code == 0
     assert not pidFile.exists()
+
+
+def test_a_failed_pid_write_leaves_no_temporary_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the final rename fails, the temporary pid file is removed."""
+    pidDirectory = tmp_path / "pid"
+    pidDirectory.mkdir()
+    pidFile = pidDirectory / "daemon.pid"
+
+    def refuse(source: str, target: str) -> None:
+        raise OSError("rename refused")
+
+    monkeypatch.setattr(watch_daemon.os, "replace", refuse)
+
+    with pytest.raises(OSError, match="rename refused"):
+        watch_daemon._write_pid_file(str(pidFile), 1234)
+
+    assert list(pidDirectory.iterdir()) == []
