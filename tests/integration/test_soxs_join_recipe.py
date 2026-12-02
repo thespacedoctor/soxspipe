@@ -223,6 +223,26 @@ def test_a_failed_product_takes_the_2d_files_beside_it_along_with_the_failed_nam
     )
 
 
+def test_a_product_that_fails_again_beside_an_earlier_failed_set_reports_the_checker_and_the_refusal(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE: A GOOD RUN, THE FILES OF AN EARLIER FAILURE BESIDE IT, THEN THE SAME OBSERVATION FAILING AGAIN
+    _write_arm(workspace, "VIS")
+    productPath, _ = _run(log, workspace, arms=("VIS",))
+    earlier = Path(productPath).with_name(f"{Path(productPath).stem}_FAILED.fits")
+    earlier.write_bytes(b"from an earlier failure")
+    _write_arm(workspace, "VIS", TEXPTIME=99999.0)
+
+    # ACT
+    with pytest.raises(JoinFailedError) as error:
+        _run(log, workspace, arms=("VIS",))
+
+    # ASSERT
+    assert "TEXPTIME" in str(error.value)
+    assert "already exists" in str(error.value)
+    assert earlier.read_bytes() == b"from an earlier failure"
+
+
 def test_a_product_of_another_observation_under_the_same_name_fails_the_sof_and_stays_as_it_was(
     log: Any, workspace: Path
 ) -> None:
