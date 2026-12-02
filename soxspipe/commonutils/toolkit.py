@@ -3861,7 +3861,7 @@ def _align_all_na_columns(tables):
     return aligned
 
 
-def _keep_qc_counts_as_integers(tables):
+def _keep_qc_counts_as_integers(tables: list["pd.DataFrame"]) -> list["pd.DataFrame"]:
     """*give a ``qc_value`` column of mixed integer and float tables the ``object`` dtype, so a count stays an integer*
 
     ``pd.concat`` turns an integer column and a float column into one float column, and a count such as a bad-pixel
@@ -3878,18 +3878,18 @@ def _keep_qc_counts_as_integers(tables):
     """
     import pandas as pd
 
-    holders = [table for table in tables if QC_VALUE_COLUMN in table.columns]
-    dtypes = [table[QC_VALUE_COLUMN].dtype for table in holders]
+    qcTables = [table for table in tables if QC_VALUE_COLUMN in table.columns]
+    dtypes = [table[QC_VALUE_COLUMN].dtype for table in qcTables]
     hasInteger = any(pd.api.types.is_integer_dtype(dtype) for dtype in dtypes)
     hasFloat = any(pd.api.types.is_float_dtype(dtype) for dtype in dtypes)
     if not (hasInteger and hasFloat):
         return tables
-    aligned = []
+    castTables = []
     for table in tables:
         if QC_VALUE_COLUMN in table.columns:
             table = table.assign(**{QC_VALUE_COLUMN: table[QC_VALUE_COLUMN].astype(object)})
-        aligned.append(table)
-    return aligned
+        castTables.append(table)
+    return castTables
 
 
 def concat_tables(tables, **concatKwargs):

@@ -2710,7 +2710,7 @@ class base_recipe:
         """
         import numpy as np
 
-        def render(x):
+        def render(x: object) -> object:
             if isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_)):
                 return str(int(x))
             if isinstance(x, (int, float)) or (
