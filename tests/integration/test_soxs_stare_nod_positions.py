@@ -78,6 +78,8 @@ def _recipe(
 
     class Extractor:
         slitEdgeOrders: list = []
+        # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+        joinRatios = ()
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
 
@@ -354,7 +356,7 @@ def test_the_not_flattened_extractions_are_combined_and_give_one_response_curve(
         return Table({"WAVE": [500.0]}), "notflat.fits" if notFlattened else "flat.fits"
 
     monkeypatch.setattr(recipe, "stack_extractions", stack_extractions)
-    monkeypatch.setattr(recipe, "_compute_response", lambda *args: responses.append(args) or "response failed")
+    monkeypatch.setattr(recipe, "_compute_response", lambda *args, **_: responses.append(args) or "response failed")
     monkeypatch.setattr(recipe, "_write_ascii_spectrum", lambda *args: None)
     monkeypatch.setattr(recipe, "_plot_merged_spectrum_qcs", lambda *args: None)
     allFrames = [synthetic_ccd(seed=1, prepared=True)]
@@ -378,7 +380,7 @@ def test_a_standard_that_spills_over_the_slit_edge_in_one_position_fails_the_rec
     recipe, _ = _recipe(log, tmp_path, monkeypatch)
     _standard(recipe)
     monkeypatch.setattr(recipe, "stack_extractions", lambda *_, **__: (Table({"WAVE": [500.0]}), "combined.fits"))
-    monkeypatch.setattr(recipe, "_compute_response", lambda *args: False)
+    monkeypatch.setattr(recipe, "_compute_response", lambda *args, **_: False)
     monkeypatch.setattr(recipe, "_write_ascii_spectrum", lambda *args: None)
     monkeypatch.setattr(recipe, "_plot_merged_spectrum_qcs", lambda *args: None)
     realExtract = recipe._extract_position
@@ -509,7 +511,7 @@ def test_a_standard_position_with_no_trace_makes_no_not_flattened_extraction_and
     recipe, extractions = _recipe(log, tmp_path, monkeypatch, fallbacks=("B",))
     _standard(recipe)
     combined = _record_combination(recipe, monkeypatch)
-    monkeypatch.setattr(recipe, "_compute_response", lambda *args: False)
+    monkeypatch.setattr(recipe, "_compute_response", lambda *args, **_: False)
 
     # ACT
     recipe._reduce_nod_positions(_stacks(), [], False, _tail_inputs())

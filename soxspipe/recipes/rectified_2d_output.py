@@ -71,6 +71,7 @@ class rectifying_host(Protocol):
     productDir: str
     filenameTemplate: str
     barycentricCorrection: barycentric_correction | None
+    orderLevelFactors: Mapping[int, float] | None
 
     def _is_science_spectrum(self) -> bool: ...
 
@@ -135,6 +136,9 @@ class rectified_2d_output:
     rectifiedCalibrator = None
     # THE OPEN REQUEST FOR THE NEXT FLAT-FIELDED EXTRACTION, OR None
     _rectify_request = None
+    # {ORDER: LEVEL FACTOR} OF THE RESPONSE PRODUCT, WHICH A SCIENCE EXTRACTION APPLIES BEFORE THE 1D ORDER MERGE AND
+    # THE SKY-SUBTRACTED 2D MERGE, OR None WHEN THERE IS NONE (DY-2485)
+    orderLevelFactors = None
 
     def _rectified_2d_wanted(self: rectifying_host) -> bool:
         """*whether the recipe makes a 2D spectrum: a SOXS science spectrum, with no ``--no-stack`` request*
@@ -202,7 +206,8 @@ class rectified_2d_output:
     ) -> RectifiedMergedSet | None:
         """*merge the rectified orders at the joins of the final 1D spectrum*
 
-        Joins that do not chain the rectified orders leave a warning and no 2D spectrum.
+        Joins that do not chain the rectified orders leave a warning and no 2D spectrum. The sky-subtracted orders
+        take the order-level factors of the response, as the 1D spectrum does (DY-2485).
 
         **Key Arguments:**
 
@@ -222,7 +227,7 @@ class rectified_2d_output:
             self.log.info("The 1D spectrum has no order joins, so there is no rectified 2D spectrum.")
             return None
         try:
-            return merge_extractions(extractions, orderJoins)
+            return merge_extractions(extractions, orderJoins, orderFactors=self.orderLevelFactors)
         except ValueError as error:
             self.log.warning(f"No rectified 2D spectrum was made: {error}")
             return None

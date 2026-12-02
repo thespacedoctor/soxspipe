@@ -103,6 +103,10 @@ class soxs_nod(extraction_stacking, base_recipe):
     # AN IMMUTABLE DEFAULT, REBOUND (NEVER MUTATED) WHEN NOTES ARE ADDED
     extractionNotes = ()
 
+    # THE ORDER-LEVEL JOIN RATIOS THAT THE FLAT-FIELDED EXTRACTIONS OF A STANDARD MEASURED SINCE THE LAST RESET, FOR ITS
+    # RESPONSE PRODUCT (DY-2485). AN IMMUTABLE DEFAULT, REBOUND (NEVER MUTATED) WHEN AN EXTRACTION ADDS RATIOS
+    orderJoinRatios = ()
+
     # {(locationSetIndex, slot): FlatPassHandoff} OF THE FLATTENED EXTRACTIONS, READ BY THE NOT-FLATTENED PASS OF THE
     # SAME DIFFERENCE (DY-1680). AN IMMUTABLE DEFAULT, REBOUND (NEVER MUTATED) WHEN A FLAT EXTRACTION RUNS
     # THE FLAT PASS OF A PAIR ALWAYS RUNS FIRST, AND A NEW FLAT PASS REPLACES ITS KEY BEFORE ITS NOT-FLAT PASS READS IT
@@ -1038,6 +1042,10 @@ class soxs_nod(extraction_stacking, base_recipe):
 
             require_response_product_basis(responseFunctionPath)
 
+        from soxspipe.commonutils.order_join_levels import response_order_level_factors
+
+        self.orderLevelFactors = response_order_level_factors(responseFunctionPath, self.settings, arm, self.log)
+
         return master_flat, orderTablePath, responseFunctionPath
 
     def _read_master_bias(self, kw, arm):
@@ -1304,6 +1312,8 @@ class soxs_nod(extraction_stacking, base_recipe):
 
         masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
+        # THE RESPONSE TAKES THE ORDER-LEVEL RATIOS OF THIS FLAT-FIELDED PASS ONLY (DY-2485)
+        self.orderJoinRatios = ()
         # THE 2D SPECTRUM IS THE A-B FRAME (OR THE COMBINED FRAME) OF THIS FIRST, FLAT-FIELDED PASS
         with self._rectifying_extractions(stackCounts) as keptExtractions:
             mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
@@ -1314,6 +1324,7 @@ class soxs_nod(extraction_stacking, base_recipe):
                 masterFlat=masterFlat,
                 shiftAndAdd=shiftAndAdd,
             )
+        joinRatios = self.orderJoinRatios
         # THE ORDERS ARE CUT AT THE JOINS THE 1D STACK USES BELOW: THOSE OF THE B-A EXTRACTION, OR THE A-B ONE'S WHEN
         # THE B-A EXTRACTION FOUND NO TRACE. THE A-B EXTRACTION ALONE DOES NOT KNOW THEM
         rectified = self._merge_rectified(keptExtractions(), orderJoins)
@@ -1364,6 +1375,7 @@ class soxs_nod(extraction_stacking, base_recipe):
                 airmass=mean_airmass([frame.header for frame in allFrameA + allFrameB], self.kw, self.log),
                 # THE MERGED SPECTRUM HOLDS THE SUMMED EXPOSURE TIME OF THE FRAMES, THE COUNTS ARE FOR ONE OF THEM
                 exptime=one_frame_exposure_time([frame.header for frame in (*allFrameA, *allFrameB)], self.kw),
+                orderJoinRatios=joinRatios,
             )
             self.qc, self.products, forceFailure = response.get()
             forceFailure = forceFailure or self.slitEdgeSpill
@@ -2023,9 +2035,10 @@ class soxs_nod(extraction_stacking, base_recipe):
     ):
         """*optimally extract one difference frame*
 
-        Sets ``self.qc`` and ``self.extractionNotes``. A flattened extraction stores its ``FlatPassHandoff`` in
-        ``self.flatPassHandoffs`` under ``extractionKey``; the not-flattened extraction with the same key reads it, so
-        it applies the flattened sky shifts instead of tuning its own (DY-1680).
+        Sets ``self.qc``, ``self.extractionNotes`` and ``self.orderJoinRatios`` (DY-2485). A flattened extraction
+        stores its ``FlatPassHandoff`` in ``self.flatPassHandoffs`` under ``extractionKey``; the not-flattened
+        extraction with the same key reads it, so it applies the flattened sky shifts instead of tuning its own
+        (DY-1680).
 
         **Key Arguments:**
 
@@ -2069,8 +2082,13 @@ class soxs_nod(extraction_stacking, base_recipe):
             # THE "SKY" OF A NOD OR OFFSET DIFFERENCE IS THE OTHER NOD FRAME, SO THERE IS NO SKY MODEL TO CARRY
             carrySkyCounts=False,
             readNoise=self._extraction_read_noise(skySubtractedFrame),
+            # A STANDARD'S FLAT-FIELDED EXTRACTIONS MEASURE THE ORDER LEVELS; A SPECTRUM WITH A RESPONSE APPLIES THEM
+            measureOrderLevels=bool(self.generateReponseCurve and not notFlattened),
+            orderLevelFactors=self.orderLevelFactors,
         )
         self.qc, theseProducts, mergedSpectrumDF, orderJoins, _ = optimalExtractor.extract()
+        if not notFlattened:
+            self.orderJoinRatios = (*self.orderJoinRatios, *optimalExtractor.joinRatios)
         # ONLY THE FLAT-FIELDED A-B (OR COMBINED) FRAME OF A STACKED PAIR GIVES THE 2D SPECTRUM, NOT THE B-A FRAME
         if not notFlattened and extractionKey[1] == "A":
             self._keep_requested_extraction(optimalExtractor, skySubtractedFrame)

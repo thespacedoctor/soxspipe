@@ -27,7 +27,7 @@ calibration (see ``flux_calibration.calibration_factors``).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
@@ -480,8 +480,37 @@ def mean_merged(merged: Sequence[RectifiedMerged], stepKms: float) -> RectifiedM
     )
 
 
+def scaled_orders(
+    orders: Mapping[int, RectifiedOrder], orderFactors: Mapping[int, float] | None
+) -> Mapping[int, RectifiedOrder]:
+    """*each rectified order with its flux times its order-level factor and its variance times the factor squared*
+
+    **Key Arguments:**
+
+    - ``orders`` -- the rectified order of each order number
+    - ``orderFactors`` -- the level factor of each order (DY-2485), or *None*. An order with no factor is unchanged
+
+    **Return:**
+
+    - ``scaled`` -- the orders, as given when there is no factor to apply
+    """
+    if not orderFactors:
+        return orders
+    return {
+        number: replace(
+            order, flux=order.flux * orderFactors[number], variance=order.variance * orderFactors[number] ** 2
+        )
+        if number in orderFactors
+        else order
+        for number, order in orders.items()
+    }
+
+
 def _mean_of_merged_orders(
-    extractions: Sequence[RectifiedExtraction], orderJoins: Mapping[str, float], imageSet: str
+    extractions: Sequence[RectifiedExtraction],
+    orderJoins: Mapping[str, float],
+    imageSet: str,
+    orderFactors: Mapping[int, float] | None = None,
 ) -> RectifiedMerged:
     """*merge the orders of one image set of every extraction at the joins, and take the mean of the extractions*
 
@@ -490,15 +519,21 @@ def _mean_of_merged_orders(
     - ``extractions`` -- the rectified orders of each stack
     - ``orderJoins`` -- the joins the 1D stack used
     - ``imageSet`` -- ``"skySubtracted"`` or ``"noSkySub"``, the attribute of an extraction that holds the orders
+    - ``orderFactors`` -- the order-level factors to apply before the merge (DY-2485), or *None*. Default *None*
     """
     return mean_merged(
-        [merge_extracted_orders(getattr(one, imageSet), orderJoins, one.stepKms) for one in extractions],
+        [
+            merge_extracted_orders(scaled_orders(getattr(one, imageSet), orderFactors), orderJoins, one.stepKms)
+            for one in extractions
+        ],
         extractions[0].stepKms,
     )
 
 
 def merge_extractions(
-    extractions: Sequence[RectifiedExtraction], orderJoins: Mapping[str, float]
+    extractions: Sequence[RectifiedExtraction],
+    orderJoins: Mapping[str, float],
+    orderFactors: Mapping[int, float] | None = None,
 ) -> RectifiedMergedSet:
     """*merge the rectified orders of each stack at the joins of the final 1D spectrum, and combine the stacks*
 
@@ -507,6 +542,8 @@ def merge_extractions(
     - ``extractions`` -- the rectified orders of each stack: one for a stare, nod or offset SOF, one for each nod
       position of a nodding SOF reduced as stare. They share a grid step and a slit step
     - ``orderJoins`` -- the joins the 1D stack used
+    - ``orderFactors`` -- the order-level factors of the response (DY-2485), applied to the sky-subtracted orders only,
+      as the 1D merge applies them to the object counts and not to the sky. Default *None*
 
     **Return:**
 
@@ -521,7 +558,7 @@ def merge_extractions(
     first = extractions[0]
     hasNoSkySub = all(one.noSkySub is not None for one in extractions)
     return RectifiedMergedSet(
-        skySubtracted=_mean_of_merged_orders(extractions, orderJoins, "skySubtracted"),
+        skySubtracted=_mean_of_merged_orders(extractions, orderJoins, "skySubtracted", orderFactors),
         noSkySub=_mean_of_merged_orders(extractions, orderJoins, "noSkySub") if hasNoSkySub else None,
         stepKms=first.stepKms,
         slitStepArcsec=first.slitStepArcsec,

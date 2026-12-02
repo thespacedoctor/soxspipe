@@ -178,6 +178,8 @@ class _FakeExtractor:
     slitEdgeOrders: list = []
     extractionNotes: list = []
     flatPassHandoff = None
+    # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+    joinRatios = ()
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs

@@ -100,6 +100,8 @@ def _patch_extractor(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]
 
     class RecordingExtractor:
         flatPassHandoff = None
+        # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+        joinRatios = ()
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
         noddingSequence = ""

@@ -229,6 +229,8 @@ def _extracting_nod_recipe(
 
     class StubExtractor:
         flatPassHandoff = None
+        # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+        joinRatios = ()
         noddingSequence = ""
         extractionNotes: tuple = ()
         slitEdgeOrders: list = []

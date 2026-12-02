@@ -160,6 +160,8 @@ def _recipe_with_merged_row(
         slitEdgeOrders: list = []
         extractionNotes: list = []
         flatPassHandoff = None
+        # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+        joinRatios = ()
         traceFallback = False
 
         def __init__(self, **kwargs: object) -> None:

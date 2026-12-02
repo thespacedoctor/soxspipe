@@ -92,6 +92,8 @@ def _patch_extraction_collaborators(
     joinSequence = joins or [{"10-11": 1}]
 
     class RecordingExtractor:
+        # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+        joinRatios = ()
         noddingSequence = ""
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
@@ -399,6 +401,8 @@ def test_save_single_frame_extractions_e712_comparison_controls_the_products_tab
         extractionNotes: list = []
         slitEdgeOrders: list = []
         flatPassHandoff = None
+        # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+        joinRatios = ()
 
         def __init__(self, **kwargs: object) -> None:
             productsSeen.append(kwargs["productsTable"])

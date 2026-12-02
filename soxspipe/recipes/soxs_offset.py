@@ -479,6 +479,10 @@ class soxs_offset(soxs_nod):
 
             require_response_product_basis(responseFunctionPath)
 
+        from soxspipe.commonutils.order_join_levels import response_order_level_factors
+
+        self.orderLevelFactors = response_order_level_factors(responseFunctionPath, self.settings, arm, self.log)
+
         return master_flat, orderTablePath, responseFunctionPath
 
     def _reduce_each_offset_cycle(

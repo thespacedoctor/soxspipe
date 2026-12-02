@@ -342,6 +342,12 @@ class horne_extraction(base_util):
     onTargetFrames = None
     # THE MASK OF THE MERGED BINS THAT NO PIXEL OVERLAPS, SET BY THE SOXS LOG-GRID MERGE FOR THE QUAL COLUMN (DY-2352)
     noDataBins = None
+    # TRUE FOR A FLUX STANDARD WHOSE FLAT-FIELDED EXTRACTION MEASURES THE ORDER-LEVEL RATIOS (DY-2485)
+    measureOrderLevels = False
+    # {ORDER: LEVEL FACTOR} FROM THE RESPONSE PRODUCT, APPLIED BEFORE THE MERGE, OR None (DY-2485)
+    orderLevelFactors = None
+    # THE ``join_ratio`` OF EACH JOIN THAT THIS EXTRACTION MEASURED, EMPTY WHEN IT MEASURED NONE (DY-2485)
+    joinRatios = ()
 
     def __init__(
         self,
@@ -369,6 +375,8 @@ class horne_extraction(base_util):
         carrySkyCounts=True,
         readNoise=None,
         onTargetFrames: Sequence[Any] | None = None,
+        measureOrderLevels: bool = False,
+        orderLevelFactors: Mapping[int, float] | None = None,
     ):
         from astropy import units as u
         from astropy.nddata import CCDData
@@ -403,6 +411,8 @@ class horne_extraction(base_util):
         self.carrySkyCounts = carrySkyCounts
         self.readNoise = readNoise
         self.onTargetFrames = onTargetFrames
+        self.measureOrderLevels = measureOrderLevels
+        self.orderLevelFactors = orderLevelFactors
 
         if notFlattened:
             self.notFlattened = "_NOTFLAT"
@@ -804,7 +814,8 @@ class horne_extraction(base_util):
         extractedOrdersDF = self._correct_wavelengths(extractedOrdersDF, arm)
         self._measure_telluric_shift(extractedOrdersDF, arm)
 
-        mergedSpectumDF, orderJoins = self.merge_extracted_orders(extractedOrdersDF)
+        # THE EXTRACTION TABLE IS WRITTEN AS MEASURED; THE MERGE TAKES THE LEVEL-CORRECTED ORDERS (DY-2485)
+        mergedSpectumDF, orderJoins = self.merge_extracted_orders(self._level_corrected_orders(extractedOrdersDF))
 
         self.qc = add_snr_efficiency_qcs(
             log=self.log,
@@ -3060,6 +3071,35 @@ class horne_extraction(base_util):
             orderJoins[order_join_key(red, blue)] = (blueMax + redMin) / 2.0
             orderGaps[order_join_key(red, blue)] = blueMax - redMin
         return orderJoins, orderGaps
+
+    def _level_corrected_orders(self, extractedOrdersDF: "pd.DataFrame") -> "pd.DataFrame":
+        """*the orders to merge, with each order's counts scaled by its level factor (DY-2485)*
+
+        A flux standard (``measureOrderLevels``) measures the ratio of each join and chains the factors from the
+        reference order of the ``order-join-levels`` settings; ``joinRatios`` keeps the ratios for the response. A
+        science extraction applies ``orderLevelFactors``. The not-flattened extraction is never corrected.
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- the extraction table
+
+        **Return:**
+
+        - ``orders`` -- a corrected copy of the table, or the table itself when there is nothing to apply
+        """
+        from soxspipe.commonutils.order_join_levels import correct_order_levels, read_order_level_settings
+
+        if self.notFlattened:
+            return extractedOrdersDF
+        levelSettings = read_order_level_settings(self.settings, self.arm) if self.measureOrderLevels else None
+        corrected, self.joinRatios = correct_order_levels(
+            extractedOrdersDF,
+            self._orders_red_to_blue(extractedOrdersDF),
+            levelSettings,
+            self.orderLevelFactors,
+            self.log,
+        )
+        return corrected
 
     def _uses_log_wavelength_grid(self) -> bool:
         """*whether the merge puts the spectrum on the fixed log-wavelength grid, which every SOXS arm does*

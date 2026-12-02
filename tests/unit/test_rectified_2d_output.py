@@ -517,3 +517,27 @@ def test_writing_inside_an_open_request_fails_loudly(tmp_path, log) -> None:
     # ACT, ASSERT
     with recipe._rectifying_extractions(None), pytest.raises(RuntimeError, match="open request"):
         recipe._write_rectified_2d_products(None)
+
+
+def test_the_order_level_factors_of_the_response_scale_the_sky_subtracted_orders_only(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE: THE RESPONSE GIVES THE RED ORDER 11 FACTOR 2 (DY-2485)
+    recipe = _Recipe(tmp_path, log)
+    kept = _extraction(recipe)
+    plain = recipe._merge_rectified([kept], JOINS)
+    recipe.orderLevelFactors = {11: 2.0, 10: 1.0}
+
+    # ACT
+    scaled = recipe._merge_rectified([kept], JOINS)
+
+    # ASSERT: ORDER 11 (RED OF THE CUT) IS DOUBLED, WITH ITS VARIANCE TIMES 4; ORDER 10 AND THE UNSUBTRACTED FRAME,
+    # WHICH HOLDS THE SKY, ARE NOT CHANGED
+    isRed = plain.skySubtracted.wavelength > plain.skySubtracted.joinWavelengths[0]
+    hasData = plain.skySubtracted.flux != 0
+    red, blue = hasData & isRed[np.newaxis, :], hasData & ~isRed[np.newaxis, :]
+    assert red.any() and blue.any()
+    np.testing.assert_allclose(scaled.skySubtracted.flux[red], 2.0 * plain.skySubtracted.flux[red])
+    np.testing.assert_allclose(scaled.skySubtracted.variance[red], 4.0 * plain.skySubtracted.variance[red])
+    np.testing.assert_allclose(scaled.skySubtracted.flux[blue], plain.skySubtracted.flux[blue])
+    np.testing.assert_allclose(scaled.noSkySub.flux, plain.noSkySub.flux)
