@@ -22,15 +22,13 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.join_arm_status import arm_qc_table, database_failure
-from soxspipe.commonutils.join_inputs import JoinInputError, load_arm, read_join_sof
+from soxspipe.commonutils.join_inputs import load_arm, read_join_sof
 from soxspipe.commonutils.join_product_rows import remove_orphan_products, set_product_row
 from soxspipe.commonutils.join_products import build_products
 from soxspipe.commonutils.join_settings import read_join_settings
-from soxspipe.commonutils.join_spectra import JoinError
-from soxspipe.commonutils.joined_keywords import JoinedKeywordError, indexed_values
+from soxspipe.commonutils.joined_keywords import indexed_values
 from soxspipe.commonutils.on_target_frames import PROVENANCE_PATTERN
 from soxspipe.commonutils.phase3_product_writer import (
-    Phase3CollisionError,
     failures_of,
     reject_failed_product,
     write_phase3_product,
@@ -58,8 +56,9 @@ class JoinFailedError(RuntimeError):
     """*the join SOF has no good arm, or a product that the Phase 3 checker fails*"""
 
 
-# THE FAILURES THAT FAIL THE SOF. THE RECIPE MARKS THE SOF FAILED IN THE DATABASE AND RAISES THEM UNCHANGED
-SOF_FAILURES = (JoinInputError, JoinError, JoinedKeywordError, Phase3CollisionError, JoinFailedError)
+# THE FAILURES THAT FAIL THE SOF: THE JOIN, KEYWORD, COLLISION AND INPUT ERRORS ARE ALL VALUE ERRORS, AND SO IS A HEADER
+# VALUE THAT THE WRITER REFUSES. THE RECIPE MARKS THE SOF FAILED IN THE DATABASE AND RAISES THEM UNCHANGED
+SOF_FAILURES = (ValueError, JoinFailedError)
 
 
 class soxs_join(base_recipe):

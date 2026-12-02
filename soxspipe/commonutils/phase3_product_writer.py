@@ -68,8 +68,8 @@ def write_phase3_product(product: phase3_product, directory: str | Path, log: An
 
     **Key Arguments:**
 
-    - ``product`` -- the ``phase3_product`` to write. Its header gets the ``ASSON1``, ``ASSOC1`` and ``ASSOM1`` cards
-      of the preview
+    - ``product`` -- the ``phase3_product`` to write. The file's header gets the ``ASSON1``, ``ASSOC1`` and ``ASSOM1``
+      cards of the preview, and the product is not changed
     - ``directory`` -- the folder of the product, which is made when it is not there
     - ``log`` -- the logger
     - ``settings`` -- the settings dictionary
@@ -81,7 +81,8 @@ def write_phase3_product(product: phase3_product, directory: str | Path, log: An
     **Raises:**
 
     - ``Phase3CollisionError`` -- if the file already exists with a different ``PROV1``. Nothing is written
-    - ``ValueError`` -- if a header value is over 68 characters, or the preview cannot be drawn
+    - ``ValueError`` -- if a header value is over 68 characters, or the preview cannot be drawn. A new preview is
+      deleted again
 
     **Usage:**
 
@@ -93,20 +94,27 @@ def write_phase3_product(product: phase3_product, directory: str | Path, log: An
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / product.name
     _check_no_collision(target, product)
-    preview = write_preview_png(product.projection, target, product.header)
+    isNew = not target.exists()
+    header = product.header.copy()
+    preview = write_preview_png(product.projection, target, header)
     for keyword, value in (("ASSON1", preview.name), ("ASSOC1", preview.category), ("ASSOM1", preview.md5)):
-        set_header_card(product.header, keyword, value, None)
-    write_fits_table_to_disk(
-        log=log,
-        settings=settings,
-        header=product.header,
-        tables=[product.table],
-        filePath=target,
-        qc=product.qc,
-        phase3=product.writerMode,
-        extname=EXTNAME,
-        strict=True,
-    )
+        set_header_card(header, keyword, value, None)
+    try:
+        write_fits_table_to_disk(
+            log=log,
+            settings=settings,
+            header=header,
+            tables=[product.table],
+            filePath=target,
+            qc=product.qc,
+            phase3=product.writerMode,
+            extname=EXTNAME,
+            strict=True,
+        )
+    except ValueError:
+        if isNew:
+            preview.path.unlink(missing_ok=True)
+        raise
     return target
 
 

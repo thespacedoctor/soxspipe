@@ -295,3 +295,13 @@ def test_a_joined_product_removes_the_single_arm_product_that_its_retired_join_s
     assert not Path(orphanPath.replace(".fits", "_preview.png")).exists()
     assert [row[0] for row in conn.execute("SELECT sof FROM product_frames")] == [f"{SOF_NAME}.sof"]
     assert Path(productPath).exists()
+
+
+def test_a_header_value_over_68_characters_fails_the_sof_and_writes_no_product(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS", OBJECT="A VERY LONG TARGET NAME " * 3)
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="68"):
+        _run(log, workspace, arms=("VIS",))
+    assert _products(workspace) == []
