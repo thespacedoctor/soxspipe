@@ -395,13 +395,75 @@ def test_a_worker_that_crashed_keeps_its_marker(log: Any, workspace: Path, monke
     assert _markers(workspace) == {(SESSION_ID, SOF_NAME)}
 
 
-def test_the_failure_results_mark_a_crash_and_not_a_timeout() -> None:
+def test_the_failure_results_mark_a_crash_and_not_a_timeout_of_a_started_worker(tmp_path: Path) -> None:
     reducerModule = import_module("soxspipe.commonutils.reducer")
+    task = reducerModule._pool_task(
+        lambda: None,
+        [{"sof": "/w/a.sof", "command": "c"}],
+        import_module("logging").getLogger("test"),
+        {},
+        str(tmp_path),
+    )
+    Path(task.marker_path(0)).touch()
 
-    class Task:
-        inputDicts = [{"sof": "/w/a.sof", "command": "c"}]  # noqa: RUF012
-        log = import_module("logging").getLogger("test")
-
-    assert reducerModule._crashed_result(Task, 0)["crashed"] is True
-    assert reducerModule._timed_out_result(Task, 0)["crashed"] is False
+    assert reducerModule._crashed_result(task, 0)["crashed"] is True
+    assert reducerModule._timed_out_result(task, 0)["crashed"] is False
     assert reducerModule._failed_result({"sof": "/w/a.sof"}, "start")["crashed"] is True
+
+
+def test_an_interrupted_sof_the_batch_deadline_never_started_keeps_its_marker_and_is_rebuilt_next_run(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE DEADLINE HAS PASSED BEFORE ANY WORKER STARTS, AND THE REAL POOL RUNNER SETTLES THE BATCH
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    observed = _Observed()
+    realPool = reducerModule._run_in_spawn_pool
+    _install_recipe_body(monkeypatch, workspace, observed)
+    inProcessPool = reducerModule._run_in_spawn_pool
+    realTimeout = reducerModule.POOL_TIMEOUT_SECONDS
+    _leave_k4_state(log, workspace)
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", realPool)
+    monkeypatch.setattr(reducerModule, "POOL_TIMEOUT_SECONDS", 0)
+    _reducer(log, workspace).reduce(multiprocess=True)
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", inProcessPool)
+    monkeypatch.setattr(reducerModule, "POOL_TIMEOUT_SECONDS", realTimeout)
+    assert observed.overwrites == []
+    assert _stored(workspace)[0] == "fail"
+    assert _markers(workspace) == {(SESSION_ID, SOF_NAME)}
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT
+    assert observed.overwrites == [True]
+    assert _stored(workspace)[0] == "pass"
+    assert _markers(workspace) == set()
+
+
+class _StubExecutor:
+    """The part of an executor that `_stop_workers` touches."""
+
+    _processes: dict = {}  # noqa: RUF012
+
+    def shutdown(self, wait: bool, cancel_futures: bool) -> None:
+        return None
+
+
+def test_the_deadline_gives_a_verdict_only_to_an_input_that_had_started(tmp_path: Path) -> None:
+    # ARRANGE: TWO SUBMITTED INPUTS THAT NEVER FINISH. ONLY THE FIRST TOUCHED ITS START MARKER
+    from concurrent.futures import Future
+
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    inputDicts = [{"sof": "/w/started.sof", "command": "c"}, {"sof": "/w/queued.sof", "command": "c"}]
+    task = reducerModule._pool_task(
+        lambda: None, inputDicts, log=import_module("logging").getLogger("t"), kwargs={}, markerDirectory=str(tmp_path)
+    )
+    Path(task.marker_path(0)).touch()
+    futures = {Future(): 0, Future(): 1}
+
+    # ACT
+    outcome = reducerModule._collect_round(_StubExecutor(), task, futures, [], 0.01)
+
+    # ASSERT
+    assert outcome.resolved[0]["crashed"] is False
+    assert outcome.resolved[1]["crashed"] is True

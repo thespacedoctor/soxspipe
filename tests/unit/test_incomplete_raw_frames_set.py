@@ -557,7 +557,7 @@ def test_get_blocking_calibration_sets_shows_the_crash_text_before_the_interrupt
     blocking = _organiser(connection, _real_sof_map()).get_blocking_calibration_sets()
     connection.close()
 
-    assert blocking["detail"].tolist() == [f"The worker crashed. {INTERRUPTED_MESSAGE}"]
+    assert blocking["detail"].tolist() == [f"The worker crashed. | {INTERRUPTED_MESSAGE}"]
 
 
 def test_a_qc_failure_takes_priority_over_a_crash_for_the_same_missing_type() -> None:

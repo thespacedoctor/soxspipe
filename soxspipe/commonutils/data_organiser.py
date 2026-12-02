@@ -3329,7 +3329,7 @@ class data_organiser:
                 detail = errorMessage.splitlines()[0] if errorMessage else None
                 if sof in interrupted:
                     # THE STORED TEXT (E.G. THE CRASH MESSAGE) STAYS VISIBLE BESIDE THE INTERRUPTED TEXT
-                    detail = f"{detail} {INTERRUPTED_MESSAGE}" if detail else INTERRUPTED_MESSAGE
+                    detail = f"{detail} | {INTERRUPTED_MESSAGE}" if detail else INTERRUPTED_MESSAGE
                 rows.append([arm, calibrationType, sof, recipe, reason, detail])
 
         return pd.DataFrame(rows, columns=columns)

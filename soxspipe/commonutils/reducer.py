@@ -974,8 +974,8 @@ def _failed_result(inputDict, message, crashed=True):
     - ``inputDict`` -- the input of the SOF
     - ``message`` -- the failure message
     - ``crashed`` -- *True* when the SOF got no verdict: its worker died, never started, or returned no result.
-      Its interrupted marker stays. *False* when the failure is a verdict, as for a timeout, which a rerun would
-      repeat. The marker is then deleted. Default *True*
+      Its interrupted marker stays. *False* only for an input that started and was stopped by the batch deadline,
+      which a rerun would repeat: that is a verdict, and the marker is deleted. Default *True*
 
     **Return:**
 
@@ -1109,9 +1109,14 @@ def _crashed_result(task, index):
 
 
 def _timed_out_result(task, index):
-    """*log and return the failure of an input that the batch deadline caught*"""
+    """*log and return the failure of an input that the batch deadline caught*
+
+    The timeout is a verdict only for an input whose worker started (it left its marker file). An input that never
+    started has no verdict, so its interrupted marker stays and the next run builds it.
+    """
     task.log.error(f"{WORKER_TIMEOUT_MESSAGE} SOF: {task.inputDicts[index]['sof']}")
-    return _failed_result(task.inputDicts[index], WORKER_TIMEOUT_MESSAGE, crashed=False)
+    hasStarted = os.path.exists(task.marker_path(index))
+    return _failed_result(task.inputDicts[index], WORKER_TIMEOUT_MESSAGE, crashed=not hasStarted)
 
 
 def _settle_in_flight(task, inFlight, deadline):
