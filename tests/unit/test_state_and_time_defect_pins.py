@@ -381,7 +381,7 @@ def test_a_previously_failed_recipe_that_now_passes_refreshes_the_session(
         def __init__(self, **_: object) -> None:
             return None
 
-        def session_refresh(self, *, failure: object = True) -> None:
+        def session_refresh(self, *, failure: object = True, recoveredSofs: object = ()) -> None:
             refreshes.append(failure)
 
         def close(self) -> None:

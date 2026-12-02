@@ -76,16 +76,21 @@ def _recipe(*, log: Any, tmp_path: Path, qc: pd.DataFrame, status: str) -> base_
     return recipe
 
 
-def _patch_organiser(monkeypatch: pytest.MonkeyPatch) -> list[bool | None]:
-    """Replace the data organiser with a stub and return the list of refresh requests it receives."""
+def _patch_organiser(monkeypatch: pytest.MonkeyPatch, recovered: list[object] | None = None) -> list[bool | None]:
+    """Replace the data organiser with a stub and return the list of refresh requests it receives.
+
+    The ``recoveredSofs`` of each refresh are appended to ``recovered`` when it is given.
+    """
     refreshes: list[bool | None] = []
 
     class RecordingOrganiser:
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def session_refresh(self, *, failure: bool | None = True) -> None:
+        def session_refresh(self, *, failure: bool | None = True, recoveredSofs: object = ()) -> None:
             refreshes.append(failure)
+            if recovered is not None:
+                recovered.append(recoveredSofs)
 
         def close(self) -> None:
             pass
@@ -172,6 +177,48 @@ def test_clean_up_refreshes_session_once_when_an_unfinished_recipe_now_passes(
         *CLEAR_MARKER_STATEMENTS,
     ]
     assert refreshes == [False]
+
+
+def test_clean_up_names_its_own_sof_as_recovered_when_a_failed_recipe_now_passes(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refresh is told which SOF recovered, so the SOFs built without its products can be built again (DY-2513)."""
+    recipe = _recipe(
+        log=log,
+        tmp_path=tmp_path,
+        qc=pd.DataFrame({"qc_flag": ["pass"], "qc_name": ["RON"]}),
+        status="fail",
+    )
+    recipe.conn = RecordingConnection()
+    recovered: list[object] = []
+    _patch_organiser(monkeypatch, recovered)
+
+    recipe.clean_up()
+
+    assert recovered == [["synthetic.sof"]]
+
+
+def test_clean_up_names_no_recovered_sof_when_a_passing_recipe_fails(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A regression refresh recovers nothing."""
+    recipe = _recipe(
+        log=log,
+        tmp_path=tmp_path,
+        qc=pd.DataFrame({"qc_flag": ["fail"], "qc_name": ["TRACE RMS"]}),
+        status="pass",
+    )
+    recipe.conn = RecordingConnection()
+    recovered: list[object] = []
+    _patch_organiser(monkeypatch, recovered)
+
+    recipe.clean_up()
+
+    assert recovered == [()]
 
 
 @pytest.mark.parametrize("previousStatus", ["pass", None])

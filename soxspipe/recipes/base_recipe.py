@@ -1691,7 +1691,10 @@ class base_recipe:
                 from soxspipe.commonutils import data_organiser
 
                 do = data_organiser(log=self.log, rootDir=self.workspaceRootPath)
-                do.session_refresh(failure=isRegression)
+                # A RECOVERED RECIPE ALSO TELLS THE REFRESH WHICH SOF PASSES NOW, SO THE SOFS BUILT WITHOUT ITS
+                # PRODUCTS (ON A FALLBACK) ARE BUILT AGAIN (DY-2513)
+                recovered = {"recoveredSofs": [f"{self.sofName}.sof"]} if isRecovery else {}
+                do.session_refresh(failure=isRegression, **recovered)
                 do.close()
 
             self.conn.close()
