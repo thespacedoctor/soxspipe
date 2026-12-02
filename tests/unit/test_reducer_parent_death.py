@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -41,14 +42,19 @@ def _is_alive(pid: int) -> bool:
 
 
 def _read_pids(pidDirectory: Path) -> list[int]:
-    """Return the pids the parent and its workers have recorded so far."""
+    """Return the pids the parent and its workers have recorded so far.
+
+    A pid of 1 or below would make ``os.kill`` hit init or a whole process group, so none is accepted.
+    """
     pids = []
     for pidFile in pidDirectory.glob("*.pid"):
         pids.extend(int(token) for token in pidFile.read_text().split())
+    assert all(pid > 1 for pid in pids), f"a recorded pid is not a worker pid: {pids}"
     return pids
 
 
-def _wait_until(condition, seconds: float) -> bool:
+def _wait_until(condition: Callable[[], bool], seconds: float) -> bool:
+    """Poll ``condition`` until it is true or ``seconds`` have passed, and return its last value."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if condition():
@@ -62,7 +68,8 @@ def test_workers_and_the_log_manager_exit_soon_after_their_parent_is_killed(tmp_
     pidDirectory = tmp_path / "pids"
     pidDirectory.mkdir()
     # THE MANAGER'S UNIX SOCKET LIVES UNDER TMPDIR AND ITS PATH HAS A SHORT LIMIT, SO THIS CANNOT BE UNDER `tmp_path`
-    scratchDirectory = Path(tempfile.mkdtemp(prefix="dy2515-"))
+    shortRoot = "/tmp" if os.path.isdir("/tmp") else None  # noqa: S108
+    scratchDirectory = Path(tempfile.mkdtemp(prefix="dy2515-", dir=shortRoot))
     environment = {**os.environ, "TMPDIR": str(scratchDirectory)}
     parent = subprocess.Popen(  # noqa: S603
         [sys.executable, "-m", "tests.unit._orphan_pool_parent", str(pidDirectory)],
@@ -89,11 +96,14 @@ def test_workers_and_the_log_manager_exit_soon_after_their_parent_is_killed(tmp_
         survivors = [pid for pid in children if _is_alive(pid)]
         assert hasExited, f"processes still alive {EXIT_SECONDS} s after their parent was killed: {survivors}"
     finally:
-        # NO TEST MAY LEAVE A PROCESS BEHIND, WHATEVER THE OUTCOME: THE PARENT LEADS ITS OWN PROCESS GROUP
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(parent.pid, signal.SIGKILL)
+        # NO TEST MAY LEAVE A PROCESS BEHIND, WHATEVER THE OUTCOME. THE PARENT LEADS ITS OWN PROCESS GROUP, BUT ONLY A
+        # PARENT THAT IS NOT YET REAPED STILL OWNS ITS GROUP ID, SO THE GROUP IS KILLED BEFORE THE WAIT
+        if parent.poll() is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(parent.pid, signal.SIGKILL)
         parent.wait()
         for pid in _read_pids(pidDirectory):
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGKILL)
+            if _is_alive(pid):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
         shutil.rmtree(scratchDirectory, ignore_errors=True)

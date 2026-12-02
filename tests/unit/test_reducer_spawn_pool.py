@@ -72,7 +72,12 @@ def crash_after_sibling_starts(inputDict: dict[str, Any], log: Any, **kwargs: An
     if inputDict["command"] == SIBLING_COMMAND:
         signalPath.write_text("started")
         time.sleep(SIBLING_RUN_SECONDS)
-        return {"status": "pass", "sof": inputDict["sof"], "error_message": None}
+        return {
+            "status": "pass",
+            "sof": inputDict["sof"],
+            "error_message": None,
+            "overwrite": inputDict.get("overwrite"),
+        }
     deadline = time.monotonic() + SIGNAL_WAIT_SECONDS
     while not signalPath.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -249,6 +254,24 @@ def test_a_sibling_task_in_flight_when_another_worker_crashes_still_passes(tmp_p
     assert [result["sof"] for result in results] == [inputDict["sof"] for inputDict in inputDicts]
     assert [result["status"] for result in results] == ["fail", "pass"]
     assert results[0]["error_message"] == reducerModule.WORKER_CRASH_MESSAGE
+
+
+def test_a_started_input_is_run_again_over_its_own_product_when_the_pool_breaks(tmp_path: Path, log: Any) -> None:
+    # ARRANGE: THE SIBLING WAS RUNNING WHEN THE CRASHER BROKE THE POOL, SO ITS FIRST ATTEMPT MAY HAVE LEFT A PRODUCT
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    signalPath = str(tmp_path / "sibling-started")
+    inputDicts = [
+        {"sof": "/workspace/sof/crasher.sof", "command": CRASH_COMMAND, "signalPath": signalPath},
+        {"sof": "/workspace/sof/sibling.sof", "command": SIBLING_COMMAND, "signalPath": signalPath},
+    ]
+
+    # ACT
+    results = reducerModule._run_in_spawn_pool(crash_after_sibling_starts, inputDicts, 2, log)
+
+    # ASSERT: THE RERUN OVERWRITES, SO A PRODUCT OF THE FIRST ATTEMPT IS NOT TAKEN FOR A FINISHED ONE
+    assert results[1]["status"] == "pass"
+    assert results[1]["overwrite"] is True
+    assert "overwrite" not in inputDicts[1]
 
 
 def test_the_default_pool_deadline_is_ten_hours(bounded_pool: int) -> None:

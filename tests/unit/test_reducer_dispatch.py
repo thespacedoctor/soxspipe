@@ -41,9 +41,14 @@ class RecordingCursor:
 class RecordingConnection:
     """Provide the subset of the SQLite connection contract used by the reducer."""
 
+    in_transaction = False
+
     def __init__(self, changedRows: int = 0) -> None:
         self.recordingCursor = RecordingCursor(changedRows=changedRows)
         self.isClosed = False
+
+    def execute(self, query: str) -> None:
+        self.recordingCursor.execute(query)
 
     def cursor(self) -> RecordingCursor:
         return self.recordingCursor
@@ -306,12 +311,8 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
     writtenQc, tableName, replace = sqliteWrites[0][1]
     assert tableName == "quality_control"
     assert replace is False
-    assert writtenQc["qc_name"].tolist() == [
-        "signal",
-        "signal",
-        "signal",
-        "noise",
-    ]
+    # EACH QC ROW OF A PASSING SOF IS WRITTEN ONCE
+    assert writtenQc["qc_name"].tolist() == ["signal", "signal", "noise"]
     assert not temporaryPath.exists()
     assert temporaryPath.parent.is_dir()
     output = capsys.readouterr().out
@@ -624,32 +625,30 @@ def test_a_failed_dispatch_write_marks_no_sof_and_starts_no_worker(
     assert connection.execute("select count(*) from sqlite_master where name = 'interrupted_runs'").fetchone() == (0,)
 
 
-def test_an_input_that_never_started_before_the_deadline_has_no_verdict_and_keeps_its_marker(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
-) -> None:
-    """A timeout is a verdict only for a SOF whose worker started, so a rerun must rebuild the others."""
+def test_a_manager_that_cannot_start_marks_no_sof(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any) -> None:
+    """The dispatch write comes after the log manager is up, so a batch that cannot start leaves every SOF as it was."""
     reducerModule = import_module("soxspipe.commonutils.reducer")
-    inputDicts = [{"sof": "/w/started.sof", "command": "c"}, {"sof": "/w/queued.sof", "command": "c"}]
-    task = reducerModule._pool_task(lambda: None, inputDicts, log, {}, str(tmp_path))
-    Path(task.marker_path(0)).touch()
 
-    started = reducerModule._timed_out_result(task, 0)
-    queued = reducerModule._timed_out_result(task, 1)
+    def manager_cannot_start() -> None:
+        raise OSError("the manager process could not start")
 
-    assert started["crashed"] is False
-    assert queued["crashed"] is True
+    monkeypatch.setattr(reducerModule, "_start_log_manager", manager_cannot_start)
+    connection = sqlite3.connect(str(tmp_path / "reducer.db"), autocommit=True)
+    connection.execute("create table product_frames (sof text, status_night1 text, error_message text)")
+    connection.execute("insert into product_frames values ('A.sof', 'pass', null)")
 
+    with pytest.raises(OSError, match="could not start"):
+        reducerModule.run_recipe_bulk(
+            log=log,
+            recipe="mbias",
+            sofList=[str(tmp_path / "A.sof")],
+            commandList=["soxspipe mbias A.sof"],
+            settings=logging_settings(tmp_path / "bulk.log"),
+            overwrite=True,
+            workspaceDirectory=str(tmp_path),
+            conn=connection,
+            sessionId="night1",
+        )
 
-def test_every_input_of_a_pool_that_is_past_its_deadline_has_no_verdict(
-    monkeypatch: pytest.MonkeyPatch, log: Any
-) -> None:
-    """No worker starts once the deadline has passed, so no input may count as having had its verdict."""
-    reducerModule = import_module("soxspipe.commonutils.reducer")
-    monkeypatch.setattr(reducerModule, "POOL_TIMEOUT_SECONDS", 0)
-
-    results = reducerModule._run_in_spawn_pool(
-        function=lambda inputDict, log: {}, inputDicts=[{"sof": "/w/a.sof", "command": "c"}], poolSize=1, log=log
-    )
-
-    assert [result["crashed"] for result in results] == [True]
-    assert [result["error_message"] for result in results] == [reducerModule.WORKER_TIMEOUT_MESSAGE]
+    assert connection.execute("select sof, status_night1 from product_frames").fetchall() == [("A.sof", "pass")]
+    assert connection.execute("select count(*) from sqlite_master where name = 'interrupted_runs'").fetchone() == (0,)

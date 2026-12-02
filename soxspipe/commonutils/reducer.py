@@ -17,10 +17,9 @@ import logging
 import multiprocessing
 import os
 import sys
-import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from soxspipe.commonutils.interrupted_run import (
     clear_interrupted_marker,
@@ -843,38 +842,45 @@ def _report_log_failure(log, action, function):
         log.error(f"Could not {action}, so some worker log records may be missing: {error}")
 
 
-def _exit_when_parent_exits(parent):
-    """*block until the parent process has exited, then end this process at once*
+# THE EXIT CODE OF A WORKER OR MANAGER PROCESS WHOSE PARENT HAS DIED
+PARENT_GONE_EXIT_CODE = 1
 
-    ``os._exit`` skips every clean-up handler, as a worker whose parent is gone has nobody to report to and must
-    not write a product.
-    """
-    parent.join()
-    os._exit(PARENT_GONE_EXIT_CODE)
+# THE WHOLE OF THE EXIT-WITH-PARENT LOGIC, AS SOURCE TEXT. THE LOG-QUEUE MANAGER RUNS IT THROUGH THE BUILT-IN `exec`
+# BECAUSE A SPAWNED PROCESS THAT UNPICKLES A FUNCTION OF THIS MODULE FIRST IMPORTS THE `soxspipe` PACKAGE, WHICH COSTS
+# ABOUT 200 MB OF MEMORY AND TWO SECONDS FOR A PROCESS THAT ONLY SERVES A QUEUE. `exec` UNPICKLES WITHOUT AN IMPORT.
+# THE TEXT IS A CONSTANT, NEVER BUILT FROM INPUT. `os._exit` SKIPS EVERY CLEAN-UP HANDLER: A PROCESS WHOSE PARENT IS
+# GONE HAS NOBODY TO REPORT TO AND MUST NOT WRITE A PRODUCT
+_EXIT_WITH_PARENT_SOURCE = f"""
+import multiprocessing
+import os
+import threading
+
+parent = multiprocessing.parent_process()
+if parent is not None:
+    threading.Thread(target=lambda: (parent.join(), os._exit({PARENT_GONE_EXIT_CODE})), daemon=True).start()
+"""
 
 
 def _exit_with_parent():
     """*end this process soon after its parent process dies, however the parent died (DY-2515)*
 
     A spawned child holds the read end of a pipe whose write end only the parent holds, so the operating system
-    closes it when the parent dies, even for SIGKILL. A daemon thread waits on it. The function does nothing in a
-    process that has no parent process object, such as the main process.
+    closes it when the parent dies, even for SIGKILL. A daemon thread waits on it. Nothing happens in a process that
+    has no parent process object, such as the main process.
     """
-    parent = multiprocessing.parent_process()
-    if parent is None:
-        return
-    threading.Thread(target=_exit_when_parent_exits, args=(parent,), daemon=True).start()
+    exec(_EXIT_WITH_PARENT_SOURCE, {})  # noqa: S102
 
 
 def _start_log_manager():
     """*start the spawned manager process that owns the worker log queue, and return it*
 
-    The manager ends with this process, even if this process is killed (see ``_exit_with_parent``).
+    The manager ends with this process, even if this process is killed (see ``_EXIT_WITH_PARENT_SOURCE``). Its
+    initializer is the built-in ``exec``, so the manager does not import the ``soxspipe`` package.
     """
     from multiprocessing.managers import SyncManager
 
     manager = SyncManager(ctx=multiprocessing.get_context("spawn"))
-    manager.start(initializer=_exit_with_parent)
+    manager.start(initializer=exec, initargs=(_EXIT_WITH_PARENT_SOURCE, {}))
     return manager
 
 
@@ -920,8 +926,6 @@ WORKER_TIMEOUT_MESSAGE = (
 )
 # THE TIME A WORKER GETS TO EXIT AFTER SIGTERM BEFORE IT IS KILLED
 WORKER_STOP_SECONDS = 10
-# THE EXIT CODE OF A WORKER OR MANAGER PROCESS WHOSE PARENT HAS DIED
-PARENT_GONE_EXIT_CODE = 1
 
 
 def _bulk_worker(
@@ -1170,7 +1174,8 @@ def _settle_in_flight(task, inFlight, deadline):
     """*decide which started inputs crashed the pool, running each of several once more on its own*
 
     A lone started input is taken to be the one that crashed, and is not run again. That is wrong only if a
-    different worker died before it touched its marker. Several started inputs are each run alone in a pool of one.
+    different worker died before it touched its marker. Several started inputs are each run alone in a pool of one,
+    with ``overwrite`` set, because the killed first attempt may have left a product.
     Once the deadline has passed, the input and all that follow fail as timed out and no pool is started.
     """
     if len(inFlight) == 1:
@@ -1181,7 +1186,12 @@ def _settle_in_flight(task, inFlight, deadline):
             # THE START MARKER IS FROM THE BROKEN ROUND, WHERE ANOTHER WORKER'S CRASH ENDED THIS INPUT
             settled[index] = _timed_out_result(task, index, hasStarted=False)
             continue
-        outcome = _run_pool_round(task, [index], 1, deadline - time.monotonic())
+        # THE KILLED FIRST ATTEMPT MAY HAVE WRITTEN A COMPLETE PRODUCT, WHICH THE RERUN WOULD OTHERWISE REFUSE AND
+        # THEN TAKE FOR A FINISHED ONE. ANY PRODUCT THIS INPUT FINDS IS ITS OWN, SO IT IS BUILT OVER
+        isolatedInputs = [
+            {**inputDict, "overwrite": True} if i == index else inputDict for i, inputDict in enumerate(task.inputDicts)
+        ]
+        outcome = _run_pool_round(replace(task, inputDicts=isolatedInputs), [index], 1, deadline - time.monotonic())
         if index in outcome.resolved:
             settled[index] = outcome.resolved[index]
         elif outcome.inFlight:
@@ -1272,6 +1282,27 @@ def _stop_workers(executor):
     executor.shutdown(wait=True, cancel_futures=True)
 
 
+@contextlib.contextmanager
+def _immediate_transaction(conn):
+    """*run the block in one* ``BEGIN IMMEDIATE`` *transaction on an autocommit connection*
+
+    The block commits if it ends normally. If it raises, the transaction is rolled back only when one is still open,
+    so a failed ``BEGIN`` or ``COMMIT`` never hides the error that caused it.
+
+    **Key Arguments:**
+
+    - ``conn`` -- an autocommit connection to the workspace database
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
 def _mark_batch_dispatched(conn, statusColumn, sessionId, sofNames):
     """*store* ``fail`` *and the interrupted marker for every SOF of a bulk batch, and return the statuses it replaced*
 
@@ -1295,24 +1326,19 @@ def _mark_batch_dispatched(conn, statusColumn, sessionId, sofNames):
     """
     if not sofNames:
         return {}
-    cursor = conn.cursor()
-    try:
-        clause, params = _sql_in_placeholders(sofNames)
-        cursor.execute(f"select rowid, sof, {statusColumn} from product_frames where sof in ({clause})", params)  # noqa: S608
-        priorRows = {}
-        for rowId, sofName, status in cursor.fetchall():
-            priorRows.setdefault(sofName, []).append((rowId, status))
-        cursor.execute("BEGIN")
+    priorRows = {}
+    clause, params = _sql_in_placeholders(sofNames)
+    with _immediate_transaction(conn):
+        cursor = conn.cursor()
         try:
+            cursor.execute(f"select rowid, sof, {statusColumn} from product_frames where sof in ({clause})", params)  # noqa: S608
+            for rowId, sofName, status in cursor.fetchall():
+                priorRows.setdefault(sofName, []).append((rowId, status))
             for sofName in sofNames:
                 write_interrupted_marker(cursor, sessionId, sofName)
                 cursor.execute(f"update product_frames set {statusColumn} = 'fail' where sof = ?", (sofName,))  # noqa: S608
-            cursor.execute("COMMIT")
-        except BaseException:
-            cursor.execute("ROLLBACK")
-            raise
-    finally:
-        cursor.close()
+        finally:
+            cursor.close()
     return priorRows
 
 
@@ -1394,7 +1420,6 @@ def _sort_results(results, priorRows):
         status = result["status"]
         if status == "pass":
             passing.append(sof)
-            qcTables.append(result["qcTable"])
         elif status in ("previous-pass", "previous-fail"):
             refused.append(sof)
             storedStatuses = [stored for _, stored in priorRows.get(sof, [])]
@@ -1515,10 +1540,11 @@ def _run_recipe_bulk(  # noqa: PLR0915
         log.print(f"{runningMessage} with a pool size of {os.cpu_count()}...")
 
     statusColumn = validate_sql_identifier(f"status_{sessionId}", "status column")
-    # THE WORKERS RECORD NO STATUS OF THEIR OWN, SO A PARENT THAT DIES MID-BATCH WOULD LEAVE EVERY SOF AS IT WAS
-    priorRows = _mark_batch_dispatched(conn, statusColumn, sessionId, [os.path.basename(sof) for sof in sofList])
 
     with _worker_log_queue(log) as logQueue:
+        # THE WORKERS RECORD NO STATUS OF THEIR OWN, SO A PARENT THAT DIES MID-BATCH WOULD LEAVE EVERY SOF AS IT WAS.
+        # THE WRITE COMES AFTER THE MANAGER IS UP, SO A BATCH THAT CANNOT START MARKS NOTHING
+        priorRows = _mark_batch_dispatched(conn, statusColumn, sessionId, [os.path.basename(sof) for sof in sofList])
         results = _run_in_spawn_pool(
             function=_bulk_worker,
             inputDicts=inputDicts,
@@ -1545,14 +1571,16 @@ def _run_recipe_bulk(  # noqa: PLR0915
         log.print(f"Skipped the {recipe} recipe for `{sof}`: {message}")
 
     ## COLLECT TOGETHER THE RESULTS AND UPDATE THE DATABASE
+    # THE VERDICT WRITES SHARE ONE TRANSACTION: A KILL BETWEEN THE MARKER CLEAR AND THE STATUS WRITE WOULD LEAVE A
+    # PASSED SOF STORED AS 'fail' WITH NO MARKER, SO THE NEXT RUN WOULD NEVER REBUILD IT
     c = conn.cursor()
-    # A VERDICT (OR A REFUSAL, WHICH LEAVES THE EARLIER STATE STANDING) ENDS THE INTERRUPTED RUN OF THE DISPATCH. A
-    # CRASHED OR TIMED-OUT WORKER RECORDED NONE, SO ITS SOF STAYS INTERRUPTED. THE MARKER GOES BEFORE THE STATUS
-    # WRITE, SO A KILL IN BETWEEN NEVER LEAVES A MARKER BESIDE A QC 'fail'
-    clear_interrupted_marker(c, sessionId, outcome.recorded)
-    # THE REFUSED SOFS DID NOT RUN, SO THEY GET BACK THE STATUS THE DISPATCH REPLACED
-    _restore_statuses(c, statusColumn, priorRows, outcome.refused)
-    _write_sof_statuses(c, statusColumn, outcome.passing, outcome.failing, outcome.errorMessages)
+    with _immediate_transaction(conn):
+        # A VERDICT (OR A REFUSAL, WHICH LEAVES THE EARLIER STATE STANDING) ENDS THE INTERRUPTED RUN OF THE DISPATCH. A
+        # CRASHED OR TIMED-OUT WORKER RECORDED NONE, SO ITS SOF STAYS INTERRUPTED
+        clear_interrupted_marker(c, sessionId, outcome.recorded)
+        # THE REFUSED SOFS DID NOT RUN, SO THEY GET BACK THE STATUS THE DISPATCH REPLACED
+        _restore_statuses(c, statusColumn, priorRows, outcome.refused)
+        _write_sof_statuses(c, statusColumn, outcome.passing, outcome.failing, outcome.errorMessages)
     c.close()
     conn.close()
 
