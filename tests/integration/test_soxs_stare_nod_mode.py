@@ -173,7 +173,9 @@ def test_the_flux_calibration_and_the_response_curve_are_named_with_the_marker(
 
     # ACT
     recipe._flux_calibrate_spectrum("resp.fits", pd.DataFrame(), frame, [frame])
-    recipe._generate_response_curve(frame, False, "map.fits", "disp.fits", "ext.fits", {}, objectFrames=[frame])
+    recipe._generate_response_curve(
+        frame, False, "map.fits", "disp.fits", "ext.fits", {}, object(), objectFrames=[frame]
+    )
 
     # ASSERT
     assert received["flux"]["sofName"] == SOF_NAME + MARKER

@@ -1827,7 +1827,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         dispMap,
         extractionPath,
         orderJoins,
-        flatPass=None,
+        flatPass,
         *,
         objectFrames,
         orderJoinRatios=(),
@@ -1844,8 +1844,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``dispMap`` -- the path to the dispersion map table
         - ``extractionPath`` -- the path to the flat-fielded extraction of the standard
         - ``orderJoins`` -- the order joins of the flat-fielded extraction
-        - ``flatPass`` -- the flat-fielded extraction's ``FlatPassHandoff``, whose sky shifts the unflattened
-          extraction applies instead of tuning its own (DY-1680). Default *None*
+        - ``flatPass`` -- the flat-fielded extraction's ``FlatPassHandoff``, whose object trace and sky shifts the
+          unflattened extraction uses instead of finding its own (DY-1650, DY-1680)
         - ``objectFrames`` -- the raw standard-star frames stacked into the extraction; they must share one exposure
           time (DY-1714), and the response uses their mean airmass, as flux calibration does (DY-1713)
         - ``orderJoinRatios`` -- the order-level join ratios the flat-fielded extraction measured (DY-2485). Default
@@ -1862,7 +1862,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             extractionPath, extractionPath_notflat, orderJoins, objectFrames, orderJoinRatios=orderJoinRatios
         )
 
-    def _extract_not_flattened(self, unflattenedSkySubtractedCCDData, skymodelCCDData, twoDMap, dispMap, flatPass=None):
+    def _extract_not_flattened(self, unflattenedSkySubtractedCCDData, skymodelCCDData, twoDMap, dispMap, flatPass):
         """*extract the unflattened standard-star spectrum*
 
         Updates ``self.qc`` and ``self.products``.
@@ -1873,8 +1873,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``skymodelCCDData`` -- the sky model, or False when no sky was subtracted
         - ``twoDMap`` -- the path to the dispersion map image
         - ``dispMap`` -- the path to the dispersion map table
-        - ``flatPass`` -- the flat-fielded extraction's ``FlatPassHandoff``, whose sky shifts this extraction applies
-          instead of tuning its own (DY-1680). Default *None*
+        - ``flatPass`` -- the flat-fielded extraction's ``FlatPassHandoff``, whose object trace and sky shifts this
+          extraction uses instead of finding its own (DY-1650, DY-1680)
 
         **Return:**
 

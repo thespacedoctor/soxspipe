@@ -267,7 +267,6 @@ def test_get_reports_when_the_fitted_trace_is_extrapolated_across_a_sample_free_
     detector.qc = pd.DataFrame({"qc_name": []})
     detector.products = False
     detector.noddingSequence = ""
-    detector.notFlattened = ""
     detector.traceFrame = object()
     detector.recipeSettings["max-unsampled-trace-fraction"] = 0.2
 

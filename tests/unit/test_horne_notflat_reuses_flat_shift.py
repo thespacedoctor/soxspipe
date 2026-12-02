@@ -135,20 +135,6 @@ def test_a_skipped_flat_tuning_leaves_the_not_flattened_pass_untuned(log: object
     pd.testing.assert_frame_equal(after, before)
 
 
-def test_a_not_flattened_pass_without_a_hand_off_runs_no_peak_matching(log: object, tmp_path: Path) -> None:
-    # ARRANGE
-    extractor = _extractor(log, tmp_path, notFlattened=True, flatPass=None)
-    before = _spectrum()
-
-    # ACT
-    after = extractor._correct_wavelengths(before.copy(), "NIR")
-
-    # ASSERT
-    assert extractor.calls == []
-    pd.testing.assert_frame_equal(after, before)
-    assert any(level == "warning" for level, _ in log.messages)
-
-
 @pytest.mark.parametrize("arm", ["VIS", "NIR"])
 def test_switched_off_tuning_leaves_both_passes_untuned(log: object, tmp_path: Path, arm: str) -> None:
     # ARRANGE: THE RECIPE SETTING SWITCHES THE SKYLINE TUNING OFF (DY-1154)
