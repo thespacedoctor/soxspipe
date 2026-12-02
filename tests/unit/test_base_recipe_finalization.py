@@ -16,6 +16,13 @@ from tests.factories import product_table, qc_table
 
 pytestmark = pytest.mark.unit
 
+# EVERY VERDICT DELETES THE INTERRUPTED-RUN MARKER THE START OF THE RUN INSERTED (DY-2512)
+CLEAR_MARKER_STATEMENTS = [
+    "create table if not exists interrupted_runs (session_id text not null, sof text not null, "
+    "primary key (session_id, sof))",
+    "delete from interrupted_runs where session_id = ? and sof = ?",
+]
+
 
 @dataclass
 class RecordingCursor:
@@ -129,8 +136,11 @@ def test_clean_up_marks_successful_recipe_complete_and_removes_intermediates(
     result = recipe.clean_up()
 
     assert result is None
-    assert connection.statements == ["update product_frames set status_20240102 = 'pass' where sof = ?"]
-    assert connection.params == [("synthetic.sof",)]
+    assert connection.statements == [
+        "update product_frames set status_20240102 = 'pass' where sof = ?",
+        *CLEAR_MARKER_STATEMENTS,
+    ]
+    assert connection.params == [("synthetic.sof",), None, ("20240102", "synthetic.sof")]
     assert connection.cursors[0].wasClosed
     assert connection.wasClosed
     assert not Path(recipe.outDir).exists()
@@ -157,7 +167,10 @@ def test_clean_up_refreshes_session_once_when_an_unfinished_recipe_now_passes(
 
     recipe.clean_up()
 
-    assert connection.statements == ["update product_frames set status_20240102 = 'pass' where sof = ?"]
+    assert connection.statements == [
+        "update product_frames set status_20240102 = 'pass' where sof = ?",
+        *CLEAR_MARKER_STATEMENTS,
+    ]
     assert refreshes == [False]
 
 
@@ -233,7 +246,7 @@ def test_clean_up_refreshes_session_when_failed_qc_reverses_passing_status(
 
     recipe.clean_up()
 
-    assert connection.statements == []
+    assert connection.statements == CLEAR_MARKER_STATEMENTS
     assert connection.wasClosed
     assert organiserCalls == [
         ("init", {"log": log, "rootDir": str(tmp_path)}),
@@ -261,8 +274,15 @@ def test_clean_up_records_an_explicit_failure_reason(log: Any, tmp_path: Path) -
 
     recipe.clean_up(forceFail="synthetic calibration mismatch")
 
-    assert connection.statements == ["update product_frames set error_message = ? where sof = ?"]
-    assert connection.params == [("synthetic calibration mismatch", "synthetic.sof")]
+    assert connection.statements == [
+        *CLEAR_MARKER_STATEMENTS,
+        "update product_frames set error_message = ? where sof = ?",
+    ]
+    assert connection.params == [
+        None,
+        ("20240102", "synthetic.sof"),
+        ("synthetic calibration mismatch", "synthetic.sof"),
+    ]
     assert connection.wasClosed
     assert not Path(recipe.outDir).exists()
     assert (
@@ -301,8 +321,15 @@ def test_clean_up_keeps_an_explicit_failure_reason_when_a_qc_also_fails(
 
     recipe.clean_up(forceFail="synthetic calibration mismatch")
 
-    assert connection.statements == ["update product_frames set error_message = ? where sof = ?"]
-    assert connection.params == [("synthetic calibration mismatch", "synthetic.sof")]
+    assert connection.statements == [
+        *CLEAR_MARKER_STATEMENTS,
+        "update product_frames set error_message = ? where sof = ?",
+    ]
+    assert connection.params == [
+        None,
+        ("20240102", "synthetic.sof"),
+        ("synthetic calibration mismatch", "synthetic.sof"),
+    ]
     assert refreshes == [True]
 
 

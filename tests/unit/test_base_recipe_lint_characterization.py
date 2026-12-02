@@ -201,7 +201,7 @@ def test_clean_up_sets_products_to_pass_with_the_sof_name_bound(
     recipe.clean_up(forceFail=False)
 
     # ASSERT
-    assert len(conn.executedQueries) == 1
+    assert len(conn.executedQueries) == 3
     sqlQuery, params = conn.executedQueries[0]
     # THE SESSION NAME IS STILL A COLUMN NAME, WHICH SQLITE CANNOT BIND, SO IT
     # STAYS INTERPOLATED (VALIDATED FIRST). THE SOF NAME IS BOUND.
@@ -225,8 +225,8 @@ def test_clean_up_records_the_force_fail_message_with_both_values_bound(
     recipe.clean_up(forceFail="boom: something went wrong")
 
     # ASSERT
-    assert len(conn.executedQueries) == 1
-    sqlQuery, params = conn.executedQueries[0]
+    assert len(conn.executedQueries) == 3
+    sqlQuery, params = conn.executedQueries[2]
     assert sqlQuery == "update product_frames set error_message = ? where sof = ?"
     assert params == (
         "boom: something went wrong",

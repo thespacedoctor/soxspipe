@@ -11,6 +11,7 @@ Date Created
 
 # from memory_profiler import profile
 import contextlib
+import functools
 import gc
 import logging
 import os
@@ -19,6 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, interrupted_sofs, passed_sofs
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
 
 os.environ["TERM"] = "vt100"
@@ -165,7 +167,6 @@ class reducer:
         from fundamentals import times
 
         from soxspipe.commonutils import data_organiser, toolkit
-        from soxspipe.recipes.base_recipe import RecipeProductExistsError
 
         # A RECIPE KILLED DURING AN EARLIER RUN LEAVES ITS SCRATCH FRAMES BEHIND
         clear_workspace_scratch(self.log, self.workspaceDirectory)
@@ -205,6 +206,9 @@ class reducer:
                     conn = connect_workspace_database(databasePath)
 
                     sofList = rawGroups["sof"].tolist()
+                    interrupted = frozenset() if self.overwrite else self._stored_run_state()[0]
+                    for sofName in sorted(interrupted.intersection(sofList)):
+                        self.log.print(_rebuild_message(rootRecipe, sofName))
                     sofList = [self.sessionPath + "/sof/" + sof for sof in sofList]
                     # time the bulk run and report when finished
                     startTime = times.get_now_sql_datetime()
@@ -219,6 +223,7 @@ class reducer:
                         conn=conn,
                         sessionId=self.sessionId,
                         poolSize=poolSize,
+                        interruptedSofs=interrupted,
                     )
                     endTime = times.get_now_sql_datetime()
                     runningTime = times.calculate_time_difference(startTime, endTime)
@@ -227,6 +232,9 @@ class reducer:
                     break
 
                 fail = False
+                # READ ONCE FOR THE GROUP, AND ONLY WHEN A RECIPE REFUSES TO RUN OVER ITS PRODUCT. THIS ASSUMES THE
+                # REFUSED PRODUCTS EXIST BEFORE THE GROUP STARTS: A RECIPE OF THE GROUP DOES NOT MAKE ANOTHER'S
+                runState = functools.cache(self._stored_run_state)
                 for index, row in rawGroups.iterrows():
                     if batchCount >= batch:
                         self.log.print(f"Batch limit of {batch} reached, pausing reductions.")
@@ -239,18 +247,9 @@ class reducer:
 
                     try:
                         try:
-                            run_recipe(
-                                self.log,
-                                recipe,
-                                sof,
-                                settings=self.settings,
-                                overwrite=self.overwrite,
-                                command=row["command"],
-                                verbose=self.verbose,
-                            )
+                            if not self._run_serial_recipe(recipe, sof, row, runState):
+                                continue
                             batchCount += 1
-                        except RecipeProductExistsError:
-                            continue
                         except Exception as error:
                             # ONE FAILURE RESET THE SOF FILES SO FUTURE RECIPES DON'T RELY ON FAILED PRODUCTS
                             self.log.error(f"\n\nRecipe failed with the following error:\n\n{traceback.format_exc()}")
@@ -307,6 +306,60 @@ class reducer:
         self.log.debug("completed the ``reduce`` method")
         return
 
+    def _stored_run_state(self):
+        """*read which SOFs of this session were cut off before a verdict, and which have passed*
+
+        **Return:**
+
+        - ``interrupted`` -- the SOF file names whose last run was cut off (see ``interrupted_run``). They are rerun
+          over their existing product
+        - ``passed`` -- the SOF file names whose product rows all have the session status ``pass``
+        """
+        from soxspipe.commonutils.data_organiser import _validate_owned_path
+        from soxspipe.commonutils.workspace_database import connect_workspace_database
+
+        databasePath = _validate_owned_path(self.sessionDB, self.workspaceDirectory, "database path")
+        conn = connect_workspace_database(databasePath)
+        try:
+            return interrupted_sofs(conn, self.sessionId), passed_sofs(conn, self.sessionId)
+        finally:
+            conn.close()
+
+    def _run_serial_recipe(self, recipe, sof, row, runState):
+        """*run one recipe in this process, rebuilding it over its product when its last run was cut off*
+
+        A recipe whose product is already in place refuses to run. When the refusal is for a recipe that was
+        interrupted before it recorded a verdict (see ``interrupted_run``), it runs again with ``overwrite``. A
+        product that has not passed (it failed its QC, or has no stored status) is skipped with a message that names
+        the recipe and the remedy. A product that passed is skipped without a message.
+
+        **Key Arguments:**
+
+        - ``recipe`` -- the recipe name
+        - ``sof`` -- the path to the SOF file
+        - ``row`` -- the ``select_sof_files_to_process`` row of the SOF
+        - ``runState`` -- a callable that returns the ``(interrupted, passed)`` SOF names of ``_stored_run_state``
+
+        **Return:**
+
+        - ``hasRun`` -- *True* when the recipe ran, *False* when it was skipped
+        """
+        from soxspipe.recipes.base_recipe import RecipeProductExistsError
+
+        runArguments = {"settings": self.settings, "command": row["command"], "verbose": self.verbose}
+        try:
+            run_recipe(self.log, recipe, sof, overwrite=self.overwrite, **runArguments)
+        except RecipeProductExistsError as error:
+            interrupted, passed = runState()
+            if row["sof"] in interrupted:
+                self.log.print(_rebuild_message(recipe, row["sof"]))
+                run_recipe(self.log, recipe, sof, overwrite=True, **runArguments)
+                return True
+            if row["sof"] not in passed:
+                self.log.print(f"Skipped the {recipe} recipe for `{row['sof']}`: {error}")
+            return False
+        return True
+
     def _record_failed_sof(self, sof, errorMessage):
         """*write* ``fail`` *to the session status of a SOF whose recipe raised in the serial loop*
 
@@ -334,6 +387,8 @@ class reducer:
             try:
                 cursor = conn.cursor()
                 _write_sof_statuses(cursor, statusColumn, [], [sofName], {sofName: errorMessage})
+                # THE RAISED ERROR IS THE VERDICT, SO THE RUN IS NO LONGER INTERRUPTED
+                clear_interrupted_marker(cursor, self.sessionId, [sofName])
                 cursor.close()
             finally:
                 conn.close()
@@ -478,6 +533,21 @@ class reducer:
 
         self.log.debug("completed the ``select_sof_files_to_process`` method")
         return rawGroups[["recipe", "sof", "command"]].drop_duplicates()
+
+
+def _rebuild_message(recipe, sofName):
+    """*the message that says an interrupted recipe is being rebuilt*
+
+    **Key Arguments:**
+
+    - ``recipe`` -- the recipe name
+    - ``sofName`` -- the SOF file name
+
+    **Return:**
+
+    - ``message`` -- the text to print
+    """
+    return f"The {recipe} recipe for `{sofName}` was interrupted before it recorded a result, so it is being rebuilt."
 
 
 def _write_sof_statuses(cursor, statusColumn, passing, failing, errorMessages=None):
@@ -860,7 +930,7 @@ def _bulk_worker(
             recipe=recipe,
             sof=inputDict["sof"],
             settings=settings,
-            overwrite=overwrite,
+            overwrite=inputDict.get("overwrite", overwrite),
             command=inputDict["command"],
             turnOffMP=wrapperTurnOffMP,
         )
@@ -896,14 +966,28 @@ def _bulk_worker(
     return returnDict
 
 
-def _failed_result(inputDict, message):
-    """*the result of a SOF that failed outside the recipe, in the shape ``_bulk_worker`` returns*"""
+def _failed_result(inputDict, message, crashed=True):
+    """*the result of a SOF that failed outside the recipe, in the shape ``_bulk_worker`` returns*
+
+    **Key Arguments:**
+
+    - ``inputDict`` -- the input of the SOF
+    - ``message`` -- the failure message
+    - ``crashed`` -- *True* when the SOF got no verdict: its worker died, never started, or returned no result.
+      Its interrupted marker stays. *False* only for an input that started and was stopped by the batch deadline,
+      which a rerun would repeat: that is a verdict, and the marker is deleted. Default *True*
+
+    **Return:**
+
+    - ``result`` -- the result dictionary, with the ``crashed`` key
+    """
     return {
         "status": "fail",
         "sof": inputDict["sof"],
         "productPath": None,
         "qcTable": None,
         "error_message": message,
+        "crashed": crashed,
     }
 
 
@@ -969,7 +1053,8 @@ def _run_in_spawn_pool(function, inputDicts, poolSize, log, **kwargs):
     Every round settles at least one input or ends the batch, and an input is run in isolation at most once, so the
     loop ends. When no input can start (for example a worker cannot unpickle ``function``), the remaining inputs fail
     with ``WORKER_START_MESSAGE``. When ``POOL_TIMEOUT_SECONDS`` passes, the workers are stopped and the unfinished
-    inputs fail with ``WORKER_TIMEOUT_MESSAGE``. An interrupt stops the workers and is raised again.
+    inputs fail with ``WORKER_TIMEOUT_MESSAGE``. Only an input that had started gets a timeout verdict. The others
+    are ``crashed`` and keep their interrupted marker. An interrupt stops the workers and is raised again.
 
     A SOF that is run again after a crash may meet partial products written by its first, killed run. The
     function must classify those itself, as ``_bulk_worker`` does with its ``FileExistsError`` handling.
@@ -999,7 +1084,9 @@ def _run_in_spawn_pool(function, inputDicts, poolSize, log, **kwargs):
         task = _pool_task(function, inputDicts, log, kwargs, markerDirectory)
         while pending:
             if deadline - time.monotonic() <= 0:
-                resolved = {index: _timed_out_result(task, index) for index in pending}
+                resolved = {
+                    index: _timed_out_result(task, index, os.path.exists(task.marker_path(index))) for index in pending
+                }
                 unstarted = []
             else:
                 outcome = _run_pool_round(task, pending, poolSize, deadline - time.monotonic())
@@ -1024,10 +1111,14 @@ def _crashed_result(task, index):
     return _failed_result(task.inputDicts[index], WORKER_CRASH_MESSAGE)
 
 
-def _timed_out_result(task, index):
-    """*log and return the failure of an input that the batch deadline caught*"""
+def _timed_out_result(task, index, hasStarted):
+    """*log and return the failure of an input that the batch deadline caught*
+
+    The timeout is a verdict only for an input that ``hasStarted`` and ran until the deadline stopped it. Any other
+    input has no verdict, so its interrupted marker stays and the next run builds it.
+    """
     task.log.error(f"{WORKER_TIMEOUT_MESSAGE} SOF: {task.inputDicts[index]['sof']}")
-    return _failed_result(task.inputDicts[index], WORKER_TIMEOUT_MESSAGE)
+    return _failed_result(task.inputDicts[index], WORKER_TIMEOUT_MESSAGE, crashed=not hasStarted)
 
 
 def _settle_in_flight(task, inFlight, deadline):
@@ -1042,7 +1133,8 @@ def _settle_in_flight(task, inFlight, deadline):
     settled = {}
     for index in inFlight:
         if deadline - time.monotonic() <= 0:
-            settled[index] = _timed_out_result(task, index)
+            # THE START MARKER IS FROM THE BROKEN ROUND, WHERE ANOTHER WORKER'S CRASH ENDED THIS INPUT
+            settled[index] = _timed_out_result(task, index, hasStarted=False)
             continue
         outcome = _run_pool_round(task, [index], 1, deadline - time.monotonic())
         if index in outcome.resolved:
@@ -1118,7 +1210,7 @@ def _collect_round(executor, task, futures, unsubmitted, timeoutSeconds):
         settled = set(resolved) | set(inFlight) | set(unstarted)
         for index in futures.values():
             if index not in settled:
-                resolved[index] = _timed_out_result(task, index)
+                resolved[index] = _timed_out_result(task, index, os.path.exists(task.marker_path(index)))
     return _round_outcome(resolved, sorted(unstarted), sorted(inFlight))
 
 
@@ -1147,6 +1239,7 @@ def run_recipe_bulk(
     conn,
     sessionId,
     poolSize=None,
+    interruptedSofs=frozenset(),
 ):
     """*execute a pipeline recipe in multiprocessing mode*
 
@@ -1163,6 +1256,8 @@ def run_recipe_bulk(
     - ``sessionId`` -- the session ID of the workspace
     - ``poolSize`` -- the number of worker processes. Default *None*, which uses 3 for the memory-heavy recipes
       (mflat, stare, nod and offset) and one per CPU for every other recipe.
+    - ``interruptedSofs`` -- the file names of the SOFs whose last run was cut off (see ``interrupted_run``). Their
+      workers overwrite the existing product. Default an empty set.
 
     The reductions run in a pool of spawned worker processes, one task per SOF (see ``_run_in_spawn_pool``).
     A SOF whose worker process crashes is recorded as a failure and does not stop the rest of the batch.
@@ -1173,7 +1268,17 @@ def run_recipe_bulk(
     """
     try:
         _run_recipe_bulk(
-            log, recipe, sofList, commandList, settings, overwrite, workspaceDirectory, conn, sessionId, poolSize
+            log,
+            recipe,
+            sofList,
+            commandList,
+            settings,
+            overwrite,
+            workspaceDirectory,
+            conn,
+            sessionId,
+            poolSize,
+            interruptedSofs,
         )
     finally:
         # THE WORKERS HAVE STOPPED, SO WHATEVER IS LEFT IN `tmp/` BELONGS TO A RECIPE THAT FAILED OR WAS KILLED
@@ -1181,7 +1286,17 @@ def run_recipe_bulk(
 
 
 def _run_recipe_bulk(  # noqa: PLR0915
-    log, recipe, sofList, commandList, settings, overwrite, workspaceDirectory, conn, sessionId, poolSize
+    log,
+    recipe,
+    sofList,
+    commandList,
+    settings,
+    overwrite,
+    workspaceDirectory,
+    conn,
+    sessionId,
+    poolSize,
+    interruptedSofs,
 ):
     """*run the reductions of* ``run_recipe_bulk`` *and record their results; the scratch sweep is the caller's*"""
     log.debug("starting the ``run_recipe_bulk`` method")
@@ -1195,6 +1310,9 @@ def _run_recipe_bulk(  # noqa: PLR0915
     from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
     inputDicts = [{"sof": sof, "command": command} for sof, command in zip(sofList, commandList)]
+    for inputDict in inputDicts:
+        if os.path.basename(inputDict["sof"]) in interruptedSofs:
+            inputDict["overwrite"] = True
 
     wrapperTurnOffMP = True
 
@@ -1279,6 +1397,14 @@ def _run_recipe_bulk(  # noqa: PLR0915
     )
     c.execute(sqlQuery, passingParams + failingParams)
     count = c.fetchone()[0]
+    # A PASS OR A QC FAILURE FROM A WORKER IS A VERDICT, SO THE SOF IS NO LONGER INTERRUPTED. A CRASH IS NOT ONE.
+    # THE MARKER GOES BEFORE THE STATUS WRITE, SO A KILL IN BETWEEN NEVER LEAVES A MARKER BESIDE A QC 'fail'
+    recorded = [
+        os.path.basename(result["sof"])
+        for result in results
+        if result["status"] in ("pass", "fail") and not result.get("crashed")
+    ]
+    clear_interrupted_marker(c, sessionId, recorded)
     _write_sof_statuses(c, statusColumn, passing, failing, dict(zip(errorSOF, errorMessages, strict=True)))
     c.close()
     conn.close()

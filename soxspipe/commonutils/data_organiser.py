@@ -26,6 +26,13 @@ from fundamentals import tools
 from soxspipe.commonutils.calibration_matching import has_calibration_matches_table, refresh_calibration_matches
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
+from soxspipe.commonutils.interrupted_run import (
+    INTERRUPTED_MESSAGE,
+    ensure_interrupted_runs_table,
+    interrupted_sofs,
+    prune_interrupted_runs,
+    write_interrupted_marker,
+)
 from soxspipe.commonutils.late_frame_rejoin import (
     collect_sof_name_pins,
     delete_stale_files,
@@ -672,6 +679,9 @@ class data_organiser:
         # TEST FOR SQLITE DATABASE - ADD IF MISSING
         self.conn, reset = self._get_or_create_db_connection()
         self._require_calibration_matches_table()
+        # THE TEMPLATE HAS NO `interrupted_runs` TABLE, AND A WORKSPACE MADE BEFORE DY-2512 HAS NONE EITHER
+        with closing(self.conn.cursor()) as c:
+            ensure_interrupted_runs_table(c)
 
         # MK SESSION DIRECTORY
         if not os.path.exists(self.sessionsDir):
@@ -717,6 +727,10 @@ class data_organiser:
 
         if backupPath:
             self._restore_session_statuses(backupPath)
+
+        # AFTER THE RESTORE, SO A RESTORED ROW IS KEPT AND ONLY THE ROW OF A SOF THAT NO LONGER EXISTS GOES
+        with closing(self.conn.cursor()) as c:
+            prune_interrupted_runs(c)
 
         if report:
             self._print_prepare_report(basename)
@@ -2933,6 +2947,7 @@ class data_organiser:
                 results = self._restore_status_pass(snapshots, candidates)
                 for sessionId, result in results.items():
                     self._write_session_statuses(sessionId, result.toRestore)
+                    self._restore_interrupted_markers(snapshots[sessionId], result.toRestore)
             finally:
                 # A RESTORED FAIL CAN BE OVERTURNED BY QC ROWS THAT NOW PASS, AND QC FAILURES MARK THEIR PRODUCTS AGAIN.
                 # THIS RUNS EVEN WHEN A RESTORE STEP RAISES, SO NO RAISED ERROR LEAVES THE QC FLAGS UN-RECOMPUTED. THE
@@ -3022,6 +3037,23 @@ class data_organiser:
         sqlQuery = f"UPDATE product_frames SET {statusColumn} = ? WHERE sof = ?;"  # noqa: S608
         self.conn.executemany(sqlQuery, [(status, sof) for sof, status in sofStatuses.items()])
         self.conn.commit()
+
+    def _restore_interrupted_markers(self, snapshot, restoredStatuses):
+        """*write the interrupted-run marker back to the restored* ``fail`` *SOFs that held it in the backup*
+
+        A rebuild starts from the template database, which has no `interrupted_runs` rows, so a run cut off before
+        its verdict would otherwise look like one that failed its QC, and `reduce` would skip it for good (DY-2512).
+
+        **Key Arguments:**
+
+        - ``snapshot`` -- the `session_status_snapshot` the statuses came from
+        - ``restoredStatuses`` -- SOF name to the status just restored
+        """
+        sessionId = _validate_session_id(snapshot.sessionId)
+        sofs = sorted(sof for sof in snapshot.interrupted if restoredStatuses.get(sof) == "fail")
+        with closing(self.conn.cursor()) as c:
+            for sof in sofs:
+                write_interrupted_marker(c, sessionId, sof)
 
     def _rebuild_database_that_failed_to_open(self, error):
         """*rebuild the workspace database after it repeatedly failed to open or pass its integrity check*
@@ -3266,6 +3298,7 @@ class data_organiser:
                     pairs.add((arm, calibrationType, reason, matchContext))
 
         rows = []
+        interrupted = interrupted_sofs(self.conn, self.sessionId)
         for arm, calibrationType, reason, matchContext in sorted(pairs, key=lambda pair: pair[:3]):
             recipes = CALIBRATION_RECIPES.get(calibrationType, (calibrationType,))
             placeholders = ", ".join("?" for _ in recipes)
@@ -3294,6 +3327,9 @@ class data_organiser:
                 matches = list(self.conn.execute(sqlQuery, (*recipes, arm, *matchParams)))
             for sof, recipe, errorMessage in matches:
                 detail = errorMessage.splitlines()[0] if errorMessage else None
+                if sof in interrupted:
+                    # THE STORED TEXT (E.G. THE CRASH MESSAGE) STAYS VISIBLE BESIDE THE INTERRUPTED TEXT
+                    detail = f"{detail} | {INTERRUPTED_MESSAGE}" if detail else INTERRUPTED_MESSAGE
                 rows.append([arm, calibrationType, sof, recipe, reason, detail])
 
         return pd.DataFrame(rows, columns=columns)

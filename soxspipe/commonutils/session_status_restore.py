@@ -21,10 +21,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from soxspipe.commonutils.interrupted_run import interrupted_sofs
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
-# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers: THE PACKAGE `__init__` IMPORT ORDER IS
-# LOAD-BEARING, AND THIS MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
+# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers AND interrupted_run, WHICH IMPORTS ONLY sql_identifiers:
+# THE PACKAGE `__init__` IMPORT ORDER IS LOAD-BEARING, AND THIS MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
 
 # THE ONLY STATUS VALUES THAT ARE WORTH CARRYING ACROSS A REBUILD (NULL MEANS "NOT REDUCED YET")
 RESTORABLE_STATUSES = frozenset({"pass", "fail"})
@@ -45,11 +46,13 @@ class session_status_snapshot:
 
     ``statuses`` maps each SOF name to ``pass`` or ``fail`` (NULL statuses are left out). ``frameSets`` maps each
     SOF name to the frozenset of `file` names it held, or is None when the backup has no `sof_map_<id>` table.
+    ``interrupted`` holds the SOFs whose run was cut off before it recorded a verdict (see `interrupted_run`).
     """
 
     sessionId: str
     statuses: Mapping[str, str]
     frameSets: Mapping[str, frozenset[str]] | None
+    interrupted: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "statuses", MappingProxyType(dict(self.statuses)))
@@ -261,6 +264,7 @@ def read_session_snapshot(
         sessionId=sessionId,
         statuses=read_statuses(connection, statusColumn, log),
         frameSets=frameSets,
+        interrupted=interrupted_sofs(connection, sessionId),
     )
 
 

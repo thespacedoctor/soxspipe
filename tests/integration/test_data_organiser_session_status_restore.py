@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.data_organiser import _UnsafePathError
+from soxspipe.commonutils.interrupted_run import interrupted_sofs, write_interrupted_marker
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from tests.factories import raw_frame_table, workspace_organiser
 
@@ -214,6 +215,60 @@ def test_restored_fail_with_passing_quality_control_rows_stays_fail(two_session_
 
     # ASSERT
     assert _read_statuses(organiser, "science")[MBIAS_ONE] == "fail"
+
+
+GONE_SOF = "20240101T000000_VIS_1X1_FAST_MBIAS_SOXS.sof"
+
+
+def _marker_rows(organiser):
+    return set(organiser.conn.execute("SELECT session_id, sof FROM interrupted_runs"))
+
+
+def _mark_interrupted(organiser, sessionId, sof):
+    write_interrupted_marker(organiser.conn.cursor(), sessionId, sof)
+
+
+def test_refresh_keeps_the_interrupted_marker_of_a_restored_fail_in_its_own_session(two_session_workspace) -> None:
+    # ARRANGE: ONE RUN WAS CUT OFF BEFORE ITS VERDICT (DY-2512). THE SAME SOF FAILED ITS QC IN THE OTHER SESSION
+    organiser = two_session_workspace
+    _seed_statuses(organiser, "science", {MBIAS_ONE: "fail", MBIAS_TWO: "fail"})
+    _seed_archive_session(organiser, {MBIAS_ONE: "fail"})
+    _mark_interrupted(organiser, "science", MBIAS_ONE)
+    _mark_interrupted(organiser, "science", GONE_SOF)
+
+    # ACT
+    organiser.prepare(refresh=True, report=False)
+
+    # ASSERT: THE PRUNE RUNS AFTER THE RESTORE, SO THE RESTORED ROW SURVIVES AND THE ROW OF A SOF THAT IS GONE DOES NOT
+    assert interrupted_sofs(organiser.conn, "science") == frozenset({MBIAS_ONE})
+    assert interrupted_sofs(organiser.conn, "archive") == frozenset()
+    assert _marker_rows(organiser) == {("science", MBIAS_ONE)}
+
+
+def test_prepare_without_a_refresh_keeps_the_interrupted_markers(two_session_workspace) -> None:
+    # ARRANGE
+    organiser = two_session_workspace
+    _seed_statuses(organiser, "science", {MBIAS_ONE: "fail"})
+    _mark_interrupted(organiser, "science", MBIAS_ONE)
+
+    # ACT
+    organiser.prepare(refresh=False, report=False)
+
+    # ASSERT
+    assert interrupted_sofs(organiser.conn, "science") == frozenset({MBIAS_ONE})
+
+
+def test_prepare_prunes_the_markers_of_a_sof_that_is_no_longer_in_the_database(two_session_workspace) -> None:
+    # ARRANGE
+    organiser = two_session_workspace
+    _mark_interrupted(organiser, "science", MBIAS_ONE)
+    _mark_interrupted(organiser, "science", GONE_SOF)
+
+    # ACT
+    organiser.prepare(refresh=False, report=False)
+
+    # ASSERT
+    assert _marker_rows(organiser) == {("science", MBIAS_ONE)}
 
 
 def _calibration_products(organiser, sof):
