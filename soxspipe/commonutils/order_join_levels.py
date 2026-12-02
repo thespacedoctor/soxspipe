@@ -11,7 +11,7 @@ the factors of the standard's response product to their orders before the merge.
 
 A join whose ratio cannot be measured (no overlap, too few good pixels, or a ratio whose error is above the limit)
 takes the ratio 1.0, which is what the merge used before this correction. A join with no data is logged at WARNING; a
-join whose measured ratio is too uncertain is logged at INFO (DY-2510).
+join whose measured ratio is too uncertain is logged at INFO.
 
 The module holds no recipe state: every function takes and returns numbers, arrays and tables.
 
@@ -327,7 +327,8 @@ def combine_join_ratios(ratios: Sequence[join_ratio]) -> tuple[join_ratio, ...]:
     """*combine several measurements of each join, such as those of the two nod positions of a standard*
 
     The measured ratios of a join are averaged with inverse-variance weights. A join with no measured ratio keeps the
-    reason of its first measurement.
+    reason of its first measurement whose ratio was too uncertain, because a ratio was then measured at one position.
+    Otherwise it keeps the reason of its first measurement.
 
     **Key Arguments:**
 
@@ -344,7 +345,8 @@ def combine_join_ratios(ratios: Sequence[join_ratio]) -> tuple[join_ratio, ...]:
     for (red, blue), measurements in byJoin.items():
         measured = [one for one in measurements if one.is_measured]
         if not measured:
-            combined.append(measurements[0])
+            uncertain = [one for one in measurements if one.reasonKind is join_reason_kind.TOO_UNCERTAIN]
+            combined.append(uncertain[0] if uncertain else measurements[0])
             continue
         weights = np.array([1.0 / one.error**2 for one in measured])
         values = np.array([one.ratio for one in measured])

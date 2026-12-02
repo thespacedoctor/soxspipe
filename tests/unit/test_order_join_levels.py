@@ -218,6 +218,8 @@ def _orders_for_reason(reason: str) -> pd.DataFrame:
         red = _order(4, 668.0, 690.0, 900.0)
         red.loc[(red["wavelengthMean"] > 668.5) & (red["wavelengthMean"] < 671.5), "extractedFluxOptimal"] = np.nan
         return pd.concat([red, _order(1, 600.0, 672.0, 1000.0)], ignore_index=True)
+    if reason != "error above limit":
+        raise ValueError(f"unknown reason {reason!r}")
     return pd.concat(
         [_order(4, 668.0, 690.0, 10.0, noise=10.0, seed=5), _order(1, 600.0, 672.0, 10.0, noise=10.0, seed=6)],
         ignore_index=True,
@@ -278,16 +280,31 @@ def test_a_join_with_too_large_an_error_logs_its_ratio_error_and_limit_at_info(c
     assert "takes the ratio 1.0" in record.getMessage()
 
 
-def test_a_join_never_measured_keeps_the_kind_of_its_first_reason_when_combined() -> None:
+@pytest.mark.parametrize("uncertainFirst", [True, False])
+def test_a_join_never_measured_is_too_uncertain_when_any_position_measured_a_ratio(uncertainFirst: bool) -> None:
     # ARRANGE
     uncertain = join_ratio(4, 1, 1.0, math.nan, "noisy", join_reason_kind.TOO_UNCERTAIN)
     noData = join_ratio(4, 1, 1.0, math.nan, "no overlap", join_reason_kind.NO_DATA)
+    measurements = [uncertain, noData] if uncertainFirst else [noData, uncertain]
 
     # ACT
-    (combined,) = combine_join_ratios([uncertain, noData])
+    (combined,) = combine_join_ratios(measurements)
 
     # ASSERT
     assert combined.reasonKind is join_reason_kind.TOO_UNCERTAIN
+    assert combined.reason == "noisy"
+
+
+def test_a_join_with_no_data_at_any_position_keeps_the_first_reason_when_combined() -> None:
+    # ARRANGE
+    first = join_ratio(4, 1, 1.0, math.nan, "no overlap", join_reason_kind.NO_DATA)
+    second = join_ratio(4, 1, 1.0, math.nan, "no good pixels", join_reason_kind.NO_DATA)
+
+    # ACT
+    (combined,) = combine_join_ratios([first, second])
+
+    # ASSERT
+    assert combined is first
 
 
 def test_applying_the_factors_removes_the_level_step_and_leaves_the_input_table_and_the_sky_alone() -> None:
