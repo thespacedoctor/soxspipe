@@ -1502,6 +1502,7 @@ class soxs_nod(extraction_stacking, base_recipe):
                 qcTable=self.qc,
                 settings=self.settings,
                 extractionNotes=list(self.extractionNotes),
+                rectified2dPath=self.rectified2dPath,
             )
 
         return

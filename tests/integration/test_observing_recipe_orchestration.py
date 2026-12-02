@@ -1734,6 +1734,84 @@ def test_nod_and_offset_merged_plots_both_receive_the_collected_notes(
     assert [plot["extractionNotes"] for plot in plots] == [["[A1] WARNING: Order skipped: 12"]] * 2
 
 
+@pytest.mark.parametrize(
+    ("recipeClass", "plotMethod"),
+    [(soxs_nod, "_plot_nod_stacked_spectrum_qcs"), (soxs_offset, "_plot_stacked_spectrum_qcs")],
+)
+def test_nod_and_offset_pass_the_2d_file_to_the_flux_calibrated_plot_only(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    recipeClass: type,
+    plotMethod: str,
+) -> None:
+    from astropy.table import Table
+
+    fluxPath = tmp_path / "FLUXCAL.fits"
+    Table({"WAVE": [500.0], "FLUX": [2.5]}).write(fluxPath)
+    recipe = recipeClass.__new__(recipeClass)
+    recipe.log = log
+    recipe.products = _empty_products()
+    recipe.qcDir = str(tmp_path)
+    recipe.filenameTemplate = "OBJECT_VIS.fits"
+    recipe.dateObs = "2024-01-02T03:04:05.678"
+    recipe.arm = "VIS"
+    recipe.recipeName = "soxs-nod"
+    recipe.debug = False
+    recipe.qc = qc_table()
+    recipe.settings = {}
+    recipe.extractionNotes = []
+    recipe.rectified2dPath = str(tmp_path / "OBJECT_VIS_2D.fits")
+    plots: list[dict[str, object]] = []
+    toolkit = import_module("soxspipe.commonutils.toolkit")
+    monkeypatch.setattr(
+        toolkit,
+        "plot_merged_spectrum_qc",
+        lambda **kwargs: (plots.append(kwargs), (kwargs["products"], "plot.pdf"))[-1],
+    )
+
+    getattr(recipe, plotMethod)(pd.DataFrame({"WAVE": [500.0], "SNR": [20.0]}), {"10-11": 11}, str(fluxPath))
+
+    assert [plot["fluxCalibrated"] for plot in plots] == [False, True]
+    assert "rectified2dPath" not in plots[0]
+    assert plots[1]["rectified2dPath"] == str(tmp_path / "OBJECT_VIS_2D.fits")
+
+
+def test_stare_passes_the_2d_file_to_the_flux_calibrated_plot_only(
+    log: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from astropy.table import Table
+
+    fluxPath = tmp_path / "FLUXCAL.fits"
+    Table({"WAVE": [500.0], "FLUX": [2.5]}).write(fluxPath)
+    recipe = soxs_stare.__new__(soxs_stare)
+    recipe.log = log
+    recipe.products = _empty_products()
+    recipe.qcDir = str(tmp_path)
+    recipe.filenameTemplate = "OBJECT_VIS.fits"
+    recipe.dateObs = "2024-01-02T03:04:05.678"
+    recipe.arm = "VIS"
+    recipe.recipeName = "soxs-stare"
+    recipe.debug = False
+    recipe.qc = qc_table()
+    recipe.settings = {}
+    recipe.rectified2dPath = str(tmp_path / "OBJECT_VIS_2D.fits")
+    plots: list[dict[str, object]] = []
+    toolkit = import_module("soxspipe.commonutils.toolkit")
+    monkeypatch.setattr(
+        toolkit,
+        "plot_merged_spectrum_qc",
+        lambda **kwargs: (plots.append(kwargs), (kwargs["products"], "plot.pdf"))[-1],
+    )
+    merged = pd.DataFrame({"WAVE": [500.0], "SNR": [20.0], "SKY_COUNTS": [3.0]})
+
+    recipe._plot_merged_spectrum_qcs(merged, {"10-11": 11}, str(fluxPath), [])
+
+    assert [plot["fluxCalibrated"] for plot in plots] == [False, True]
+    assert "rectified2dPath" not in plots[0]
+    assert plots[1]["rectified2dPath"] == str(tmp_path / "OBJECT_VIS_2D.fits")
+
+
 def test_stare_merged_plots_receive_the_extractors_notes(
     log: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
