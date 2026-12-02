@@ -63,11 +63,6 @@ Bases: {py:obj}`soxspipe.commonutils.detect_continuum._base_detect`
 
 ````
 
-````{py:method} fit_order_polynomial(pixelList, order, axisBDeg, axisACol, axisBCol, exponentsIncluded=False)
-:canonical: soxspipe.commonutils.detect_continuum.detect_continuum.fit_order_polynomial
-
-````
-
 ````{py:method} get()
 :canonical: soxspipe.commonutils.detect_continuum.detect_continuum.get
 
