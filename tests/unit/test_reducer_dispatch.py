@@ -10,7 +10,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from soxspipe.recipes.base_recipe import RecipeProductExistsError
+from soxspipe.recipes.base_recipe import RecipePreviouslyFailedError, RecipeProductExistsError
 from tests.factories import logging_settings
 
 pytestmark = pytest.mark.unit
@@ -230,7 +230,7 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
                 ]
             )
         if sofName == "previous-fail.sof":
-            raise RecipeProductExistsError("this recipe previously failed")
+            raise RecipePreviouslyFailedError("an error log exists")
         if sofName == "previous-pass.sof":
             raise RecipeProductExistsError("the product of this recipe exists")
         if sofName == "other-exists.sof":
@@ -259,7 +259,8 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
     monkeypatch.setattr(reducerModule, "run_recipe", fake_run_recipe)
     monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", fake_pool)
     monkeypatch.setattr(commonutilsModule, "data_organiser", RecordingOrganiser)
-    connection = RecordingConnection(changedRows=1)
+    connection = sqlite3.connect(str(tmp_path / "reducer.db"), autocommit=True)
+    connection.execute("create table product_frames (sof text, status_night1 text, error_message text)")
     sofNames = [
         "good.sof",
         "bad-qc.sof",
@@ -268,6 +269,7 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
         "other-exists.sof",
         "exception.sof",
     ]
+    connection.executemany("insert into product_frames values (?, null, null)", [(sofName,) for sofName in sofNames])
     sofPaths = [str(workspacePath / "sof" / sofName) for sofName in sofNames]
 
     result = reducerModule.run_recipe_bulk(
@@ -284,22 +286,19 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
 
     assert result is None
     assert all(call["turnOffMP"] is True for call in workerCalls)
-    assert connection.isClosed is True
-    assert connection.recordingCursor.isClosed is True
-    assert any("status_night1 = 'pass'" in query for query, _ in connection.recordingCursor.executed)
-    assert any("status_night1 = 'fail'" in query for query, _ in connection.recordingCursor.executed)
-    assert connection.recordingCursor.executedMany == [
-        (
-            "update product_frames set error_message = ? where sof = ?",
-            [
-                (
-                    "The following QC values are outside of acceptable limits: signal, noise.",
-                    "bad-qc.sof",
-                ),
-                ("unclassified existing output", "other-exists.sof"),
-                ("worker exploded", "exception.sof"),
-            ],
-        )
+    with pytest.raises(sqlite3.ProgrammingError):
+        connection.execute("select 1")
+    storedRows = sqlite3.connect(str(tmp_path / "reducer.db")).execute(
+        "select sof, status_night1, error_message from product_frames order by sof"
+    )
+    assert storedRows.fetchall() == [
+        ("bad-qc.sof", "fail", "The following QC values are outside of acceptable limits: signal, noise."),
+        ("exception.sof", "fail", "worker exploded"),
+        ("good.sof", "pass", None),
+        ("other-exists.sof", "fail", "unclassified existing output"),
+        ("previous-fail.sof", "fail", None),
+        # A REFUSED RUN OVER A PRODUCT THAT NEVER HAD A VERDICT SAYS NOTHING ABOUT IT, SO IT STAYS UNRUN
+        ("previous-pass.sof", None, None),
     ]
     assert ("refresh", {"failure": True}) in organiserCalls
     sqliteWrites = [call for call in organiserCalls if call[0] == "sqlite"]
@@ -318,6 +317,7 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
     output = capsys.readouterr().out
     printed = [message for level, message in log.messages if level == "print"]
     assert any("pool size of 3" in message for message in printed)
+    assert any("Skipped the mflat recipe for `previous-pass.sof`" in message for message in printed)
     assert "Number of successful mflat reductions: 1" in output
     assert "Number of failed mflat reductions: 3" in output
     assert "Number of pre-existing mflat reductions: 2" in output
@@ -519,3 +519,137 @@ def test_run_recipe_bulk_does_not_refresh_the_session_when_no_sof_changed_status
     refreshes = _bulk_batch_refreshes(monkeypatch, tmp_path, log, storedStatus=storedStatus, workerStatus=workerStatus)
 
     assert refreshes == []
+
+
+@pytest.mark.parametrize(
+    ("error", "expectedStatus"),
+    [
+        (RecipePreviouslyFailedError("any text at all"), "previous-fail"),
+        (RecipeProductExistsError("this recipe previously failed"), "previous-pass"),
+        (RecipeProductExistsError("any text at all"), "previous-pass"),
+    ],
+)
+def test_bulk_worker_classifies_a_refused_run_by_the_type_of_the_refusal_and_not_by_its_text(
+    monkeypatch: pytest.MonkeyPatch, log: Any, error: Exception, expectedStatus: str
+) -> None:
+    """The wording of a refusal must not decide whether the earlier run counts as a pass or a failure."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    def refuse(**kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(reducerModule, "run_recipe", refuse)
+
+    result = reducerModule._bulk_worker(
+        {"sof": "A.sof", "command": "soxspipe mflat A.sof"},
+        log,
+        "mflat",
+        {},
+        False,
+        "/workspace",
+        None,
+    )
+
+    assert result["status"] == expectedStatus
+    assert result["error_message"] == str(error)
+
+
+@pytest.mark.parametrize(
+    ("storedStatuses", "isPass"),
+    [
+        (["pass"], True),
+        (["pass", "pass"], True),
+        (["fail"], False),
+        ([None], False),
+        (["pass", "fail"], False),
+        ([], False),
+    ],
+)
+def test_a_refused_run_counts_as_a_pass_only_when_every_stored_row_already_says_pass(
+    storedStatuses: list[str | None], isPass: bool
+) -> None:
+    """A product that exists says nothing about its verdict, so only a stored `pass` makes it a pass."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    priorRows = {"A.sof": list(enumerate(storedStatuses))}
+    result = {"status": "previous-pass", "sof": "A.sof", "qcTable": None, "error_message": "exists"}
+
+    outcome = reducerModule._sort_results([result], priorRows)
+
+    assert (outcome.passing == ["A.sof"]) is isPass
+    assert outcome.refused == ["A.sof"]
+    assert ("A.sof" in outcome.skipMessages) is (not isPass)
+
+
+def test_a_failed_dispatch_write_marks_no_sof_and_starts_no_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
+) -> None:
+    """The dispatch is all or nothing: a SOF is never left marked by a batch that did not start."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    realWrite = reducerModule.write_interrupted_marker
+    markedSofs: list[str] = []
+
+    def fail_on_the_second_sof(cursor: sqlite3.Cursor, sessionId: str, sofName: str) -> None:
+        if markedSofs:
+            raise sqlite3.OperationalError("database is locked")
+        realWrite(cursor, sessionId, sofName)
+        markedSofs.append(sofName)
+
+    def pool_must_not_start(**kwargs: object) -> list:
+        raise AssertionError("the pool started")
+
+    monkeypatch.setattr(reducerModule, "write_interrupted_marker", fail_on_the_second_sof)
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", pool_must_not_start)
+    connection = sqlite3.connect(str(tmp_path / "reducer.db"), autocommit=True)
+    connection.execute("create table product_frames (sof text, status_night1 text, error_message text)")
+    connection.executemany("insert into product_frames values (?, 'pass', null)", [("A.sof",), ("B.sof",)])
+
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        reducerModule.run_recipe_bulk(
+            log=log,
+            recipe="mbias",
+            sofList=[str(tmp_path / "A.sof"), str(tmp_path / "B.sof")],
+            commandList=["soxspipe mbias A.sof", "soxspipe mbias B.sof"],
+            settings=logging_settings(tmp_path / "bulk.log"),
+            overwrite=True,
+            workspaceDirectory=str(tmp_path),
+            conn=connection,
+            sessionId="night1",
+        )
+
+    assert connection.execute("select sof, status_night1 from product_frames order by sof").fetchall() == [
+        ("A.sof", "pass"),
+        ("B.sof", "pass"),
+    ]
+    # THE TABLE THAT HELD THE FIRST MARKER WAS CREATED IN THE SAME TRANSACTION, SO IT IS GONE TOO
+    assert connection.execute("select count(*) from sqlite_master where name = 'interrupted_runs'").fetchone() == (0,)
+
+
+def test_an_input_that_never_started_before_the_deadline_has_no_verdict_and_keeps_its_marker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
+) -> None:
+    """A timeout is a verdict only for a SOF whose worker started, so a rerun must rebuild the others."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    inputDicts = [{"sof": "/w/started.sof", "command": "c"}, {"sof": "/w/queued.sof", "command": "c"}]
+    task = reducerModule._pool_task(lambda: None, inputDicts, log, {}, str(tmp_path))
+    Path(task.marker_path(0)).touch()
+
+    started = reducerModule._timed_out_result(task, 0)
+    queued = reducerModule._timed_out_result(task, 1)
+
+    assert started["crashed"] is False
+    assert queued["crashed"] is True
+
+
+def test_every_input_of_a_pool_that_is_past_its_deadline_has_no_verdict(
+    monkeypatch: pytest.MonkeyPatch, log: Any
+) -> None:
+    """No worker starts once the deadline has passed, so no input may count as having had its verdict."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    monkeypatch.setattr(reducerModule, "POOL_TIMEOUT_SECONDS", 0)
+
+    results = reducerModule._run_in_spawn_pool(
+        function=lambda inputDict, log: {}, inputDicts=[{"sof": "/w/a.sof", "command": "c"}], poolSize=1, log=log
+    )
+
+    assert [result["crashed"] for result in results] == [True]
+    assert [result["error_message"] for result in results] == [reducerModule.WORKER_TIMEOUT_MESSAGE]

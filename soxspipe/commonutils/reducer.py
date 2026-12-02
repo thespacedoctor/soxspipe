@@ -14,13 +14,20 @@ import contextlib
 import functools
 import gc
 import logging
+import multiprocessing
 import os
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, interrupted_sofs, passed_sofs
+from soxspipe.commonutils.interrupted_run import (
+    clear_interrupted_marker,
+    interrupted_sofs,
+    passed_sofs,
+    write_interrupted_marker,
+)
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
 
 os.environ["TERM"] = "vt100"
@@ -836,6 +843,41 @@ def _report_log_failure(log, action, function):
         log.error(f"Could not {action}, so some worker log records may be missing: {error}")
 
 
+def _exit_when_parent_exits(parent):
+    """*block until the parent process has exited, then end this process at once*
+
+    ``os._exit`` skips every clean-up handler, as a worker whose parent is gone has nobody to report to and must
+    not write a product.
+    """
+    parent.join()
+    os._exit(PARENT_GONE_EXIT_CODE)
+
+
+def _exit_with_parent():
+    """*end this process soon after its parent process dies, however the parent died (DY-2515)*
+
+    A spawned child holds the read end of a pipe whose write end only the parent holds, so the operating system
+    closes it when the parent dies, even for SIGKILL. A daemon thread waits on it. The function does nothing in a
+    process that has no parent process object, such as the main process.
+    """
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+    threading.Thread(target=_exit_when_parent_exits, args=(parent,), daemon=True).start()
+
+
+def _start_log_manager():
+    """*start the spawned manager process that owns the worker log queue, and return it*
+
+    The manager ends with this process, even if this process is killed (see ``_exit_with_parent``).
+    """
+    from multiprocessing.managers import SyncManager
+
+    manager = SyncManager(ctx=multiprocessing.get_context("spawn"))
+    manager.start(initializer=_exit_with_parent)
+    return manager
+
+
 @contextlib.contextmanager
 def _worker_log_queue(log):
     """*run a listener in this process that writes the log records spawned workers queue, and yield the queue*
@@ -852,10 +894,9 @@ def _worker_log_queue(log):
 
     - ``log`` -- the parent logger, used to report a failure to stop the listener or the manager
     """
-    import multiprocessing
     from logging.handlers import QueueListener
 
-    manager = multiprocessing.get_context("spawn").Manager()
+    manager = _start_log_manager()
     try:
         logQueue = manager.Queue()
         listener = QueueListener(logQueue, _parent_log_forwarder())
@@ -879,6 +920,8 @@ WORKER_TIMEOUT_MESSAGE = (
 )
 # THE TIME A WORKER GETS TO EXIT AFTER SIGTERM BEFORE IT IS KILLED
 WORKER_STOP_SECONDS = 10
+# THE EXIT CODE OF A WORKER OR MANAGER PROCESS WHOSE PARENT HAS DIED
+PARENT_GONE_EXIT_CODE = 1
 
 
 def _bulk_worker(
@@ -912,7 +955,7 @@ def _bulk_worker(
     import traceback
 
     from soxspipe.commonutils import toolkit
-    from soxspipe.recipes.base_recipe import RecipeProductExistsError
+    from soxspipe.recipes.base_recipe import RecipePreviouslyFailedError, RecipeProductExistsError
 
     log = _worker_log(log, settings, logQueue)
 
@@ -945,14 +988,12 @@ def _bulk_worker(
             returnDict["error_message"] = (
                 f"The following QC values are outside of acceptable limits: {', '.join(failedQcs)}."
             )
+    except RecipePreviouslyFailedError as e:
+        returnDict["status"] = "previous-fail"
+        returnDict["error_message"] = str(e)
     except RecipeProductExistsError as e:
-        if "previously failed" in str(e):
-            returnDict["status"] = "previous-fail"
-        elif "product of this recipe" in str(e):
-            returnDict["status"] = "previous-pass"
-        else:
-            returnDict["status"] = "fail"
-            returnDict["error_message"] = str(e)
+        returnDict["status"] = "previous-pass"
+        returnDict["error_message"] = str(e)
     except Exception as e:
         # ONE FAILURE RESET THE SOF FILES SO FUTURE RECIPES DON'T RELY ON FAILED PRODUCTS
         log.error(f"\n\nRecipe failed with the following error:\n\n{traceback.format_exc()}")
@@ -991,9 +1032,13 @@ def _failed_result(inputDict, message, crashed=True):
     }
 
 
-def _mute_worker_stdout():
-    """*silence the printed output of a bulk worker process, as ``fmultiprocess(mute=True)`` did*"""
+def _start_worker():
+    """*set up a bulk worker process: silence its printed output, and make it end with its parent (DY-2515)*
+
+    The silence is what ``fmultiprocess(mute=True)`` gave the workers.
+    """
     sys.stdout = open(os.devnull, "w")  # noqa: SIM115
+    _exit_with_parent()
 
 
 def _run_marked(markerPath, function, inputDict, log, kwargs):
@@ -1148,7 +1193,6 @@ def _settle_in_flight(task, inFlight, deadline):
 
 def _run_pool_round(task, indexes, poolSize, timeoutSeconds):
     """*run the inputs at ``indexes`` in one fresh pool and return what the round settled*"""
-    import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
 
     for index in indexes:
@@ -1159,7 +1203,7 @@ def _run_pool_round(task, indexes, poolSize, timeoutSeconds):
     executor = ProcessPoolExecutor(
         max_workers=max(1, min(poolSize, len(indexes))),
         mp_context=multiprocessing.get_context("spawn"),
-        initializer=_mute_worker_stdout,
+        initializer=_start_worker,
     )
     try:
         futures, unsubmitted = _submit_all(executor, task, indexes)
@@ -1226,6 +1270,149 @@ def _stop_workers(executor):
             process.kill()
             process.join()
     executor.shutdown(wait=True, cancel_futures=True)
+
+
+def _mark_batch_dispatched(conn, statusColumn, sessionId, sofNames):
+    """*store* ``fail`` *and the interrupted marker for every SOF of a bulk batch, and return the statuses it replaced*
+
+    The ``-m`` workers record no status of their own, and the parent records the results only after the whole pool
+    has returned. A parent killed in between would leave each SOF as it was, so a product that a worker had written
+    would read as a finished one. The marker (see ``interrupted_run``) makes the next ``reduce`` rebuild the product.
+    A verdict clears it. The writes share one transaction, so a failure leaves no SOF marked and raises before any
+    worker starts.
+
+    **Key Arguments:**
+
+    - ``conn`` -- a connection to the workspace database
+    - ``statusColumn`` -- the validated ``status_<session>`` column of ``product_frames``
+    - ``sessionId`` -- the session ID of the workspace
+    - ``sofNames`` -- the SOF file names of the batch, with their ``.sof`` suffixes
+
+    **Return:**
+
+    - ``priorRows`` -- a dictionary of SOF file name to a list of ``(rowid, status)`` tuples, one per product row the
+      SOF had before the write
+    """
+    if not sofNames:
+        return {}
+    cursor = conn.cursor()
+    try:
+        clause, params = _sql_in_placeholders(sofNames)
+        cursor.execute(f"select rowid, sof, {statusColumn} from product_frames where sof in ({clause})", params)  # noqa: S608
+        priorRows = {}
+        for rowId, sofName, status in cursor.fetchall():
+            priorRows.setdefault(sofName, []).append((rowId, status))
+        cursor.execute("BEGIN")
+        try:
+            for sofName in sofNames:
+                write_interrupted_marker(cursor, sessionId, sofName)
+                cursor.execute(f"update product_frames set {statusColumn} = 'fail' where sof = ?", (sofName,))  # noqa: S608
+            cursor.execute("COMMIT")
+        except BaseException:
+            cursor.execute("ROLLBACK")
+            raise
+    finally:
+        cursor.close()
+    return priorRows
+
+
+def _restore_statuses(cursor, statusColumn, priorRows, sofNames):
+    """*give the named SOFs back the status they had before* ``_mark_batch_dispatched``
+
+    This is for the SOFs whose recipe refused to run, so nothing happened to them.
+
+    **Key Arguments:**
+
+    - ``cursor`` -- a cursor on the workspace database
+    - ``statusColumn`` -- the validated ``status_<session>`` column of ``product_frames``
+    - ``priorRows`` -- the dictionary ``_mark_batch_dispatched`` returned
+    - ``sofNames`` -- the SOF file names to restore
+    """
+    for sofName in sofNames:
+        cursor.executemany(
+            f"update product_frames set {statusColumn} = ? where rowid = ?",  # noqa: S608
+            [(status, rowId) for rowId, status in priorRows.get(sofName, [])],
+        )
+
+
+def _batch_changed_status(priorRows, passing, failing):
+    """*say whether the batch moved a SOF to or from* ``fail``
+
+    A passing SOF stored as anything but ``pass`` has recovered, and a failing SOF stored as anything but ``fail``
+    has regressed. A SOF with no product row before the batch changed nothing.
+
+    **Key Arguments:**
+
+    - ``priorRows`` -- the dictionary ``_mark_batch_dispatched`` returned
+    - ``passing`` -- the SOF file names that ended as ``pass``
+    - ``failing`` -- the SOF file names that ended as ``fail``
+    """
+    hasRecovered = any(
+        status is not None and status != "pass" for sofName in passing for _, status in priorRows.get(sofName, [])
+    )
+    hasRegressed = any(status != "fail" for sofName in failing for _, status in priorRows.get(sofName, []))
+    return hasRecovered or hasRegressed
+
+
+@dataclass(frozen=True)
+class _batch_outcome:
+    """What the results of a bulk batch mean for the database, as lists of SOF file names.
+
+    ``passing`` and ``failing`` are the SOFs to write ``pass`` and ``fail`` for. ``crashed`` SOFs have no verdict
+    (their worker crashed or timed out), so they stay ``fail`` and interrupted. ``refused`` SOFs did not run, as
+    their product or error log was already in place, and get their earlier status back. ``recorded`` SOFs are
+    the ones whose interrupted marker ends: every SOF that is not ``crashed``. ``skipMessages`` says why a refused
+    SOF was skipped, and ``errorMessages`` holds the failure message of a failing SOF.
+    """
+
+    passing: list[str]
+    failing: list[str]
+    crashed: list[str]
+    refused: list[str]
+    recorded: list[str]
+    errorMessages: dict[str, str]
+    skipMessages: dict[str, str]
+    qcTables: list
+
+
+def _sort_results(results, priorRows):
+    """*sort the worker results of a bulk batch into a* ``_batch_outcome``
+
+    A ``previous-pass`` result is a pass only when every stored row of the SOF already says ``pass``. A refused run
+    over a product with any other stored status (failed QC, interrupted, no verdict) says nothing about the
+    product, so the SOF keeps its stored state.
+
+    **Key Arguments:**
+
+    - ``results`` -- the result dictionaries of ``_bulk_worker``, or ``_failed_result``
+    - ``priorRows`` -- the dictionary ``_mark_batch_dispatched`` returned
+    """
+    passing, failing, crashed, refused, recorded = [], [], [], [], []
+    errorMessages, skipMessages, qcTables = {}, {}, []
+    for result in results:
+        sof = os.path.basename(result["sof"])
+        status = result["status"]
+        if status == "pass":
+            passing.append(sof)
+            qcTables.append(result["qcTable"])
+        elif status in ("previous-pass", "previous-fail"):
+            refused.append(sof)
+            storedStatuses = [stored for _, stored in priorRows.get(sof, [])]
+            isStoredPass = bool(storedStatuses) and all(stored == "pass" for stored in storedStatuses)
+            if status == "previous-fail":
+                failing.append(sof)
+            elif isStoredPass:
+                passing.append(sof)
+            if not isStoredPass:
+                skipMessages[sof] = result["error_message"]
+        elif status == "fail":
+            (crashed if result.get("crashed") else failing).append(sof)
+            errorMessages[sof] = result["error_message"]
+        if status in ("pass", "previous-pass", "previous-fail", "fail") and sof not in crashed:
+            recorded.append(sof)
+        if result["qcTable"] is not None:
+            qcTables.append(result["qcTable"])
+    return _batch_outcome(passing, failing, crashed, refused, recorded, errorMessages, skipMessages, qcTables)
 
 
 def run_recipe_bulk(
@@ -1327,6 +1514,10 @@ def _run_recipe_bulk(  # noqa: PLR0915
         effectivePoolSize = os.cpu_count() or 1
         log.print(f"{runningMessage} with a pool size of {os.cpu_count()}...")
 
+    statusColumn = validate_sql_identifier(f"status_{sessionId}", "status column")
+    # THE WORKERS RECORD NO STATUS OF THEIR OWN, SO A PARENT THAT DIES MID-BATCH WOULD LEAVE EVERY SOF AS IT WAS
+    priorRows = _mark_batch_dispatched(conn, statusColumn, sessionId, [os.path.basename(sof) for sof in sofList])
+
     with _worker_log_queue(log) as logQueue:
         results = _run_in_spawn_pool(
             function=_bulk_worker,
@@ -1341,81 +1532,42 @@ def _run_recipe_bulk(  # noqa: PLR0915
             wrapperTurnOffMP=wrapperTurnOffMP,
         )
 
-    passing = []
-    failing = []
-    skipped = []
-    for result in results:
-        sof = os.path.basename(result["sof"])
-        sofList.append(sof)
-        if result["status"] == "pass":
-            passing.append(sof)
-        elif result["status"] == "fail":
-            failing.append(sof)
-        else:
-            skipped.append(sof)
+    outcome = _sort_results(results, priorRows)
+    statusCounts = [sum(result["status"] == status for result in results) for status in ("pass", "fail")]
+    skippedCount = len(results) - sum(statusCounts)
 
     print(
-        f"Number of successful {recipe} reductions: {len(passing)}. Number of failed {recipe} reductions: {len(failing)}. Number of pre-existing {recipe} reductions: {len(skipped)}.\n"
+        f"Number of successful {recipe} reductions: {statusCounts[0]}. "
+        f"Number of failed {recipe} reductions: {statusCounts[1]}. "
+        f"Number of pre-existing {recipe} reductions: {skippedCount}.\n"
     )
+    for sof, message in outcome.skipMessages.items():
+        log.print(f"Skipped the {recipe} recipe for `{sof}`: {message}")
 
     ## COLLECT TOGETHER THE RESULTS AND UPDATE THE DATABASE
-    passing = []
-    failing = []
-    skipped = []
-    qcTables = []
-    sofList = []
-    errorMessages = []
-    errorSOF = []
-    for result in results:
-        sof = os.path.basename(result["sof"])
-        sofList.append(sof)
-        if result["status"] == "pass":
-            passing.append(sof)
-            qcTables.append(result["qcTable"])
-        elif result["status"] == "previous-pass":
-            passing.append(sof)
-        elif result["status"] == "previous-fail":
-            failing.append(sof)
-        elif result["status"] == "fail":
-            failing.append(sof)
-            errorSOF.append(sof)
-            errorMessages.append(result["error_message"])
-        if result["qcTable"] is not None:
-            qcTables.append(result["qcTable"])
-
     c = conn.cursor()
-    statusColumn = validate_sql_identifier(f"status_{sessionId}", "status column")
-    passingClause, passingParams = _sql_in_placeholders(passing)
-    failingClause, failingParams = _sql_in_placeholders(failing)
-    # COUNT THE SOFS WHOSE STATUS CHANGES TO OR FROM FAIL: A PASSING SOF STORED AS ANYTHING BUT 'pass' (FAILED OR
-    # INTERRUPTED) HAS RECOVERED, AND A FAILING SOF STORED AS ANYTHING BUT 'fail' HAS REGRESSED. EITHER CHANGES
-    # WHAT THE NEXT RECIPE CAN USE, SO THE BATCH REFRESHES THE SESSION ONCE
-    sqlQuery = (
-        "select count(*) from product_frames where "  # noqa: S608
-        f"(sof in ({passingClause}) and {statusColumn} is not null and {statusColumn} != 'pass') "
-        f"or (sof in ({failingClause}) and ({statusColumn} != 'fail' or {statusColumn} is null))"
-    )
-    c.execute(sqlQuery, passingParams + failingParams)
-    count = c.fetchone()[0]
-    # A PASS OR A QC FAILURE FROM A WORKER IS A VERDICT, SO THE SOF IS NO LONGER INTERRUPTED. A CRASH IS NOT ONE.
-    # THE MARKER GOES BEFORE THE STATUS WRITE, SO A KILL IN BETWEEN NEVER LEAVES A MARKER BESIDE A QC 'fail'
-    recorded = [
-        os.path.basename(result["sof"])
-        for result in results
-        if result["status"] in ("pass", "fail") and not result.get("crashed")
-    ]
-    clear_interrupted_marker(c, sessionId, recorded)
-    _write_sof_statuses(c, statusColumn, passing, failing, dict(zip(errorSOF, errorMessages, strict=True)))
+    # A VERDICT (OR A REFUSAL, WHICH LEAVES THE EARLIER STATE STANDING) ENDS THE INTERRUPTED RUN OF THE DISPATCH. A
+    # CRASHED OR TIMED-OUT WORKER RECORDED NONE, SO ITS SOF STAYS INTERRUPTED. THE MARKER GOES BEFORE THE STATUS
+    # WRITE, SO A KILL IN BETWEEN NEVER LEAVES A MARKER BESIDE A QC 'fail'
+    clear_interrupted_marker(c, sessionId, outcome.recorded)
+    # THE REFUSED SOFS DID NOT RUN, SO THEY GET BACK THE STATUS THE DISPATCH REPLACED
+    _restore_statuses(c, statusColumn, priorRows, outcome.refused)
+    _write_sof_statuses(c, statusColumn, outcome.passing, outcome.failing, outcome.errorMessages)
     c.close()
     conn.close()
+
+    # A PASSING SOF STORED AS ANYTHING BUT 'pass' (FAILED OR INTERRUPTED) HAS RECOVERED, AND A FAILING SOF STORED AS
+    # ANYTHING BUT 'fail' HAS REGRESSED. EITHER CHANGES WHAT THE NEXT RECIPE CAN USE, SO THE BATCH REFRESHES THE
+    # SESSION ONCE
+    count = _batch_changed_status(priorRows, outcome.passing, outcome.failing + outcome.crashed)
 
     if count:
         do = data_organiser(log=log, rootDir=workspaceDirectory)
         reset = do.session_refresh(failure=True)
         do.close()
 
-    if len(qcTables):
-        qcTables = pd.concat(qcTables, ignore_index=True)
+    if len(outcome.qcTables):
+        qcTables = pd.concat(outcome.qcTables, ignore_index=True)
         do = data_organiser(log=log, rootDir=workspaceDirectory)
         do._dataframe_to_sqlite(qcTables, "quality_control", replace=False)
         do.close()

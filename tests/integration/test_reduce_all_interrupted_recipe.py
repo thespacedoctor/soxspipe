@@ -235,7 +235,8 @@ def test_reduce_all_multiprocess_does_not_rerun_a_recipe_that_failed_its_qc(
     observed.qcFlag = "fail"
     _install_recipe_body(monkeypatch, workspace, observed)
     _reducer(log, workspace).reduce(multiprocess=True)
-    assert _stored(workspace) == ("fail", "The following QC values are outside of acceptable limits: RON.")
+    qcFailure = ("fail", "The following QC values are outside of acceptable limits: RON.")
+    assert _stored(workspace) == qcFailure
 
     # ACT
     _reducer(log, workspace).reduce(multiprocess=True)
@@ -243,6 +244,8 @@ def test_reduce_all_multiprocess_does_not_rerun_a_recipe_that_failed_its_qc(
     # ASSERT
     assert observed.overwrites == [False]
     assert _product_content(workspace) == "rebuilt"
+    assert _stored(workspace) == qcFailure
+    assert _markers(workspace) == set()
 
 
 def test_reduce_all_does_not_rerun_a_recipe_that_raised_after_it_was_interrupted(
@@ -485,3 +488,107 @@ def test_inputs_left_over_from_a_broken_round_get_no_verdict_when_the_deadline_h
 
     # ASSERT
     assert [settled[index]["crashed"] for index in (0, 1)] == [True, True]
+
+
+class _ParentKilled(BaseException):
+    """Stands in for SIGKILL of the `reduce all -m` parent: nothing after the point it is raised at runs."""
+
+
+def _kill_the_parent_after_the_workers_ran(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the pool run every worker, then end the parent before it records any result (scenario M1)."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    def run_workers_then_die(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
+        for inputDict in inputDicts:
+            function(inputDict, log=log, **kwargs)
+        raise _ParentKilled
+
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", run_workers_then_die)
+
+
+def test_reduce_all_m_marks_a_sof_interrupted_before_its_worker_starts(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    _install_recipe_body(monkeypatch, workspace, _Observed())
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    seenByTheWorker: list[tuple[tuple[str | None, str | None], set[tuple[str, str]]]] = []
+
+    def look_then_run(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
+        seenByTheWorker.append((_stored(workspace), _markers(workspace)))
+        return [function(inputDict, log=log, **kwargs) for inputDict in inputDicts]
+
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", look_then_run)
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT
+    stored, markers = seenByTheWorker[0]
+    assert stored[0] == "fail"
+    assert markers == {(SESSION_ID, SOF_NAME)}
+
+
+def test_reduce_all_m_rebuilds_a_product_whose_parent_was_killed_before_any_verdict(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    observed = _Observed()
+    _install_recipe_body(monkeypatch, workspace, observed)
+    _kill_the_parent_after_the_workers_ran(monkeypatch)
+    with pytest.raises(_ParentKilled):
+        _reducer(log, workspace).reduce(multiprocess=True)
+    assert _product_content(workspace) == "rebuilt"
+    assert _stored(workspace)[0] == "fail"
+    assert _markers(workspace) == {(SESSION_ID, SOF_NAME)}
+    observed.overwrites.clear()
+    _install_recipe_body(monkeypatch, workspace, observed)
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT
+    assert observed.overwrites == [True]
+    assert _stored(workspace) == ("pass", None)
+    assert _markers(workspace) == set()
+
+
+def test_reduce_all_m_keeps_a_sof_interrupted_when_its_worker_crashed(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    _install_recipe_body(monkeypatch, workspace, _Observed())
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    def every_worker_crashes(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
+        return [reducerModule._failed_result(inputDict, reducerModule.WORKER_CRASH_MESSAGE) for inputDict in inputDicts]
+
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", every_worker_crashes)
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT
+    assert _stored(workspace)[0] == "fail"
+    assert _markers(workspace) == {(SESSION_ID, SOF_NAME)}
+
+
+def test_reduce_all_m_does_not_record_an_existing_product_with_no_verdict_as_pass(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    observed = _Observed()
+    _install_recipe_body(monkeypatch, workspace, observed)
+    product = _start_run(log, workspace, overwrite=False, turnOffMP=True)
+    _write_product(product, "left by a worker whose parent was killed")
+    assert _stored(workspace) == (None, None)
+
+    # ACT
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+    # ASSERT
+    assert observed.overwrites == []
+    assert _stored(workspace) == (None, None)
+    assert _markers(workspace) == set()
+    printed = [message for level, message in log.messages if level == "print"]
+    assert any("Skipped" in message and SOF_NAME in message for message in printed)
