@@ -17,6 +17,7 @@ from astropy.table import Table
 
 from soxspipe.commonutils.create_dispersion_map import create_dispersion_map
 from soxspipe.commonutils.horne_extraction import compute_extractions
+from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.commonutils.toolkit import unpack_order_table
 from tests.factories import order_table_fits, workspace_organiser
 
@@ -52,6 +53,7 @@ def _bare_mapper(log: object) -> create_dispersion_map:
     """A dispersion mapper with only a logger; each test sets the state its method reads."""
     mapper = object.__new__(create_dispersion_map)
     mapper.log = log
+    mapper.kw = keyword_lookup(log=log, settings={"instrument": "soxs"}).get
     return mapper
 
 

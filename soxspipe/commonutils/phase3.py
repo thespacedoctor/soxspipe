@@ -430,17 +430,22 @@ def _set_identification_cards(header, filePath):
     set_header_card(header, "REFERENC", "", "Reference publication")
 
 
-def _tables_to_hdus(tables, dropCards=()):
-    """*convert tables to FITS binary table HDUs, each without the cards in ``dropCards``*"""
+def _tables_to_hdus(log, settings, tables, dropCards=()):
+    """*convert tables to FITS binary table HDUs, each without the cards in ``dropCards``, with air-wavelength UCDs*"""
     from astropy.io import fits
     from astropy.table import Table
 
+    from soxspipe.commonutils.air_wavelength import mark_air_wavelength_columns
+    from soxspipe.commonutils.keyword_lookup import keyword_lookup
+
+    kw = keyword_lookup(log=log, settings=settings).get
     hdus = []
     for table in tables:
         if not isinstance(table, Table):
             table = Table.from_pandas(table)
         hdu = fits.table_to_hdu(table)
         _drop_cards(hdu.header, dropCards)
+        mark_air_wavelength_columns(hdu, kw)
         hdus.append(hdu)
     return hdus
 
@@ -454,7 +459,8 @@ def write_fits_table_to_disk(log, settings, header, tables, filePath, qc=None, p
     every HDU loses ``BUNIT``, ``SXSPRE`` and the ccdproc cards. With ``strict`` set as well, the write raises a
     ``ValueError``, and writes no file, when a header holds a string value over 68 characters or a ``CONTINUE`` card.
     Only a product sent to ESO needs ``strict``: a merged spectrum has a file name, and so an ``ORIGFILE``, of 84 to
-    100 characters.
+    100 characters. In both modes every wavelength column gets ``TUCDn = 'em.wl;obs.atmos'``, because the
+    wavelengths are in air (see ``air_wavelength``).
 
     **Key Arguments:**
 
@@ -491,7 +497,7 @@ def write_fits_table_to_disk(log, settings, header, tables, filePath, qc=None, p
         if qc is not None:
             # ADD QC METRICS TO HEADER
             add_qc_to_header(header, qc)
-        tableExensions = _tables_to_hdus(tables)
+        tableExensions = _tables_to_hdus(log, settings, tables)
         header = basic_header_scrubbing(log, settings, header)
         header = sort_keywords(log, header)
 
@@ -509,7 +515,7 @@ def _phase3_parts(log, settings, header, tables, filePath, qc, mode, extname, st
     The caller's QC rows are added after the scrub, so a joined product keeps them while it drops the QC cards that
     came from the arm header.
     """
-    tableExensions = _tables_to_hdus(tables, dropCards=TABLE_DROPPED_CARDS)
+    tableExensions = _tables_to_hdus(log, settings, tables, dropCards=TABLE_DROPPED_CARDS)
     if extname and tableExensions:
         tableExensions[0].name = extname
 

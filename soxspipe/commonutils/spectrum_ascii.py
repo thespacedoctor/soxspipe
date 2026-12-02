@@ -4,7 +4,7 @@
 
 The ASCII file comes from the ``<SOF stem>_SPECTRUM.fits`` table of the pass. The table holds the flux-calibrated
 columns when the spectrum was flux calibrated. Otherwise it holds counts, so a run with no response product still gets
-an ASCII spectrum, in counts.
+an ASCII spectrum, in counts. Its first line is a comment that says the wavelengths are in air (DY-2256).
 
 Author
 : David Young
@@ -14,6 +14,7 @@ Date Created
 """
 
 import os
+from typing import Any
 
 import pandas as pd
 
@@ -22,6 +23,7 @@ from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL
 FLUXCAL_DESCRIPTION = "ASCII version of the flux-calibrated extracted spectrum"
 COUNTS_DESCRIPTION = "ASCII version of the extracted spectrum (not flux calibrated)"
 NM_TO_ANGSTROM = 10
+AIR_WAVELENGTH_LINE = "WAVE is the wavelength in air (standard dry air), in Angstrom"
 
 
 def ascii_spectrum_path(spectrumFitsPath: str) -> str:
@@ -56,8 +58,24 @@ def write_ascii_spectrum(sourceFitsPath: str, asciiPath: str) -> None:
     for name in table.colnames:
         if hasattr(table[name], "mask") and table[name].dtype.kind == "f":
             table[name] = table[name].filled(float("nan"))
+    write_angstrom_ascii(table, asciiPath)
+
+
+def write_angstrom_ascii(table: Any, asciiPath: str) -> None:
+    """*write a spectrum table, with ``WAVE`` in nm, to an ASCII file with ``WAVE`` in Angstrom*
+
+    The first line of the file is a comment that says the wavelengths are in air. Any comments the table already
+    holds follow it. The table is not changed.
+
+    **Key Arguments:**
+
+    - ``table`` -- the astropy table of the spectrum, with a ``WAVE`` column in nm
+    - ``asciiPath`` -- the path to the ASCII file. An existing file is replaced
+    """
+    table = table.copy()
     table["WAVE"] = table["WAVE"] * NM_TO_ANGSTROM
     table["WAVE"].format = "{:.2f}"
+    table.meta["comments"] = [AIR_WAVELENGTH_LINE, *table.meta.get("comments", [])]
     table.write(asciiPath, format="ascii", overwrite=True)
 
 

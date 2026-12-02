@@ -17,6 +17,7 @@ from soxspipe.commonutils.create_dispersion_map import (
     find_largest_cluster_center,
     straighten_mph_sets,
 )
+from soxspipe.commonutils.keyword_lookup import keyword_lookup
 
 pytestmark = pytest.mark.unit
 
@@ -25,6 +26,7 @@ def _mapper(log: object) -> create_dispersion_map:
     """Return a minimal mutable mapper for focused method contracts."""
     mapper = create_dispersion_map.__new__(create_dispersion_map)
     mapper.log = log
+    mapper.kw = keyword_lookup(log=log, settings={"instrument": "soxs"}).get
     mapper.recipeSettings = {
         "order-deg": 2,
         "wavelength-deg": 3,
