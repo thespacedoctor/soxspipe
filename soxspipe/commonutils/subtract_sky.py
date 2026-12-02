@@ -25,6 +25,7 @@ from soxspipe.commonutils import detector_lookup, keyword_lookup
 from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
 from soxspipe.commonutils.toolkit import quicklook_image, twoD_disp_map_image_to_dataframe
+from soxspipe.commonutils.wavelength_keywords import slit_width_arcsec
 
 if TYPE_CHECKING:
     import numpy as np
@@ -105,6 +106,11 @@ HOST_INFERRED_QC_NAME = "SKY HOST LINES INFERRED"
 # restore_skyline_cores_outside_object KEY (DY-1972). THE DEFAULT LIVES HERE BECAUSE A WORKSPACE KEEPS ITS OWN COPY
 # OF THE YAML
 RESTORE_SKYLINE_CORES_ARMS = frozenset({"NIR"})
+# THE SOXS ARMS THAT ALSO RESTORE THEM BY DEFAULT, BUT ONLY FOR A SLIT OF AT MOST RESTORE_SKYLINE_CORES_MAX_SLIT_ARCSEC.
+# IN A NARROW VIS SLIT THE PRE-FIT CLIP PEELS THE [O I] LINE FLANKS, SO THE SKY SITS LOW THERE (DY-2445); IN A 5 ARCSEC
+# SLIT THE RESTORE OVER-SUBTRACTS THE LINES INSTEAD (DY-2445 PHASE 2, DY-2478). DY-2582 SETS THIS DEFAULT
+RESTORE_SKYLINE_CORES_NARROW_SLIT_SOXS_ARMS = frozenset({"VIS"})
+RESTORE_SKYLINE_CORES_MAX_SLIT_ARCSEC = 1.5
 RESTORE_SETTING_KEY = "restore_skyline_cores_outside_object"
 # THE SKYLINE RULE OF THE RESTORE (DY-1972): A PIXEL IS ON A SKYLINE WHEN THE LOCAL SKY LEVEL IS WELL ABOVE ITS
 # CONTINUUM
@@ -3729,10 +3735,20 @@ class subtract_sky:
 
         **Return:**
 
-        - ``isOn`` -- the ``restore_skyline_cores_outside_object`` sky-subtraction setting, True by default for the
-          arms in ``RESTORE_SKYLINE_CORES_ARMS`` (NIR). See ``_arm_default_flag``
+        - ``isOn`` -- the ``restore_skyline_cores_outside_object`` sky-subtraction setting. When the key is absent it
+          is True for the arms in ``RESTORE_SKYLINE_CORES_ARMS`` (NIR) and, for SOXS only, for the arms in
+          ``RESTORE_SKYLINE_CORES_NARROW_SLIT_SOXS_ARMS`` (VIS) when the slit is at most
+          ``RESTORE_SKYLINE_CORES_MAX_SLIT_ARCSEC`` (1.5 arcsec) wide. A slit name that gives no width gives False.
+          See ``_arm_default_flag``
         """
-        return self._arm_default_flag(RESTORE_SETTING_KEY, RESTORE_SKYLINE_CORES_ARMS)
+        narrowSlitArms = frozenset()
+        slit = getattr(self, "slit", None)
+        widthArcsec = slit_width_arcsec(slit)
+        if widthArcsec is None:
+            self.log.debug(f"the slit name {slit!r} gives no width, so it gets no narrow-slit skyline-core restore")
+        elif widthArcsec <= RESTORE_SKYLINE_CORES_MAX_SLIT_ARCSEC:
+            narrowSlitArms = RESTORE_SKYLINE_CORES_NARROW_SLIT_SOXS_ARMS
+        return self._arm_default_flag(RESTORE_SETTING_KEY, RESTORE_SKYLINE_CORES_ARMS, narrowSlitArms)
 
     def _error_inflation_enabled(self):
         """*whether the sky-subtracted errors are inflated by the sky-residual scatter (DY-1973)*
