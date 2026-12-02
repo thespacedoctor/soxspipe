@@ -73,14 +73,16 @@ def test_a_sof_name_with_no_join_mode_is_refused() -> None:
         mode_from_join_sof_name("20260102T030405_VIS_STARE_OBJ_SN2024abc.sof")
 
 
-def test_the_ancillary_files_of_a_product_are_the_files_that_start_with_its_stem_and_an_underscore() -> None:
+def test_the_ancillary_files_of_a_product_are_the_preview_and_the_two_2d_files_of_its_stem() -> None:
     # ARRANGE
     names = [
         "SOXS_20260102T030405_STARE_ph3.fits",
         "SOXS_20260102T030405_STARE_ph3_preview.png",
         "SOXS_20260102T030405_STARE_ph3_2D.fits",
-        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D_NOSKYSUB.fits",
+        "SOXS_20260102T030405_STARE_ph3_2D_NOSKYSUB.fits",
+        "SOXS_20260102T030405_STARE_ph3_notes.txt",
         "SOXS_20260102T030405_STARE_ph3_FAILED.fits",
+        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits",
         "SOXS_20260102T030406_STARE_ph3_preview.png",
         "SOXS_VIS_20260102T030405_STARE_ph3_preview.png",
     ]
@@ -91,7 +93,6 @@ def test_the_ancillary_files_of_a_product_are_the_files_that_start_with_its_stem
     # ASSERT
     assert found == [
         "SOXS_20260102T030405_STARE_ph3_2D.fits",
-        "SOXS_20260102T030405_STARE_ph3_FAILED.fits",
-        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D_NOSKYSUB.fits",
+        "SOXS_20260102T030405_STARE_ph3_2D_NOSKYSUB.fits",
         "SOXS_20260102T030405_STARE_ph3_preview.png",
     ]

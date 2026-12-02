@@ -95,8 +95,13 @@ def _recipe(log: Any, workspace: Path, sof: Path) -> soxs_join:
     )
 
 
-def _run(log: Any, workspace: Path, arms: tuple[str, ...] = ("VIS", "NIR")) -> tuple[str, Any]:
+def _run_all(log: Any, workspace: Path, arms: tuple[str, ...] = ("VIS", "NIR")) -> tuple[list[str], Any]:
     return _recipe(log, workspace, _sof(workspace, arms)).produce_product()
+
+
+def _run(log: Any, workspace: Path, arms: tuple[str, ...] = ("VIS", "NIR")) -> tuple[str, Any]:
+    paths, qc = _run_all(log, workspace, arms)
+    return paths[0], qc
 
 
 def _products(workspace: Path) -> list[str]:
@@ -231,7 +236,8 @@ def _database(workspace: Path) -> sqlite3.Connection:
     """A workspace database with the rows the join recipe reads and writes."""
     conn = sqlite3.connect(workspace / "soxspipe.db")
     conn.execute(
-        "CREATE TABLE product_frames (sof TEXT, recipe TEXT, file TEXT, filepath TEXT, complete INTEGER, "
+        "CREATE TABLE product_frames (uuid INTEGER PRIMARY KEY AUTOINCREMENT, sof TEXT, recipe TEXT, file TEXT, "
+        "filepath TEXT, complete INTEGER, "
         "status_base TEXT)"
     )
     conn.execute(
@@ -242,7 +248,10 @@ def _database(workspace: Path) -> sqlite3.Connection:
 
 def _join_row(conn: sqlite3.Connection, sof: str, file: str, complete: int = 1) -> None:
     filepath = f"./{NIGHT_FOLDER}/soxs-join/{file}"
-    conn.execute("INSERT INTO product_frames VALUES (?, 'join', ?, ?, ?, NULL)", (sof, file, filepath, complete))
+    conn.execute(
+        "INSERT INTO product_frames (sof, recipe, file, filepath, complete) VALUES (?, 'join', ?, ?, ?)",
+        (sof, file, filepath, complete),
+    )
     conn.commit()
 
 
@@ -261,12 +270,35 @@ def test_the_join_row_of_the_database_takes_the_phase_3_name_of_the_product(log:
     assert row == (Path(productPath).name, f"./{NIGHT_FOLDER}/soxs-join/{Path(productPath).name}")
 
 
+def test_two_uncalibrated_arms_give_two_products_that_each_have_a_row_in_the_database(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS", FLUXCAL="UNCALIBRATED")
+    _write_arm(workspace, "NIR", FLUXCAL="UNCALIBRATED")
+    conn = _database(workspace)
+    _join_row(conn, f"{SOF_NAME}.sof", f"{SOF_NAME}.fits")
+
+    # ACT
+    paths, _ = _run_all(log, workspace)
+
+    # ASSERT
+    names = [Path(path).name for path in paths]
+    assert len(names) == 2
+    assert sorted(row[0] for row in conn.execute("SELECT file FROM product_frames")) == sorted(names)
+    assert all(Path(path).exists() for path in paths)
+
+
 def test_an_arm_whose_sof_failed_in_the_database_is_a_failed_arm(log: Any, workspace: Path) -> None:
     # ARRANGE
     _write_arm(workspace, "VIS")
     _write_arm(workspace, "NIR")
     conn = _database(workspace)
-    conn.execute("INSERT INTO product_frames VALUES ('nir.sof', 'stare_obj', ?, '', 1, 'fail')", (NIR_FILE,))
+    conn.execute(
+        "INSERT INTO product_frames (sof, recipe, file, filepath, complete, status_base) "
+        "VALUES ('nir.sof', 'stare_obj', ?, '', 1, 'fail')",
+        (NIR_FILE,),
+    )
     conn.commit()
 
     # ACT

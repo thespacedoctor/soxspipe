@@ -213,8 +213,9 @@ def mode_from_join_sof_name(sofName: str) -> str:
 def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
     """*pick the ancillary files of a Phase 3 product from a list of file names*
 
-    An ancillary file takes the ``_ph3`` stem of its product and a kind tag, so its name starts with the stem and an
-    underscore. A product renamed ``_FAILED`` is picked too.
+    An ancillary file takes the ``_ph3`` stem of its product and one known kind tag: the preview PNG, the rectified 2D
+    spectrum, or the rectified 2D spectrum before sky subtraction. No other name is picked, even when it starts with
+    the stem.
 
     **Key Arguments:**
 
@@ -223,7 +224,7 @@ def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
 
     **Return:**
 
-    - ``ancillary`` -- the names that start with ``<ph3Stem>_``, sorted
+    - ``ancillary`` -- the names that are one of the known ancillary files of the product, sorted
 
     **Usage:**
 
@@ -232,4 +233,9 @@ def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
     found = ancillary_file_names("SOXS_20260102T030405_STARE_ph3", os.listdir(productDir))
     ```
     """
-    return sorted(name for name in names if name.startswith(f"{ph3Stem}_"))
+    known = {
+        preview_file_name(ph3Stem),
+        rectified_2d_file_name(ph3Stem, isSkySubtracted=True),
+        rectified_2d_file_name(ph3Stem, isSkySubtracted=False),
+    }
+    return sorted(name for name in names if name in known)

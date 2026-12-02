@@ -17,14 +17,16 @@ Date Created
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from soxspipe.commonutils.join_spectra import JOINED, NIR_ARM, NO_PRODUCT, VIS_ARM, plan_join
 from soxspipe.commonutils.joined_keywords import JoinedKeywordError
 from soxspipe.commonutils.phase3_product import build_joined_product, build_single_arm_product, phase3_product
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
+
+    from pandas import DataFrame
 
     from soxspipe.commonutils.join_inputs import loaded_arm
     from soxspipe.commonutils.join_settings import join_settings
@@ -47,7 +49,11 @@ class product_set:
 
 
 def _single_arm_products(
-    names: Sequence[str], good: Mapping[str, loaded_arm], mode: str, kw: Any, qcByArm: Mapping[str, Any]
+    names: Sequence[str],
+    good: Mapping[str, loaded_arm],
+    mode: str,
+    kw: Callable[[str], str],
+    qcByArm: Mapping[str, DataFrame | None],
 ) -> tuple[list[phase3_product], dict[str, str]]:
     """*build the single-arm product of each arm, and name the arms whose spectrum or keywords cannot make one*"""
     products: list[phase3_product] = []
@@ -64,8 +70,8 @@ def build_products(
     arms: Sequence[loaded_arm],
     settings: join_settings,
     mode: str,
-    kw: Any,
-    qcByArm: Mapping[str, Any] | None = None,
+    kw: Callable[[str], str],
+    qcByArm: Mapping[str, DataFrame | None] | None = None,
 ) -> product_set:
     """*build the Phase 3 products that the arms of one join SOF give*
 

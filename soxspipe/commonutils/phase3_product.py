@@ -28,6 +28,8 @@ from soxspipe.commonutils.phase3_spectrum import phase3_spectrum_projection
 from soxspipe.commonutils.spectrum_names import first_frame_stamp, phase3_product_file_name
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from astropy.io.fits import Header
     from astropy.table import Table
     from pandas import DataFrame
@@ -69,7 +71,7 @@ class phase3_product:
 
 def _complete(
     header: Header, projection: phase3_spectrum, mode: str, arms: tuple[str, ...], extension: list[Any]
-) -> tuple[Header, Any, str]:
+) -> tuple[Header, Table, str]:
     """*set the cards of the projection and the product on the header, and put the table-header cards in the table*"""
     stamp = first_frame_stamp(header["MJD-OBS"])
     for keyword, value, comment in (*projection.cards, *primary_cards(mode)):
@@ -83,7 +85,9 @@ def _complete(
     return header, table, stamp
 
 
-def build_single_arm_product(arm: loaded_arm, mode: str, kw: Any, qc: Any = None) -> phase3_product:
+def build_single_arm_product(
+    arm: loaded_arm, mode: str, kw: Callable[[str], str], qc: DataFrame | None = None
+) -> phase3_product:
     """*build the Phase 3 product of one good arm*
 
     **Key Arguments:**
@@ -124,7 +128,7 @@ def build_single_arm_product(arm: loaded_arm, mode: str, kw: Any, qc: Any = None
 
 
 def build_joined_product(
-    visArm: loaded_arm, nirArm: loaded_arm, settings: join_settings, mode: str, kw: Any
+    visArm: loaded_arm, nirArm: loaded_arm, settings: join_settings, mode: str, kw: Callable[[str], str]
 ) -> phase3_product:
     """*build the joined UV-VIS + NIR Phase 3 product of two good arms*
 

@@ -26,43 +26,66 @@ from soxspipe.commonutils.join_sofs import JOIN_RECIPE
 from soxspipe.commonutils.joined_keywords import indexed_values
 from soxspipe.commonutils.on_target_frames import PROVENANCE_PATTERN
 from soxspipe.commonutils.spectrum_names import PHASE3_STEM_SUFFIX, ancillary_file_names
-from soxspipe.commonutils.workspace_paths import path_under_root
+from soxspipe.commonutils.workspace_paths import (
+    expand_workspace_root,
+    path_under_root,
+    path_within,
+    session_reduced_path,
+)
 
 if TYPE_CHECKING:
     import sqlite3
-    from collections.abc import Collection
+    from collections.abc import Collection, Sequence
 
 PHASE3_SUFFIX = f"{PHASE3_STEM_SUFFIX}.fits"
+# THE COLUMNS OF A COPIED ROW THAT THE COPY DOES NOT TAKE FROM THE ORIGINAL: ITS KEY AND THE PRODUCT IT NAMES
+COPY_EXCLUDED_COLUMNS = ("uuid", "file", "filepath")
 
 
-def set_product_row(conn: sqlite3.Connection, sof: str, fileName: str) -> None:
-    """*give the ``product_frames`` row of a join SOF the file name of its Phase 3 product*
+def set_product_rows(conn: sqlite3.Connection, sof: str, fileNames: Sequence[str]) -> None:
+    """*give the ``product_frames`` rows of a join SOF the file names of its Phase 3 products*
 
-    The row keeps its folder: only the file name of ``file`` and ``filepath`` changes.
+    The first product takes the row the data organiser planned. Each further product (two uncalibrated arms give two
+    products) gets a copy of that row with its own ``file`` and ``filepath``, so the orphan cleanup finds every
+    product. The rows keep their folder. A row of an earlier run that no product takes is deleted.
 
     **Key Arguments:**
 
     - ``conn`` -- a connection to the workspace database
     - ``sof`` -- the name of the join SOF, with ``.sof``
-    - ``fileName`` -- the file name of the Phase 3 product
+    - ``fileNames`` -- the file names of the Phase 3 products
 
     **Usage:**
 
     ```python
-    set_product_row(conn, f"{self.sofName}.sof", path.name)
+    set_product_rows(conn, f"{self.sofName}.sof", [path.name for path in paths])
     ```
     """
-    row = conn.execute(
-        "SELECT filepath FROM product_frames WHERE recipe = ? AND sof = ?", (JOIN_RECIPE, sof)
+    first = conn.execute(
+        "SELECT uuid, filepath FROM product_frames WHERE recipe = ? AND sof = ? ORDER BY uuid LIMIT 1",
+        (JOIN_RECIPE, sof),
     ).fetchone()
-    if row is None:
+    if first is None or not fileNames:
         return
-    filepath = f"{os.path.dirname(row[0])}/{fileName}"
+    uuid, firstPath = first
+    folder = os.path.dirname(firstPath)
+    columns = [
+        f'"{row[1]}"'
+        for row in conn.execute("PRAGMA table_info(product_frames)")
+        if row[1] not in COPY_EXCLUDED_COLUMNS
+    ]
     with conn:
+        conn.execute("DELETE FROM product_frames WHERE recipe = ? AND sof = ? AND uuid != ?", (JOIN_RECIPE, sof, uuid))
         conn.execute(
-            "UPDATE product_frames SET file = ?, filepath = ? WHERE recipe = ? AND sof = ?",
-            (fileName, filepath, JOIN_RECIPE, sof),
+            "UPDATE product_frames SET file = ?, filepath = ? WHERE uuid = ?",
+            (fileNames[0], f"{folder}/{fileNames[0]}", uuid),
         )
+        for name in fileNames[1:]:
+            conn.execute(
+                f"INSERT INTO product_frames ({', '.join(columns)}, file, filepath) "  # noqa: S608
+                f"SELECT {', '.join(columns)}, ?, ? FROM product_frames WHERE uuid = ?",
+                (name, f"{folder}/{name}", uuid),
+            )
 
 
 def _frames_of(path: Path) -> set[str]:
@@ -82,6 +105,20 @@ def _retired_phase3_rows(conn: sqlite3.Connection, keepName: str) -> list[tuple[
         (JOIN_RECIPE, f"%{PHASE3_SUFFIX}"),
     ).fetchall()
     return [row for row in rows if row[1] != keepName]
+
+
+def _owned_product_path(filepath: str, file: str, rootDir: str, session: str | None) -> Path | None:
+    """*the resolved path of a retired product, or* None *when the database row cannot be trusted*
+
+    The ``filepath`` must be relative, free of ``..``, and resolve (symbolic links included) to a file named ``file``
+    below the ``reduced`` folder of the workspace or of the session.
+    """
+    if os.path.isabs(filepath) or ".." in Path(filepath).parts:
+        return None
+    root = Path(expand_workspace_root(rootDir))
+    owners = [root / "reduced", *([root / "sessions" / session / "reduced"] if session else [])]
+    path = path_within(path_under_root(session_reduced_path(filepath, session), rootDir), owners)
+    return path if path is not None and path.name == file else None
 
 
 def remove_orphan_products(
@@ -116,17 +153,16 @@ def remove_orphan_products(
         return []
     removed: list[str] = []
     for sof, file, filepath in _retired_phase3_rows(conn, keepName):
-        if session:
-            filepath = filepath.replace("./reduced", f"./sessions/{session}/reduced")
-        path = Path(path_under_root(filepath, rootDir))
+        path = _owned_product_path(filepath, file, rootDir, session)
+        if path is None:
+            continue
         orphanFrames = _frames_of(path) if path.is_file() else set()
         if not orphanFrames or not orphanFrames <= set(frames):
             continue
         names = ancillary_file_names(path.stem, os.listdir(path.parent))
-        for name in (path.name, *names):
-            (path.parent / name).unlink(missing_ok=True)
         with conn:
             conn.execute("DELETE FROM product_frames WHERE recipe = ? AND sof = ?", (JOIN_RECIPE, sof))
-            conn.executemany("DELETE FROM product_frames WHERE file = ?", [(name,) for name in names])
+        for name in (path.name, *names):
+            (path.parent / name).unlink(missing_ok=True)
         removed.append(file)
     return removed

@@ -27,6 +27,7 @@ from soxspipe.commonutils.phase3_preview import write_preview_png
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, preview_file_name
 
 if TYPE_CHECKING:
+    import logging
     from collections.abc import Sequence
 
     from soxspipe.commonutils.phase3_product import phase3_product
@@ -63,7 +64,9 @@ def _check_no_collision(target: Path, product: phase3_product) -> None:
         )
 
 
-def write_phase3_product(product: phase3_product, directory: str | Path, log: Any, settings: dict[str, Any]) -> Path:
+def write_phase3_product(
+    product: phase3_product, directory: str | Path, log: logging.Logger, settings: dict[str, Any]
+) -> Path:
     """*write a Phase 3 product and its preview into a folder*
 
     **Key Arguments:**
@@ -81,8 +84,8 @@ def write_phase3_product(product: phase3_product, directory: str | Path, log: An
     **Raises:**
 
     - ``Phase3CollisionError`` -- if the file already exists with a different ``PROV1``. Nothing is written
-    - ``ValueError`` -- if a header value is over 68 characters, or the preview cannot be drawn. A new preview is
-      deleted again
+    - ``ValueError`` -- if a header value is over 68 characters, or the preview cannot be drawn
+    - Any failed write, an ``OSError`` too, deletes a new preview again and is raised unchanged
 
     **Usage:**
 
@@ -97,9 +100,9 @@ def write_phase3_product(product: phase3_product, directory: str | Path, log: An
     isNew = not target.exists()
     header = product.header.copy()
     preview = write_preview_png(product.projection, target, header)
-    for keyword, value in (("ASSON1", preview.name), ("ASSOC1", preview.category), ("ASSOM1", preview.md5)):
-        set_header_card(header, keyword, value, None)
     try:
+        for keyword, value in (("ASSON1", preview.name), ("ASSOC1", preview.category), ("ASSOM1", preview.md5)):
+            set_header_card(header, keyword, value, None)
         write_fits_table_to_disk(
             log=log,
             settings=settings,
@@ -111,7 +114,7 @@ def write_phase3_product(product: phase3_product, directory: str | Path, log: An
             extname=EXTNAME,
             strict=True,
         )
-    except ValueError:
+    except Exception:
         if isNew:
             preview.path.unlink(missing_ok=True)
         raise

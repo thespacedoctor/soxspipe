@@ -23,9 +23,10 @@ from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.join_arm_status import arm_qc_table, database_failure
 from soxspipe.commonutils.join_inputs import load_arm, read_join_sof
-from soxspipe.commonutils.join_product_rows import remove_orphan_products, set_product_row
+from soxspipe.commonutils.join_product_rows import remove_orphan_products, set_product_rows
 from soxspipe.commonutils.join_products import build_products
 from soxspipe.commonutils.join_settings import read_join_settings
+from soxspipe.commonutils.join_spectra import NIR_ARM, VIS_ARM
 from soxspipe.commonutils.joined_keywords import indexed_values
 from soxspipe.commonutils.on_target_frames import PROVENANCE_PATTERN
 from soxspipe.commonutils.phase3_product_writer import (
@@ -33,19 +34,22 @@ from soxspipe.commonutils.phase3_product_writer import (
     reject_failed_product,
     write_phase3_product,
 )
-from soxspipe.commonutils.spectrum_names import mode_from_join_sof_name
+from soxspipe.commonutils.spectrum_names import mode_from_join_sof_name, preview_file_name
 from soxspipe.commonutils.workspace_paths import expand_workspace_root
 
 from .base_recipe import base_recipe
 
 if TYPE_CHECKING:
     import sqlite3
+    from collections.abc import Sequence
     from pathlib import Path
 
-    from soxspipe.commonutils.join_inputs import loaded_arm
+    import pandas as pd
+
+    from soxspipe.commonutils.join_inputs import loaded_arm, sof_entry
     from soxspipe.commonutils.phase3_product import phase3_product
 
-ARMS = ("VIS", "NIR")
+ARMS = (VIS_ARM, NIR_ARM)
 JOIN_QC_NAMES = ("NIR SCALE", "NIR SCALE ERR")
 PRODUCT_LABEL = "PHASE3_SPECTRUM"
 PREVIEW_LABEL = "PHASE3_PREVIEW"
@@ -80,7 +84,7 @@ class soxs_join(base_recipe):
 
     ```python
     from soxspipe.recipes import soxs_join
-    productPath, qc = soxs_join(log=log, settings=settings, inputFrames=sofPath).produce_product()
+    productPaths, qc = soxs_join(log=log, settings=settings, inputFrames=sofPath).produce_product()
     ```
     """
 
@@ -109,12 +113,12 @@ class soxs_join(base_recipe):
         self.inputFrames = inputFrames
         return
 
-    def produce_product(self) -> tuple[str, Any]:
+    def produce_product(self) -> tuple[list[str], pd.DataFrame]:
         """*write the Phase 3 product of the observation*
 
         **Return:**
 
-        - ``productPath`` -- the path of the Phase 3 product (the first, when two uncalibrated arms give two)
+        - ``productPaths`` -- the paths of the Phase 3 products: one, or two when both arms are uncalibrated
         - ``qc`` -- the QC table of the recipe
 
         **Raises:**
@@ -126,7 +130,7 @@ class soxs_join(base_recipe):
         **Usage:**
 
         ```python
-        productPath, qc = recipe.produce_product()
+        productPaths, qc = recipe.produce_product()
         ```
         """
         self.log.debug("starting the ``produce_product`` method")
@@ -144,7 +148,7 @@ class soxs_join(base_recipe):
         qc = self.report_output()
         self.clean_up()
         self.log.debug("completed the ``produce_product`` method")
-        return str(paths[0]), qc
+        return [str(path) for path in paths], qc
 
     def flag_poor_data(self) -> None:
         """*mark every QC row as passed: the join has no acceptable ranges, and its failures raise*"""
@@ -182,7 +186,7 @@ class soxs_join(base_recipe):
         self._update_database(conn, paths, result.products)
         return paths, list(result.products)
 
-    def _load_arms(self, entries: list[Any], conn: sqlite3.Connection | None) -> list[loaded_arm]:
+    def _load_arms(self, entries: list[sof_entry], conn: sqlite3.Connection | None) -> list[loaded_arm]:
         """*load each arm, and fail the arm that the database says failed*"""
         from soxspipe.commonutils import detector_lookup
 
@@ -195,7 +199,7 @@ class soxs_join(base_recipe):
             arms.append(replace(arm, spectrum=None, reason=reason) if reason else arm)
         return arms
 
-    def _write_products(self, products: Any, armsByName: dict[str, loaded_arm]) -> list[Path]:
+    def _write_products(self, products: Sequence[phase3_product], armsByName: dict[str, loaded_arm]) -> list[Path]:
         """*write each product, check it, and rename the ones the checker fails* ``_FAILED``"""
         paths: list[Path] = []
         failures: list[str] = []
@@ -210,11 +214,13 @@ class soxs_join(base_recipe):
             raise JoinFailedError(f"The Phase 3 checker failed the product(s): {' | '.join(failures)}")
         return paths
 
-    def _update_database(self, conn: sqlite3.Connection | None, paths: list[Path], products: Any) -> None:
+    def _update_database(
+        self, conn: sqlite3.Connection | None, paths: list[Path], products: Sequence[phase3_product]
+    ) -> None:
         """*give the join row the Phase 3 name, and remove the single-arm products that a joined product retires*"""
         if conn is None:
             return
-        set_product_row(conn, f"{self.sofName}.sof", paths[0].name)
+        set_product_rows(conn, f"{self.sofName}.sof", [path.name for path in paths])
         for path, product in zip(paths, products, strict=True):
             if len(product.arms) > 1:
                 frames = indexed_values(product.header, PROVENANCE_PATTERN)
@@ -238,7 +244,7 @@ class soxs_join(base_recipe):
                 fileType="FITS",
                 label="PROD",
             )
-            preview = path.with_name(path.name.replace(".fits", "_preview.png"))
+            preview = path.with_name(preview_file_name(path.stem))
             self.add_product(
                 PREVIEW_LABEL,
                 preview.name,

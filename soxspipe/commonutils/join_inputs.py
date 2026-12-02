@@ -26,7 +26,7 @@ from soxspipe.commonutils.join_spectra import arm_spectrum
 from soxspipe.commonutils.log_wavelength_grid import grid_step_kms
 from soxspipe.commonutils.response_basis import dispersion_binning
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX
-from soxspipe.commonutils.workspace_paths import path_under_root
+from soxspipe.commonutils.workspace_paths import path_under_root, session_reduced_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -145,9 +145,7 @@ def read_join_sof(sofPath: str | os.PathLike[str], rootDir: str, session: str | 
         if arm in [entry.arm for entry in entries]:
             raise JoinInputError(f"The join SOF lists the {arm} spectrum twice.")
         path = os.path.expanduser(columns[0])
-        if session:
-            path = path.replace("./reduced", f"./sessions/{session}/reduced")
-        entries.append(sof_entry(path_under_root(path, rootDir), arm))
+        entries.append(sof_entry(path_under_root(session_reduced_path(path, session), rootDir), arm))
     if not entries:
         raise JoinInputError("The join SOF lists no merged spectrum.")
     return entries

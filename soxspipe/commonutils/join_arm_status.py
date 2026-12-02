@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from soxspipe.commonutils.join_sofs import JOIN_RECIPE
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
 if TYPE_CHECKING:
@@ -26,6 +27,14 @@ if TYPE_CHECKING:
 
 FAIL_STATUS = "fail"
 FAIL_FLAG = "fail"
+
+
+def _arm_sof(conn: sqlite3.Connection, armFile: str) -> str | None:
+    """*the SOF whose product is the merged spectrum* ``armFile``, *or* None *when the database does not know it*"""
+    row = conn.execute(
+        "SELECT sof FROM product_frames WHERE file = ? AND recipe != ?", (armFile, JOIN_RECIPE)
+    ).fetchone()
+    return None if row is None else row[0]
 
 
 def database_failure(conn: sqlite3.Connection | None, session: str | None, armFile: str) -> str | None:
@@ -50,14 +59,14 @@ def database_failure(conn: sqlite3.Connection | None, session: str | None, armFi
     """
     if conn is None or not session:
         return None
-    statusColumn = validate_sql_identifier(f"status_{session}", "session status column")
-    row = conn.execute(
-        f"SELECT sof, {statusColumn} FROM product_frames WHERE file = ? AND recipe != 'join'",  # noqa: S608
-        (armFile,),
-    ).fetchone()
-    if row is None:
+    sof = _arm_sof(conn, armFile)
+    if sof is None:
         return None
-    sof, status = row[0], row[1]
+    statusColumn = validate_sql_identifier(f"status_{session}", "session status column")
+    status = conn.execute(
+        f"SELECT {statusColumn} FROM product_frames WHERE sof = ? LIMIT 1",  # noqa: S608
+        (sof,),
+    ).fetchone()[0]
     if status == FAIL_STATUS:
         return f"The SOF {sof} of the merged spectrum {armFile} failed."
     failing = conn.execute(
@@ -91,7 +100,7 @@ def arm_qc_table(conn: sqlite3.Connection | None, armFile: str) -> pd.DataFrame 
 
     if conn is None:
         return None
-    row = conn.execute("SELECT sof FROM product_frames WHERE file = ? AND recipe != 'join'", (armFile,)).fetchone()
-    if row is None:
+    sof = _arm_sof(conn, armFile)
+    if sof is None:
         return None
-    return pd.read_sql_query("SELECT qc_name, qc_value FROM quality_control WHERE sof_name = ?", conn, params=(row[0],))
+    return pd.read_sql_query("SELECT qc_name, qc_value FROM quality_control WHERE sof_name = ?", conn, params=(sof,))

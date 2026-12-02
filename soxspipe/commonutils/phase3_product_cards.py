@@ -31,6 +31,8 @@ from soxspipe.commonutils.joined_keywords import (
 from soxspipe.commonutils.spectrum_names import STAMP_FORMAT
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from astropy.io.fits import Header
 
     from soxspipe.commonutils.phase3_spectrum import phase3_spectrum
@@ -109,7 +111,7 @@ def extension_cards(header: Header, projection: phase3_spectrum, title: str) -> 
     ]
 
 
-def single_arm_cards(header: Header, kw: Any, arm: str) -> Cards:
+def single_arm_cards(header: Header, kw: Callable[[str], str], arm: str) -> Cards:
     """*the table-header cards of a product of one arm: the slit width, the elapsed time and the mid time*
 
     **Key Arguments:**

@@ -96,6 +96,42 @@ def test_the_preview_is_written_beside_the_product_and_linked_from_its_header(
     assert len(header["ASSOM1"]) == 32
 
 
+@pytest.mark.parametrize("error", [OSError("disk full"), ValueError("bad value"), RuntimeError("odd")])
+def test_a_failed_write_deletes_the_new_preview_whatever_the_error(
+    tmp_path: Path, log: object, kw: object, arms, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+
+    def fail(**_: object) -> None:
+        raise error
+
+    monkeypatch.setattr("soxspipe.commonutils.phase3_product_writer.write_fits_table_to_disk", fail)
+
+    # ACT / ASSERT
+    with pytest.raises(type(error)):
+        _write(product, tmp_path, log)
+    assert not list((tmp_path / "out").glob("*_preview.png"))
+
+
+def test_a_failed_write_keeps_the_preview_of_the_product_it_failed_to_replace(
+    tmp_path: Path, log: object, kw: object, arms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    existing = _write(product, tmp_path, log)
+
+    def fail(**_: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("soxspipe.commonutils.phase3_product_writer.write_fits_table_to_disk", fail)
+
+    # ACT / ASSERT
+    with pytest.raises(OSError, match="disk full"):
+        _write(product, tmp_path, log)
+    assert (existing.parent / f"{existing.stem}_preview.png").is_file()
+
+
 def test_a_product_with_a_different_first_frame_under_the_same_name_is_refused(
     tmp_path: Path, log: object, kw: object, arms
 ) -> None:
