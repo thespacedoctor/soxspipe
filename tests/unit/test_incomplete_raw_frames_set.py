@@ -542,6 +542,24 @@ def test_get_blocking_calibration_sets_says_when_a_failed_run_was_interrupted() 
     assert blocking["detail"].tolist() == [INTERRUPTED_MESSAGE]
 
 
+def test_get_blocking_calibration_sets_shows_the_crash_text_before_the_interrupted_text() -> None:
+    """A SOF whose worker crashed has an error message and a marker, so the detail carries both."""
+    connection = _connection()
+    connection.execute("CREATE TABLE product_frames (sof TEXT, status_night1 TEXT)")
+    connection.execute("INSERT INTO product_frames VALUES ('MFLAT_CUT.sof', 'fail')")
+    write_interrupted_marker(connection.cursor(), "night1", "MFLAT_CUT.sof")
+    _add_set(connection, "NOD_A.sof")
+    _add_calibration(connection, "mbias", "NOD_A.sof", "pass")
+    _add_calibration(connection, "spat_solution", "NOD_A.sof", "pass")
+    _add_calibration(connection, "std_flux", "NOD_A.sof", "pass")
+    _add_failure(connection, "MFLAT_CUT.sof", "mflat", message="The worker crashed.\nsecond line")
+
+    blocking = _organiser(connection, _real_sof_map()).get_blocking_calibration_sets()
+    connection.close()
+
+    assert blocking["detail"].tolist() == [f"The worker crashed. {INTERRUPTED_MESSAGE}"]
+
+
 def test_a_qc_failure_takes_priority_over_a_crash_for_the_same_missing_type() -> None:
     """When one recipe both crashed once and failed QC once, the group is reported as `failed QC`, the
     more specific and actionable of the two -- so the blocking table names only the QC failure for it."""

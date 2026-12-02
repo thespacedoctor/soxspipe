@@ -14,6 +14,7 @@ from soxspipe.commonutils.interrupted_run import (
     clear_interrupted_marker,
     ensure_interrupted_runs_table,
     interrupted_sofs,
+    passed_sofs,
     write_interrupted_marker,
 )
 from tests.unit.test_base_recipe_finalization import _patch_organiser, _recipe
@@ -88,7 +89,7 @@ def test_write_interrupted_marker_creates_the_table_and_is_idempotent(database: 
 def test_clear_interrupted_marker_works_on_a_database_with_no_table(database: sqlite3.Connection) -> None:
     clear_interrupted_marker(database.cursor(), SESSION, ["a.sof"])
 
-    assert database.execute("select count(*) from sqlite_master where name = 'interrupted_runs'").fetchone() == (0,)
+    assert _markers(database) == set()
 
 
 def test_a_marker_in_one_session_does_not_make_a_qc_failure_in_another_session_interrupted(
@@ -218,3 +219,24 @@ def test_a_verdict_in_one_session_keeps_the_marker_another_session_holds(
 
     # ASSERT
     assert _markers_in(databasePath) == {(OTHER_SESSION, "synthetic.sof")}
+
+
+def test_passed_sofs_lists_a_sof_only_when_every_row_passed(database: sqlite3.Connection) -> None:
+    _add_row(database, "all-pass.sof", "pass")
+    _add_row(database, "all-pass.sof", "pass")
+    _add_row(database, "mixed.sof", "pass")
+    _add_row(database, "mixed.sof", "fail")
+    _add_row(database, "no-status.sof", None)
+    _add_row(database, "failed.sof", "fail")
+    _add_row(database, "half-null.sof", "pass")
+    _add_row(database, "half-null.sof", None)
+
+    assert passed_sofs(database, SESSION) == frozenset({"all-pass.sof"})
+
+
+def test_passed_sofs_is_empty_for_a_database_with_no_status_column() -> None:
+    connection = sqlite3.connect(":memory:")
+    connection.execute("create table product_frames (sof text)")
+    connection.execute("insert into product_frames values ('a.sof')")
+
+    assert passed_sofs(connection, SESSION) == frozenset()

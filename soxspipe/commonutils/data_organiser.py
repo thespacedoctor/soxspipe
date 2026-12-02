@@ -30,6 +30,7 @@ from soxspipe.commonutils.interrupted_run import (
     INTERRUPTED_MESSAGE,
     ensure_interrupted_runs_table,
     interrupted_sofs,
+    prune_interrupted_runs,
     write_interrupted_marker,
 )
 from soxspipe.commonutils.late_frame_rejoin import (
@@ -726,6 +727,10 @@ class data_organiser:
 
         if backupPath:
             self._restore_session_statuses(backupPath)
+
+        # AFTER THE RESTORE, SO A RESTORED ROW IS KEPT AND ONLY THE ROW OF A SOF THAT NO LONGER EXISTS GOES
+        with closing(self.conn.cursor()) as c:
+            prune_interrupted_runs(c)
 
         if report:
             self._print_prepare_report(basename)
@@ -3323,7 +3328,8 @@ class data_organiser:
             for sof, recipe, errorMessage in matches:
                 detail = errorMessage.splitlines()[0] if errorMessage else None
                 if sof in interrupted:
-                    detail = INTERRUPTED_MESSAGE
+                    # THE STORED TEXT (E.G. THE CRASH MESSAGE) STAYS VISIBLE BESIDE THE INTERRUPTED TEXT
+                    detail = f"{detail} {INTERRUPTED_MESSAGE}" if detail else INTERRUPTED_MESSAGE
                 rows.append([arm, calibrationType, sof, recipe, reason, detail])
 
         return pd.DataFrame(rows, columns=columns)

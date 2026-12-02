@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, interrupted_sofs
+from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, interrupted_sofs, passed_sofs
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
 
 os.environ["TERM"] = "vt100"
@@ -232,7 +232,8 @@ class reducer:
                     break
 
                 fail = False
-                # READ ONCE FOR THE GROUP, AND ONLY WHEN A RECIPE REFUSES TO RUN OVER ITS PRODUCT
+                # READ ONCE FOR THE GROUP, AND ONLY WHEN A RECIPE REFUSES TO RUN OVER ITS PRODUCT. THIS ASSUMES THE
+                # REFUSED PRODUCTS EXIST BEFORE THE GROUP STARTS: A RECIPE OF THE GROUP DOES NOT MAKE ANOTHER'S
                 runState = functools.cache(self._stored_run_state)
                 for index, row in rawGroups.iterrows():
                     if batchCount >= batch:
@@ -306,25 +307,21 @@ class reducer:
         return
 
     def _stored_run_state(self):
-        """*read which SOFs of this session were cut off before a verdict, and which are stored as failed*
+        """*read which SOFs of this session were cut off before a verdict, and which have passed*
 
         **Return:**
 
         - ``interrupted`` -- the SOF file names whose last run was cut off (see ``interrupted_run``). They are rerun
           over their existing product
-        - ``failed`` -- the SOF file names whose session status is ``fail``, interrupted ones included
+        - ``passed`` -- the SOF file names whose product rows all have the session status ``pass``
         """
         from soxspipe.commonutils.data_organiser import _validate_owned_path
-        from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
         from soxspipe.commonutils.workspace_database import connect_workspace_database
 
         databasePath = _validate_owned_path(self.sessionDB, self.workspaceDirectory, "database path")
-        statusColumn = validate_sql_identifier(f"status_{self.sessionId}", "status column")
         conn = connect_workspace_database(databasePath)
         try:
-            sqlQuery = f"select distinct sof from product_frames where {statusColumn} = 'fail'"  # noqa: S608
-            failed = frozenset(row[0] for row in conn.execute(sqlQuery))
-            return interrupted_sofs(conn, self.sessionId), failed
+            return interrupted_sofs(conn, self.sessionId), passed_sofs(conn, self.sessionId)
         finally:
             conn.close()
 
@@ -333,15 +330,15 @@ class reducer:
 
         A recipe whose product is already in place refuses to run. When the refusal is for a recipe that was
         interrupted before it recorded a verdict (see ``interrupted_run``), it runs again with ``overwrite``. A
-        recipe stored as failed, such as one that failed its QC, is skipped with a message that names the recipe and
-        the remedy. Any other product (one that passed) is skipped without a message.
+        product that has not passed (it failed its QC, or has no stored status) is skipped with a message that names
+        the recipe and the remedy. A product that passed is skipped without a message.
 
         **Key Arguments:**
 
         - ``recipe`` -- the recipe name
         - ``sof`` -- the path to the SOF file
         - ``row`` -- the ``select_sof_files_to_process`` row of the SOF
-        - ``runState`` -- a callable that returns the ``(interrupted, failed)`` SOF names of ``_stored_run_state``
+        - ``runState`` -- a callable that returns the ``(interrupted, passed)`` SOF names of ``_stored_run_state``
 
         **Return:**
 
@@ -353,12 +350,12 @@ class reducer:
         try:
             run_recipe(self.log, recipe, sof, overwrite=self.overwrite, **runArguments)
         except RecipeProductExistsError as error:
-            interrupted, failed = runState()
+            interrupted, passed = runState()
             if row["sof"] in interrupted:
                 self.log.print(_rebuild_message(recipe, row["sof"]))
                 run_recipe(self.log, recipe, sof, overwrite=True, **runArguments)
                 return True
-            if row["sof"] in failed:
+            if row["sof"] not in passed:
                 self.log.print(f"Skipped the {recipe} recipe for `{row['sof']}`: {error}")
             return False
         return True
@@ -969,10 +966,20 @@ def _bulk_worker(
     return returnDict
 
 
-def _failed_result(inputDict, message):
+def _failed_result(inputDict, message, crashed=True):
     """*the result of a SOF that failed outside the recipe, in the shape ``_bulk_worker`` returns*
 
-    The ``crashed`` key marks it: no verdict was recorded for the SOF, so its interrupted marker stays.
+    **Key Arguments:**
+
+    - ``inputDict`` -- the input of the SOF
+    - ``message`` -- the failure message
+    - ``crashed`` -- *True* when the SOF got no verdict: its worker died, never started, or returned no result.
+      Its interrupted marker stays. *False* when the failure is a verdict, as for a timeout, which a rerun would
+      repeat. The marker is then deleted. Default *True*
+
+    **Return:**
+
+    - ``result`` -- the result dictionary, with the ``crashed`` key
     """
     return {
         "status": "fail",
@@ -980,7 +987,7 @@ def _failed_result(inputDict, message):
         "productPath": None,
         "qcTable": None,
         "error_message": message,
-        "crashed": True,
+        "crashed": crashed,
     }
 
 
@@ -1104,7 +1111,7 @@ def _crashed_result(task, index):
 def _timed_out_result(task, index):
     """*log and return the failure of an input that the batch deadline caught*"""
     task.log.error(f"{WORKER_TIMEOUT_MESSAGE} SOF: {task.inputDicts[index]['sof']}")
-    return _failed_result(task.inputDicts[index], WORKER_TIMEOUT_MESSAGE)
+    return _failed_result(task.inputDicts[index], WORKER_TIMEOUT_MESSAGE, crashed=False)
 
 
 def _settle_in_flight(task, inFlight, deadline):

@@ -313,6 +313,26 @@ def test_reduce_all_prints_nothing_for_a_product_that_passed(
     assert not [message for level, message in log.messages if level == "print" and "Skipped" in message]
 
 
+def test_reduce_all_says_when_it_skips_a_product_that_has_no_stored_status(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: A PRODUCT ON DISK WHOSE SESSION STATUS WAS RESET
+    _install_recipe_body(monkeypatch, workspace, _Observed())
+    collection = _reducer(log, workspace)
+    collection.reduce()
+    with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection, connection:
+        connection.execute(f"UPDATE product_frames SET {STATUS_COLUMN} = NULL")  # noqa: S608
+
+    # ACT
+    hasRun = collection._run_serial_recipe(
+        "mflat", f"{workspace}/sof/{SOF_NAME}", {"sof": SOF_NAME, "command": "mflat"}, collection._stored_run_state
+    )
+
+    # ASSERT
+    assert hasRun is False
+    assert [m for level, m in log.messages if level == "print" and "Skipped" in m and SOF_NAME in m]
+
+
 def test_reduce_all_reads_the_stored_run_state_once_for_a_group_of_skipped_recipes(
     log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -336,3 +356,52 @@ def test_reduce_all_reads_the_stored_run_state_once_for_a_group_of_skipped_recip
     # ASSERT
     assert len(reads) == 1
     assert len([message for level, message in log.messages if level == "print" and "Skipped" in message]) == 2
+
+
+def _bulk_with_result(log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, makeResult: Any) -> None:
+    """Run a `-m` batch over the K4 state, with a pool that returns the result `makeResult` builds."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    _leave_k4_state(log, workspace)
+    monkeypatch.setattr(
+        reducerModule,
+        "_run_in_spawn_pool",
+        lambda function, inputDicts, poolSize, log, **kwargs: [makeResult(inputDicts[0])],
+    )
+    _reducer(log, workspace).reduce(multiprocess=True)
+
+
+def test_a_worker_that_timed_out_has_recorded_a_verdict_so_its_marker_goes(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    _bulk_with_result(
+        log,
+        workspace,
+        monkeypatch,
+        lambda inputDict: reducerModule._failed_result(inputDict, "timed out", crashed=False),
+    )
+
+    assert _stored(workspace) == ("fail", "timed out")
+    assert _markers(workspace) == set()
+
+
+def test_a_worker_that_crashed_keeps_its_marker(log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    _bulk_with_result(log, workspace, monkeypatch, lambda inputDict: reducerModule._failed_result(inputDict, "crashed"))
+
+    assert _stored(workspace) == ("fail", "crashed")
+    assert _markers(workspace) == {(SESSION_ID, SOF_NAME)}
+
+
+def test_the_failure_results_mark_a_crash_and_not_a_timeout() -> None:
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    class Task:
+        inputDicts = [{"sof": "/w/a.sof", "command": "c"}]  # noqa: RUF012
+        log = import_module("logging").getLogger("test")
+
+    assert reducerModule._crashed_result(Task, 0)["crashed"] is True
+    assert reducerModule._timed_out_result(Task, 0)["crashed"] is False
+    assert reducerModule._failed_result({"sof": "/w/a.sof"}, "start")["crashed"] is True

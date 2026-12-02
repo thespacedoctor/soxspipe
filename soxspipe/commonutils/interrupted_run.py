@@ -78,7 +78,7 @@ def write_interrupted_marker(cursor: sqlite3.Cursor, sessionId: str, sofName: st
 def clear_interrupted_marker(cursor: sqlite3.Cursor, sessionId: str, sofNames: Iterable[str]) -> None:
     """*delete the markers of the named SOFs in one session, because each has recorded a verdict*
 
-    Other sessions keep theirs.
+    Other sessions keep theirs. A workspace that has no table gets an empty one, as the first write would make.
 
     **Key Arguments:**
 
@@ -86,16 +86,12 @@ def clear_interrupted_marker(cursor: sqlite3.Cursor, sessionId: str, sofNames: I
     - ``sessionId`` -- the session the verdicts belong to
     - ``sofNames`` -- the SOF file names, with their ``.sof`` suffixes
     """
+    ensure_interrupted_runs_table(cursor)
     for sofName in sofNames:
-        try:
-            cursor.execute(
-                f"delete from {INTERRUPTED_RUNS_TABLE} where session_id = ? and sof = ?",  # noqa: S608
-                (sessionId, sofName),
-            )
-        except sqlite3.OperationalError as error:
-            # A WORKSPACE WITH NO TABLE HAS NO MARKER TO DELETE. ANY OTHER ERROR IS REAL
-            if "no such table" not in str(error):
-                raise
+        cursor.execute(
+            f"delete from {INTERRUPTED_RUNS_TABLE} where session_id = ? and sof = ?",  # noqa: S608
+            (sessionId, sofName),
+        )
 
 
 def interrupted_sofs(connection: sqlite3.Connection, sessionId: str) -> frozenset[str]:
@@ -123,3 +119,43 @@ def interrupted_sofs(connection: sqlite3.Connection, sessionId: str) -> frozense
         f"join product_frames p on p.sof = r.sof where r.session_id = ? and p.{statusColumn} = 'fail'"
     )
     return frozenset(row[0] for row in connection.execute(sqlQuery, (sessionId,)))
+
+
+def prune_interrupted_runs(cursor: sqlite3.Cursor) -> None:
+    """*delete the markers of SOFs that* ``product_frames`` *no longer holds*
+
+    **Key Arguments:**
+
+    - ``cursor`` -- a cursor on the workspace database
+    """
+    ensure_interrupted_runs_table(cursor)
+    cursor.execute(
+        f"delete from {INTERRUPTED_RUNS_TABLE} "  # noqa: S608
+        "where sof not in (select sof from product_frames where sof is not null)"
+    )
+
+
+def passed_sofs(connection: sqlite3.Connection, sessionId: str) -> frozenset[str]:
+    """*list the SOFs of a session whose product rows all have the status* ``pass``
+
+    A SOF with a row that is not ``pass`` (``fail`` or no status) is left out.
+
+    **Key Arguments:**
+
+    - ``connection`` -- an open connection to the workspace database
+    - ``sessionId`` -- the session whose status column is read
+
+    **Return:**
+
+    - ``sofNames`` -- the SOF file names, with their ``.sof`` suffixes. Empty when the database has no
+      ``status_<session>`` column
+    """
+    statusColumn = validate_sql_identifier(f"status_{sessionId}", "session status column")
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(product_frames);")}
+    if statusColumn not in columns:
+        return frozenset()
+    sqlQuery = (
+        "select sof from product_frames where sof is not null "  # noqa: S608
+        f"group by sof having min({statusColumn} is 'pass') = 1"
+    )
+    return frozenset(row[0] for row in connection.execute(sqlQuery))
