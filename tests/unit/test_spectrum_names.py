@@ -153,3 +153,23 @@ def test_the_original_file_name_removes_the_failed_suffix_that_follows_the_ph3_s
 ) -> None:
     # ACT / ASSERT
     assert original_file_name(name) == expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../SOXS_20260102T030405_STARE_ph3.fits",
+        "out/SOXS_20260102T030405_STARE_ph3.fits",
+        "/tmp/SOXS_20260102T030405_STARE_ph3.fits",  # noqa: S108
+        "..\\SOXS_20260102T030405_STARE_ph3.fits",
+        "../x_ph3",
+        "..",
+        "",
+    ],
+)
+def test_a_name_that_is_not_a_bare_file_name_is_refused_by_both_name_functions(name: str) -> None:
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="bare file name"):
+        failed_file_name(name)
+    with pytest.raises(ValueError, match="bare file name"):
+        original_file_name(name)

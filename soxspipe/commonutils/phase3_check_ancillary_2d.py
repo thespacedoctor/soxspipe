@@ -147,6 +147,20 @@ def _identity_findings(prefix: str, path: Path, hdus: HDUList, product: Phase3Pr
     return findings
 
 
+def _read_error(hdus: HDUList) -> str | None:
+    """*read the data of every image, and return why that failed, or None when every image can be read*
+
+    This is the one place that expects a read error. Astropy reads the data when it is first used, and raises a
+    ``TypeError`` when the data of an image is cut short, so the rules that follow never meet a cut file.
+    """
+    try:
+        for hdu in hdus[1:]:
+            hdu.data  # noqa: B018
+    except (OSError, ValueError, TypeError) as error:
+        return str(error)
+    return None
+
+
 def rectified_2d_findings(index: int, path: Path, product: Phase3Product) -> list[Finding]:
     """*check a linked file that is a rectified 2D spectrum, and return nothing for any other file*
 
@@ -176,20 +190,19 @@ def rectified_2d_findings(index: int, path: Path, product: Phase3Product) -> lis
     except (OSError, ValueError):
         return []
     with hdus:
-        try:
-            prodcatg = hdus[0].header.get("PRODCATG")
-            if prodcatg != PRODUCT_CATEGORY and not isLinkedAs2D:
-                return []
-            findings = []
-            if prodcatg != PRODUCT_CATEGORY:
-                findings.append(
-                    fail(f"{prefix} is linked as {PRODUCT_CATEGORY} but its PRODCATG is {prodcatg!r}, it must match")
-                )
-            structure, canReadImages = _structure_findings(prefix, hdus)
-            findings += structure
-            if canReadImages:
-                findings += _value_findings(prefix, hdus) + _wcs_findings(prefix, hdus)
-            return findings + _identity_findings(prefix, path, hdus, product)
-        # ASTROPY RAISES A TYPEERROR WHEN THE DATA OF AN IMAGE IS CUT SHORT
-        except (OSError, ValueError, TypeError) as error:
-            return [fail(f"{prefix} cannot be read: {error}")]
+        prodcatg = hdus[0].header.get("PRODCATG")
+        if prodcatg != PRODUCT_CATEGORY and not isLinkedAs2D:
+            return []
+        readError = _read_error(hdus)
+        if readError is not None:
+            return [fail(f"{prefix} cannot be read: {readError}")]
+        findings = []
+        if prodcatg != PRODUCT_CATEGORY:
+            findings.append(
+                fail(f"{prefix} is linked as {PRODUCT_CATEGORY} but its PRODCATG is {prodcatg!r}, it must match")
+            )
+        structure, canReadImages = _structure_findings(prefix, hdus)
+        findings += structure
+        if canReadImages:
+            findings += _value_findings(prefix, hdus) + _wcs_findings(prefix, hdus)
+        return findings + _identity_findings(prefix, path, hdus, product)

@@ -218,9 +218,9 @@ class soxs_join(base_recipe):
     def _reject(self, path: Path) -> str:
         """*rename a failing product* ``_FAILED``, *and name the new file, or say that the rename was refused*"""
         try:
-            return reject_failed_product(path).name
+            return reject_failed_product(path, self.log).name
         except Phase3RenameError as error:
-            return f"{path.name} (not renamed: {error})"
+            return f"{path.name} (not renamed: {error} {path.name} is still on disk although it failed, remove it)"
 
     def _update_database(
         self, conn: sqlite3.Connection | None, paths: list[Path], products: Sequence[phase3_product]

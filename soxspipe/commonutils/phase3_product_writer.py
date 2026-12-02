@@ -17,6 +17,7 @@ Date Created
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -35,7 +36,6 @@ from soxspipe.commonutils.spectrum_names import (
 )
 
 if TYPE_CHECKING:
-    import logging
     from collections.abc import Sequence
 
     from soxspipe.commonutils.phase3_product import phase3_product
@@ -207,7 +207,7 @@ def _rename_all(pairs: list[tuple[Path, Path]]) -> None:
         raise
 
 
-def reject_failed_product(productPath: str | Path) -> Path:
+def reject_failed_product(productPath: str | Path, log: logging.Logger | None = None) -> Path:
     """*rename a failing product and its ancillary files ``_FAILED``, and delete its preview*
 
     The rename is a plain file rename. No file is opened and no header is rewritten, so a renamed file keeps its
@@ -223,10 +223,12 @@ def reject_failed_product(productPath: str | Path) -> Path:
     **Key Arguments:**
 
     - ``productPath`` -- the path of the written ``_ph3.fits`` product
+    - ``log`` -- the logger that names a preview that cannot be deleted. Default *None*, the logger of this module
 
     **Return:**
 
-    - ``rejected`` -- the path of the ``_ph3_FAILED.fits`` file
+    - ``rejected`` -- the path of the ``_ph3_FAILED.fits`` file. A preview that cannot be deleted is a warning and does
+      not change it
 
     **Raises:**
 
@@ -247,5 +249,10 @@ def reject_failed_product(productPath: str | Path) -> Path:
     pairs, previews = _rename_pairs(path)
     _rename_all(pairs)
     for preview in previews:
-        preview.unlink(missing_ok=True)
+        try:
+            preview.unlink(missing_ok=True)
+        except OSError as error:
+            (log or logging.getLogger(__name__)).warning(
+                f"The preview {preview.name} of the failed product {path.name} could not be deleted: {error}"
+            )
     return pairs[-1][1]

@@ -6,6 +6,7 @@ writer, and the Phase 3 checker reads the files back.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 
@@ -348,6 +349,31 @@ def test_the_preview_is_not_deleted_when_the_rename_is_refused(tmp_path: Path, l
 
     # ASSERT
     assert (path.parent / f"{path.stem}_preview.png").is_file()
+
+
+def test_a_preview_that_cannot_be_deleted_is_a_warning_and_the_failed_path_is_still_returned(
+    tmp_path: Path, log: object, kw: object, arms, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    realUnlink = Path.unlink
+
+    def failing_unlink(target: Path, missing_ok: bool = False) -> None:
+        if target.name.endswith("_preview.png"):
+            raise PermissionError("not allowed")
+        realUnlink(target, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    # ACT
+    with caplog.at_level("WARNING"):
+        rejected = reject_failed_product(path, logging.getLogger("reject-test"))
+
+    # ASSERT
+    assert rejected.name == path.name.replace("_ph3.fits", "_ph3_FAILED.fits")
+    assert rejected.is_file()
+    assert any(f"{path.stem}_preview.png" in record.getMessage() for record in caplog.records)
 
 
 def test_the_renamed_product_has_no_origfile_failure_from_the_checker(

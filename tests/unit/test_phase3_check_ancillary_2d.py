@@ -326,3 +326,20 @@ def test_a_joined_product_links_four_2d_files_in_the_order_of_the_join(tmp_path:
 
     # ASSERT
     assert findings == []
+
+
+def test_a_bug_in_a_2d_rule_is_reported_as_a_crashed_check_not_as_an_unreadable_file(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    def broken_rule(*arguments: object) -> list:
+        raise TypeError("a bug in the rule")
+
+    monkeypatch.setattr("soxspipe.commonutils.phase3_check_ancillary_2d._value_findings", broken_rule)
+
+    # ACT
+    failures = _failures(tmp_path, log)
+
+    # ASSERT
+    assert any("crashed" in message and "TypeError" in message for message in failures)
+    assert not _mentions(failures, "cannot be read")

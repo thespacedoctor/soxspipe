@@ -221,6 +221,12 @@ def mode_from_join_sof_name(sofName: str) -> str:
     return match.group(1)
 
 
+def _require_bare_file_name(fileName: str) -> None:
+    """*raise ``ValueError`` unless the name is a file name alone: no folder, no path separator, not ``.`` or ``..``*"""
+    if not fileName or fileName in (".", "..") or any(separator in fileName for separator in ("/", "\\", "\0")):
+        raise ValueError(f"The name {fileName!r} is not a bare file name, so it has no failed or original name.")
+
+
 def failed_file_name(fileName: str) -> str:
     """*the name a file gets when its product fails the Phase 3 checker: ``_FAILED`` added after its ``_ph3`` stem*
 
@@ -238,7 +244,8 @@ def failed_file_name(fileName: str) -> str:
 
     **Raises:**
 
-    - ``ValueError`` -- if the name has no ``_ph3`` stem, or already has ``_FAILED`` after it
+    - ``ValueError`` -- if the name is not a bare file name (it has a folder or a path separator), has no ``_ph3``
+      stem, or already has ``_FAILED`` after it
 
     **Usage:**
 
@@ -247,6 +254,7 @@ def failed_file_name(fileName: str) -> str:
     failedName = failed_file_name("SOXS_20260102T030405_STARE_ph3_2D.fits")
     ```
     """
+    _require_bare_file_name(fileName)
     match = _PHASE3_STEM_PATTERN.search(fileName)
     if match is None or fileName[match.end() :].startswith(FAILED_SUFFIX):
         raise ValueError(
@@ -268,6 +276,10 @@ def original_file_name(fileName: str) -> str:
     - ``originalName`` -- the name without the ``_FAILED`` that follows ``_ph3``, or ``fileName`` unchanged when it has
       none
 
+    **Raises:**
+
+    - ``ValueError`` -- if the name is not a bare file name (it has a folder or a path separator)
+
     **Usage:**
 
     ```python
@@ -275,6 +287,7 @@ def original_file_name(fileName: str) -> str:
     originalName = original_file_name("SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits")
     ```
     """
+    _require_bare_file_name(fileName)
     match = _PHASE3_STEM_PATTERN.search(fileName)
     if match is None or not fileName[match.end() :].startswith(FAILED_SUFFIX):
         return fileName

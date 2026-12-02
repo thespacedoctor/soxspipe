@@ -240,6 +240,8 @@ def test_a_product_that_fails_again_beside_an_earlier_failed_set_reports_the_che
     # ASSERT
     assert "TEXPTIME" in str(error.value)
     assert "already exists" in str(error.value)
+    assert f"{Path(productPath).name} is still on disk" in str(error.value)
+    assert "remove it" in str(error.value)
     assert earlier.read_bytes() == b"from an earlier failure"
 
 
