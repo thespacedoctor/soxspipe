@@ -775,6 +775,8 @@ class horne_extraction(base_util):
             if self.slitEndMarginArcsec is not None
             else [None] * len(orderRectifiedImages)
         )
+        if self.slitEndMarginArcsec is not None:
+            self._warn_if_margin_cannot_be_checked(transformer, rowArcsecs)
         self._record_aperture_width_qc(orderRectifiedImages)
 
         # IF NO SKY FRAME WAS PROVIDED, FILL THE SKY COLUMN WITH ZEROS
@@ -1076,6 +1078,42 @@ class horne_extraction(base_util):
             qcUnit=None,
             toHeader=True,
         )
+
+    def _warn_if_margin_cannot_be_checked(self, transformer, rowArcsecs):
+        """*warn about the orders whose slit-end margin check cannot see a slit end or an object near it (DY-2509)*
+
+        The check only sees a slit end inside the extraction window, which reaches ``slitHalfLength`` rows either side
+        of the trace centre. A window narrower than the margin cannot see an end that is within the margin but beyond
+        the window. An order on the fallback slit centre has a window that is centred on the global slit centre, not on
+        the object, so its window is not known to hold the object or its nearest slit end.
+
+        **Key Arguments:**
+
+        - ``transformer`` -- the image transformer, which holds the order numbers and the fallback flags
+        - ``rowArcsecs`` -- the height of a row of each order's rectified image, in arcsec
+        """
+        narrow = [
+            f"{order} ({self.slitHalfLength * rowArcsec:.2f} arcsec)"
+            for order, rowArcsec in zip(transformer.uniqueOrders, rowArcsecs, strict=True)
+            if self.slitHalfLength * rowArcsec < self.slitEndMarginArcsec
+        ]
+        if narrow:
+            self.log.warning(
+                f"The extraction window of order(s) {', '.join(narrow)} reaches less than the "
+                f"{self.slitEndMarginArcsec:g} arcsec `{SLIT_END_MARGIN_SETTING}` either side of the object, so a "
+                "slit end inside the margin but outside the window is not seen. Raise "
+                "`horne-extraction-slit-length` or lower the margin."
+            )
+        fallback = [
+            str(order)
+            for order, isFallback in zip(transformer.uniqueOrders, transformer.orderSlitCentreFallback, strict=True)
+            if isFallback
+        ]
+        if fallback:
+            self.log.warning(
+                f"Order(s) {', '.join(fallback)} use the fallback slit centre, so their extraction window is not "
+                f"centred on the object and the `{SLIT_END_MARGIN_SETTING}` check cannot be relied on there."
+            )
 
     def _summarise_near_slit_edge(self, extractions):
         """*find the orders where the object comes within the slit-end margin, report them and drop the per-slice flag*

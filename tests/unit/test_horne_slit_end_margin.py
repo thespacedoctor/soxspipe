@@ -266,6 +266,8 @@ def test_extract_hands_each_order_its_slit_scale_and_the_margin_and_records_the_
     extraction["nearSlitEdge"] = True
     transformerClass = importlib.import_module("soxspipe.commonutils.image_transformer").image_transformer
     monkeypatch.setattr(transformerClass, "get_order_row_arcsec", lambda self: [0.28], raising=False)
+    monkeypatch.setattr(transformerClass, "uniqueOrders", [10], raising=False)
+    monkeypatch.setattr(transformerClass, "orderSlitCentreFallback", [False], raising=False)
 
     # ACT
     qc, _, _, _, _ = extractor.extract()
@@ -333,3 +335,70 @@ def test_a_boxcar_extraction_with_a_margin_flags_no_slice_as_near_the_slit_end(l
     # ASSERT
     assert result is not None
     assert result["nearSlitEdge"].tolist() == [False, False, False]
+
+
+def _extract_with_window(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    slitHalfLength: float,
+    rowArcsec: float,
+    margin: float | None,
+    fallbackFlags: tuple[bool, ...] = (False,),
+) -> list[str]:
+    """Run ``extract()`` on the synthetic scene with the given window and return its warnings."""
+    extractor, extraction, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
+    extractor.slitEndMarginArcsec = margin
+    extractor.slitHalfLength = slitHalfLength
+    if margin is not None:
+        extraction["nearSlitEdge"] = False
+    transformerClass = importlib.import_module("soxspipe.commonutils.image_transformer").image_transformer
+    monkeypatch.setattr(transformerClass, "get_order_row_arcsec", lambda self: [rowArcsec], raising=False)
+    monkeypatch.setattr(transformerClass, "uniqueOrders", [10], raising=False)
+    monkeypatch.setattr(transformerClass, "orderSlitCentreFallback", list(fallbackFlags), raising=False)
+    extractor.extract()
+    return [message for level, message in log.messages if level == "warning"]
+
+
+def test_extract_warns_when_the_window_is_narrower_than_the_slit_end_margin(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: A 5.5 ROW HALF-WINDOW OF 0.2 ARCSEC ROWS REACHES 1.1 ARCSEC, SHORT OF THE 1.2 ARCSEC MARGIN
+
+    # ACT
+    warnings = _extract_with_window(log, monkeypatch, slitHalfLength=5.5, rowArcsec=0.2, margin=1.2)
+
+    # ASSERT
+    assert len(warnings) == 1
+    for expected in ("10", "1.10 arcsec", "1.2 arcsec", SLIT_END_MARGIN_SETTING, "horne-extraction-slit-length"):
+        assert expected in warnings[0]
+
+
+def test_extract_stays_silent_when_the_window_reaches_past_the_slit_end_margin(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warnings = _extract_with_window(log, monkeypatch, slitHalfLength=5.5, rowArcsec=0.273, margin=1.2)
+
+    assert warnings == []
+
+
+def test_extract_stays_silent_about_the_window_when_it_keeps_no_margin(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warnings = _extract_with_window(log, monkeypatch, slitHalfLength=1.0, rowArcsec=0.2, margin=None)
+
+    assert warnings == []
+
+
+def test_extract_warns_that_an_order_on_the_fallback_slit_centre_cannot_be_checked(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE WINDOW OF A FALLBACK ORDER IS CENTRED ON THE GLOBAL SLIT CENTRE, NOT ON THE OBJECT
+
+    # ACT
+    warnings = _extract_with_window(log, monkeypatch, 5.5, 0.273, 1.2, fallbackFlags=(True,))
+
+    # ASSERT
+    assert len(warnings) == 1
+    assert "10" in warnings[0]
+    assert "fallback" in warnings[0]
+    assert SLIT_END_MARGIN_SETTING in warnings[0]

@@ -80,7 +80,11 @@ Set the margin, in arcsec, with `slit-end-margin-arcsec` in the `vis` and `nir` 
 
 The utility converts the margin from arcsec to rows with the slit scale of each order, so the margin is the same on the sky for every order. Only the flat-fielded extraction of a flux standard that builds a response curve checks the margin. Science frames, the `QUAL` bit 4, and the spill check do not change.
 
-The check can only see a slit end that is inside the window. The window is 15 rows long for a VIS stare standard and 11 rows long for a VIS nod standard (`horne-extraction-slit-length`).
+The utility checks a margin that is less than half a row as half a row (about 0.14 arcsec for VIS).
+
+The check can only see a slit end that is inside the window. The window is 15 rows long for a VIS stare standard and 11 rows long for a VIS nod standard (`horne-extraction-slit-length`). A row is about 0.27 arcsec, so the window reaches about 2.0 arcsec (stare) and 1.5 arcsec (nod) each side of the object. The margin must stay below that half-window. The default margin of 1.2 arcsec leaves about 0.3 arcsec of slack for a nod standard. If the half-window of an order is shorter than the margin, the utility writes a warning to the log that names the order.
+
+An order that uses the fallback slit centre has a window that is centred on the mean slit position of all trace points, not on the object. The utility cannot know whether such a window holds the nearest slit end, so the check can miss an object near the slit end in that order. The utility writes a warning to the log that names the order. An order gets the fallback only when its trace has no usable points, which did not occur in the three VIS standards that were checked (stare 084107, nod 081233 and nod 082608). A stare standard with no object trace at all is extracted as a boxcar and already fails the recipe.
 
 ### 3 Tuning the wavelength solution to the sky lines
 
