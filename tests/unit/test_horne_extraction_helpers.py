@@ -150,7 +150,7 @@ def _configure_synthetic_orchestration(
     extractor.plot_slit_drift_qc = lambda transformer: captured.update(slitDriftTransformer=transformer)
     extractor.tune_wavelength_calibration_to_skylines = lambda orders, arm: orders
     extractor.merge_extracted_orders = lambda orders: (merged.copy(), {"10-11": 501.0})
-    # THE HAND-OFF A NOT-FLATTENED EXTRACTION ALWAYS HAS: THE FLAT PASS SKIPPED SKYLINE TUNING
+    # A FLAT-PASS HAND-OFF WITH NO SKY SHIFTS AND NO TRACE, AS A NOT-FLATTENED EXTRACTION NEEDS ONE
     extractor.flatPass = FlatPassHandoff(skyShiftsNm=None, objectTracePath=None)
     return extractor, extraction, captured
 
@@ -669,6 +669,7 @@ def test_constructor_raises_when_a_not_flattened_extraction_has_no_flat_pass_han
     log: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # ACT AND ASSERT
     with pytest.raises(ValueError, match="flat pass hand-off"):
         _construct_extractor(
             log,
@@ -684,6 +685,10 @@ def test_constructor_detects_no_trace_for_a_not_flattened_extraction_with_a_hand
     log: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # ARRANGE
+    handoff = FlatPassHandoff(skyShiftsNm=None, objectTracePath="products/TRACE.fits")
+
+    # ACT
     _, captured = _construct_extractor(
         log,
         monkeypatch,
@@ -691,9 +696,10 @@ def test_constructor_detects_no_trace_for_a_not_flattened_extraction_with_a_hand
         recipeName="soxs-nod",
         locationSetIndex=1,
         notFlattened=True,
-        constructorArguments={"flatPass": FlatPassHandoff(skyShiftsNm=None, objectTracePath="products/TRACE.fits")},
+        constructorArguments={"flatPass": handoff},
     )
 
+    # ASSERT
     assert captured == {}
 
 

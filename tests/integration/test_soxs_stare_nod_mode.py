@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 from astropy.nddata import CCDData
 
+from soxspipe.commonutils.horne_extraction import FlatPassHandoff
 from soxspipe.recipes import soxs_stare
 from soxspipe.recipes.base_recipe import base_recipe
 from soxspipe.recipes.nod_stare_stacking import reduction_inputs
@@ -174,7 +175,14 @@ def test_the_flux_calibration_and_the_response_curve_are_named_with_the_marker(
     # ACT
     recipe._flux_calibrate_spectrum("resp.fits", pd.DataFrame(), frame, [frame])
     recipe._generate_response_curve(
-        frame, False, "map.fits", "disp.fits", "ext.fits", {}, object(), objectFrames=[frame]
+        frame,
+        False,
+        "map.fits",
+        "disp.fits",
+        "ext.fits",
+        {},
+        flatPass=FlatPassHandoff(skyShiftsNm=None, objectTracePath=None),
+        objectFrames=[frame],
     )
 
     # ASSERT
