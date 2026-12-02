@@ -4,8 +4,9 @@
 
 The writer refuses to replace a product of another observation: a ``_ph3`` file that already exists is replaced only
 when its ``PROV1`` is the one of the new product, which is a re-reduction of the same observation. The preview is
-drawn first, because its name and md5 sum go into the header (``ASSON1``, ``ASSOC1``, ``ASSOM1``). The Phase 3 checker
-is the verdict on the file that is written, and a failing product loses its preview and takes the ``_FAILED`` name.
+drawn first, because its name and md5 sum go into the header (``ASSON1``, ``ASSOC1``, ``ASSOM1``). The per-arm 2D files
+are copied next, with the NIR ones scaled in a joined product, and linked from ``ASSON2`` on. The Phase 3 checker is the
+verdict on the file that is written, and a failing product loses its preview and takes the ``_FAILED`` name.
 
 Author
 : David Young
@@ -20,21 +21,33 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.fits_headers import set_header_card
+from soxspipe.commonutils.joined_keywords import NIR_SCALE_QC
 from soxspipe.commonutils.phase3 import write_fits_table_to_disk
 from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
 from soxspipe.commonutils.phase3_check_joined import check_joined_against_arms
 from soxspipe.commonutils.phase3_preview import write_preview_png
+from soxspipe.commonutils.phase3_rectified_files import (
+    commit_rectified_files,
+    discard_rectified_files,
+    stage_rectified_files,
+)
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, preview_file_name
 
 if TYPE_CHECKING:
     import logging
     from collections.abc import Sequence
 
+    from astropy.io.fits import Header
+
+    from soxspipe.commonutils.phase3_preview import preview_file
     from soxspipe.commonutils.phase3_product import phase3_product
+    from soxspipe.commonutils.phase3_rectified_files import rectified_source, staged_file
 
 EXTNAME = "SPECTRUM"
 PROVENANCE_CARD = "PROV1"
 JOINED_ARM_COUNT = 2
+# THE PREVIEW IS ASSON1, SO THE COPIED 2D FILES ARE LINKED FROM ASSON2 ON
+FIRST_RECTIFIED_INDEX = 2
 
 
 class Phase3CollisionError(ValueError):
@@ -64,10 +77,44 @@ def _check_no_collision(target: Path, product: phase3_product) -> None:
         )
 
 
+def _nir_scale(product: phase3_product) -> float | None:
+    """*the NIR scale factor of a joined product, from its* ``NIR SCALE`` *QC row*"""
+    values = product.qc.loc[product.qc["qc_name"] == NIR_SCALE_QC, "qc_value"] if product.qc is not None else []
+    if len(values) != 1:
+        raise ValueError(
+            f"The joined product has no single {NIR_SCALE_QC} QC row, so the NIR 2D files cannot be scaled."
+        )
+    return float(values.iloc[0])
+
+
+def _set_association_cards(header: Header, preview: preview_file, staged: Sequence[staged_file]) -> None:
+    """*link the preview (``ASSON1``, ``ASSOC1``, ``ASSOM1``) and the 2D files (``ASSON`` and ``ASSOC`` from 2) on*
+
+    A FITS file takes no ``ASSOM`` card: the standard asks for the md5 sum of a non-FITS file only.
+    """
+    for keyword, value in (("ASSON1", preview.name), ("ASSOC1", preview.category), ("ASSOM1", preview.md5)):
+        set_header_card(header, keyword, value, None)
+    for index, file in enumerate(staged, start=FIRST_RECTIFIED_INDEX):
+        set_header_card(header, f"ASSON{index}", file.name, None)
+        set_header_card(header, f"ASSOC{index}", file.category, None)
+
+
+def _restore_preview(path: Path, previous: bytes | None) -> None:
+    """*put back the preview that a failed write replaced, or delete the one it made when there was none*"""
+    if previous is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_bytes(previous)
+
+
 def write_phase3_product(
-    product: phase3_product, directory: str | Path, log: logging.Logger, settings: dict[str, Any]
+    product: phase3_product,
+    directory: str | Path,
+    log: logging.Logger,
+    settings: dict[str, Any],
+    rectified: Sequence[rectified_source] = (),
 ) -> Path:
-    """*write a Phase 3 product and its preview into a folder*
+    """*write a Phase 3 product, its preview and its copied 2D files into a folder*
 
     **Key Arguments:**
 
@@ -76,6 +123,11 @@ def write_phase3_product(
     - ``directory`` -- the folder of the product, which is made when it is not there
     - ``log`` -- the logger
     - ``settings`` -- the settings dictionary
+    - ``rectified`` -- the per-arm 2D files to copy beside the product (see ``phase3_rectified_files``). Each copy is
+      named from the stem of the product, and the header gets its ``ASSON`` and ``ASSOC`` cards from ``ASSON2`` on. A
+      joined product multiplies the NIR ``FLUX`` and ``ERR`` of the copies by its ``NIR SCALE``. The copies are staged
+      under temporary names and moved into place after the product is written, so a failed write leaves the 2D files
+      of the product it replaces as they were. Default *()*
 
     **Return:**
 
@@ -84,8 +136,10 @@ def write_phase3_product(
     **Raises:**
 
     - ``Phase3CollisionError`` -- if the file already exists with a different ``PROV1``. Nothing is written
-    - ``ValueError`` -- if a header value is over 68 characters, or the preview cannot be drawn
-    - Any failed write, an ``OSError`` too, deletes a new preview again and is raised unchanged
+    - ``ValueError`` -- if a header value is over 68 characters, or the preview cannot be drawn, or a joined product
+      has 2D files and no ``NIR SCALE`` row
+    - Any failed write, an ``OSError`` or an interrupt too, puts back the old preview or deletes a new one, deletes new
+      2D copies and temporary files, and is raised unchanged
 
     **Usage:**
 
@@ -99,10 +153,15 @@ def write_phase3_product(
     _check_no_collision(target, product)
     isNew = not target.exists()
     header = product.header.copy()
-    preview = write_preview_png(product.projection, target, header)
+    isJoined = bool(rectified) and len(product.arms) >= JOINED_ARM_COUNT
+    nirScale = _nir_scale(product) if isJoined else None
+    previewPath = target.with_name(preview_file_name(target.stem))
+    previousPreview = previewPath.read_bytes() if previewPath.is_file() else None
+    staged: list[staged_file] = []
     try:
-        for keyword, value in (("ASSON1", preview.name), ("ASSOC1", preview.category), ("ASSOM1", preview.md5)):
-            set_header_card(header, keyword, value, None)
+        staged = stage_rectified_files(rectified, directory, target.stem, isJoined, nirScale, mayReplace=not isNew)
+        preview = write_preview_png(product.projection, target, header)
+        _set_association_cards(header, preview, staged)
         write_fits_table_to_disk(
             log=log,
             settings=settings,
@@ -114,9 +173,16 @@ def write_phase3_product(
             extname=EXTNAME,
             strict=True,
         )
-    except Exception:
+        commit_rectified_files(staged)
+    except BaseException:
+        discard_rectified_files(staged)
         if isNew:
-            preview.path.unlink(missing_ok=True)
+            for file in staged:
+                file.path.unlink(missing_ok=True)
+        try:
+            _restore_preview(previewPath, previousPreview)
+        except OSError as error:
+            log.warning(f"The preview {previewPath.name} could not be put back after the failed write: {error}")
         raise
     return target
 
