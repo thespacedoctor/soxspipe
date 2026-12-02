@@ -5,7 +5,10 @@ The 2D files are real files written by the 2D writer, and the database is a real
 
 from __future__ import annotations
 
+import errno
+import os
 import sqlite3
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -350,4 +353,45 @@ def test_a_source_that_cannot_be_read_leaves_no_staged_file(tmp_path: Path, targ
     # ACT / ASSERT
     with pytest.raises(OSError):
         stage_rectified_files(sources, target, STEM)
+    assert list(target.iterdir()) == []
+
+
+def test_a_committed_file_has_no_exec_bit_when_the_umask_is_022(tmp_path: Path, target: Path) -> None:
+    # ARRANGE
+    staged = stage_rectified_files(_sources(tmp_path, ("VIS",)), target, STEM)
+    oldMask = os.umask(0o022)
+
+    # ACT
+    try:
+        commit_rectified_files(staged)
+    finally:
+        os.umask(oldMask)
+
+    # ASSERT
+    modes = [stat.S_IMODE((target / file.name).stat().st_mode) for file in staged]
+    assert modes == [0o644, 0o644]
+
+
+def test_an_error_when_the_staged_file_is_closed_leaves_no_temporary_file(
+    tmp_path: Path, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    realFdopen = os.fdopen
+
+    class FailsOnClose:
+        def __init__(self, descriptor: int, mode: str) -> None:
+            self.handle = realFdopen(descriptor, mode)
+
+        def __enter__(self):
+            return self.handle
+
+        def __exit__(self, *_: object) -> None:
+            self.handle.close()
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fdopen", FailsOnClose)
+
+    # ACT / ASSERT
+    with pytest.raises(OSError, match="No space"):
+        stage_rectified_files(_sources(tmp_path, ("VIS",)), target, STEM)
     assert list(target.iterdir()) == []

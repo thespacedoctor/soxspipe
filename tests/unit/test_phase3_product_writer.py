@@ -489,3 +489,26 @@ def test_a_failed_staging_of_a_replacement_keeps_the_old_preview(
     with pytest.raises(OSError):
         _write_with_2d(product, tmp_path, log, sources)
     assert _folder_bytes(existing.parent) == before
+
+
+def test_a_failed_restore_of_the_preview_does_not_mask_the_error_or_skip_the_2d_cleanup(
+    tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    sources = _rectified_sources(tmp_path, ("VIS",))
+
+    def fail(**_: object) -> None:
+        raise OSError("disk full")
+
+    def fail_restore(*_: object) -> None:
+        raise PermissionError("preview is read only")
+
+    monkeypatch.setattr("soxspipe.commonutils.phase3_product_writer.write_fits_table_to_disk", fail)
+    monkeypatch.setattr("soxspipe.commonutils.phase3_product_writer._restore_preview", fail_restore)
+
+    # ACT / ASSERT
+    with pytest.raises(OSError, match="disk full"):
+        write_phase3_product(product, tmp_path / "out", log, pipeline_settings(tmp_path), rectified=sources)
+    assert [item.name for item in (tmp_path / "out").iterdir() if "_2D" in item.name] == []
+    assert [message for level, message in log.messages if level == "warning" and "preview" in message]

@@ -183,14 +183,14 @@ def _write_copy(source: rectified_source, stagedPath: Path, name: str, scale: fl
         if scale is not None:
             for extension in SCALED_EXTENSIONS:
                 hdus[extension].data = hdus[extension].data * scale
-        # EXCLUSIVE CREATE: astropy does not accept the "xb" MODE OF open()
-        descriptor = os.open(stagedPath, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        with os.fdopen(descriptor, "wb") as handle:
-            try:
+        # EXCLUSIVE CREATE: astropy does not accept the "xb" MODE OF open(). 0o666 LETS THE UMASK SET THE PERMISSIONS
+        descriptor = os.open(stagedPath, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
                 hdus.writeto(handle, checksum=True)
-            except BaseException:
-                stagedPath.unlink(missing_ok=True)
-                raise
+        except BaseException:
+            stagedPath.unlink(missing_ok=True)
+            raise
 
 
 def _check_target(path: Path, mayReplace: bool) -> None:
@@ -266,10 +266,10 @@ def commit_rectified_files(staged: Sequence[staged_file]) -> None:
     """*move staged copies into place, replacing a file of the same name*
 
     Each move is an ``os.replace`` inside one folder, so a file is never half written. The moves are not undone when
-    one fails: a rename of a file that was just written in the same folder fails only when the disk or the folder is
-    gone, and the product that is written beside it is then not reliable either. The error is raised, the join marks
-    the SOF failed, and a new run replaces every file of the product again. Rolling back the 2D files alone would not
-    give a consistent product, because the product itself is already in place.
+    one fails (a folder at the target, a read-only or immutable target, or a lost disk can make a move fail). The error
+    is raised, the join marks the SOF failed, and a new run replaces every file of the product again. Until that run, a
+    commit failure can leave a new product whose 2D links are missing or point to old files. Rolling back the 2D files
+    alone would not give a consistent product, because the product itself is already in place.
 
     **Key Arguments:**
 

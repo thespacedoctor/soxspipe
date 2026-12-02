@@ -176,10 +176,13 @@ def write_phase3_product(
         commit_rectified_files(staged)
     except BaseException:
         discard_rectified_files(staged)
-        _restore_preview(previewPath, previousPreview)
         if isNew:
             for file in staged:
                 file.path.unlink(missing_ok=True)
+        try:
+            _restore_preview(previewPath, previousPreview)
+        except OSError as error:
+            log.warning(f"The preview {previewPath.name} could not be put back after the failed write: {error}")
         raise
     return target
 
