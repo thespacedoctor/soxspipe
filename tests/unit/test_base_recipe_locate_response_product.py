@@ -20,16 +20,16 @@ pytestmark = pytest.mark.unit
 PRO_CATG_KEYWORD = "ESO PRO CATG"
 
 
-class _SofFrames:
+class _sof_frames:
     """The slice of the SOF collection the lookup reads: `filter` then `files_filtered`."""
 
     def __init__(self, framesByCategory: dict[str, list[str]], matched: list[str] | None = None) -> None:
         self._framesByCategory = framesByCategory
         self._matched = matched or []
 
-    def filter(self, **criteria: str) -> _SofFrames:
+    def filter(self, **criteria: str) -> _sof_frames:
         category = criteria[PRO_CATG_KEYWORD]
-        return _SofFrames(self._framesByCategory, self._framesByCategory.get(category, []))
+        return _sof_frames(self._framesByCategory, self._framesByCategory.get(category, []))
 
     def files_filtered(self, include_path: bool = False) -> list[str]:
         return list(self._matched)
@@ -39,7 +39,7 @@ def _recipe(log: Any, framesByCategory: dict[str, list[str]]) -> base_recipe:
     """Build a base recipe with only the attributes the lookup reads."""
     recipe = base_recipe.__new__(base_recipe)
     recipe.log = log
-    recipe.inputFrames = _SofFrames(framesByCategory)
+    recipe.inputFrames = _sof_frames(framesByCategory)
     return recipe
 
 
