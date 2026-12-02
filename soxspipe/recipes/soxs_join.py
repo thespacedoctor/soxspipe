@@ -34,6 +34,7 @@ from soxspipe.commonutils.phase3_product_writer import (
     reject_failed_product,
     write_phase3_product,
 )
+from soxspipe.commonutils.phase3_rectified_files import find_rectified_sources
 from soxspipe.commonutils.spectrum_names import mode_from_join_sof_name, preview_file_name
 from soxspipe.commonutils.workspace_paths import expand_workspace_root
 
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 
     from soxspipe.commonutils.join_inputs import loaded_arm, sof_entry
     from soxspipe.commonutils.phase3_product import phase3_product
+    from soxspipe.commonutils.phase3_rectified_files import rectified_source
 
 ARMS = (VIS_ARM, NIR_ARM)
 JOIN_QC_NAMES = ("NIR SCALE", "NIR SCALE ERR")
@@ -182,7 +184,7 @@ class soxs_join(base_recipe):
             raise JoinFailedError(
                 f"The join SOF has no good arm, so there is no product. {' '.join(result.failed.values())}"
             )
-        paths = self._write_products(result.products, {arm.arm: arm for arm in arms})
+        paths = self._write_products(result.products, {arm.arm: arm for arm in arms}, conn)
         self._update_database(conn, paths, result.products)
         return paths, list(result.products)
 
@@ -199,12 +201,34 @@ class soxs_join(base_recipe):
             arms.append(replace(arm, spectrum=None, reason=reason) if reason else arm)
         return arms
 
-    def _write_products(self, products: Sequence[phase3_product], armsByName: dict[str, loaded_arm]) -> list[Path]:
-        """*write each product, check it, and rename the ones the checker fails* ``_FAILED``"""
+    def _rectified_sources(
+        self, conn: sqlite3.Connection | None, product: phase3_product, armsByName: dict[str, loaded_arm]
+    ) -> list[rectified_source]:
+        """*find the 2D files of the arms of a product through* ``product_frames``, *and warn about the ones missing*"""
+        if conn is None:
+            return []
+        sources: list[rectified_source] = []
+        for name in product.arms:
+            found, warnings = find_rectified_sources(
+                conn, os.path.basename(armsByName[name].path), self.workspaceRootPath, self.currentSession, name
+            )
+            sources.extend(found)
+            for text in warnings:
+                self.log.warning(text)
+        return sources
+
+    def _write_products(
+        self,
+        products: Sequence[phase3_product],
+        armsByName: dict[str, loaded_arm],
+        conn: sqlite3.Connection | None = None,
+    ) -> list[Path]:
+        """*write each product with its 2D files, check it, and rename the ones the checker fails* ``_FAILED``"""
         paths: list[Path] = []
         failures: list[str] = []
         for product in products:
-            path = write_phase3_product(product, self.productDir, self.log, self.settings)
+            sources = self._rectified_sources(conn, product, armsByName)
+            path = write_phase3_product(product, self.productDir, self.log, self.settings, rectified=sources)
             problems = failures_of(path, [armsByName[name].path for name in product.arms])
             if problems:
                 failures.append(f"{reject_failed_product(path).name}: {'; '.join(problems)}")

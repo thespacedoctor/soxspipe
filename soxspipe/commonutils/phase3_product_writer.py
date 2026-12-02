@@ -4,8 +4,9 @@
 
 The writer refuses to replace a product of another observation: a ``_ph3`` file that already exists is replaced only
 when its ``PROV1`` is the one of the new product, which is a re-reduction of the same observation. The preview is
-drawn first, because its name and md5 sum go into the header (``ASSON1``, ``ASSOC1``, ``ASSOM1``). The Phase 3 checker
-is the verdict on the file that is written, and a failing product loses its preview and takes the ``_FAILED`` name.
+drawn first, because its name and md5 sum go into the header (``ASSON1``, ``ASSOC1``, ``ASSOM1``). The per-arm 2D files
+are copied next, with the NIR ones scaled in a joined product, and linked from ``ASSON2`` on. The Phase 3 checker is the
+verdict on the file that is written, and a failing product loses its preview and takes the ``_FAILED`` name.
 
 Author
 : David Young
@@ -20,10 +21,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.fits_headers import set_header_card
+from soxspipe.commonutils.joined_keywords import NIR_SCALE_QC
 from soxspipe.commonutils.phase3 import write_fits_table_to_disk
 from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
 from soxspipe.commonutils.phase3_check_joined import check_joined_against_arms
 from soxspipe.commonutils.phase3_preview import write_preview_png
+from soxspipe.commonutils.phase3_rectified_files import copy_rectified_files, rectified_copy_name
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, preview_file_name
 
 if TYPE_CHECKING:
@@ -31,6 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from soxspipe.commonutils.phase3_product import phase3_product
+    from soxspipe.commonutils.phase3_rectified_files import rectified_source
 
 EXTNAME = "SPECTRUM"
 PROVENANCE_CARD = "PROV1"
@@ -64,10 +68,26 @@ def _check_no_collision(target: Path, product: phase3_product) -> None:
         )
 
 
+def _nir_scale(product: phase3_product) -> float | None:
+    """*the NIR scale factor of a joined product from its QC rows, or* None *for a single-arm product*"""
+    if len(product.arms) < JOINED_ARM_COUNT:
+        return None
+    values = product.qc.loc[product.qc["qc_name"] == NIR_SCALE_QC, "qc_value"] if product.qc is not None else []
+    if len(values) != 1:
+        raise ValueError(
+            f"The joined product has no single {NIR_SCALE_QC} QC row, so the NIR 2D files cannot be scaled."
+        )
+    return float(values.iloc[0])
+
+
 def write_phase3_product(
-    product: phase3_product, directory: str | Path, log: logging.Logger, settings: dict[str, Any]
+    product: phase3_product,
+    directory: str | Path,
+    log: logging.Logger,
+    settings: dict[str, Any],
+    rectified: Sequence[rectified_source] = (),
 ) -> Path:
-    """*write a Phase 3 product and its preview into a folder*
+    """*write a Phase 3 product, its preview and its copied 2D files into a folder*
 
     **Key Arguments:**
 
@@ -76,6 +96,10 @@ def write_phase3_product(
     - ``directory`` -- the folder of the product, which is made when it is not there
     - ``log`` -- the logger
     - ``settings`` -- the settings dictionary
+    - ``rectified`` -- the per-arm 2D files to copy beside the product (see ``phase3_rectified_files``). Each copy is
+      named from the stem of the product, and the header gets its ``ASSON``, ``ASSOC`` and ``ASSOM`` cards from
+      ``ASSON2`` on. A joined product multiplies the NIR ``FLUX`` and ``ERR`` of the copies by its ``NIR SCALE``.
+      Default *()*
 
     **Return:**
 
@@ -84,8 +108,9 @@ def write_phase3_product(
     **Raises:**
 
     - ``Phase3CollisionError`` -- if the file already exists with a different ``PROV1``. Nothing is written
-    - ``ValueError`` -- if a header value is over 68 characters, or the preview cannot be drawn
-    - Any failed write, an ``OSError`` too, deletes a new preview again and is raised unchanged
+    - ``ValueError`` -- if a header value is over 68 characters, or the preview cannot be drawn, or a joined product
+      has 2D files and no ``NIR SCALE`` row
+    - Any failed write, an ``OSError`` too, deletes a new preview and new 2D copies again and is raised unchanged
 
     **Usage:**
 
@@ -99,10 +124,15 @@ def write_phase3_product(
     _check_no_collision(target, product)
     isNew = not target.exists()
     header = product.header.copy()
+    nirScale = _nir_scale(product) if rectified else None
     preview = write_preview_png(product.projection, target, header)
     try:
-        for keyword, value in (("ASSON1", preview.name), ("ASSOC1", preview.category), ("ASSOM1", preview.md5)):
-            set_header_card(header, keyword, value, None)
+        links = copy_rectified_files(rectified, directory, target.stem, nirScale)
+        associations = [(preview.name, preview.category, preview.md5)]
+        associations.extend((link.name, link.category, link.md5) for link in links)
+        for index, (name, category, md5) in enumerate(associations, start=1):
+            for keyword, value in ((f"ASSON{index}", name), (f"ASSOC{index}", category), (f"ASSOM{index}", md5)):
+                set_header_card(header, keyword, value, None)
         write_fits_table_to_disk(
             log=log,
             settings=settings,
@@ -117,6 +147,8 @@ def write_phase3_product(
     except Exception:
         if isNew:
             preview.path.unlink(missing_ok=True)
+            for source in rectified:
+                (directory / rectified_copy_name(source, target.stem, nirScale is not None)).unlink(missing_ok=True)
         raise
     return target
 

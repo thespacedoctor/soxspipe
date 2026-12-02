@@ -62,6 +62,23 @@ def test_the_2d_file_name_of_a_single_arm_product_keeps_the_arm_field() -> None:
 
 
 @pytest.mark.parametrize(
+    ("arm", "isSkySubtracted", "expected"),
+    [
+        ("VIS", True, "SOXS_20260112T012345_STARE_ph3_VIS_2D.fits"),
+        ("nir", False, "SOXS_20260112T012345_STARE_ph3_NIR_2D_NOSKYSUB.fits"),
+    ],
+)
+def test_the_2d_file_name_of_a_joined_product_adds_the_arm_before_the_kind_tag(
+    arm: str, isSkySubtracted: bool, expected: str
+) -> None:
+    # ACT
+    name = rectified_2d_file_name("SOXS_20260112T012345_STARE_ph3", isSkySubtracted, arm=arm)
+
+    # ASSERT
+    assert name == expected
+
+
+@pytest.mark.parametrize(
     ("isSkySubtracted", "expected"),
     [(True, "SCI_SLIT_FLUX_2D_VIS"), (False, "SCI_SLIT_FLUX_2D_NOSKYSUB_VIS")],
 )

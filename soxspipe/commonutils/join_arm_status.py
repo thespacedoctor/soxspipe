@@ -29,7 +29,7 @@ FAIL_STATUS = "fail"
 FAIL_FLAG = "fail"
 
 
-def _arm_sof(conn: sqlite3.Connection, armFile: str) -> str | None:
+def arm_sof(conn: sqlite3.Connection, armFile: str) -> str | None:
     """*the SOF whose product is the merged spectrum* ``armFile``, *or* None *when the database does not know it*"""
     row = conn.execute(
         "SELECT sof FROM product_frames WHERE file = ? AND recipe != ?", (armFile, JOIN_RECIPE)
@@ -59,7 +59,7 @@ def database_failure(conn: sqlite3.Connection | None, session: str | None, armFi
     """
     if conn is None or not session:
         return None
-    sof = _arm_sof(conn, armFile)
+    sof = arm_sof(conn, armFile)
     if sof is None:
         return None
     statusColumn = validate_sql_identifier(f"status_{session}", "session status column")
@@ -100,7 +100,7 @@ def arm_qc_table(conn: sqlite3.Connection | None, armFile: str) -> pd.DataFrame 
 
     if conn is None:
         return None
-    sof = _arm_sof(conn, armFile)
+    sof = arm_sof(conn, armFile)
     if sof is None:
         return None
     return pd.read_sql_query("SELECT qc_name, qc_value FROM quality_control WHERE sof_name = ?", conn, params=(sof,))

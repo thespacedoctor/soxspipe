@@ -24,6 +24,7 @@ from soxspipe.recipes import base_recipe, soxs_join
 from soxspipe.recipes.soxs_join import JoinFailedError
 from tests.factories.join_spectra import SHIPPED_SETTINGS_PATH
 from tests.factories.joined_keywords import merged_spectrum_file
+from tests.factories.rectified_2d_files import NIR_FLUX, VIS_FLUX, rectified_2d_file
 
 pytestmark = pytest.mark.integration
 
@@ -337,3 +338,108 @@ def test_a_header_value_over_68_characters_fails_the_sof_and_writes_no_product(l
     with pytest.raises(ValueError, match="68"):
         _run(log, workspace, arms=("VIS",))
     assert _products(workspace) == []
+
+
+def _arm_2d_files(workspace: Path, conn: sqlite3.Connection, arm: str, *, missing: tuple[str, ...] = ()) -> None:
+    """Give an arm its merged spectrum row and the rows and files of its two 2D spectra, as its recipe leaves them."""
+    mergedFile = VIS_FILE if arm == "VIS" else NIR_FILE
+    sof = mergedFile.replace("_SPECTRUM.fits", ".sof")
+    stem = mergedFile.removesuffix("_SPECTRUM.fits")
+    rows = [(mergedFile, f"SCI_SLIT_FLUX_{arm}")]
+    for suffix, catg, isSkySubtracted in (
+        ("_2D", f"SCI_SLIT_FLUX_2D_{arm}", True),
+        ("_2D_NOSKYSUB", f"SCI_SLIT_FLUX_2D_NOSKYSUB_{arm}", False),
+    ):
+        rows.append((f"{stem}{suffix}.fits", catg))
+        if suffix not in missing:
+            rectified_2d_file(_arm_path(workspace, f"{stem}{suffix}.fits"), arm, isSkySubtracted)
+    for file, catg in rows:
+        conn.execute(
+            "INSERT INTO product_frames (sof, recipe, file, filepath, complete, `eso pro catg`) "
+            "VALUES (?, 'stare_obj', ?, ?, 1, ?)",
+            (sof, file, f"./{NIGHT_FOLDER}/soxs-stare/{file}", catg),
+        )
+    conn.commit()
+
+
+def _copies(path: str) -> list[str]:
+    """The names of the 2D copies beside a product, from the ``ASSON`` cards of its header."""
+    header = fits.getheader(path, 0)
+    return [header[key] for key in header if key.startswith("ASSON") and key != "ASSON1"]
+
+
+def test_a_joined_product_copies_the_2d_files_of_both_arms_and_scales_the_nir_ones(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    vis, nir = _write_arm(workspace, "VIS"), _write_arm(workspace, "NIR")
+    conn = _database(workspace)
+    _join_row(conn, f"{SOF_NAME}.sof", f"{SOF_NAME}.fits")
+    _arm_2d_files(workspace, conn, "VIS")
+    _arm_2d_files(workspace, conn, "NIR")
+
+    # ACT
+    productPath, _ = _run(log, workspace)
+
+    # ASSERT
+    stem = Path(productPath).stem
+    names = _copies(productPath)
+    assert names == [f"{stem}_{arm}{tag}.fits" for arm in ("VIS", "NIR") for tag in ("_2D", "_2D_NOSKYSUB")]
+    assert _products(workspace) == sorted([Path(productPath).name, f"{stem}_preview.png", *names])
+    header = fits.getheader(productPath, 0)
+    folder = Path(productPath).parent
+    assert fits.getdata(folder / names[0], "FLUX")[1, 1] == pytest.approx(VIS_FLUX)
+    assert fits.getdata(folder / names[2], "FLUX")[1, 1] == pytest.approx(NIR_FLUX * header["ESO QC NIR SCALE"])
+    assert fits.getheader(folder / names[2], 0)["ORIGFILE"] == names[2]
+    assert failures_of(productPath, [vis, nir]) == []
+
+
+def test_a_single_arm_product_copies_only_the_2d_files_of_its_own_arm(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    nir = _write_arm(workspace, "NIR")
+    conn = _database(workspace)
+    _join_row(conn, f"{SOF_NAME}.sof", f"{SOF_NAME}.fits")
+    _arm_2d_files(workspace, conn, "VIS")
+    _arm_2d_files(workspace, conn, "NIR")
+
+    # ACT
+    productPath, _ = _run(log, workspace)
+
+    # ASSERT
+    stem = Path(productPath).stem
+    assert _copies(productPath) == [f"{stem}_2D.fits", f"{stem}_2D_NOSKYSUB.fits"]
+    folder = Path(productPath).parent
+    assert fits.getdata(folder / f"{stem}_2D.fits", "FLUX")[1, 1] == pytest.approx(NIR_FLUX)
+    assert failures_of(productPath, [nir]) == []
+
+
+def test_two_uncalibrated_arms_give_each_product_the_2d_files_of_its_own_arm(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS", FLUXCAL="UNCALIBRATED")
+    _write_arm(workspace, "NIR", FLUXCAL="UNCALIBRATED")
+    conn = _database(workspace)
+    _join_row(conn, f"{SOF_NAME}.sof", f"{SOF_NAME}.fits")
+    _arm_2d_files(workspace, conn, "VIS")
+    _arm_2d_files(workspace, conn, "NIR")
+
+    # ACT
+    paths, _ = _run_all(log, workspace)
+
+    # ASSERT
+    assert len(paths) == 2
+    for path in paths:
+        stem = Path(path).stem
+        assert _copies(path) == [f"{stem}_2D.fits", f"{stem}_2D_NOSKYSUB.fits"]
+
+
+def test_a_2d_file_that_is_not_on_disk_is_left_out_with_a_warning(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS")
+    conn = _database(workspace)
+    _join_row(conn, f"{SOF_NAME}.sof", f"{SOF_NAME}.fits")
+    _arm_2d_files(workspace, conn, "VIS", missing=("_2D_NOSKYSUB",))
+
+    # ACT
+    productPath, _ = _run(log, workspace, arms=("VIS",))
+
+    # ASSERT
+    assert _copies(productPath) == [f"{Path(productPath).stem}_2D.fits"]
+    assert [message for level, message in log.messages if level == "warning" and "_2D_NOSKYSUB.fits" in message]

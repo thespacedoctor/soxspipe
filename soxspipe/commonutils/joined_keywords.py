@@ -89,6 +89,8 @@ SNR_CARD = "SNR"
 # THE QC ROWS OF THE JOINED SPECTRUM, WITHOUT THE `ESO QC ` THAT THE WRITER ADDS
 QC_PREFIX = "ESO QC "
 QC_COLUMNS = ["qc_name", "qc_value", "qc_comment", "to_header"]
+# THE QC ROW OF THE FACTOR THAT MULTIPLIED THE NIR FLUX, WHICH MULTIPLIES THE NIR 2D FILES TOO (DY-2373)
+NIR_SCALE_QC = "NIR SCALE"
 
 # HEADER TIMES ARE ROUNDED, SO TEXPTIME MAY EXCEED THE ELAPSED TIME BY THIS MANY SECONDS WITHOUT BEING A FAULT
 TIME_TOLERANCE_S = 1e-3
@@ -468,7 +470,7 @@ def _qc_rows(
 ) -> list[tuple[str, float, str]]:
     """*the QC rows: the NIR scale and its error, the NIR slit, and the mean velocities of the arms*"""
     rows = [
-        ("NIR SCALE", joined.scale.value, "Factor that scales the NIR flux to the UV-VIS flux"),
+        (NIR_SCALE_QC, joined.scale.value, "Factor that scales the NIR flux to the UV-VIS flux"),
         ("NIR SCALE ERR", joined.scale.error, "Standard error of the NIR scale factor"),
         ("NIR APERTURE", nirApertureDeg, "[deg] Width of the NIR slit"),
     ]

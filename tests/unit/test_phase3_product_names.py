@@ -96,3 +96,22 @@ def test_the_ancillary_files_of_a_product_are_the_preview_and_the_two_2d_files_o
         "SOXS_20260102T030405_STARE_ph3_2D_NOSKYSUB.fits",
         "SOXS_20260102T030405_STARE_ph3_preview.png",
     ]
+
+
+def test_the_ancillary_files_of_a_joined_product_include_the_2d_files_of_each_arm() -> None:
+    # ARRANGE
+    names = [
+        "SOXS_20260102T030405_STARE_ph3_preview.png",
+        "SOXS_20260102T030405_STARE_ph3_VIS_2D.fits",
+        "SOXS_20260102T030405_STARE_ph3_VIS_2D_NOSKYSUB.fits",
+        "SOXS_20260102T030405_STARE_ph3_NIR_2D.fits",
+        "SOXS_20260102T030405_STARE_ph3_NIR_2D_NOSKYSUB.fits",
+        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits",
+        "SOXS_20260102T030405_STARE_ph3_VIS_2D_FAILED.fits",
+    ]
+
+    # ACT
+    found = ancillary_file_names("SOXS_20260102T030405_STARE_ph3", names)
+
+    # ASSERT
+    assert found == sorted(names[:5])
