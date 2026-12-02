@@ -479,6 +479,8 @@ class soxs_offset(soxs_nod):
 
             require_response_product_basis(responseFunctionPath)
 
+        self._read_order_level_factors(responseFunctionPath, arm)
+
         return master_flat, orderTablePath, responseFunctionPath
 
     def _reduce_each_offset_cycle(

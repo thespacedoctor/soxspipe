@@ -42,6 +42,8 @@ class _extractor:
     traceFallback = False
     extractionNotes = [("WARNING", "an order was skipped")]
     flatPassHandoff = HANDOFF
+    # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+    joinRatios = ()
 
     def __init__(self, **kwargs: Any) -> None:
         type(self).built.append(kwargs)
@@ -109,7 +111,7 @@ def _spy_finish(recipe: soxs_stare, monkeypatch: pytest.MonkeyPatch) -> dict[str
     monkeypatch.setattr(
         recipe, "_generate_response_curve", lambda *args, **kwargs: calls["response"].append((args, kwargs)) or False
     )
-    monkeypatch.setattr(recipe, "_compute_response", lambda *args: calls["compute"].append(args) or False)
+    monkeypatch.setattr(recipe, "_compute_response", lambda *args, **_: calls["compute"].append(args) or False)
     monkeypatch.setattr(recipe, "_write_ascii_spectrum", lambda *args: calls["ascii"].append(args))
     monkeypatch.setattr(recipe, "_plot_merged_spectrum_qcs", lambda *args: calls["plot"].append(args))
     return calls
@@ -252,7 +254,10 @@ def test_the_finishing_half_builds_the_response_from_the_inputs_of_a_stack_extra
     # ASSERT
     assert failure is False
     assert calls["response"] == [
-        (("UNFLAT", "SKY", "map.fits", "disp.fits", "extracted.fits", {"10-11": 11}, HANDOFF), {"objectFrames": frames})
+        (
+            ("UNFLAT", "SKY", "map.fits", "disp.fits", "extracted.fits", {"10-11": 11}, HANDOFF),
+            {"objectFrames": frames, "orderJoinRatios": ()},
+        )
     ]
 
 

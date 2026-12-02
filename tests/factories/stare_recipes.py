@@ -128,6 +128,8 @@ def patch_stare(
         extractionNotes: list = []
         # NO SKY SHIFTS TO HAND ON, MATCHING horne_extraction.flatPassHandoff BEFORE extract() TUNES (DY-1680)
         flatPassHandoff = None
+        # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+        joinRatios = ()
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
 

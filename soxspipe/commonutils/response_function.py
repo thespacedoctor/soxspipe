@@ -10,6 +10,7 @@
 """
 
 import os
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.response_basis import (
@@ -108,6 +109,10 @@ class response_function:
         - ``exptime`` -- the exposure time in seconds of one frame of the standard, which the counts are divided by. The
           recipe passes it, because the merged spectrum holds the summed exposure time of all its frames (DY-2356).
           Required.
+        - ``orderJoinRatios`` -- the ``join_ratio`` of each order join that the standard's flat-fielded extractions
+          measured (DY-2485), in any number per join. They are combined, chained from the reference order of the
+          ``order-join-levels`` settings and stored in the ``ORDER_JOINS`` and ``ORDER_LEVELS`` extensions. Default
+          ``()`` stores none.
 
     **Usage:**
 
@@ -140,6 +145,12 @@ class response_function:
     ```
     """
 
+    # THE JOIN RATIOS THE STANDARD'S FLAT-FIELDED EXTRACTIONS MEASURED, AND THE ORDER LEVELS BUILT FROM THEM (DY-2485)
+    orderJoinRatios = ()
+    orderLevels = None
+    # THE ORDER JOINS OF THE STANDARD'S MERGE, KEYED "<RED>-<BLUE>", OR None (SET BY __init__)
+    orderJoins = None
+
     def __init__(
         self,
         log,
@@ -155,6 +166,7 @@ class response_function:
         airmass=None,
         *,
         exptime: float,
+        orderJoinRatios: Sequence[Any] = (),
     ):
         self.log = log
         log.debug("instansiating a new 'response_function' object")
@@ -167,6 +179,7 @@ class response_function:
         self.recipeName = recipeName
         self.sofName = sofName
         self.orderJoins = orderJoins
+        self.orderJoinRatios = tuple(orderJoinRatios)
 
         from astropy.io import fits
         from astropy.table import Table
@@ -403,6 +416,7 @@ class response_function:
         fit, fitSettings = self._fit_response(stdExtWave, self.response_function_raw)
         self.response_function_raw = fit.ratio
         qcWarnings = self._add_response_qcs(fit, fitSettings)
+        self._record_order_levels()
 
         # WRITE RESPONSE FUNCTION TO FITS BINARY TABLE
         self.write_response_function_to_file(wavelength=stdExtWave, response=fit.evaluate(stdExtWave))
@@ -454,6 +468,49 @@ class response_function:
         )
 
         return self.qc, self.products, False
+
+    def _record_order_levels(self) -> None:
+        """*combine the standard's join ratios into order levels and record their QCs (DY-2485)*
+
+        Sets ``self.orderLevels``, which stays *None* only when the arm's correction is switched off. A join that could
+        not be measured logs a WARNING and its QC reads ``not measured``; the recipe does not fail. When the standard's
+        extractions measured no ratio at all, a WARNING says so and every join of its merge is stored at 1.0, so a
+        science frame that uses this response still finds the extensions. Updates ``self.qc``.
+        """
+        from soxspipe.commonutils.order_join_levels import (
+            levels_from_ratios,
+            order_levels_qc_rows,
+            read_order_level_settings,
+            unmeasured_join_ratios,
+        )
+        from soxspipe.commonutils.toolkit import append_qc, utcnow_string
+
+        levelSettings = read_order_level_settings(self.settings, self.arm)
+        if levelSettings is None:
+            self.orderLevels = None
+            return
+        ratios = self.orderJoinRatios
+        if not ratios:
+            self.log.warning(
+                f"No order join level ratio was measured on the {self.arm} flux standard, so every order keeps level "
+                "factor 1.0."
+            )
+            ratios = unmeasured_join_ratios(self.orderJoins, "no ratio was measured on the standard")
+        self.orderLevels = levels_from_ratios(ratios, levelSettings.referenceOrder, self.log)
+        reductionDate = utcnow_string()
+        for row in order_levels_qc_rows(self.orderLevels):
+            self.qc = append_qc(
+                self.qc,
+                recipeName=self.recipeName,
+                qcName=row["name"],
+                qcValue=row["value"],
+                qcComment=row["comment"],
+                obsDateUtc=self.dateObs,
+                reductionDateUtc=reductionDate,
+                toHeader=True,
+            )
+        summary = ", ".join(f"{order}: {one.factor:.4f}" for order, one in sorted(self.orderLevels.factors.items()))
+        self.log.print(f"\tOrder level factors (reference order {self.orderLevels.referenceOrder}): {summary}")
 
     def _register_product(self, productLabel, fileName, fileType, productDesc, filePath, label):
         """*append one row describing an output product to the products table*
@@ -605,8 +662,9 @@ class response_function:
     def write_response_function_to_file(self, wavelength: Any, response: Any) -> str:
         """*write out the response curve*
 
-        The one table extension, ``RESPONSE``, holds the fitted spline response at each finite ``wavelength``, sorted
-        by wavelength. Flux calibration reads it.
+        The ``RESPONSE`` extension holds the fitted spline response at each finite ``wavelength``, sorted by wavelength.
+        Flux calibration reads it. With order levels (DY-2485), the ``ORDER_JOINS`` and ``ORDER_LEVELS`` extensions
+        follow it (see ``order_join_levels.order_levels_hdus``).
 
         **Key Arguments:**
 
@@ -650,6 +708,10 @@ class response_function:
         mark_air_wavelength_columns(curveHDU, kw)
 
         hduList = fits.HDUList([priHDU, curveHDU])
+        if self.orderLevels is not None:
+            from soxspipe.commonutils.order_join_levels import order_levels_hdus
+
+            hduList.extend(order_levels_hdus(self.orderLevels))
         hduList.verify("fix")
         write_hdulist_atomically(hduList, filePath, checksum=True, overwrite=True)
 

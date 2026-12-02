@@ -1042,6 +1042,8 @@ class SpillingExtractor:
 
     traceFallback = False
     flatPassHandoff = "flat-pass hand-off"
+    # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+    joinRatios = ()
     # A STAND-IN THAT HAS NO TRACE TABLE KEEPS NO 2D SPECTRUM, LIKE AN EXTRACTION THAT FOUND NO TRACE
     orderPixelTable = None
 
@@ -1183,6 +1185,9 @@ def test_the_not_flattened_response_extraction_is_handed_the_flat_pass(
     built: list[dict[str, Any]] = []
 
     class RecordingExtractor:
+        # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+        joinRatios = ()
+
         def __init__(self, **kwargs: object) -> None:
             built.append(kwargs)
 

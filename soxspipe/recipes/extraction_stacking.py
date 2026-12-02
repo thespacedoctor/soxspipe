@@ -120,6 +120,20 @@ class extraction_stacking(rectified_2d_output):
     # ``wavelengthFactor`` (DY-2361)
     barycentricCorrection = None
 
+    def _read_order_level_factors(self, responseFunctionPath: str | bool, arm: str) -> None:
+        """*read the order-level factors of the response the recipe located, for its science extractions (DY-2485)*
+
+        Sets ``self.orderLevelFactors`` (see ``order_join_levels.response_order_level_factors``).
+
+        **Key Arguments:**
+
+        - ``responseFunctionPath`` -- the path to the response table, or *False* when the SOF has none
+        - ``arm`` -- the arm the frames were taken with
+        """
+        from soxspipe.commonutils.order_join_levels import response_order_level_factors
+
+        self.orderLevelFactors = response_order_level_factors(responseFunctionPath, self.settings, arm, self.log)
+
     def _is_standard_star(self) -> bool:
         """*check whether the SOF is a standard star, whose SOF gives one response curve*
 

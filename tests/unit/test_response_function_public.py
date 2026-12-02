@@ -337,6 +337,7 @@ def test_get_writes_response_when_optional_efficiency_is_unavailable(
     response.std_objName = "SYNTHETIC_STAR"
     response.arm = "NIR"
     response.instrument = "soxs"
+    response.settings = {"instrument": "soxs"}
     response.texp = 10.0
     response.recipeSettings = {"nir": {"max_iteration": 5, "poly_order": 2}}
     response.calibrationRootPath = "/calibration"
@@ -535,6 +536,7 @@ def test_get_raises_no_divide_warning_for_a_sample_with_zero_extracted_flux(log:
     response.std_objName = "SYNTHETIC_STAR"
     response.arm = "NIR"
     response.instrument = "soxs"
+    response.settings = {"instrument": "soxs"}
     response.texp = 10.0
     response.recipeSettings = {"nir": {"max_iteration": 5, "poly_order": 2}}
     response.calibrationRootPath = "/calibration"

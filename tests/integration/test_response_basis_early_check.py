@@ -53,6 +53,9 @@ def _record_extractor_construction(monkeypatch: pytest.MonkeyPatch) -> list[dict
     constructed: list[dict[str, object]] = []
 
     class RecordingExtractor:
+        # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
+        joinRatios = ()
+
         def __init__(self, **kwargs: object) -> None:
             constructed.append(kwargs)
             raise AssertionError("the extraction was constructed")

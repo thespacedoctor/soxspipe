@@ -899,6 +899,9 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             slitOffsetsArcsec=self.slitIlluminationOffsets,
             readNoise=self._extraction_read_noise(skySubtractedCCDData),
             onTargetFrames=self.onTargetFrames,
+            # A STANDARD THAT BUILDS A RESPONSE MEASURES THE ORDER LEVELS; A SPECTRUM WITH A RESPONSE APPLIES THEM
+            measureOrderLevels=bool(self.generateReponseCurve and not responseFunctionPath),
+            orderLevelFactors=self.orderLevelFactors if responseFunctionPath else None,
         )
         self.qc, self.products, mergedSpectumDF, orderJoins, extractionPath = optimalExtractor.extract()
         rectified = ()
@@ -932,6 +935,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             slitEdgeSpill=bool(optimalExtractor.slitEdgeOrders),
             extractionNotes=list(optimalExtractor.extractionNotes),
             rectified=rectified,
+            joinRatios=tuple(optimalExtractor.joinRatios),
         )
 
     def _finish_extraction(
@@ -1012,7 +1016,11 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         inputsOfResponse = extraction.responseInputs
         if inputsOfResponse is None:
             return self._compute_response(
-                extraction.extractionPath, extraction.notFlatPath, extraction.orderJoins, objectFrames
+                extraction.extractionPath,
+                extraction.notFlatPath,
+                extraction.orderJoins,
+                objectFrames,
+                orderJoinRatios=extraction.joinRatios,
             )
         return self._generate_response_curve(
             inputsOfResponse.unflattened,
@@ -1023,6 +1031,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             extraction.orderJoins,
             inputsOfResponse.flatPass,
             objectFrames=objectFrames,
+            orderJoinRatios=extraction.joinRatios,
         )
 
     def _write_ascii_spectrum(self, extractionPath, isFluxCalibrated):
@@ -1275,6 +1284,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             from soxspipe.commonutils.response_basis import require_response_product_basis
 
             require_response_product_basis(responseFunctionPath)
+
+        self._read_order_level_factors(responseFunctionPath, arm)
 
         return orderTablePath, dispMap, twoDMap, responseFunctionPath
 
@@ -1819,6 +1830,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         flatPass=None,
         *,
         objectFrames,
+        orderJoinRatios=(),
     ):
         """*extract the unflattened standard-star spectrum and compute the response function from it*
 
@@ -1836,6 +1848,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
           extraction applies instead of tuning its own (DY-1680). Default *None*
         - ``objectFrames`` -- the raw standard-star frames stacked into the extraction; they must share one exposure
           time (DY-1714), and the response uses their mean airmass, as flux calibration does (DY-1713)
+        - ``orderJoinRatios`` -- the order-level join ratios the flat-fielded extraction measured (DY-2485). Default
+          ``()``
 
         **Return:**
 
@@ -1844,7 +1858,9 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         extractionPath_notflat, _ = self._extract_not_flattened(
             unflattenedSkySubtractedCCDData, skymodelCCDData, twoDMap, dispMap, flatPass
         )
-        return self._compute_response(extractionPath, extractionPath_notflat, orderJoins, objectFrames)
+        return self._compute_response(
+            extractionPath, extractionPath_notflat, orderJoins, objectFrames, orderJoinRatios=orderJoinRatios
+        )
 
     def _extract_not_flattened(self, unflattenedSkySubtractedCCDData, skymodelCCDData, twoDMap, dispMap, flatPass=None):
         """*extract the unflattened standard-star spectrum*
@@ -1891,7 +1907,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         self.qc, self.products, mergedSpectrumDF, _, extractionPath_notflat = optimalExtractor.extract()
         return extractionPath_notflat, mergedSpectrumDF
 
-    def _compute_response(self, extractionPath, extractionPath_notflat, orderJoins, objectFrames):
+    def _compute_response(self, extractionPath, extractionPath_notflat, orderJoins, objectFrames, orderJoinRatios=()):
         """*compute the response function from the flat-fielded and not-flattened extractions of a standard*
 
         Updates ``self.qc`` and ``self.products``.
@@ -1903,6 +1919,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``orderJoins`` -- the order joins of the flat-fielded extraction
         - ``objectFrames`` -- the raw standard-star frames in the extraction; they must share one exposure time
           (DY-1714), and the response uses their mean airmass, as flux calibration does (DY-1713)
+        - ``orderJoinRatios`` -- the order-level join ratios the flat-fielded extraction measured, which the response
+          product stores (DY-2485). Default ``()``
 
         **Return:**
 
@@ -1932,6 +1950,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             airmass=mean_airmass([frame.header for frame in objectFrames], self.kw, self.log),
             # THE MERGED SPECTRUM HOLDS THE SUMMED EXPOSURE TIME OF THE FRAMES, THE COUNTS ARE FOR ONE OF THEM
             exptime=one_frame_exposure_time([frame.header for frame in objectFrames], self.kw),
+            orderJoinRatios=orderJoinRatios,
         )
         self.qc, self.products, forceFailure = response.get()
 
