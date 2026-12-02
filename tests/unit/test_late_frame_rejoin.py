@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pandas as pd
 import pytest
 
+from soxspipe.commonutils.data_organiser import _validate_owned_path
 from soxspipe.commonutils.late_frame_rejoin import (
     PLACEHOLDER_PRODUCT_FILE,
     collect_sof_name_pins,
@@ -19,6 +21,7 @@ from soxspipe.commonutils.late_frame_rejoin import (
     pin_rejoined_sof_names,
     read_set_members,
     session_map_tables,
+    stale_product_paths,
 )
 
 pytestmark = pytest.mark.unit
@@ -407,3 +410,112 @@ def test_requeue_summary_names_every_consumer_in_order() -> None:
     # ASSERT
     assert summary.startswith("2 SOF(S) USE A PRODUCT THAT WILL BE REBUILT")
     assert summary.endswith(f": {OLD_SOF}, {NEW_SOF}")
+
+
+PH3_STEM = "SOXS_20260102T030405_STARE_ph3"
+JOIN_SOF = "20260102T030405_VISNIR_JOIN_STARE_OBJECT.sof"
+STALE_PH3_NAMES = (
+    f"{PH3_STEM}.fits",
+    f"{PH3_STEM}_preview.png",
+    f"{PH3_STEM}_2D.fits",
+    f"{PH3_STEM}_2D_NOSKYSUB.fits",
+    f"{PH3_STEM}_FAILED.fits",
+)
+
+
+def _workspace_with_a_product_row(tmp_path, filepath, sof=JOIN_SOF):
+    """Return the workspace root and a connection whose `product_frames` holds one row for `filepath`."""
+    reducedDir = tmp_path / "reduced"
+    (reducedDir / "product").mkdir(parents=True)
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE product_frames (sof TEXT, filepath TEXT, file TEXT)")
+    connection.execute("INSERT INTO product_frames VALUES (?, ?, ?)", (sof, filepath, Path(filepath).name))
+    return tmp_path, connection
+
+
+def _stale_names(connection, workspaceRoot, log, sof=JOIN_SOF):
+    stalePaths = stale_product_paths(connection, [sof], workspaceRoot, _validate_owned_path, log)
+    return {path.name for path in stalePaths}
+
+
+def test_a_stale_phase3_product_returns_its_ancillary_and_failed_files(tmp_path, log) -> None:
+    # ARRANGE
+    root, connection = _workspace_with_a_product_row(tmp_path, f"reduced/product/{PH3_STEM}.fits")
+    for name in STALE_PH3_NAMES:
+        (root / "reduced" / "product" / name).write_text("stale")
+
+    # ACT
+    names = _stale_names(connection, root, log)
+
+    # ASSERT
+    assert set(STALE_PH3_NAMES) <= names
+    assert f"{PH3_STEM}_ERROR.log" in names
+
+
+def test_a_stale_phase3_product_returns_the_ancillary_files_of_its_failed_stem(tmp_path, log) -> None:
+    # ARRANGE
+    root, connection = _workspace_with_a_product_row(tmp_path, f"reduced/product/{PH3_STEM}.fits")
+    failedPreview = root / "reduced" / "product" / f"{PH3_STEM}_FAILED_preview.png"
+    failedPreview.write_text("stale")
+
+    # ACT
+    names = _stale_names(connection, root, log)
+
+    # ASSERT
+    assert failedPreview.name in names
+
+
+def test_a_file_with_an_unrelated_name_beside_a_phase3_product_is_not_returned(tmp_path, log) -> None:
+    # ARRANGE
+    root, connection = _workspace_with_a_product_row(tmp_path, f"reduced/product/{PH3_STEM}.fits")
+    (root / "reduced" / "product" / f"{PH3_STEM}_notes.txt").write_text("keep")
+    (root / "reduced" / "product" / f"{PH3_STEM}_preview.png").write_text("stale")
+
+    # ACT
+    names = _stale_names(connection, root, log)
+
+    # ASSERT
+    assert f"{PH3_STEM}_notes.txt" not in names
+    assert f"{PH3_STEM}_preview.png" in names
+
+
+def test_a_symlinked_ancillary_file_is_not_returned_and_is_logged(tmp_path, log) -> None:
+    # ARRANGE
+    root, connection = _workspace_with_a_product_row(tmp_path, f"reduced/product/{PH3_STEM}.fits")
+    target = tmp_path / "elsewhere.png"
+    target.write_text("precious")
+    (root / "reduced" / "product" / f"{PH3_STEM}_preview.png").symlink_to(target)
+
+    # ACT
+    names = _stale_names(connection, root, log)
+
+    # ASSERT
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert f"{PH3_STEM}_preview.png" not in names
+    assert any("symlink" in message and "_preview.png" in message for message in warnings)
+
+
+def test_a_product_that_is_not_a_phase3_product_returns_only_itself_and_its_error_log(tmp_path, log) -> None:
+    # ARRANGE
+    stem = "20260102T030405_VIS_STARE_SPECTRUM"
+    root, connection = _workspace_with_a_product_row(tmp_path, f"reduced/product/{stem}.fits", sof="a.sof")
+    for name in (f"{stem}.fits", f"{stem}_preview.png", f"{stem}_2D.fits", f"{stem}_FAILED.fits"):
+        (root / "reduced" / "product" / name).write_text("data")
+
+    # ACT
+    names = _stale_names(connection, root, log, sof="a.sof")
+
+    # ASSERT
+    assert names == {f"{stem}.fits", f"{stem}_ERROR.log"}
+
+
+def test_a_phase3_product_in_a_missing_folder_returns_without_raising(tmp_path, log) -> None:
+    # ARRANGE
+    root, connection = _workspace_with_a_product_row(tmp_path, f"reduced/gone/{PH3_STEM}.fits")
+
+    # ACT
+    names = _stale_names(connection, root, log)
+
+    # ASSERT
+    assert {f"{PH3_STEM}.fits", f"{PH3_STEM}_FAILED.fits"} <= names
+    assert not [message for level, message in log.messages if level == "warning"]

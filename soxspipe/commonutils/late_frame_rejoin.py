@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
+from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, ancillary_file_names
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
 # NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers AND offset_frames (WHICH IMPORTS NONE): THE PACKAGE
@@ -360,6 +361,27 @@ def _clear_product_state(connection: sqlite3.Connection, sofMapTable: str, sofs:
         )
 
 
+def _stale_candidates(productPath: Path) -> list[Path]:
+    """*list the files a stale product leaves behind: itself, its `_ERROR.log` and, for a Phase 3 product, its
+    ancillary and `_FAILED` files*
+
+    A missing product folder gives no ancillary files. The paths are not checked, and some may not exist.
+    """
+    candidates = [productPath, productPath.with_name(productPath.stem + "_ERROR.log")]
+    stem = productPath.stem
+    if not stem.endswith(PHASE3_STEM_SUFFIX):
+        return candidates
+    failedStem = stem + FAILED_SUFFIX
+    try:
+        names = os.listdir(productPath.parent)
+    except OSError:
+        names = []
+    candidates.append(productPath.with_name(f"{failedStem}{productPath.suffix}"))
+    for ancillaryStem in (stem, failedStem):
+        candidates.extend(productPath.with_name(name) for name in ancillary_file_names(ancillaryStem, names))
+    return candidates
+
+
 def stale_product_paths(
     connection: sqlite3.Connection,
     sofs: Sequence[str],
@@ -368,6 +390,9 @@ def stale_product_paths(
     log: logging.Logger,
 ) -> list[Path]:
     """*list the product file and `_ERROR.log` of each SOF, so a new reduction does not skip over them*
+
+    The product of a join SOF is a Phase 3 product (a stem ending `_ph3`). Its preview, its 2D files, its `_FAILED`
+    file and the ancillary files of that `_FAILED` stem are listed too.
 
     Never raises: a path outside the workspace `reduced` directory, or a symlink, is left out and logged as a
     warning.
@@ -396,8 +421,7 @@ def stale_product_paths(
         )
         for (filepath,) in connection.execute(sqlQuery, (*chunk, PLACEHOLDER_PRODUCT_FILE)).fetchall():
             productPath = rootPath / filepath
-            errorLogPath = productPath.with_name(productPath.stem + "_ERROR.log")
-            for candidate in (productPath, errorLogPath):
+            for candidate in _stale_candidates(productPath):
                 if candidate.is_symlink():
                     log.warning(f"late_frame_rejoin: `{candidate}` is a symlink and was not removed")
                     continue
