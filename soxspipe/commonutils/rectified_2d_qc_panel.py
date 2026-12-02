@@ -17,7 +17,7 @@ Date Created
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     import logging
     import os
 
+    import numpy.typing as npt
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
     from matplotlib.gridspec import SubplotSpec
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
 # PERCENTILE OF THE GOOD CELLS
 LOWER_LIMIT_SIGMA = 1.0
 UPPER_LIMIT_PERCENTILE = 99.5
+# THE LIMITS OF A FLAT IMAGE DIFFER BY ROUNDING ALONE. A RANGE UNDER THIS FRACTION OF THE LARGER LIMIT IS NO RANGE
+FLAT_RANGE_FRACTION = 1e-9
 
 SLIT_AXIS_LABEL = "slit (arcsec)"
 WAVELENGTH_AXIS_LABEL = "wavelength (nm)"
@@ -62,40 +65,90 @@ class rectified_2d_image:
     - ``flux`` -- the ``FLUX`` image, rows by columns
     - ``qual`` -- the ``QUAL`` image, the same shape
     - ``isCalibrated`` -- *True* when ``FLUX`` has the unit of the flux-calibrated 1D spectrum
+    - ``vmin`` -- the lower display limit, set by ``usable_rectified_2d_image``. Default *None*
+    - ``vmax`` -- the upper display limit, set by ``usable_rectified_2d_image``. Default *None*
+
+    The arrays are read-only.
     """
 
-    waveEdges: np.ndarray
-    slitEdges: np.ndarray
-    flux: np.ndarray
-    qual: np.ndarray
+    waveEdges: npt.NDArray[np.float64]
+    slitEdges: npt.NDArray[np.float64]
+    flux: npt.NDArray[np.float64]
+    qual: npt.NDArray[np.int64]
     isCalibrated: bool
+    vmin: float | None = None
+    vmax: float | None = None
 
 
-def _pixel_edges(count: int) -> np.ndarray:
+def _pixel_edges(count: int) -> npt.NDArray[np.float64]:
     """*the FITS pixel numbers of the ``count + 1`` edges of ``count`` pixels*"""
     return np.arange(count + 1) + (FIRST_PIXEL - PIXEL_HALF_WIDTH)
 
 
-def _wavelength_edges(header: Any, columns: int) -> np.ndarray:
+def _number(header: Any, keyword: str) -> float:
+    """*the value of a numeric WCS card as a finite float*
+
+    **Raises:**
+
+    - ``KeyError`` -- if the card is missing
+    - ``ValueError`` -- if the value is not a finite number
+    """
+    value = header[keyword]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value):
+        raise ValueError(f"{keyword} is {value!r}, not a finite number")
+    return float(value)
+
+
+def _wavelength_edges(header: Any, columns: int) -> npt.NDArray[np.float64]:
     """*the edges of the ``AWAV-LOG`` axis in nm: ``CRVAL1 * exp(CDELT1 / CRVAL1 * (p - CRPIX1))`` at ``p`` +- 0.5*
 
     **Raises:**
 
-    - ``ValueError`` -- if the first axis is not ``AWAV-LOG``
+    - ``KeyError`` -- if a card is missing
+    - ``ValueError`` -- if the first axis is not ``AWAV-LOG``, ``CRVAL1`` is not positive, ``CDELT1`` is zero, a card
+      is not a finite number, or an edge is not finite
     """
     if header["CTYPE1"] != WAVELENGTH_CTYPE:
         raise ValueError(f"the first axis is {header['CTYPE1']!r}, not {WAVELENGTH_CTYPE!r}")
-    refValue, step, refPixel = header["CRVAL1"], header["CDELT1"], header["CRPIX1"]
-    return refValue * np.exp(step / refValue * (_pixel_edges(columns) - refPixel))
+    refValue, step, refPixel = _number(header, "CRVAL1"), _number(header, "CDELT1"), _number(header, "CRPIX1")
+    if refValue <= 0 or step == 0:
+        raise ValueError(f"CRVAL1 is {refValue!r} and CDELT1 is {step!r}: CRVAL1 must be positive and CDELT1 not zero")
+    with np.errstate(over="ignore"):
+        edges = refValue * np.exp(step / refValue * (_pixel_edges(columns) - refPixel))
+    if not np.all(np.isfinite(edges)):
+        raise ValueError("the wavelength edges are not finite")
+    return edges
 
 
-def _slit_edges(header: Any, rows: int) -> np.ndarray:
-    """*the edges of the linear ``SLIT`` axis in arcsec: ``CRVAL2 + CDELT2 * (p - CRPIX2)`` at ``p`` +- 0.5*"""
-    return header["CRVAL2"] + header["CDELT2"] * (_pixel_edges(rows) - header["CRPIX2"])
+def _slit_edges(header: Any, rows: int) -> npt.NDArray[np.float64]:
+    """*the edges of the linear ``SLIT`` axis in arcsec: ``CRVAL2 + CDELT2 * (p - CRPIX2)`` at ``p`` +- 0.5*
+
+    **Raises:**
+
+    - ``KeyError`` -- if a card is missing
+    - ``ValueError`` -- if ``CDELT2`` is zero, a card is not a finite number, or an edge is not finite
+    """
+    refValue, step, refPixel = _number(header, "CRVAL2"), _number(header, "CDELT2"), _number(header, "CRPIX2")
+    if step == 0:
+        raise ValueError("CDELT2 is 0, so the slit axis has no extent")
+    edges = refValue + step * (_pixel_edges(rows) - refPixel)
+    if not np.all(np.isfinite(edges)):
+        raise ValueError("the slit edges are not finite")
+    return edges
+
+
+def _read_only(array: npt.NDArray[Any]) -> npt.NDArray[Any]:
+    """*the array, marked read-only*"""
+    array.flags.writeable = False
+    return array
 
 
 def read_rectified_2d_image(path: str | os.PathLike[str]) -> rectified_2d_image:
     """*read the ``FLUX`` and ``QUAL`` images of a 2D file and decode the edges of its two axes*
+
+    The file is checked: both images need data, ``FLUX`` needs to be 2D, ``QUAL`` needs its shape, and the WCS cards
+    need to give finite, rising edges. The arrays of the image are read-only, and its display limits are not set (see
+    ``usable_rectified_2d_image``).
 
     **Key Arguments:**
 
@@ -115,31 +168,36 @@ def read_rectified_2d_image(path: str | os.PathLike[str]) -> rectified_2d_image:
 
     - ``OSError`` -- if the file is missing or is not a FITS file
     - ``KeyError`` -- if the file has no ``FLUX`` or ``QUAL`` extension or a WCS card is missing
-    - ``ValueError`` -- if the first axis is not ``AWAV-LOG``
+    - ``ValueError`` -- if an image has no data, ``FLUX`` is not 2D, ``QUAL`` has another shape, or the WCS is not
+      valid (see ``_wavelength_edges`` and ``_slit_edges``)
     """
     from astropy.io import fits
 
     with fits.open(path, memmap=False) as hdus:
         fluxHdu, qualHdu = hdus[FLUX_EXTNAME], hdus[QUAL_EXTNAME]
+        if fluxHdu.data is None or qualHdu.data is None:
+            raise ValueError(f"the {FLUX_EXTNAME} or {QUAL_EXTNAME} image has no data")
         flux = np.array(fluxHdu.data, dtype=float)
         qual = np.array(qualHdu.data, dtype=np.int64)
+        if flux.ndim != 2 or qual.shape != flux.shape:
+            raise ValueError(f"{FLUX_EXTNAME} has shape {flux.shape} and {QUAL_EXTNAME} has shape {qual.shape}")
         header = fluxHdu.header
         rows, columns = flux.shape
         return rectified_2d_image(
-            waveEdges=_wavelength_edges(header, columns),
-            slitEdges=_slit_edges(header, rows),
-            flux=flux,
-            qual=qual,
+            waveEdges=_read_only(_wavelength_edges(header, columns)),
+            slitEdges=_read_only(_slit_edges(header, rows)),
+            flux=_read_only(flux),
+            qual=_read_only(qual),
             isCalibrated=header.get("BUNIT") == CALIBRATED_FLUX_UNIT,
         )
 
 
-def _good_cells(flux: np.ndarray, qual: np.ndarray) -> np.ndarray:
+def _good_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[np.bool_]:
     """*the cells with finite flux and the ``QUAL_NO_DATA`` bit clear*"""
     return np.isfinite(flux) & ((np.asarray(qual, dtype=np.int64) & QUAL_NO_DATA) == 0)
 
 
-def asinh_display_limits(flux: np.ndarray, qual: np.ndarray) -> tuple[float, float] | None:
+def asinh_display_limits(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> tuple[float, float] | None:
     """*the display limits of one asinh stretch for the whole image, from its good cells*
 
     A good cell has finite flux and the ``QUAL_NO_DATA`` bit clear. The lower limit is the sigma-clipped median of the
@@ -152,7 +210,9 @@ def asinh_display_limits(flux: np.ndarray, qual: np.ndarray) -> tuple[float, flo
 
     **Return:**
 
-    - ``limits`` -- ``(vmin, vmax)``, or *None* when there is no good cell or the limits do not span a range
+    - ``limits`` -- ``(vmin, vmax)``, or *None* when there is no good cell or the limits do not span a range. A flat
+      image, whose limits are equal (to ``FLAT_RANGE_FRACTION``), has none on purpose: a stretch with no range shows
+      nothing, so the plot leaves the panel out
     """
     from astropy.stats import sigma_clipped_stats
 
@@ -162,26 +222,29 @@ def asinh_display_limits(flux: np.ndarray, qual: np.ndarray) -> tuple[float, flo
     _, median, std = sigma_clipped_stats(values)
     vmin = float(median - LOWER_LIMIT_SIGMA * std)
     vmax = float(np.percentile(values, UPPER_LIMIT_PERCENTILE))
-    return (vmin, vmax) if vmax > vmin else None
+    if vmax - vmin <= FLAT_RANGE_FRACTION * max(abs(vmin), abs(vmax)):
+        return None
+    return vmin, vmax
 
 
 def _read_or_explain(path: str | os.PathLike[str] | None) -> tuple[rectified_2d_image | None, str | None]:
-    """*read the 2D file: the image and no reason, or no image and the reason it cannot be drawn*"""
+    """*read the 2D file and judge it: the image with its limits and no reason, or no image and the reason*"""
     if path is None:
         return None, "the recipe wrote no 2D file"
     try:
         image = read_rectified_2d_image(path)
-    except (OSError, KeyError, ValueError) as error:
+        limits = asinh_display_limits(image.flux, image.qual)
+    except (OSError, KeyError, ValueError, TypeError, ZeroDivisionError) as error:
         return None, f"the 2D file {path} cannot be read ({type(error).__name__}: {error})"
     if not image.isCalibrated:
         return None, f"the 2D file {path} is not flux calibrated"
-    if asinh_display_limits(image.flux, image.qual) is None:
-        return None, f"the 2D file {path} has no good cell to display"
-    return image, None
+    if limits is None:
+        return None, f"the 2D file {path} has no good cell, or no range of flux, to display"
+    return replace(image, vmin=limits[0], vmax=limits[1]), None
 
 
 def usable_rectified_2d_image(path: str | os.PathLike[str] | None, log: logging.Logger) -> rectified_2d_image | None:
-    """*the image of a 2D file for the QC plot, or no image and a debug line that says why*
+    """*the image of a 2D file for the QC plot, with its display limits, or no image and a debug line that says why*
 
     **Key Arguments:**
 
@@ -190,8 +253,10 @@ def usable_rectified_2d_image(path: str | os.PathLike[str] | None, log: logging.
 
     **Return:**
 
-    - ``image`` -- the flux-calibrated image with at least one good cell, or *None* when the path is *None*, the file
-      is missing or unreadable, its ``BUNIT`` is not the calibrated unit, or no cell is good
+    - ``image`` -- the flux-calibrated image, with ``vmin`` and ``vmax`` set, or *None* when the path is *None*, the
+      file is missing, unreadable or malformed (see ``read_rectified_2d_image``), its ``BUNIT`` is not the calibrated
+      unit, no cell is good, or the good cells are flat. A flat image gives no stretch, so it counts as unusable on
+      purpose
 
     **Usage:**
 
@@ -217,25 +282,30 @@ def draw_rectified_2d_panel(
 
     - ``fig`` -- the QC figure
     - ``gridCell`` -- the grid cell to draw in, such as ``gs[1, :]``
-    - ``image`` -- the image to draw, which has at least one good cell
+    - ``image`` -- the image to draw, from ``usable_rectified_2d_image``, which sets its display limits
     - ``merged_orders`` -- the order-merged spectrum, which sets the x limits as it does for the other panels
 
     **Return:**
 
     - ``panel`` -- the axes of the image
+
+    **Raises:**
+
+    - ``ValueError`` -- if the image has no display limits
     """
     from astropy.visualization import AsinhStretch, ImageNormalize
 
     from soxspipe.commonutils.toolkit import _set_wavelength_xlim
 
-    vmin, vmax = asinh_display_limits(image.flux, image.qual)
+    if image.vmin is None or image.vmax is None:
+        raise ValueError("the image has no display limits: get it from usable_rectified_2d_image")
     masked = np.ma.masked_where(~_good_cells(image.flux, image.qual), image.flux)
     panel = fig.add_subplot(gridCell)
     panel.pcolormesh(
         image.waveEdges,
         image.slitEdges,
         masked,
-        norm=ImageNormalize(vmin=vmin, vmax=vmax, stretch=AsinhStretch()),
+        norm=ImageNormalize(vmin=image.vmin, vmax=image.vmax, stretch=AsinhStretch()),
         cmap=PANEL_COLOUR_MAP,
         rasterized=True,
     )

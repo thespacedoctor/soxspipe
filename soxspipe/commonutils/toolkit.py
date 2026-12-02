@@ -2907,8 +2907,8 @@ def plot_merged_spectrum_qc(
     """*plot the order-merged spectrum QC plot, save it to the QC directory and record it in the products table*
 
     A flux-calibrated plot shows the sky-subtracted 2D spectrum (``rectified2dPath``) in the second row, in place of
-    the log-scale flux panel of an uncalibrated plot. With no usable 2D image the second row is removed and the log
-    panel is not drawn.
+    the log-scale flux panel of an uncalibrated plot. With no usable 2D image the second row does not exist: the grid
+    has four rows (flux, SNR, sky and an empty one) and the log panel is not drawn.
 
     **Key Arguments:**
 
@@ -2974,13 +2974,15 @@ def plot_merged_spectrum_qc(
 
     skylinesDF = get_skylines_dataframe(log, settings, arm)
 
-    # A CALIBRATED PLOT SHOWS THE 2D SPECTRUM IN ROW 1 IN PLACE OF THE LOG PANEL, AND LEAVES THE ROW OUT WITHOUT ONE
+    # A CALIBRATED PLOT SHOWS THE 2D SPECTRUM IN ROW 1 IN PLACE OF THE LOG PANEL. WITHOUT ONE IT HAS NO ROW 1 AT ALL
     image = usable_rectified_2d_image(rectified2dPath, log) if fluxCalibrated else None
     hasRow1 = not fluxCalibrated or image is not None
 
     fig = plt.figure(figsize=(14, 10), constrained_layout=True, dpi=180)
-    # ADJUSTED HEIGHT RATIOS
-    gs = fig.add_gridspec(5, 1, height_ratios=[3, 1 if hasRow1 else 0, 1, 1, 0])
+    # ADJUSTED HEIGHT RATIOS: THE LAST ROW IS EMPTY
+    ratios = [3, 1, 1, 1, 0] if hasRow1 else [3, 1, 1, 0]
+    gs = fig.add_gridspec(len(ratios), 1, height_ratios=ratios)
+    snrRow, skyRow = (2, 3) if hasRow1 else (1, 2)
 
     top_panel, log_panel = _draw_merged_flux_panels(
         fig=fig,
@@ -3000,10 +3002,11 @@ def plot_merged_spectrum_qc(
         merged_orders=merged_orders,
         qcTable=qcTable,
         arm=arm,
+        row=snrRow,
     )
 
     # SKY PANEL WITH SKY FLUX
-    sky_panel = _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated)
+    sky_panel = _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated, row=skyRow)
 
     if orderJoins:
         _mark_order_joins(orderJoins, _drawn([top_panel, log_panel, image_panel, bottom_panel]))
@@ -3173,7 +3176,7 @@ def _draw_log_flux_panel(fig, gs, merged_orders, fluxCalibrated, arrayMask):
     return middle_panel
 
 
-def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm):
+def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm, row=2):
     """*draw the SNR panel of the merged-spectrum QC plot, annotated with the per-order SNR values*
 
     **Key Arguments:**
@@ -3183,6 +3186,7 @@ def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm):
     - ``merged_orders`` -- the order-merged spectrum
     - ``qcTable`` -- the QC table holding the SNR values to annotate, or *False* for none
     - ``arm`` -- the spectrograph arm, which decides how the orders are labelled and sorted
+    - ``row`` -- the row of ``gs`` to draw in. Default 2
 
     **Return:**
 
@@ -3191,7 +3195,7 @@ def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm):
     from astropy.stats import sigma_clipped_stats
 
     # BOTTOM PANEL WITH LINEAR SCALE FOR SNR
-    bottom_panel = fig.add_subplot(gs[2, :])
+    bottom_panel = fig.add_subplot(gs[row, :])
     bottom_panel.set_ylabel("SNR", fontsize=10)
     bottom_panel.set_xlabel("wavelength (nm)", fontsize=10)
 
@@ -3298,7 +3302,7 @@ def _annotate_snr_values(bottom_panel: "Axes", orderValue: "np.ndarray", snrValu
     )
 
 
-def _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated):
+def _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated, row=3):
     """*add the sky-flux panel to the merged-spectrum QC plot*
 
     **Key Arguments:**
@@ -3307,12 +3311,13 @@ def _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated):
     - ``gs`` -- the figure's grid spec
     - ``merged_orders`` -- the merged spectrum
     - ``fluxCalibrated`` -- whether the spectrum is flux calibrated
+    - ``row`` -- the row of ``gs`` to draw in. Default 3
 
     **Return:**
 
     - ``sky_panel`` -- the new sky panel
     """
-    sky_panel = fig.add_subplot(gs[3, :])
+    sky_panel = fig.add_subplot(gs[row, :])
     sky_panel.set_xlabel("wavelength (nm)", fontsize=10)
 
     sky_panel.set_ylabel("sky flux ($e^{-}$)", fontsize=10)

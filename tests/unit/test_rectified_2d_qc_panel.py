@@ -7,6 +7,7 @@ the linear flux panel, and a run with no usable 2D image removes the row instead
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import matplotlib
@@ -83,6 +84,73 @@ def _write_2d(
 
 def _correction() -> barycentric_correction:
     return barycentric_correction(barycentricKms=21.5, heliocentricKms=21.49, midpointMjd=61000.5)
+
+
+def _rewrite(path: str, edit: Callable[[fits.HDUList], fits.HDUList]) -> str:
+    """Rewrite the 2D file at ``path`` with the HDU list that ``edit`` returns for a copy of its HDUs."""
+    with fits.open(path, memmap=False) as hdus:
+        edited = edit(fits.HDUList([hdu.copy() for hdu in hdus]))
+    edited.writeto(path, overwrite=True)
+    return path
+
+
+def _without(name: str) -> Callable[[fits.HDUList], fits.HDUList]:
+    def edit(hdus: fits.HDUList) -> fits.HDUList:
+        del hdus[name]
+        return hdus
+
+    return edit
+
+
+def _card(name: str, value: object) -> Callable[[fits.HDUList], fits.HDUList]:
+    """Return an edit that sets a FLUX card, or removes it when ``value`` is *None*."""
+
+    def edit(hdus: fits.HDUList) -> fits.HDUList:
+        if value is None:
+            del hdus["FLUX"].header[name]
+        else:
+            hdus["FLUX"].header[name] = value
+        return hdus
+
+    return edit
+
+
+def _data(name: str, data: object) -> Callable[[fits.HDUList], fits.HDUList]:
+    """Return an edit that replaces the data of an extension, keeping its header cards."""
+
+    def edit(hdus: fits.HDUList) -> fits.HDUList:
+        old = hdus[name]
+        header = old.header.copy()
+        for card in ("NAXIS", "NAXIS1", "NAXIS2", "BITPIX"):
+            header.remove(card, ignore_missing=True)
+        hdus[name] = fits.ImageHDU(data=data, header=header, name=name)
+        return hdus
+
+    return edit
+
+
+MALFORMED_FILES = {
+    "no FLUX extension": _without("FLUX"),
+    "no QUAL extension": _without("QUAL"),
+    "no CRVAL1 card": _card("CRVAL1", None),
+    "no CDELT2 card": _card("CDELT2", None),
+    "FLUX with no data": _data("FLUX", None),
+    "QUAL with no data": _data("QUAL", None),
+    "FLUX is 1D": _data("FLUX", np.ones(BINS)),
+    "FLUX is 3D": _data("FLUX", np.ones((2, SLIT_ROWS, BINS))),
+    "QUAL has one row": _data("QUAL", np.zeros((1, BINS), dtype=np.int32)),
+    "QUAL has other columns": _data("QUAL", np.zeros((SLIT_ROWS, BINS - 1), dtype=np.int32)),
+    "CRVAL1 is zero": _card("CRVAL1", 0.0),
+    "CRVAL1 is negative": _card("CRVAL1", -500.0),
+    "CDELT1 is zero": _card("CDELT1", 0.0),
+    "CDELT2 is zero": _card("CDELT2", 0.0),
+    "CRPIX1 is text": _card("CRPIX1", "one"),
+    "the wavelength edges overflow": _card("CDELT1", 1.0e6),
+}
+
+
+def _malformed_file(tmp_path: Path, case: str) -> str:
+    return _rewrite(_write_2d(tmp_path / "files"), MALFORMED_FILES[case])
 
 
 def _plot(
@@ -184,44 +252,44 @@ def test_is_calibrated_follows_the_bunit_of_the_flux_image(tmp_path: Path, isCal
     assert image.isCalibrated is isCalibrated
 
 
+def _expected_limits(values: np.ndarray) -> tuple[float, float]:
+    """Return the limits of the ruling for ``values``: the clipped median less 1 sigma, and the 99.5th percentile."""
+    _, median, std = sigma_clipped_stats(values)
+    return median - 1.0 * std, np.percentile(values, 99.5)
+
+
 def test_limits_are_the_clipped_median_less_one_sigma_and_the_99_5th_percentile() -> None:
     # ARRANGE
     flux = _flux_image()
     qual = np.zeros(flux.shape, dtype=np.int32)
 
     # ACT
-    vmin, vmax = asinh_display_limits(flux, qual)
+    limits = asinh_display_limits(flux, qual)
 
     # ASSERT
-    _, median, std = sigma_clipped_stats(flux.ravel())
     assert LOWER_LIMIT_SIGMA == 1.0
     assert UPPER_LIMIT_PERCENTILE == 99.5
-    assert vmin == pytest.approx(median - std, rel=1e-12)
-    assert vmax == pytest.approx(np.percentile(flux, 99.5), rel=1e-12)
+    assert limits == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12)
 
 
 def test_limits_ignore_the_no_data_bit_and_cells_that_are_not_finite() -> None:
-    # ARRANGE
+    # ARRANGE: FOUR OUTLIERS THAT QUAL OR THE VALUE ITSELF MARKS AS NOT GOOD, AND ONE BAD-PIXEL CELL THAT STAYS GOOD
     flux = _flux_image()
     qual = np.zeros(flux.shape, dtype=np.int32)
-    expected = asinh_display_limits(flux, qual)
-    dirtyFlux = flux.copy()
-    dirtyQual = qual.copy()
-    dirtyFlux[0, 0], dirtyQual[0, 0] = 9.0, QUAL_NO_DATA
-    dirtyFlux[1, 1], dirtyQual[1, 1] = 9.0, QUAL_NO_DATA | QUAL_MASKED_PIXEL
-    dirtyFlux[2, 2] = np.nan
-    dirtyFlux[3, 3] = np.inf
-    # THE CELLS THAT CARRY THE OTHER BITS ARE GOOD, SO THE COMPARISON KEEPS THE ORIGINAL VALUES THERE
-    dirtyFlux[4, 4], dirtyQual[4, 4] = flux[4, 4], QUAL_MASKED_PIXEL
-    keep = np.ones(flux.shape, dtype=bool)
-    keep[[0, 1, 2, 3], [0, 1, 2, 3]] = False
-    expected = asinh_display_limits(np.where(keep, flux, np.nan), qual)
+    flux[0, 0], qual[0, 0] = 9.0, QUAL_NO_DATA
+    flux[1, 1], qual[1, 1] = -9.0, QUAL_NO_DATA | QUAL_MASKED_PIXEL
+    flux[2, 2] = np.nan
+    flux[3, 3] = np.inf
+    qual[4, 4] = QUAL_MASKED_PIXEL
+    isGood = np.isfinite(flux) & ((qual & 1) == 0)
+    assert isGood.sum() == flux.size - 4
 
     # ACT
-    limits = asinh_display_limits(dirtyFlux, dirtyQual)
+    limits = asinh_display_limits(flux, qual)
 
-    # ASSERT
-    assert limits == pytest.approx(expected, rel=1e-12)
+    # ASSERT: THE LIMITS ARE THOSE OF THE GOOD VALUES ALONE, AND THE OUTLIERS WOULD HAVE MOVED THEM
+    assert limits == pytest.approx(_expected_limits(flux[isGood]), rel=1e-12)
+    assert _expected_limits(np.nan_to_num(flux, posinf=9.0).ravel()) != pytest.approx(limits, rel=1e-3)
 
 
 def test_limits_are_none_when_no_cell_is_good() -> None:
@@ -260,7 +328,21 @@ def test_usable_image_is_returned_for_a_calibrated_file_with_good_cells(tmp_path
     assert image.isCalibrated
 
 
-@pytest.mark.parametrize("case", ["no path", "missing file", "unreadable file", "uncalibrated", "no good cell"])
+def test_usable_image_carries_the_limits_it_was_judged_with_and_is_read_only(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    flux = _flux_image()
+    path = _write_2d(tmp_path / "files", flux=flux)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log)
+
+    # ASSERT
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12)
+    for array in (image.flux, image.qual, image.waveEdges, image.slitEdges):
+        assert not array.flags.writeable
+
+
+@pytest.mark.parametrize("case", ["no path", "missing file", "unreadable file", "uncalibrated", "no good cell", "flat"])
 def test_usable_image_is_none_and_the_reason_is_logged_at_debug_level(tmp_path: Path, log: object, case: str) -> None:
     # ARRANGE
     directory = tmp_path / "files"
@@ -274,6 +356,8 @@ def test_usable_image_is_none_and_the_reason_is_logged_at_debug_level(tmp_path: 
         path = str(directory / "bad_2D.fits")
     elif case == "uncalibrated":
         path = _write_2d(directory, isCalibrated=False)
+    elif case == "flat":
+        path = _write_2d(directory, flux=np.full((SLIT_ROWS, BINS), 3.0e-16))
     else:
         path = _write_2d(directory, qual=np.full((SLIT_ROWS, BINS), QUAL_NO_DATA, dtype=np.int32))
 
@@ -286,10 +370,52 @@ def test_usable_image_is_none_and_the_reason_is_logged_at_debug_level(tmp_path: 
     assert "2D" in log.messages[0][1]
 
 
-def test_panel_x_limits_equal_those_of_the_linear_flux_panel(tmp_path: Path) -> None:
+@pytest.mark.parametrize("case", list(MALFORMED_FILES))
+def test_a_malformed_2d_file_is_not_usable_and_the_reason_is_logged_at_debug_level(
+    tmp_path: Path, log: object, case: str
+) -> None:
+    # ARRANGE
+    path = _malformed_file(tmp_path, case)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log)
+
+    # ASSERT
+    assert image is None
+    assert [level for level, _ in log.messages] == ["debug"]
+    assert "2D" in log.messages[0][1]
+
+
+@pytest.mark.parametrize("case", ["QUAL has one row", "CRVAL1 is zero"])
+def test_a_calibrated_plot_with_a_malformed_2d_file_drops_row_1_and_draws_no_log_panel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, case: str
+) -> None:
+    # ARRANGE
+    path = _malformed_file(tmp_path, case)
+
+    # ACT
+    figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
+
+    # ASSERT
+    assert len(figure.axes) == 3
+    assert [axes.get_yscale() for axes in figure.axes[:2]] == ["linear", "linear"]
+    assert not any(isinstance(artist, QuadMesh) for axes in figure.axes for artist in axes.collections)
+
+
+def test_drawing_an_image_that_was_not_judged_usable_is_refused(tmp_path: Path) -> None:
+    # ARRANGE
+    image = read_rectified_2d_image(_write_2d(tmp_path / "files"))
+    fig = plt.figure()
+
+    # ACT, ASSERT
+    with pytest.raises(ValueError, match="usable_rectified_2d_image"):
+        draw_rectified_2d_panel(fig, fig.add_gridspec(1, 1)[0, :], image, synthetic_merged_orders())
+
+
+def test_panel_x_limits_equal_those_of_the_linear_flux_panel(tmp_path: Path, log: object) -> None:
     # ARRANGE
     path = _write_2d(tmp_path / "files")
-    image = read_rectified_2d_image(path)
+    image = usable_rectified_2d_image(path, log)
     merged = synthetic_merged_orders()
     fig = plt.figure()
     gs = fig.add_gridspec(2, 1)
@@ -303,12 +429,12 @@ def test_panel_x_limits_equal_those_of_the_linear_flux_panel(tmp_path: Path) -> 
     assert panel.get_xlim() == pytest.approx(topPanel.get_xlim(), rel=1e-12)
 
 
-def test_panel_draws_one_masked_asinh_image_with_a_slit_label(tmp_path: Path) -> None:
+def test_panel_draws_one_masked_asinh_image_with_a_slit_label(tmp_path: Path, log: object) -> None:
     # ARRANGE
     flux = _flux_image()
     qual = np.zeros(flux.shape, dtype=np.int32)
     qual[0, 0] = QUAL_NO_DATA
-    image = read_rectified_2d_image(_write_2d(tmp_path / "files", flux=flux, qual=qual))
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files", flux=flux, qual=qual), log)
     fig = plt.figure()
     gs = fig.add_gridspec(1, 1)
 
@@ -319,7 +445,7 @@ def test_panel_draws_one_masked_asinh_image_with_a_slit_label(tmp_path: Path) ->
     meshes = [artist for artist in panel.collections if isinstance(artist, QuadMesh)]
     assert len(meshes) == 1
     assert panel.get_ylabel() == SLIT_LABEL
-    assert (meshes[0].norm.vmin, meshes[0].norm.vmax) == pytest.approx(asinh_display_limits(flux, qual), rel=1e-12)
+    assert (meshes[0].norm.vmin, meshes[0].norm.vmax) == pytest.approx(_expected_limits(flux.ravel()[1:]), rel=1e-12)
     assert np.ma.getmaskarray(meshes[0].get_array())[0, 0]
     assert meshes[0].get_rasterized()
     assert panel.texts[0].get_text() == "sky-subtracted, flux calibrated (asinh)"
@@ -343,6 +469,7 @@ def test_calibrated_plot_with_a_2d_file_has_an_image_and_no_log_flux_panel(
     assert [axes.get_ylabel() for axes in figure.axes if axes.get_yscale() == "log"] == [SKY_LABEL]
     assert figure.axes[1].get_xlim() == pytest.approx(figure.axes[0].get_xlim(), rel=1e-12)
     assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1, 1, 0]
+    assert [axes.get_subplotspec().rowspan.start for axes in figure.axes] == [0, 1, 2, 3]
 
 
 @pytest.mark.parametrize("case", ["no path", "uncalibrated file", "no good cells"])
@@ -364,7 +491,8 @@ def test_calibrated_plot_without_a_usable_2d_image_removes_the_row(
     assert len(figure.axes) == 3
     assert not any(isinstance(artist, QuadMesh) for axes in figure.axes for artist in axes.collections)
     assert [axes.get_ylabel() for axes in figure.axes if axes.get_yscale() == "log"] == [SKY_LABEL]
-    assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 0, 1, 1, 0]
+    assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1, 0]
+    assert [axes.get_subplotspec().rowspan.start for axes in figure.axes] == [0, 1, 2]
     assert any(level == "debug" and "2D" in message for level, message in log.messages)
 
 
