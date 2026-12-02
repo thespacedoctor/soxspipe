@@ -1382,14 +1382,15 @@ def _run_recipe_bulk(  # noqa: PLR0915
     )
     c.execute(sqlQuery, passingParams + failingParams)
     count = c.fetchone()[0]
-    _write_sof_statuses(c, statusColumn, passing, failing, dict(zip(errorSOF, errorMessages, strict=True)))
-    # A PASS OR A QC FAILURE FROM A WORKER IS A VERDICT, SO THE SOF IS NO LONGER INTERRUPTED. A CRASH IS NOT ONE
+    # A PASS OR A QC FAILURE FROM A WORKER IS A VERDICT, SO THE SOF IS NO LONGER INTERRUPTED. A CRASH IS NOT ONE.
+    # THE MARKER GOES BEFORE THE STATUS WRITE, SO A KILL IN BETWEEN NEVER LEAVES A MARKER BESIDE A QC 'fail'
     recorded = [
         os.path.basename(result["sof"])
         for result in results
         if result["status"] in ("pass", "fail") and not result.get("crashed")
     ]
     clear_interrupted_marker(c, sessionId, recorded)
+    _write_sof_statuses(c, statusColumn, passing, failing, dict(zip(errorSOF, errorMessages, strict=True)))
     c.close()
     conn.close()
 

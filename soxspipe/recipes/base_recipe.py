@@ -421,8 +421,10 @@ class base_recipe:
         sofFile = f"{self.sofName}.sof"
         sqlQuery = f"update product_frames set {statusColumn} = 'fail' where sof = ?"  # noqa: S608
         try:
-            cursor.execute(sqlQuery, (sofFile,))
+            # MARKER FIRST: A KILL BETWEEN THE TWO WRITES THEN LEAVES A MARKER BESIDE THE OLD STATUS, WHICH IS
+            # IGNORED UNLESS THAT STATUS IS 'fail', INSTEAD OF AN UNMARKED 'fail' THAT IS NEVER RETRIED
             write_interrupted_marker(cursor, self.currentSession, sofFile)
+            cursor.execute(sqlQuery, (sofFile,))
         except sqlite3.Error as e:
             from contextlib import suppress
 
