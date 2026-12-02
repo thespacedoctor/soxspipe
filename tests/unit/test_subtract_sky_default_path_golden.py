@@ -25,7 +25,7 @@ from -0.210 to -0.021, because the clip no longer removes the high tail of the n
 +0.015.
 
 No VIS order retries its pre-fit clip on this frame under the fix, so the unit tests pin the retry, not this file. The
-DY-1972 skyline restore is NIR-only by default, so the VIS arm has no restore.
+DY-1972 skyline restore was then NIR-only by default, so the VIS arm had no restore until DY-2582 (below).
 
 DY-2079 re-recorded the file on f33c0e7b (develop with the DY-2081 clip fix) because the object-wing model now measures
 its profile in up to 6 wavelength chunks. Only order 12, the star order, changes, in both arms. Against the f33c0e7b
@@ -68,6 +68,17 @@ array except the masks changes. Against the stored file, where the change exceed
 - Against the true sky, in units of the input error (mean and rms of model minus truth): NIR order 12 goes from
   +0.038/0.130 to +0.033/0.100 and order 13 from -0.013/0.093 to -0.013/0.104. VIS order 12 goes from +0.020/0.115 to
   +0.015/0.111 and order 13 from -0.021/0.123 to -0.021/0.119.
+
+DY-2582 re-recorded the VIS arrays, because the DY-1972 skyline restore is now on by default for a SOXS VIS slit of
+1.5 arcsec or less, and this frame is SLIT1.0. The NIR arrays and both masks are bit-identical. Against the stored
+file, where the change exceeds 1e-3:
+
+- VIS sky model and sky-subtracted frame: 73707 of 76800 pixels change, by at most 32.4 e- (+32.4 up, -12.9 down). The
+  median change over those pixels is -0.006 e- in the model.
+- VIS ``ERRS``: 45803 pixels change, by at most 7.8 e-, because the DY-1973 inflation follows the residuals of the new
+  sky model.
+- Against the true sky, in units of the input error (mean and rms of model minus truth): VIS order 12 goes from
+  +0.015/0.111 to +0.013/0.107 and order 13 from -0.021/0.119 to -0.011/0.103.
 
 The file pins the default sky subtraction. To re-record it, run ``record_golden(path, log, workDir)`` with ``soxspipe``
 imported from a checkout of the commit that is the new reference and this module imported from its file path. ``log`` is

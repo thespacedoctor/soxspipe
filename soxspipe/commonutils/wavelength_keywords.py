@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -52,6 +53,8 @@ WAVE_NLINES_QC_CARD = "ESO QC WAVE NLINES"
 
 # THE SUFFIX THE NIR JH BLOCKING FILTER ADDS TO A SLIT NAME, WHICH THE spec-res TABLE LEAVES OUT
 JH_SUFFIX = "JH"
+# A SLIT NAME CARRIES ITS WIDTH IN ARCSEC, FOR EXAMPLE SLIT1.5
+SLIT_PATTERN = re.compile(r"SLIT(\d+(?:\.\d+)?)")
 
 Cards = list[tuple[str, Any, str]]
 
@@ -127,6 +130,23 @@ def wavelength_accuracy_cards(dispMapPath: Any, log: Any) -> Cards:
 def slit_key(slitName: Any) -> str:
     """*the name of a slit as the* ``spec-res`` *table keys it: stripped, without the NIR JH filter suffix*"""
     return "" if slitName is None else str(slitName).strip().removesuffix(JH_SUFFIX)
+
+
+def slit_width_arcsec(slitName: Any) -> float | None:
+    """*the width of a slit in arcsec, read from its name (``SLIT1.5`` is 1.5), or None when the name gives no width*
+
+    **Key Arguments:**
+
+    - ``slitName`` -- the slit name from the ``SLIT_<arm>`` card. A NIR ``JH`` filter suffix is ignored
+
+    **Return:**
+
+    - ``width`` -- the slit width in arcsec, or *None* when the name is not ``SLIT<width>`` with a width above 0
+    """
+    match = SLIT_PATTERN.fullmatch(slit_key(slitName))
+    if match is None or float(match.group(1)) <= 0:
+        return None
+    return float(match.group(1))
 
 
 def spec_res_cards(arm: str, slitName: Any, settings: Any, log: Any) -> Cards:
