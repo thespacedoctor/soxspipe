@@ -41,6 +41,7 @@ STARTING_KNOT_PATHS = {
 RAMP_SLOPE_PATHS = {
     order: f"soxs-spat-solution/nir/wavelength-ramps/orders/{order}/slope-angstrom-per-nm" for order in (13, 14)
 }
+NIR_SSOL_DETECTION_PATH = "soxs-spat-solution/nir/pinhole-detection-thres-sigma"
 
 
 def _shipped_defaults(instrument: str) -> dict[str, Any]:
@@ -399,6 +400,15 @@ def test_the_soxs_registry_supersedes_the_dy2473_ramp_slopes_of_orders_13_and_14
     assert registry[RAMP_SLOPE_PATHS[14]] == (0.016, 0.002, "DY-2503")
 
 
+def test_the_soxs_registry_lowers_the_nir_spatial_solution_detection_threshold_from_5_to_3_sigma() -> None:
+    # ACT
+    registry = {item.path: (item.old, item.new, item.ticket) for item in superseded_defaults("soxs")}
+
+    # ASSERT
+    assert registry[NIR_SSOL_DETECTION_PATH] == (5, 3, "DY-2507")
+    assert _value_at(_shipped_defaults("soxs"), NIR_SSOL_DETECTION_PATH) == 3
+
+
 def test_the_xsh_registry_may_be_empty() -> None:
     # ACT
     registry = superseded_defaults("xsh")
@@ -587,6 +597,26 @@ def test_old_ramp_slopes_are_migrated_to_the_refit_slopes_and_a_user_slope_stays
     migrated = yaml.safe_load(yamlPath.read_text())
     assert _value_at(migrated, RAMP_SLOPE_PATHS[13]) == 0.010
     assert _value_at(migrated, RAMP_SLOPE_PATHS[14]) == 0.030
+
+
+def test_an_old_nir_spatial_solution_detection_threshold_is_migrated_and_a_user_threshold_stays(
+    log: Any, tmp_path: Path
+) -> None:
+    # ARRANGE: ONE SESSION HOLDS THE OLD DEFAULT, THE OTHER A THRESHOLD THE USER CHOSE
+    oldSettings = _shipped_defaults("soxs")
+    _set_at(oldSettings, NIR_SSOL_DETECTION_PATH, 5)
+    oldPath = _write_yaml(tmp_path / "old.yaml", oldSettings)
+    userSettings = _shipped_defaults("soxs")
+    _set_at(userSettings, NIR_SSOL_DETECTION_PATH, 4)
+    userPath = _write_yaml(tmp_path / "user.yaml", userSettings)
+
+    # ACT
+    migrate_session_settings(oldPath, "soxs", log)
+    migrate_session_settings(userPath, "soxs", log)
+
+    # ASSERT
+    assert _value_at(yaml.safe_load(oldPath.read_text()), NIR_SSOL_DETECTION_PATH) == 3
+    assert _value_at(yaml.safe_load(userPath.read_text()), NIR_SSOL_DETECTION_PATH) == 4
 
 
 def test_a_key_the_defaults_no_longer_have_stays_in_the_file(log: Any, tmp_path: Path) -> None:

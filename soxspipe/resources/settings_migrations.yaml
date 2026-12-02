@@ -87,6 +87,10 @@ soxs:
     old: 0.016
     new: 0.002
     ticket: DY-2503
+  - path: soxs-spat-solution/nir/pinhole-detection-thres-sigma
+    old: 5
+    new: 3
+    ticket: DY-2507
 
 xsh: []
 
