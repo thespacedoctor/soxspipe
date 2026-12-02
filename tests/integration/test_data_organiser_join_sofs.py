@@ -581,6 +581,22 @@ def test_a_kept_join_sof_has_its_derived_fields_refreshed_but_keeps_its_status(o
     assert (sets["recipe_order"], sets["counts"], sets["object"]) == (len(organiser.sofMapLookup), 1, "SN2024abc")
 
 
+def test_the_join_row_has_the_product_category_of_a_phase_3_spectrum_new_or_kept(organiser) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
+    _build(organiser)
+    [planned] = _rows(organiser, "product_frames")
+    organiser.conn.execute("UPDATE product_frames SET `eso pro catg` = 'PHASE3_SPECTRUM' WHERE recipe = 'join'")
+    organiser.conn.commit()
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    [kept] = _rows(organiser, "product_frames")
+    assert (planned["eso pro catg"], kept["eso pro catg"]) == ("SCIENCE.SPECTRUM", "SCIENCE.SPECTRUM")
+
+
 def test_a_kept_join_sof_keeps_the_phase_3_file_name_that_the_join_recipe_gave_its_row(organiser) -> None:
     # ARRANGE
     _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])

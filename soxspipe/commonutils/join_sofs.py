@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
+from soxspipe.commonutils.spectrum_names import PRODUCT_CATEGORY
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from soxspipe.commonutils.sqlite_dataframe_writer import write_transaction
 
@@ -55,7 +56,6 @@ MERGED_SPECTRUM_CATGS = (f"SCI_SLIT_FLUX_{VIS_ARM}", f"SCI_SLIT_FLUX_{NIR_ARM}")
 # THE JOIN SOFS' OWN ROWS IN `product_frames` AND `raw_frame_sets`
 JOIN_RECIPE = "join"
 JOIN_RECIPE_DIRECTORY = "soxs-join"
-JOIN_PRODUCT_CATG = "PHASE3_SPECTRUM"
 
 # THE ARM FIELD OF THE NAME OF A SOF THAT LISTS BOTH ARMS
 JOINED_ARM_FIELD = "VISNIR"
@@ -559,7 +559,7 @@ def _join_product_row(cursor: sqlite3.Cursor, plan: join_plan, recipeOrder: int)
             "recipe": JOIN_RECIPE,
             "recipe_order": recipeOrder,
             "eso seq arm": JOINED_ARM_FIELD if len(plan.arms) > 1 else template.arm,
-            "eso pro catg": JOIN_PRODUCT_CATG,
+            "eso pro catg": PRODUCT_CATEGORY,
             "eso pro tech": MODE_TECHNIQUES[plan.mode],
             "complete": 1,
             "set_first_file": None,

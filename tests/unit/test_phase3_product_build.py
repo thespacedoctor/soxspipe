@@ -12,7 +12,7 @@ from soxspipe.commonutils.joined_keywords import JoinedKeywordError
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.commonutils.phase3 import JOINED_MODE, PER_ARM_MODE
 from soxspipe.commonutils.phase3_product import build_joined_product, build_single_arm_product
-from soxspipe.commonutils.spectrum_names import first_frame_stamp, phase3_product_file_name
+from soxspipe.commonutils.spectrum_names import phase3_product_file_name
 from tests.factories.join_spectra import NIR_STEP_KMS, VIS_STEP_KMS, shipped_join_settings
 from tests.factories.joined_keywords import merged_spectrum_file
 
@@ -85,16 +85,30 @@ def test_a_joined_product_has_no_arm_in_its_name_and_the_joined_writer_mode(tmp_
     assert "EXPOSURE" in product.table.colnames
 
 
-def test_a_joined_product_is_named_for_the_earlier_of_the_two_first_frames(tmp_path: Path, kw: object) -> None:
+def test_a_joined_product_is_named_for_the_template_start_of_its_arms_not_for_the_mjd(
+    tmp_path: Path, kw: object
+) -> None:
     # ARRANGE
-    vis = _arm(tmp_path, kw, "VIS", **{"MJD-OBS": 61000.2})
-    nir = _arm(tmp_path, kw, "NIR", **{"MJD-OBS": 61000.1})
+    start = {"ESO TPL START": "2026-03-04T05:06:07"}
+    vis = _arm(tmp_path, kw, "VIS", **{"MJD-OBS": 61000.2}, **start)
+    nir = _arm(tmp_path, kw, "NIR", **{"MJD-OBS": 61000.1}, **start)
 
     # ACT
     product = build_joined_product(vis, nir, shipped_join_settings(), "STARE", kw)
 
     # ASSERT
-    assert product.name == phase3_product_file_name(first_frame_stamp(61000.1), "STARE")
+    assert product.name == phase3_product_file_name("20260304T050607", "STARE")
+
+
+def test_a_single_arm_product_is_named_for_the_template_start_of_its_arm(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    vis = _arm(tmp_path, kw, "VIS", **{"MJD-OBS": 61000.2, "ESO TPL START": "2026-03-04T05:06:07.9"})
+
+    # ACT
+    product = build_single_arm_product(vis, "STARE", kw)
+
+    # ASSERT
+    assert product.name == phase3_product_file_name("20260304T050607", "STARE", arm="VIS")
 
 
 def test_a_joined_product_holds_the_nir_scale_the_title_and_the_spectral_range(tmp_path: Path, kw: object) -> None:

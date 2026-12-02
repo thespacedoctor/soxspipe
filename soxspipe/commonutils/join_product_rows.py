@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 from soxspipe.commonutils.join_sofs import JOIN_RECIPE
 from soxspipe.commonutils.joined_keywords import indexed_values
 from soxspipe.commonutils.on_target_frames import PROVENANCE_PATTERN
-from soxspipe.commonutils.spectrum_names import PHASE3_STEM_SUFFIX, ancillary_file_names
+from soxspipe.commonutils.spectrum_names import PHASE3_STEM_SUFFIX, PRODUCT_CATEGORY, ancillary_file_names
 from soxspipe.commonutils.workspace_paths import (
     expand_workspace_root,
     path_under_root,
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 PHASE3_SUFFIX = f"{PHASE3_STEM_SUFFIX}.fits"
 # THE COLUMNS OF A COPIED ROW THAT THE COPY DOES NOT TAKE FROM THE ORIGINAL: ITS KEY AND THE PRODUCT IT NAMES
-COPY_EXCLUDED_COLUMNS = ("uuid", "file", "filepath")
+COPY_EXCLUDED_COLUMNS = ("uuid", "file", "filepath", "eso pro catg")
 
 
 def set_product_rows(conn: sqlite3.Connection, sof: str, fileNames: Sequence[str]) -> None:
@@ -47,7 +47,8 @@ def set_product_rows(conn: sqlite3.Connection, sof: str, fileNames: Sequence[str
 
     The first product takes the row the data organiser planned. Each further product (two uncalibrated arms give two
     products) gets a copy of that row with its own ``file`` and ``filepath``, so the orphan cleanup finds every
-    product. The rows keep their folder. A row of an earlier run that no product takes is deleted.
+    product. The rows keep their folder, and each gets the ``eso pro catg`` of a Phase 3 spectrum. A row of an
+    earlier run that no product takes is deleted.
 
     **Key Arguments:**
 
@@ -77,14 +78,14 @@ def set_product_rows(conn: sqlite3.Connection, sof: str, fileNames: Sequence[str
     with conn:
         conn.execute("DELETE FROM product_frames WHERE recipe = ? AND sof = ? AND uuid != ?", (JOIN_RECIPE, sof, uuid))
         conn.execute(
-            "UPDATE product_frames SET file = ?, filepath = ? WHERE uuid = ?",
-            (fileNames[0], f"{folder}/{fileNames[0]}", uuid),
+            "UPDATE product_frames SET file = ?, filepath = ?, `eso pro catg` = ? WHERE uuid = ?",
+            (fileNames[0], f"{folder}/{fileNames[0]}", PRODUCT_CATEGORY, uuid),
         )
         for name in fileNames[1:]:
             conn.execute(
-                f"INSERT INTO product_frames ({', '.join(columns)}, file, filepath) "  # noqa: S608
-                f"SELECT {', '.join(columns)}, ?, ? FROM product_frames WHERE uuid = ?",
-                (name, f"{folder}/{name}", uuid),
+                f"INSERT INTO product_frames ({', '.join(columns)}, file, filepath, `eso pro catg`) "  # noqa: S608
+                f"SELECT {', '.join(columns)}, ?, ?, ? FROM product_frames WHERE uuid = ?",
+                (name, f"{folder}/{name}", PRODUCT_CATEGORY, uuid),
             )
 
 

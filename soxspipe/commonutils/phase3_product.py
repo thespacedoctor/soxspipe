@@ -25,7 +25,7 @@ from soxspipe.commonutils.joined_keywords import build_joined_keywords
 from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE, JOINED_MODE, PER_ARM_MODE
 from soxspipe.commonutils.phase3_product_cards import extension_cards, primary_cards, product_title, single_arm_cards
 from soxspipe.commonutils.phase3_spectrum import phase3_spectrum_projection
-from soxspipe.commonutils.spectrum_names import first_frame_stamp, phase3_product_file_name
+from soxspipe.commonutils.spectrum_names import phase3_product_file_name, template_start_stamp
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -49,7 +49,7 @@ class phase3_product:
 
     **Key Arguments:**
 
-    - ``name`` -- the file name, ``SOXS_[<ARM>_]<first-frame stamp>_<mode>_ph3.fits``
+    - ``name`` -- the file name, ``SOXS_[<ARM>_]<ESO TPL START stamp>_<mode>_ph3.fits``
     - ``header`` -- the primary header, without the ``ASSON``, ``ASSOC`` and ``ASSOM`` cards of the preview
     - ``table`` -- the one-row table, with the cards of the table header in ``meta``
     - ``projection`` -- the ``phase3_spectrum`` of the product, which the preview is drawn from
@@ -73,7 +73,7 @@ def _complete(
     header: Header, projection: phase3_spectrum, mode: str, arms: tuple[str, ...], extension: list[Any]
 ) -> tuple[Header, Table, str]:
     """*set the cards of the projection and the product on the header, and put the table-header cards in the table*"""
-    stamp = first_frame_stamp(header["MJD-OBS"])
+    stamp = template_start_stamp(header["ESO TPL START"])
     for keyword, value, comment in (*projection.cards, *primary_cards(mode)):
         set_header_card(header, keyword, value, comment)
     label = JOINED_LABEL if len(arms) > 1 else ARM_LABELS[arms[0]]

@@ -6,9 +6,9 @@ import pytest
 
 from soxspipe.commonutils.spectrum_names import (
     ancillary_file_names,
-    first_frame_stamp,
     mode_from_join_sof_name,
     phase3_product_file_name,
+    template_start_stamp,
 )
 
 pytestmark = pytest.mark.unit
@@ -32,26 +32,26 @@ def test_a_single_arm_product_name_has_the_arm_field_before_the_time_stamp() -> 
     assert name == "SOXS_NIR_20260102T030405_NOD_ph3.fits"
 
 
-def test_the_first_frame_stamp_truncates_the_start_time_to_whole_seconds() -> None:
-    # ARRANGE: 2026-01-02T03:04:05.678 as an MJD card written to 7 decimals
-    mjd = round(61042 + (3 * 3600 + 4 * 60 + 5.678) / 86400.0, 7)
-
+def test_the_template_start_stamp_is_the_template_start_without_separators() -> None:
     # ACT
-    stamp = first_frame_stamp(mjd)
+    stamp = template_start_stamp("2026-01-02T03:04:05")
 
     # ASSERT
     assert stamp == "20260102T030405"
 
 
-def test_the_first_frame_stamp_does_not_fall_back_a_second_when_the_mjd_is_a_whisker_below_a_whole_second() -> None:
-    # ARRANGE: 2026-01-02T03:04:05.000 minus a rounding error of the MJD card
-    mjd = (61042 + (3 * 3600 + 4 * 60 + 5) / 86400.0) - 1e-9
-
+def test_the_template_start_stamp_cuts_the_fraction_of_a_second_without_rounding() -> None:
     # ACT
-    stamp = first_frame_stamp(mjd)
+    stamp = template_start_stamp("2026-01-02T03:04:05.987")
 
     # ASSERT
     assert stamp == "20260102T030405"
+
+
+def test_a_template_start_that_is_not_a_time_stamp_raises_a_value_error() -> None:
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="ESO TPL START"):
+        template_start_stamp("not a time")
 
 
 @pytest.mark.parametrize(

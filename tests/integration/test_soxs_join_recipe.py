@@ -237,7 +237,7 @@ def _database(workspace: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(workspace / "soxspipe.db")
     conn.execute(
         "CREATE TABLE product_frames (uuid INTEGER PRIMARY KEY AUTOINCREMENT, sof TEXT, recipe TEXT, file TEXT, "
-        "filepath TEXT, complete INTEGER, "
+        "filepath TEXT, complete INTEGER, `eso pro catg` TEXT, "
         "status_base TEXT)"
     )
     conn.execute(

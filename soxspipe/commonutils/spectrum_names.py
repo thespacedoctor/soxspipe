@@ -12,7 +12,7 @@ Date Created
 """
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 
 # THE SUFFIX OF THE MERGED SPECTRUM, `<SOF stem>_SPECTRUM.fits` (DY-2346)
 SPECTRUM_SUFFIX = "_SPECTRUM"
@@ -33,14 +33,15 @@ RECTIFIED_2D_NOSKYSUB_LABEL = "SPECTRUM_2D_NOSKYSUB"
 RECTIFIED_2D_CATEGORY = "SCI_SLIT_FLUX_2D"
 RECTIFIED_2D_NOSKYSUB_CATEGORY = "SCI_SLIT_FLUX_2D_NOSKYSUB"
 
-# THE FILE NAME OF A PHASE 3 PRODUCT: `SOXS_[<ARM>_]<first on-target frame YYYYMMDDTHHMMSS>_<MODE>_ph3.fits` (DY-2298)
+# THE FILE NAME OF A PHASE 3 PRODUCT: `SOXS_[<ARM>_]<`ESO TPL START` YYYYMMDDTHHMMSS>_<MODE>_ph3.fits` (DY-2298)
 PHASE3_PRODUCT_PREFIX = "SOXS"
 OBSERVING_MODES = ("STARE", "NOD", "OFFSET")
 JOIN_SOF_MODE_PATTERN = re.compile(rf"_JOIN_({'|'.join(OBSERVING_MODES)})(?:_|$)")
-# THE MJD OF 1858-11-17, AND THE ROUNDING OF A START TIME TO WHOLE MILLISECONDS BEFORE IT IS CUT TO WHOLE SECONDS, SO AN
-# MJD CARD A WHISKER BELOW A WHOLE SECOND DOES NOT NAME THE SECOND BEFORE
-MJD_EPOCH = datetime(1858, 11, 17)
+# THE FORM OF THE TIME STAMP IN THE NAME OF A PRODUCT
 STAMP_FORMAT = "%Y%m%dT%H%M%S"
+
+# THE `PRODCATG` OF A PHASE 3 SPECTRUM, WHICH IS ALSO THE `ESO PRO CATG` OF ITS JOIN ROW IN `product_frames`
+PRODUCT_CATEGORY = "SCIENCE.SPECTRUM"
 
 # THE KIND TAG OF THE PNG PREVIEW, ADDED TO THE `_ph3` STEM OF ITS PRODUCT (DY-2363)
 PREVIEW_SUFFIX = "_preview"
@@ -135,7 +136,7 @@ def phase3_product_file_name(stamp: str, mode: str, arm: str | None = None) -> s
 
     **Key Arguments:**
 
-    - ``stamp`` -- the start of the first on-target frame as ``YYYYMMDDTHHMMSS`` (see ``first_frame_stamp``)
+    - ``stamp`` -- the ``ESO TPL START`` of the product as ``YYYYMMDDTHHMMSS`` (see ``template_start_stamp``)
     - ``mode`` -- ``STARE``, ``NOD`` or ``OFFSET``
     - ``arm`` -- ``VIS`` or ``NIR`` for a single-arm product. Default *None*, for a joined product (no arm field)
 
@@ -154,29 +155,37 @@ def phase3_product_file_name(stamp: str, mode: str, arm: str | None = None) -> s
     return f"{'_'.join(fields)}{PHASE3_STEM_SUFFIX}.fits"
 
 
-def first_frame_stamp(mjd: float) -> str:
-    """*write the start time of the first on-target frame, an MJD, as ``YYYYMMDDTHHMMSS``*
+def template_start_stamp(templateStart: str) -> str:
+    """*write the template start of a product, its ``ESO TPL START``, as ``YYYYMMDDTHHMMSS``*
 
-    The time is rounded to the millisecond and then cut to whole seconds, as the archive names a frame.
+    The fraction of a second is cut, not rounded.
 
     **Key Arguments:**
 
-    - ``mjd`` -- the ``MJD-OBS`` of the product
+    - ``templateStart`` -- the ``ESO TPL START`` of the product, an ISO time such as ``2026-01-02T03:04:05``
 
     **Return:**
 
-    - ``stamp`` -- the time stamp, in UTC
+    - ``stamp`` -- the time stamp
+
+    **Raises:**
+
+    - ``ValueError`` -- if ``templateStart`` is not an ISO time
 
     **Usage:**
 
     ```python
-    from soxspipe.commonutils.spectrum_names import first_frame_stamp
-    stamp = first_frame_stamp(61042.1278)
+    from soxspipe.commonutils.spectrum_names import template_start_stamp
+    stamp = template_start_stamp("2026-01-02T03:04:05.678")
+    # "20260102T030405"
     ```
     """
-    milliseconds = round(mjd * 86400000)
-    start = MJD_EPOCH + timedelta(milliseconds=milliseconds)
-    return start.strftime(STAMP_FORMAT)
+    try:
+        return datetime.fromisoformat(str(templateStart)).strftime(STAMP_FORMAT)
+    except ValueError as error:
+        raise ValueError(
+            f"The ESO TPL START {templateStart!r} is not a time, so the product cannot be named."
+        ) from error
 
 
 def mode_from_join_sof_name(sofName: str) -> str:

@@ -28,7 +28,7 @@ from soxspipe.commonutils.joined_keywords import (
     TMID_CARD,
     slit_width_deg,
 )
-from soxspipe.commonutils.spectrum_names import STAMP_FORMAT
+from soxspipe.commonutils.spectrum_names import PRODUCT_CATEGORY, STAMP_FORMAT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -39,7 +39,6 @@ if TYPE_CHECKING:
 
 Cards = list[tuple[str, Any, str | None]]
 
-PRODUCT_CATEGORY = "SCIENCE.SPECTRUM"
 PUBLISHER = "ESO/SAF"
 TITLE_FORMAT = "{object} SOXS {arms} spectrum {time}"
 
@@ -155,7 +154,7 @@ def product_title(objectName: str, arms: str, stamp: str) -> str:
 
     - ``objectName`` -- the ``OBJECT`` of the product, which the standard needs in the title
     - ``arms`` -- ``UV-VIS+NIR``, ``UV-VIS`` or ``NIR``
-    - ``stamp`` -- the start of the first frame as ``YYYYMMDDTHHMMSS``, which keeps the title unique in a collection
+    - ``stamp`` -- the ``ESO TPL START`` as ``YYYYMMDDTHHMMSS``, which keeps the title unique in a collection
 
     **Return:**
 

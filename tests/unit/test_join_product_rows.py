@@ -35,7 +35,7 @@ def _conn() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.execute(
         "CREATE TABLE product_frames (uuid INTEGER PRIMARY KEY AUTOINCREMENT, sof TEXT, recipe TEXT, file TEXT, "
-        "filepath TEXT, complete INTEGER, `eso seq arm` TEXT)"
+        "filepath TEXT, complete INTEGER, `eso seq arm` TEXT, `eso pro catg` TEXT)"
     )
     yield conn
     conn.close()
@@ -216,6 +216,20 @@ def test_a_second_product_gets_its_own_row_with_the_data_of_the_join_row(conn: s
             "VIS",
         ),
     ]
+
+
+def test_every_row_of_the_join_sof_gets_the_phase_3_product_category(conn: sqlite3.Connection) -> None:
+    # ARRANGE
+    _row(conn, NEW_SOF, NEW_SOF.replace(".sof", ".fits"), 1)
+    conn.execute("UPDATE product_frames SET `eso pro catg` = 'PHASE3_SPECTRUM'")
+
+    # ACT
+    set_product_rows(
+        conn, NEW_SOF, ["SOXS_VIS_20260102T030405_STARE_ph3.fits", "SOXS_NIR_20260102T030405_STARE_ph3.fits"]
+    )
+
+    # ASSERT
+    assert conn.execute("SELECT DISTINCT `eso pro catg` FROM product_frames").fetchall() == [("SCIENCE.SPECTRUM",)]
 
 
 def test_a_rerun_with_one_product_drops_the_row_of_the_second_product(conn: sqlite3.Connection) -> None:
