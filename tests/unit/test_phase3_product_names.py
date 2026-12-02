@@ -82,7 +82,7 @@ def test_the_ancillary_files_of_a_product_are_the_preview_and_the_two_2d_files_o
         "SOXS_20260102T030405_STARE_ph3_2D_NOSKYSUB.fits",
         "SOXS_20260102T030405_STARE_ph3_notes.txt",
         "SOXS_20260102T030405_STARE_ph3_FAILED.fits",
-        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits",
+        "SOXS_20260102T030405_STARE_ph3_UV_2D.fits",
         "SOXS_20260102T030406_STARE_ph3_preview.png",
         "SOXS_VIS_20260102T030405_STARE_ph3_preview.png",
     ]
@@ -102,12 +102,12 @@ def test_the_ancillary_files_of_a_joined_product_include_the_2d_files_of_each_ar
     # ARRANGE
     names = [
         "SOXS_20260102T030405_STARE_ph3_preview.png",
-        "SOXS_20260102T030405_STARE_ph3_VIS_2D.fits",
-        "SOXS_20260102T030405_STARE_ph3_VIS_2D_NOSKYSUB.fits",
+        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits",
+        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D_NOSKYSUB.fits",
         "SOXS_20260102T030405_STARE_ph3_NIR_2D.fits",
         "SOXS_20260102T030405_STARE_ph3_NIR_2D_NOSKYSUB.fits",
-        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits",
-        "SOXS_20260102T030405_STARE_ph3_VIS_2D_FAILED.fits",
+        "SOXS_20260102T030405_STARE_ph3_VIS_2D.fits",
+        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D_FAILED.fits",
     ]
 
     # ACT
@@ -115,3 +115,22 @@ def test_the_ancillary_files_of_a_joined_product_include_the_2d_files_of_each_ar
 
     # ASSERT
     assert found == sorted(names[:5])
+
+
+def test_the_ancillary_files_of_a_failed_product_take_the_failed_stem() -> None:
+    # ARRANGE
+    stem = "SOXS_20260102T030405_STARE_ph3_FAILED"
+    names = [
+        f"{stem}.fits",
+        f"{stem}_preview.png",
+        f"{stem}_UVVIS_2D.fits",
+        f"{stem}_NIR_2D_NOSKYSUB.fits",
+        f"{stem}_2D.fits",
+        "SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits",
+    ]
+
+    # ACT
+    found = ancillary_file_names(stem, names)
+
+    # ASSERT
+    assert found == sorted(names[1:5])

@@ -32,8 +32,8 @@ RECTIFIED_2D_LABEL = "SPECTRUM_2D"
 RECTIFIED_2D_NOSKYSUB_LABEL = "SPECTRUM_2D_NOSKYSUB"
 RECTIFIED_2D_CATEGORY = "SCI_SLIT_FLUX_2D"
 RECTIFIED_2D_NOSKYSUB_CATEGORY = "SCI_SLIT_FLUX_2D_NOSKYSUB"
-# THE ARM FIELDS THAT A JOINED PRODUCT ADDS TO THE NAMES OF THE 2D FILES IT COPIES FROM EACH ARM (DY-2373)
-ARM_FIELDS = ("VIS", "NIR")
+# THE ARM FIELD THAT A JOINED PRODUCT ADDS TO THE NAME OF THE 2D FILE IT COPIES FROM EACH ARM, BY ARM (DY-2328, DY-2373)
+ARM_FIELDS = {"VIS": "UVVIS", "NIR": "NIR"}
 
 # THE FILE NAME OF A PHASE 3 PRODUCT: `SOXS_[<ARM>_]<`ESO TPL START` YYYYMMDDTHHMMSS>_<MODE>_ph3.fits` (DY-2298)
 PHASE3_PRODUCT_PREFIX = "SOXS"
@@ -57,13 +57,17 @@ def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True, arm: str 
     - ``ph3Stem`` -- the file name of the Phase 3 product without ``.fits``, ending in ``_ph3``
     - ``isSkySubtracted`` -- *True* for the sky-subtracted spectrum, *False* for the stare spectrum before sky
       subtraction. Default *True*
-    - ``arm`` -- the arm of the spectrum, in any case, for a joined product that carries the 2D files of both arms. A
+    - ``arm`` -- ``VIS`` or ``NIR`` (in any case), for a joined product that carries the 2D files of both arms. A
       single-arm product has the arm in its stem already. Default *None*
 
     **Return:**
 
-    - ``fileName`` -- ``<ph3Stem>_2D.fits`` or ``<ph3Stem>_2D_NOSKYSUB.fits``, with ``_<ARM>`` before the kind tag when
-      ``arm`` is given
+    - ``fileName`` -- ``<ph3Stem>_2D.fits`` or ``<ph3Stem>_2D_NOSKYSUB.fits``, with ``_UVVIS`` (VIS) or ``_NIR``
+      before the kind tag when ``arm`` is given
+
+    **Raises:**
+
+    - ``ValueError`` -- if ``arm`` is not ``VIS`` or ``NIR``
 
     **Usage:**
 
@@ -73,7 +77,9 @@ def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True, arm: str 
     ```
     """
     suffix = RECTIFIED_2D_SUFFIX if isSkySubtracted else RECTIFIED_2D_NOSKYSUB_SUFFIX
-    armField = f"_{arm.upper()}" if arm else ""
+    if arm and arm.upper() not in ARM_FIELDS:
+        raise ValueError(f"The arm {arm!r} is not one of {', '.join(ARM_FIELDS)}, so the 2D file cannot be named.")
+    armField = f"_{ARM_FIELDS[arm.upper()]}" if arm else ""
     return f"{ph3Stem}{armField}{suffix}.fits"
 
 

@@ -34,7 +34,7 @@ from soxspipe.commonutils.phase3_product_writer import (
     reject_failed_product,
     write_phase3_product,
 )
-from soxspipe.commonutils.phase3_rectified_files import find_rectified_sources
+from soxspipe.commonutils.phase3_rectified_files import RectifiedFilesError, find_rectified_sources
 from soxspipe.commonutils.spectrum_names import mode_from_join_sof_name, preview_file_name
 from soxspipe.commonutils.workspace_paths import expand_workspace_root
 
@@ -125,9 +125,9 @@ class soxs_join(base_recipe):
 
         **Raises:**
 
-        - ``JoinInputError``, ``JoinError``, ``JoinedKeywordError``, ``Phase3CollisionError`` or
-          ``JoinFailedError`` -- the SOF failed. The recipe has marked it failed in the database. It wrote no
-          product, or renamed the product that failed the checker ``_FAILED``
+        - ``JoinInputError``, ``JoinError``, ``JoinedKeywordError``, ``Phase3CollisionError``,
+          ``RectifiedFilesError`` or ``JoinFailedError`` -- the SOF failed. The recipe has marked it failed in the
+          database. It wrote no product, or renamed the product that failed the checker ``_FAILED``
 
         **Usage:**
 
@@ -204,17 +204,24 @@ class soxs_join(base_recipe):
     def _rectified_sources(
         self, conn: sqlite3.Connection | None, product: phase3_product, armsByName: dict[str, loaded_arm]
     ) -> list[rectified_source]:
-        """*find the 2D files of the arms of a product through* ``product_frames``, *and warn about the ones missing*"""
+        """*find the 2D files of the arms of a product through* ``product_frames``
+
+        **Raises:**
+
+        - ``RectifiedFilesError`` -- if there is no database, or an arm lacks a 2D file. A product never ships without
+          its 2D files, so the join fails before it writes anything
+        """
         if conn is None:
-            return []
+            raise RectifiedFilesError(
+                "The workspace has no database to find the 2D files of the arms in, so the product is not written."
+            )
         sources: list[rectified_source] = []
         for name in product.arms:
-            found, warnings = find_rectified_sources(
-                conn, os.path.basename(armsByName[name].path), self.workspaceRootPath, self.currentSession, name
+            sources.extend(
+                find_rectified_sources(
+                    conn, os.path.basename(armsByName[name].path), self.workspaceRootPath, self.currentSession, name
+                )
             )
-            sources.extend(found)
-            for text in warnings:
-                self.log.warning(text)
         return sources
 
     def _write_products(
@@ -223,11 +230,14 @@ class soxs_join(base_recipe):
         armsByName: dict[str, loaded_arm],
         conn: sqlite3.Connection | None = None,
     ) -> list[Path]:
-        """*write each product with its 2D files, check it, and rename the ones the checker fails* ``_FAILED``"""
+        """*write each product with its 2D files, check it, and rename the ones the checker fails* ``_FAILED``
+
+        The 2D files of every product are found first, so a missing one fails the SOF before any product is written.
+        """
+        sourcesByProduct = [self._rectified_sources(conn, product, armsByName) for product in products]
         paths: list[Path] = []
         failures: list[str] = []
-        for product in products:
-            sources = self._rectified_sources(conn, product, armsByName)
+        for product, sources in zip(products, sourcesByProduct, strict=True):
             path = write_phase3_product(product, self.productDir, self.log, self.settings, rectified=sources)
             problems = failures_of(path, [armsByName[name].path for name in product.arms])
             if problems:

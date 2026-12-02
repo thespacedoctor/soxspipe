@@ -26,19 +26,28 @@ from soxspipe.commonutils.phase3 import write_fits_table_to_disk
 from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
 from soxspipe.commonutils.phase3_check_joined import check_joined_against_arms
 from soxspipe.commonutils.phase3_preview import write_preview_png
-from soxspipe.commonutils.phase3_rectified_files import copy_rectified_files, rectified_copy_name
+from soxspipe.commonutils.phase3_rectified_files import (
+    commit_rectified_files,
+    discard_rectified_files,
+    stage_rectified_files,
+)
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, preview_file_name
 
 if TYPE_CHECKING:
     import logging
     from collections.abc import Sequence
 
+    from astropy.io.fits import Header
+
+    from soxspipe.commonutils.phase3_preview import preview_file
     from soxspipe.commonutils.phase3_product import phase3_product
-    from soxspipe.commonutils.phase3_rectified_files import rectified_source
+    from soxspipe.commonutils.phase3_rectified_files import rectified_source, staged_file
 
 EXTNAME = "SPECTRUM"
 PROVENANCE_CARD = "PROV1"
 JOINED_ARM_COUNT = 2
+# THE PREVIEW IS ASSON1, SO THE COPIED 2D FILES ARE LINKED FROM ASSON2 ON
+FIRST_RECTIFIED_INDEX = 2
 
 
 class Phase3CollisionError(ValueError):
@@ -69,15 +78,25 @@ def _check_no_collision(target: Path, product: phase3_product) -> None:
 
 
 def _nir_scale(product: phase3_product) -> float | None:
-    """*the NIR scale factor of a joined product from its QC rows, or* None *for a single-arm product*"""
-    if len(product.arms) < JOINED_ARM_COUNT:
-        return None
+    """*the NIR scale factor of a joined product, from its* ``NIR SCALE`` *QC row*"""
     values = product.qc.loc[product.qc["qc_name"] == NIR_SCALE_QC, "qc_value"] if product.qc is not None else []
     if len(values) != 1:
         raise ValueError(
             f"The joined product has no single {NIR_SCALE_QC} QC row, so the NIR 2D files cannot be scaled."
         )
     return float(values.iloc[0])
+
+
+def _set_association_cards(header: Header, preview: preview_file, staged: Sequence[staged_file]) -> None:
+    """*link the preview (``ASSON1``, ``ASSOC1``, ``ASSOM1``) and the 2D files (``ASSON`` and ``ASSOC`` from 2) on*
+
+    A FITS file takes no ``ASSOM`` card: the standard asks for the md5 sum of a non-FITS file only.
+    """
+    for keyword, value in (("ASSON1", preview.name), ("ASSOC1", preview.category), ("ASSOM1", preview.md5)):
+        set_header_card(header, keyword, value, None)
+    for index, file in enumerate(staged, start=FIRST_RECTIFIED_INDEX):
+        set_header_card(header, f"ASSON{index}", file.name, None)
+        set_header_card(header, f"ASSOC{index}", file.category, None)
 
 
 def write_phase3_product(
@@ -97,9 +116,10 @@ def write_phase3_product(
     - ``log`` -- the logger
     - ``settings`` -- the settings dictionary
     - ``rectified`` -- the per-arm 2D files to copy beside the product (see ``phase3_rectified_files``). Each copy is
-      named from the stem of the product, and the header gets its ``ASSON``, ``ASSOC`` and ``ASSOM`` cards from
-      ``ASSON2`` on. A joined product multiplies the NIR ``FLUX`` and ``ERR`` of the copies by its ``NIR SCALE``.
-      Default *()*
+      named from the stem of the product, and the header gets its ``ASSON`` and ``ASSOC`` cards from ``ASSON2`` on. A
+      joined product multiplies the NIR ``FLUX`` and ``ERR`` of the copies by its ``NIR SCALE``. The copies are staged
+      under temporary names and moved into place after the product is written, so a failed write leaves the 2D files
+      of the product it replaces as they were. Default *()*
 
     **Return:**
 
@@ -124,15 +144,13 @@ def write_phase3_product(
     _check_no_collision(target, product)
     isNew = not target.exists()
     header = product.header.copy()
-    nirScale = _nir_scale(product) if rectified else None
+    isJoined = bool(rectified) and len(product.arms) >= JOINED_ARM_COUNT
+    nirScale = _nir_scale(product) if isJoined else None
     preview = write_preview_png(product.projection, target, header)
+    staged: list[staged_file] = []
     try:
-        links = copy_rectified_files(rectified, directory, target.stem, nirScale)
-        associations = [(preview.name, preview.category, preview.md5)]
-        associations.extend((link.name, link.category, link.md5) for link in links)
-        for index, (name, category, md5) in enumerate(associations, start=1):
-            for keyword, value in ((f"ASSON{index}", name), (f"ASSOC{index}", category), (f"ASSOM{index}", md5)):
-                set_header_card(header, keyword, value, None)
+        staged = stage_rectified_files(rectified, directory, target.stem, isJoined, nirScale, mayReplace=not isNew)
+        _set_association_cards(header, preview, staged)
         write_fits_table_to_disk(
             log=log,
             settings=settings,
@@ -144,11 +162,13 @@ def write_phase3_product(
             extname=EXTNAME,
             strict=True,
         )
+        commit_rectified_files(staged)
     except Exception:
+        discard_rectified_files(staged)
         if isNew:
             preview.path.unlink(missing_ok=True)
-            for source in rectified:
-                (directory / rectified_copy_name(source, target.stem, nirScale is not None)).unlink(missing_ok=True)
+            for file in staged:
+                file.path.unlink(missing_ok=True)
         raise
     return target
 

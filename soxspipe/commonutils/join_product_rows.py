@@ -108,11 +108,28 @@ def _retired_phase3_rows(conn: sqlite3.Connection, keepName: str) -> list[tuple[
     return [row for row in rows if row[1] != keepName]
 
 
-def _owned_product_path(filepath: str, file: str, rootDir: str, session: str | None) -> Path | None:
-    """*the resolved path of a retired product, or* None *when the database row cannot be trusted*
+def owned_product_path(filepath: str, file: str, rootDir: str, session: str | None) -> Path | None:
+    """*the resolved path of a product row, or* None *when the database row cannot be trusted*
 
     The ``filepath`` must be relative, free of ``..``, and resolve (symbolic links included) to a file named ``file``
     below the ``reduced`` folder of the workspace or of the session.
+
+    **Key Arguments:**
+
+    - ``filepath`` -- the ``filepath`` of the ``product_frames`` row
+    - ``file`` -- the ``file`` of the row, which the resolved path must be named
+    - ``rootDir`` -- the workspace root, which the ``filepath`` belongs to
+    - ``session`` -- the name of the session whose ``reduced`` folder also owns products, or *None*
+
+    **Return:**
+
+    - ``path`` -- the resolved path, or *None* when the row is not safe to follow
+
+    **Usage:**
+
+    ```python
+    path = owned_product_path(filepath, file, self.workspaceRootPath, self.currentSession)
+    ```
     """
     if os.path.isabs(filepath) or ".." in Path(filepath).parts:
         return None
@@ -154,7 +171,7 @@ def remove_orphan_products(
         return []
     removed: list[str] = []
     for sof, file, filepath in _retired_phase3_rows(conn, keepName):
-        path = _owned_product_path(filepath, file, rootDir, session)
+        path = owned_product_path(filepath, file, rootDir, session)
         if path is None:
             continue
         orphanFrames = _frames_of(path) if path.is_file() else set()
