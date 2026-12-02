@@ -791,6 +791,7 @@ class soxs_offset(soxs_nod):
                 qcTable=self.qc,
                 settings=self.settings,
                 extractionNotes=list(self.extractionNotes),
+                rectified2dPath=self.rectified2dPath,
             )
 
         return

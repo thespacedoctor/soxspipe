@@ -367,6 +367,39 @@ def test_writing_with_nothing_merged_writes_no_file(tmp_path, log) -> None:
     assert recipe.products == []
 
 
+def test_writing_records_the_path_of_the_sky_subtracted_file_for_the_qc_plot(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe, merged = _merged(tmp_path, log)
+    _write_spectrum_header(tmp_path)
+
+    # ACT
+    recipe._write_rectified_2d_products(merged)
+
+    # ASSERT: THE NOSKYSUB FILE IS WRITTEN TOO, AND IS NOT THE ONE RECORDED
+    assert (tmp_path / f"{STEM}_2D_NOSKYSUB.fits").is_file()
+    assert recipe.rectified2dPath == str(tmp_path / f"{STEM}_2D.fits")
+
+
+def test_the_path_is_unset_before_anything_is_written(tmp_path, log) -> None:
+    # ARRANGE, ACT
+    recipe = _Recipe(tmp_path, log)
+
+    # ASSERT
+    assert recipe.rectified2dPath is None
+
+
+def test_writing_with_nothing_merged_forgets_the_path_of_an_earlier_pass(tmp_path, log) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+    recipe.rectified2dPath = str(tmp_path / "stale_2D.fits")
+
+    # ACT
+    recipe._write_rectified_2d_products(None)
+
+    # ASSERT
+    assert recipe.rectified2dPath is None
+
+
 def test_the_first_column_of_the_file_is_the_first_bin_of_the_merge(tmp_path, log, synthetic_map) -> None:
     # ARRANGE
     recipe, merged = _merged(tmp_path, log)

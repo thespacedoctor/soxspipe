@@ -72,6 +72,7 @@ class rectifying_host(Protocol):
     filenameTemplate: str
     barycentricCorrection: barycentric_correction | None
     orderLevelFactors: Mapping[int, float] | None
+    rectified2dPath: str | None
 
     def _is_science_spectrum(self) -> bool: ...
 
@@ -139,6 +140,9 @@ class rectified_2d_output:
     # {ORDER: LEVEL FACTOR} OF THE RESPONSE PRODUCT, WHICH A SCIENCE EXTRACTION APPLIES BEFORE THE 1D ORDER MERGE AND
     # THE SKY-SUBTRACTED 2D MERGE, OR None WHEN THERE IS NONE (DY-2485)
     orderLevelFactors = None
+    # THE PATH OF THE SKY-SUBTRACTED 2D FILE THE LAST WRITE RECORDED, OR None WHEN IT WROTE NONE. THE QC PLOT DRAWS IT.
+    # THE PATH IS RECORDED, NEVER FOUND ON DISK, SO A FILE OF AN EARLIER RUN IS NOT PICKED UP
+    rectified2dPath = None
 
     def _rectified_2d_wanted(self: rectifying_host) -> bool:
         """*whether the recipe makes a 2D spectrum: a SOXS science spectrum, with no ``--no-stack`` request*
@@ -303,7 +307,8 @@ class rectified_2d_output:
 
         Call it after the barycentric correction, because the file takes the velocity of the 1D spectrum. The header
         of the 2D file starts from that of the merged spectrum on disk. Forgets the calibrator, so the next pass starts
-        clean. Updates ``self.products``.
+        clean. Updates ``self.products`` and sets ``self.rectified2dPath`` to the path of the sky-subtracted file, or to
+        *None* when nothing is written.
 
         **Key Arguments:**
 
@@ -313,6 +318,7 @@ class rectified_2d_output:
 
         - ``RuntimeError`` -- if a request for the 2D spectrum is still open
         """
+        self.rectified2dPath = None
         if self._rectify_request is not None:
             raise RuntimeError("The 2D spectrum was written inside an open request: write it after the extractions.")
         calibrator, self.rectifiedCalibrator = self.rectifiedCalibrator, None
@@ -358,6 +364,8 @@ class rectified_2d_output:
         write_rectified_spectrum(
             spectrum, header, filePath, merged.stepKms, merged.slitStepArcsec, self.barycentricCorrection
         )
+        if isSkySubtracted:
+            self.rectified2dPath = filePath
         kind = "" if isSkySubtracted else " before sky subtraction"
         self.add_product(
             productLabel=rectified_2d_label(isSkySubtracted),

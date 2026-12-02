@@ -2022,6 +2022,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
                 settings=self.settings,
                 extractionNotes=noteLines,
                 boxcarExtraction=boxcarExtraction,
+                rectified2dPath=self.rectified2dPath,
             )
 
         return

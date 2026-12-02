@@ -2902,8 +2902,13 @@ def plot_merged_spectrum_qc(
     settings=False,
     extractionNotes=None,
     boxcarExtraction=False,
+    rectified2dPath=None,
 ):
     """*plot the order-merged spectrum QC plot, save it to the QC directory and record it in the products table*
+
+    A flux-calibrated plot shows the sky-subtracted 2D spectrum (``rectified2dPath``) in the second row, in place of
+    the log-scale flux panel of an uncalibrated plot. With no usable 2D image the second row does not exist: the grid
+    has four rows (flux, SNR, sky and an empty one) and the log panel is not drawn.
 
     **Key Arguments:**
 
@@ -2924,6 +2929,8 @@ def plot_merged_spectrum_qc(
     - ``extractionNotes`` -- display strings (see ``format_extraction_notes``) to print under the plot.
       Default *None* (no notes)
     - ``boxcarExtraction`` -- title the plot as a robust boxcar extraction instead of an optimal one. Default *False*
+    - ``rectified2dPath`` -- the path of the sky-subtracted ``_2D.fits`` file of the spectrum, drawn only when
+      ``fluxCalibrated`` is *True*. Default *None*, for no 2D panel
 
     **Return:**
 
@@ -2960,16 +2967,24 @@ def plot_merged_spectrum_qc(
     import matplotlib.pyplot as plt
     import pandas as pd
 
+    from soxspipe.commonutils.rectified_2d_qc_panel import draw_rectified_2d_panel, usable_rectified_2d_image
+
     if not noddingSequence:
         noddingSequence = ""
 
     skylinesDF = get_skylines_dataframe(log, settings, arm)
 
-    fig = plt.figure(figsize=(14, 10), constrained_layout=True, dpi=180)
-    # ADJUSTED HEIGHT RATIOS
-    gs = fig.add_gridspec(5, 1, height_ratios=[3, 1, 1, 1, 0])
+    # A CALIBRATED PLOT SHOWS THE 2D SPECTRUM IN ROW 1 IN PLACE OF THE LOG PANEL. WITHOUT ONE IT HAS NO ROW 1 AT ALL
+    image = usable_rectified_2d_image(rectified2dPath, log, merged_orders) if fluxCalibrated else None
+    hasRow1 = not fluxCalibrated or image is not None
 
-    top_panel, middle_panel = _draw_merged_flux_panels(
+    fig = plt.figure(figsize=(14, 10), constrained_layout=True, dpi=180)
+    # ADJUSTED HEIGHT RATIOS: THE LAST ROW IS EMPTY
+    ratios = [3, 1, 1, 1, 0] if hasRow1 else [3, 1, 1, 0]
+    gs = fig.add_gridspec(len(ratios), 1, height_ratios=ratios)
+    snrRow, skyRow = (2, 3) if hasRow1 else (1, 2)
+
+    top_panel, log_panel = _draw_merged_flux_panels(
         fig=fig,
         gs=gs,
         merged_orders=merged_orders,
@@ -2977,7 +2992,9 @@ def plot_merged_spectrum_qc(
         filenameTemplate=filenameTemplate,
         fluxCalibrated=fluxCalibrated,
         boxcarExtraction=boxcarExtraction,
+        drawLogPanel=not fluxCalibrated,
     )
+    image_panel = None if image is None else draw_rectified_2d_panel(fig, gs[1, :], image, merged_orders)
 
     bottom_panel = _draw_merged_snr_panel(
         fig=fig,
@@ -2985,16 +3002,17 @@ def plot_merged_spectrum_qc(
         merged_orders=merged_orders,
         qcTable=qcTable,
         arm=arm,
+        row=snrRow,
     )
 
     # SKY PANEL WITH SKY FLUX
-    sky_panel = _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated)
+    sky_panel = _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated, row=skyRow)
 
     if orderJoins:
-        _mark_order_joins(orderJoins, [top_panel, middle_panel, bottom_panel])
+        _mark_order_joins(orderJoins, _drawn([top_panel, log_panel, image_panel, bottom_panel]))
 
-    # PLOT SKY LINES AS VERTICAL LINES ON SKY PANEL
-    _mark_skylines(skylinesDF, [top_panel, middle_panel, bottom_panel, sky_panel], top_panel)
+    # PLOT SKY LINES AS VERTICAL LINES ON SKY PANEL, BUT NOT ON THE 2D IMAGE
+    _mark_skylines(skylinesDF, _drawn([top_panel, log_panel, bottom_panel, sky_panel]), top_panel)
 
     if fluxCalibrated:
         filename = filenameTemplate.replace(".fits", f"_EXTRACTED_MERGED_FLUXCALIBRATED_QC_PLOT{noddingSequence}.pdf")
@@ -3038,7 +3056,14 @@ def plot_merged_spectrum_qc(
     return products, filePath
 
 
-def _draw_merged_flux_panels(fig, gs, merged_orders, arm, filenameTemplate, fluxCalibrated, boxcarExtraction=False):
+def _drawn(panels):
+    """*the panels that were drawn: the list without its ``None`` entries*"""
+    return [panel for panel in panels if panel is not None]
+
+
+def _draw_merged_flux_panels(
+    fig, gs, merged_orders, arm, filenameTemplate, fluxCalibrated, boxcarExtraction=False, drawLogPanel=True
+):
     """*draw the linear-scale and log-scale flux panels of the merged-spectrum QC plot*
 
     **Key Arguments:**
@@ -3050,11 +3075,13 @@ def _draw_merged_flux_panels(fig, gs, merged_orders, arm, filenameTemplate, flux
     - ``filenameTemplate`` -- the product filename the plot title is built from
     - ``fluxCalibrated`` -- is the spectrum flux calibrated?
     - ``boxcarExtraction`` -- title the plot as a robust boxcar extraction instead of an optimal one. Default *False*
+    - ``drawLogPanel`` -- draw the log-scale flux panel in row 1? Default *True*. With *False* nothing is drawn in
+      row 1
 
     **Return:**
 
     - ``top_panel`` -- the linear-scale flux panel
-    - ``middle_panel`` -- the log-scale flux panel
+    - ``middle_panel`` -- the log-scale flux panel, or *None* when ``drawLogPanel`` is *False*
     """
     from astropy.stats import sigma_clip, sigma_clipped_stats
 
@@ -3082,23 +3109,6 @@ def _draw_merged_flux_panels(fig, gs, merged_orders, arm, filenameTemplate, flux
 
     _set_wavelength_xlim(top_panel, merged_orders)
 
-    # MIDDLE PANEL WITH LOG SCALE
-    middle_panel = fig.add_subplot(gs[1, :])
-    if not fluxCalibrated:
-        middle_panel.set_ylabel("flux ($e^{-}$)", fontsize=10)
-    else:
-        middle_panel.set_ylabel("flux (erg s$^{-1}$ cm$^{-2}$ $\\AA^{-1}$)", fontsize=10)
-    middle_panel.set_xlabel("wavelength (nm)", fontsize=10)
-    middle_panel.set_yscale("log")
-
-    middle_panel.plot(
-        merged_orders["WAVE"],
-        merged_orders["FLUX_COUNTS"],
-        linewidth=0.3,
-        color="#dc322f" if not fluxCalibrated else "#2aa198",
-        zorder=1,
-    )
-
     # SIGMA-CLIP THE DATA
     arrayMask = sigma_clip(
         merged_orders["FLUX_COUNTS"],
@@ -3120,6 +3130,42 @@ def _draw_merged_flux_panels(fig, gs, merged_orders, arm, filenameTemplate, flux
 
     top_panel.set_ylim(minFlux, maxFlux)
 
+    if not drawLogPanel:
+        return top_panel, None
+    return top_panel, _draw_log_flux_panel(fig, gs, merged_orders, fluxCalibrated, arrayMask)
+
+
+def _draw_log_flux_panel(fig, gs, merged_orders, fluxCalibrated, arrayMask):
+    """*draw the log-scale flux panel of the merged-spectrum QC plot in row 1*
+
+    **Key Arguments:**
+
+    - ``fig`` -- the QC figure
+    - ``gs`` -- the figure's gridspec
+    - ``merged_orders`` -- the order-merged spectrum
+    - ``fluxCalibrated`` -- is the spectrum flux calibrated?
+    - ``arrayMask`` -- the sigma-clipped flux, which sets the y limits
+
+    **Return:**
+
+    - ``middle_panel`` -- the log-scale flux panel
+    """
+    middle_panel = fig.add_subplot(gs[1, :])
+    if not fluxCalibrated:
+        middle_panel.set_ylabel("flux ($e^{-}$)", fontsize=10)
+    else:
+        middle_panel.set_ylabel("flux (erg s$^{-1}$ cm$^{-2}$ $\\AA^{-1}$)", fontsize=10)
+    middle_panel.set_xlabel("wavelength (nm)", fontsize=10)
+    middle_panel.set_yscale("log")
+
+    middle_panel.plot(
+        merged_orders["WAVE"],
+        merged_orders["FLUX_COUNTS"],
+        linewidth=0.3,
+        color="#dc322f" if not fluxCalibrated else "#2aa198",
+        zorder=1,
+    )
+
     # A LOG AXIS NEEDS A POSITIVE LOWER LIMIT: USE HALF THE SMALLEST POSITIVE FLUX THE SIGMA CLIP KEPT, AND LEAVE THE
     # AXIS TO AUTOSCALE WHEN THERE IS NONE
     positiveFlux = arrayMask.compressed()
@@ -3127,11 +3173,10 @@ def _draw_merged_flux_panels(fig, gs, merged_orders, arm, filenameTemplate, flux
     if positiveFlux.size:
         middle_panel.set_ylim(positiveFlux.min() * 0.5, arrayMask.max() * 2)
     _set_wavelength_xlim(middle_panel, merged_orders)
+    return middle_panel
 
-    return top_panel, middle_panel
 
-
-def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm):
+def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm, row=2):
     """*draw the SNR panel of the merged-spectrum QC plot, annotated with the per-order SNR values*
 
     **Key Arguments:**
@@ -3141,6 +3186,7 @@ def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm):
     - ``merged_orders`` -- the order-merged spectrum
     - ``qcTable`` -- the QC table holding the SNR values to annotate, or *False* for none
     - ``arm`` -- the spectrograph arm, which decides how the orders are labelled and sorted
+    - ``row`` -- the row of ``gs`` to draw in. Default 2
 
     **Return:**
 
@@ -3149,7 +3195,7 @@ def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm):
     from astropy.stats import sigma_clipped_stats
 
     # BOTTOM PANEL WITH LINEAR SCALE FOR SNR
-    bottom_panel = fig.add_subplot(gs[2, :])
+    bottom_panel = fig.add_subplot(gs[row, :])
     bottom_panel.set_ylabel("SNR", fontsize=10)
     bottom_panel.set_xlabel("wavelength (nm)", fontsize=10)
 
@@ -3256,7 +3302,7 @@ def _annotate_snr_values(bottom_panel: "Axes", orderValue: "np.ndarray", snrValu
     )
 
 
-def _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated):
+def _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated, row=3):
     """*add the sky-flux panel to the merged-spectrum QC plot*
 
     **Key Arguments:**
@@ -3265,12 +3311,13 @@ def _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated):
     - ``gs`` -- the figure's grid spec
     - ``merged_orders`` -- the merged spectrum
     - ``fluxCalibrated`` -- whether the spectrum is flux calibrated
+    - ``row`` -- the row of ``gs`` to draw in. Default 3
 
     **Return:**
 
     - ``sky_panel`` -- the new sky panel
     """
-    sky_panel = fig.add_subplot(gs[3, :])
+    sky_panel = fig.add_subplot(gs[row, :])
     sky_panel.set_xlabel("wavelength (nm)", fontsize=10)
 
     sky_panel.set_ylabel("sky flux ($e^{-}$)", fontsize=10)

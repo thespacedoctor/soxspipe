@@ -47,8 +47,8 @@ def _expected_snr_ylim(snr: np.ndarray) -> tuple[float, float]:
 def test_plot_merged_spectrum_qc_figure_layout_size_dpi_and_axis_order(
     tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch, fluxCalibrated: bool
 ) -> None:
-    """The figure is 14x10in at 180dpi with exactly four axes, created in
-    top/middle/bottom(SNR)/sky order."""
+    """The figure is 14x10in at 180dpi, with axes created in top/middle/bottom(SNR)/sky order. A flux-calibrated
+    plot with no 2D spectrum has no middle row, so it has three axes."""
     figures = spy_figures(monkeypatch)
     stub_merged_skylines(monkeypatch)
     merged = synthetic_merged_orders()
@@ -58,9 +58,13 @@ def test_plot_merged_spectrum_qc_figure_layout_size_dpi_and_axis_order(
     figure = figures[-1]
     assert tuple(figure.get_size_inches()) == (14.0, 10.0)
     assert figure.dpi == 180
-    assert len(figure.axes) == 4
-    top, middle, bottom, sky = figure.axes
-    assert middle.get_yscale() == "log"
+    if fluxCalibrated:
+        assert len(figure.axes) == 3
+        top, bottom, sky = figure.axes
+    else:
+        assert len(figure.axes) == 4
+        top, middle, bottom, sky = figure.axes
+        assert middle.get_yscale() == "log"
     assert sky.get_yscale() == "log"
     assert bottom.get_ylabel() == "SNR"
     assert sky.get_ylabel() == "sky flux ($e^{-}$)"
@@ -131,11 +135,15 @@ def test_plot_merged_spectrum_qc_ylim_and_yscale_pin_sigma_clipped_statistics(
 
     call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, fluxCalibrated=fluxCalibrated)
 
-    top, middle, bottom, sky = figures[-1].axes
+    if fluxCalibrated:
+        top, bottom, sky = figures[-1].axes
+    else:
+        top, middle, bottom, sky = figures[-1].axes
     expectedTopYlim, expectedMiddleYlim = _expected_flux_ylims(merged["FLUX_COUNTS"].to_numpy())
     assert top.get_ylim() == pytest.approx(expectedTopYlim, rel=1e-12)
-    assert middle.get_ylim() == pytest.approx(expectedMiddleYlim, rel=1e-12)
-    assert middle.get_yscale() == "log"
+    if not fluxCalibrated:
+        assert middle.get_ylim() == pytest.approx(expectedMiddleYlim, rel=1e-12)
+        assert middle.get_yscale() == "log"
 
     expectedBottomYlim = _expected_snr_ylim(merged["SNR"].to_numpy())
     assert bottom.get_ylim() == pytest.approx(expectedBottomYlim, rel=1e-12)
@@ -186,7 +194,7 @@ def test_plot_merged_spectrum_qc_labels_title_and_line_colours(
 
     call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, fluxCalibrated=fluxCalibrated)
 
-    top, middle, bottom, sky = figures[-1].axes
+    top, *_, bottom, sky = figures[-1].axes
     assert top.get_ylabel() == expectedLabelSuffix
     assert top.get_title() == "Optimally Extracted Order-Merged Object Spectrum (VIS)\nsynthetic"
     assert bottom.get_xlabel() == "wavelength (nm)"
