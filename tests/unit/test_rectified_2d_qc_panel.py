@@ -29,11 +29,14 @@ from soxspipe.commonutils.barycentric_correction import barycentric_correction
 from soxspipe.commonutils.log_wavelength_grid import grid_wavelength
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA
 from soxspipe.commonutils.rectified_2d_qc_panel import (
+    DISPLAY_COLUMNS,
     LOWER_LIMIT_SIGMA,
     UPPER_LIMIT_PERCENTILE,
     asinh_display_limits,
+    bin_columns,
     draw_rectified_2d_panel,
     read_rectified_2d_image,
+    rectified_2d_image,
     usable_rectified_2d_image,
 )
 from soxspipe.commonutils.rectified_spectrum import RectifiedSpectrum
@@ -253,7 +256,7 @@ def test_flux_and_quality_images_are_read_as_written(tmp_path: Path) -> None:
     image = read_rectified_2d_image(path)
 
     # ASSERT
-    assert image.flux == pytest.approx(flux)
+    assert image.flux == pytest.approx(flux, rel=1e-12, abs=0)
     assert np.array_equal(image.qual, qual)
 
 
@@ -286,7 +289,7 @@ def test_limits_are_the_clipped_median_less_one_sigma_and_the_99_5th_percentile(
     # ASSERT
     assert LOWER_LIMIT_SIGMA == 1.0
     assert UPPER_LIMIT_PERCENTILE == 99.5
-    assert limits == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12)
+    assert limits == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
 
 
 def test_limits_ignore_the_no_data_bit_and_cells_that_are_not_finite() -> None:
@@ -305,8 +308,8 @@ def test_limits_ignore_the_no_data_bit_and_cells_that_are_not_finite() -> None:
     limits = asinh_display_limits(flux, qual)
 
     # ASSERT: THE LIMITS ARE THOSE OF THE GOOD VALUES ALONE, AND THE OUTLIERS WOULD HAVE MOVED THEM
-    assert limits == pytest.approx(_expected_limits(flux[isGood]), rel=1e-12)
-    assert _expected_limits(np.nan_to_num(flux, posinf=9.0).ravel()) != pytest.approx(limits, rel=1e-3)
+    assert limits == pytest.approx(_expected_limits(flux[isGood]), rel=1e-12, abs=0)
+    assert _expected_limits(np.nan_to_num(flux, posinf=9.0).ravel()) != pytest.approx(limits, rel=1e-3, abs=0)
 
 
 def test_limits_are_none_when_no_cell_is_good() -> None:
@@ -383,7 +386,7 @@ def test_limits_come_from_the_columns_where_the_1d_snr_is_above_its_median(
     image = usable_rectified_2d_image(path, log, merged)
 
     # ASSERT
-    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, QUIET].ravel()), rel=1e-12)
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, QUIET].ravel()), rel=1e-12, abs=0)
     allCells = _expected_limits(flux.ravel())
     assert image.vmax != pytest.approx(allCells[1], rel=0.1, abs=0)
     assert image.vmin != pytest.approx(allCells[0], rel=0.1, abs=0)
@@ -401,7 +404,7 @@ def test_the_snr_is_interpolated_onto_the_bin_centres_of_the_image(tmp_path: Pat
     image = usable_rectified_2d_image(path, log, merged)
 
     # ASSERT: THE UNSORTED ROWS ARE SORTED, AND THE SNR RISES ALONG THE IMAGE, SO THE RED HALF IS ABOVE THE MEDIAN
-    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, QUIET].ravel()), rel=1e-12)
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, QUIET].ravel()), rel=1e-12, abs=0)
 
 
 @pytest.mark.parametrize("case", ["no SNR column", "SNR not finite", "no table"])
@@ -421,7 +424,7 @@ def test_limits_fall_back_to_all_good_cells_when_the_1d_table_has_no_usable_snr(
     image = usable_rectified_2d_image(path, log, merged)
 
     # ASSERT
-    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12)
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
     assert [level for level, _ in log.messages] == ([] if merged is None else ["debug"])
 
 
@@ -436,7 +439,7 @@ def test_limits_fall_back_to_all_good_cells_when_the_selected_columns_hold_none(
     image = usable_rectified_2d_image(path, log, _merged_with_snr(_snr_high_on_the_quiet_columns()))
 
     # ASSERT
-    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, NOISY].ravel()), rel=1e-12)
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, NOISY].ravel()), rel=1e-12, abs=0)
     assert [level for level, _ in log.messages] == ["debug"]
     assert "all good cells" in log.messages[0][1]
 
@@ -452,6 +455,193 @@ def test_a_flat_image_stays_unusable_with_a_1d_table(tmp_path: Path, log: object
     assert image is None
 
 
+def _small_image(rows: int = 3, columns: int = 7) -> rectified_2d_image:
+    """Return a hand-made image with bad cells: NO_DATA with a huge value, NaN, and a block with no good cell."""
+    flux = np.arange(1.0, rows * columns + 1).reshape(rows, columns)
+    qual = np.zeros((rows, columns), dtype=np.int64)
+    flux[0, 1], qual[0, 1] = 1.0e9, QUAL_NO_DATA
+    flux[0, 2] = np.nan
+    flux[1, 3:6], qual[1, 3:6] = 5.0e8, QUAL_NO_DATA
+    qual[2, 0] = QUAL_MASKED_PIXEL
+    return rectified_2d_image(
+        waveEdges=np.linspace(500.0, 507.0, columns + 1),
+        slitEdges=np.linspace(-1.5, 1.5, rows + 1),
+        flux=flux,
+        qual=qual,
+        isCalibrated=True,
+    )
+
+
+def test_binned_cells_are_the_mean_of_the_good_cells_of_their_block() -> None:
+    # ARRANGE
+    image = _small_image()
+
+    # ACT
+    binned = bin_columns(image, 3)
+
+    # ASSERT: BLOCKS OF 3, 3 AND 1 COLUMNS, WORKED OUT CELL BY CELL
+    expected = np.zeros((3, 3))
+    for row in range(3):
+        for block, (first, last) in enumerate([(0, 3), (3, 6), (6, 7)]):
+            good = [
+                image.flux[row, column]
+                for column in range(first, last)
+                if np.isfinite(image.flux[row, column]) and not image.qual[row, column] & QUAL_NO_DATA
+            ]
+            expected[row, block] = np.mean(good) if good else 0.0
+    assert binned.flux == pytest.approx(expected, rel=1e-12)
+    assert binned.flux[0, 0] == pytest.approx(1.0)
+
+
+def test_a_block_with_no_good_cell_becomes_a_no_data_cell_of_flux_zero() -> None:
+    # ARRANGE
+    image = _small_image()
+
+    # ACT
+    binned = bin_columns(image, 3)
+
+    # ASSERT: ONLY ROW 1, BLOCK 1 HAS NO GOOD CELL, AND THE OTHER BITS OF QUAL ARE NOT KEPT
+    expected = np.zeros((3, 3), dtype=np.int64)
+    expected[1, 1] = QUAL_NO_DATA
+    assert np.array_equal(binned.qual, expected)
+    assert binned.flux[1, 1] == 0.0
+
+
+def test_binned_edges_keep_the_first_and_final_edge_and_the_partial_last_block() -> None:
+    # ARRANGE
+    image = _small_image()
+
+    # ACT
+    binned = bin_columns(image, 3)
+
+    # ASSERT: 7 COLUMNS IN BLOCKS OF 3 GIVE 3 BLOCKS AND 4 EDGES. THE LAST BLOCK IS ONE COLUMN WIDE
+    assert binned.waveEdges == pytest.approx([image.waveEdges[0], image.waveEdges[3], image.waveEdges[6], 507.0])
+    assert binned.slitEdges == pytest.approx(image.slitEdges)
+    assert binned.flux.shape == binned.qual.shape == (3, 3)
+
+
+def test_binning_whole_blocks_ends_on_the_final_edge() -> None:
+    # ARRANGE
+    image = _small_image(columns=6)
+
+    # ACT
+    binned = bin_columns(image, 3)
+
+    # ASSERT
+    assert binned.waveEdges == pytest.approx([image.waveEdges[0], image.waveEdges[3], image.waveEdges[6]])
+    assert binned.flux.shape == (3, 2)
+
+
+def test_binning_by_a_factor_of_one_returns_the_image_unchanged() -> None:
+    # ARRANGE
+    image = _small_image()
+
+    # ACT
+    binned = bin_columns(image, 1)
+
+    # ASSERT: THE BAD CELLS KEEP THEIR VALUES, SO NOTHING WAS AVERAGED
+    assert binned is image
+    assert np.isnan(binned.flux[0, 2])
+    assert binned.flux[0, 1] == 1.0e9
+
+
+def test_binning_returns_a_new_read_only_image_and_leaves_the_input_alone() -> None:
+    # ARRANGE
+    image = _small_image()
+    fluxBefore = image.flux.copy()
+
+    # ACT
+    binned = bin_columns(image, 2)
+
+    # ASSERT
+    assert binned is not image
+    assert np.array_equal(image.flux, fluxBefore, equal_nan=True)
+    for array in (binned.flux, binned.qual, binned.waveEdges, binned.slitEdges):
+        assert not array.flags.writeable
+    assert binned.isCalibrated is image.isCalibrated
+
+
+def test_binning_a_faint_trace_raises_its_signal_to_noise_by_the_square_root_of_the_factor() -> None:
+    # ARRANGE: A FAINT TRACE IN THE MIDDLE ROW OF A NOISY IMAGE
+    rng = np.random.default_rng(5)
+    rows, columns, factor, amplitude, sigma = 9, 2400, 4, 0.3, 1.0
+    flux = rng.normal(0.0, sigma, (rows, columns))
+    flux[4] += amplitude
+    image = rectified_2d_image(
+        waveEdges=np.linspace(500.0, 600.0, columns + 1),
+        slitEdges=np.linspace(-1.0, 1.0, rows + 1),
+        flux=flux,
+        qual=np.zeros((rows, columns), dtype=np.int64),
+        isCalibrated=True,
+    )
+
+    # ACT
+    binned = bin_columns(image, factor)
+
+    # ASSERT
+    def signal_to_noise(frame: np.ndarray) -> float:
+        return frame[4].mean() / np.delete(frame, 4, axis=0).std()
+
+    assert signal_to_noise(binned.flux) / signal_to_noise(image.flux) == pytest.approx(np.sqrt(factor), rel=0.1)
+
+
+def test_a_wide_file_is_binned_to_at_most_the_display_columns_before_the_limits(tmp_path: Path, log: object) -> None:
+    # ARRANGE: AN EVEN NUMBER OF COLUMNS, 2 PER BIN, SO THE EXPECTED BINS FOLLOW FROM A RESHAPE
+    columns = 2 * DISPLAY_COLUMNS
+    rng = np.random.default_rng(3)
+    flux = 1.0e-17 * rng.normal(0.0, 1.0, (SLIT_ROWS, columns))
+    flux[SLIT_ROWS // 2] += 2.0e-17
+    path = _write_2d(tmp_path / "files", flux=flux)
+    unbinned = read_rectified_2d_image(path)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log)
+
+    # ASSERT
+    expected = flux.reshape(SLIT_ROWS, DISPLAY_COLUMNS, 2).mean(axis=2)
+    assert image.flux.shape == (SLIT_ROWS, DISPLAY_COLUMNS)
+    assert image.flux == pytest.approx(expected, rel=1e-9, abs=0)
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(expected.ravel()), rel=1e-9, abs=0)
+    assert image.waveEdges[0] == unbinned.waveEdges[0]
+    assert image.waveEdges[-1] == unbinned.waveEdges[-1]
+
+
+def test_the_trace_columns_are_chosen_on_the_bin_centres_of_the_binned_image(tmp_path: Path, log: object) -> None:
+    # ARRANGE: TWO ROWS OF THE 1D TABLE, LOW SNR AT THE BLUE END AND HIGH AT THE RED END, ON A WIDE FILE
+    columns = 2 * DISPLAY_COLUMNS
+    rng = np.random.default_rng(4)
+    flux = 1.0e-17 * rng.normal(0.0, 1.0, (SLIT_ROWS, columns))
+    flux[:, : columns // 2] *= 50.0
+    path = _write_2d(tmp_path / "files", flux=flux)
+    edges = read_rectified_2d_image(path).waveEdges
+    merged = pd.DataFrame({"WAVE": [edges[0], edges[-1]], "SNR": [1.0, 100.0]})
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, merged)
+
+    # ASSERT: THE RED HALF IS ABOVE THE MEDIAN SNR, AND THAT HALF OF THE BINNED IMAGE SETS THE LIMITS
+    binned = flux.reshape(SLIT_ROWS, DISPLAY_COLUMNS, 2).mean(axis=2)
+    assert (image.vmin, image.vmax) == pytest.approx(
+        _expected_limits(binned[:, DISPLAY_COLUMNS // 2 :].ravel()), rel=1e-9, abs=0
+    )
+
+
+def test_the_x_limits_of_a_binned_image_panel_equal_those_of_the_linear_flux_panel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    path = _write_2d(tmp_path / "files", flux=1.0e-17 * np.random.default_rng(2).normal(size=(SLIT_ROWS, 3300)))
+
+    # ACT
+    figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
+
+    # ASSERT
+    mesh = next(artist for artist in figure.axes[1].collections if isinstance(artist, QuadMesh))
+    # 3300 COLUMNS ARE OVER DISPLAY_COLUMNS, SO TWO ARE AVERAGED INTO ONE
+    assert mesh.get_array().shape == (SLIT_ROWS, 1650)
+    assert figure.axes[1].get_xlim() == pytest.approx(figure.axes[0].get_xlim(), rel=1e-12)
+
+
 def test_usable_image_carries_the_limits_it_was_judged_with_and_is_read_only(tmp_path: Path, log: object) -> None:
     # ARRANGE
     flux = _flux_image()
@@ -461,7 +651,7 @@ def test_usable_image_carries_the_limits_it_was_judged_with_and_is_read_only(tmp
     image = usable_rectified_2d_image(path, log)
 
     # ASSERT
-    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12)
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
     for array in (image.flux, image.qual, image.waveEdges, image.slitEdges):
         assert not array.flags.writeable
 
@@ -569,7 +759,9 @@ def test_panel_draws_one_masked_asinh_image_with_a_slit_label(tmp_path: Path, lo
     meshes = [artist for artist in panel.collections if isinstance(artist, QuadMesh)]
     assert len(meshes) == 1
     assert panel.get_ylabel() == SLIT_LABEL
-    assert (meshes[0].norm.vmin, meshes[0].norm.vmax) == pytest.approx(_expected_limits(flux.ravel()[1:]), rel=1e-12)
+    assert (meshes[0].norm.vmin, meshes[0].norm.vmax) == pytest.approx(
+        _expected_limits(flux.ravel()[1:]), rel=1e-12, abs=0
+    )
     assert np.ma.getmaskarray(meshes[0].get_array())[0, 0]
     assert meshes[0].get_rasterized()
     assert panel.texts[0].get_text() == "sky-subtracted, flux calibrated (asinh)"

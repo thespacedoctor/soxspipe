@@ -15,6 +15,11 @@ wavelengths of the image, is above its median. ``asinh_display_limits`` takes it
 those columns. A 1D table with no usable SNR, or columns with no good cell or no range of flux, give the limits of all
 the good cells instead, and the debug log says so.
 
+A NIR 2D file has about 21000 columns and the panel is about 2500 pixels wide, so the renderer would subsample the
+columns and alias a faint trace. ``usable_rectified_2d_image`` first averages the columns down to ``DISPLAY_COLUMNS`` at
+most (``bin_columns``), and the trace columns, the limits and the drawn image all use the binned image. The 2D file
+is not changed: the binning is for display only.
+
 Author
 : David Young
 
@@ -24,6 +29,7 @@ Date Created
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -46,6 +52,9 @@ if TYPE_CHECKING:
 # THE LOWER DISPLAY LIMIT IS THE SIGMA-CLIPPED MEDIAN OF THE GOOD CELLS LESS THIS MANY SIGMA. THE UPPER LIMIT IS THIS
 # PERCENTILE OF THE GOOD CELLS
 LOWER_LIMIT_SIGMA = 1.0
+# THE COLUMNS THE PANEL SHOWS AT MOST: THE FIGURE IS 14 IN WIDE AT 180 DPI, 2520 PX, SO MORE COLUMNS THAN THIS ARE
+# SUBSAMPLED BY THE RENDERER, WHICH ALIASES A FAINT TRACE
+DISPLAY_COLUMNS = 2500
 UPPER_LIMIT_PERCENTILE = 99.5
 # THE LIMITS OF A FLAT IMAGE DIFFER BY ROUNDING ALONE. A RANGE UNDER THIS FRACTION OF THE LARGER LIMIT IS NO RANGE
 FLAT_RANGE_FRACTION = 1e-9
@@ -205,6 +214,55 @@ def read_rectified_2d_image(path: str | os.PathLike[str]) -> rectified_2d_image:
         )
 
 
+def bin_columns(image: rectified_2d_image, factor: int) -> rectified_2d_image:
+    """*average each block of ``factor`` wavelength columns into one, for display*
+
+    Each binned cell is the mean of the good cells (finite flux, ``QUAL_NO_DATA`` clear) of its block in the same slit
+    row. A binned cell with no good cell has flux 0 and ``QUAL_NO_DATA``. No other ``QUAL`` bit is kept, because only
+    ``QUAL_NO_DATA`` matters for display. The last block holds the remaining columns when ``factor`` does not divide
+    their number. The wavelength edges are those of the first column of each block and the final edge of the image,
+    so the last block keeps its true right edge. The slit edges and ``isCalibrated`` are kept.
+
+    **Key Arguments:**
+
+    - ``image`` -- the image, which is not changed
+    - ``factor`` -- the number of consecutive columns in a block. A factor of 1 returns ``image`` itself
+
+    **Return:**
+
+    - ``binned`` -- a new read-only image with no display limits, or ``image`` when ``factor`` is 1
+
+    **Raises:**
+
+    - ``ValueError`` -- if ``factor`` is less than 1
+    """
+    if factor < 1:
+        raise ValueError(f"The binning factor needs to be 1 or more, got {factor!r}.")
+    if factor == 1:
+        return image
+    rows, columns = image.flux.shape
+    blocks = math.ceil(columns / factor)
+    padding = blocks * factor - columns
+    isGood = np.pad(_good_cells(image.flux, image.qual), ((0, 0), (0, padding)), constant_values=False)
+    flux = np.pad(np.where(isGood[:, :columns], image.flux, 0.0), ((0, 0), (0, padding)), constant_values=0.0)
+    counts = isGood.reshape(rows, blocks, factor).sum(axis=2)
+    sums = flux.reshape(rows, blocks, factor).sum(axis=2)
+    isEmpty = counts == 0
+    edgeIndex = np.append(np.arange(0, columns, factor), columns)
+    return rectified_2d_image(
+        waveEdges=_read_only(image.waveEdges[edgeIndex]),
+        slitEdges=_read_only(image.slitEdges.copy()),
+        flux=_read_only(np.where(isEmpty, 0.0, sums / np.maximum(counts, 1))),
+        qual=_read_only(np.where(isEmpty, QUAL_NO_DATA, 0).astype(np.int64)),
+        isCalibrated=image.isCalibrated,
+    )
+
+
+def _display_factor(columns: int) -> int:
+    """*the number of columns to average into one so the image has at most ``DISPLAY_COLUMNS`` columns*"""
+    return max(1, math.ceil(columns / DISPLAY_COLUMNS))
+
+
 def _good_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[np.bool_]:
     """*the cells with finite flux and the ``QUAL_NO_DATA`` bit clear*"""
     return np.isfinite(flux) & ((np.asarray(qual, dtype=np.int64) & QUAL_NO_DATA) == 0)
@@ -309,6 +367,7 @@ def _read_or_explain(
         return None, "the recipe wrote no 2D file"
     try:
         image = read_rectified_2d_image(path)
+        image = bin_columns(image, _display_factor(image.flux.shape[1]))
         limits = _stretch_limits(image, merged_orders, log)
     except (OSError, KeyError, ValueError, TypeError, ZeroDivisionError) as error:
         return None, f"the 2D file {path} cannot be read ({type(error).__name__}: {error})"
@@ -333,7 +392,8 @@ def usable_rectified_2d_image(
 
     **Return:**
 
-    - ``image`` -- the flux-calibrated image, with ``vmin`` and ``vmax`` set, or *None* when the path is *None*, the
+    - ``image`` -- the flux-calibrated image, with ``vmin`` and ``vmax`` set and its columns averaged to at most
+      ``DISPLAY_COLUMNS`` (see ``bin_columns``), or *None* when the path is *None*, the
       file is missing, unreadable or malformed (see ``read_rectified_2d_image``), its ``BUNIT`` is not the calibrated
       unit, no cell is good, or the good cells are flat. A flat image gives no stretch, so it counts as unusable on
       purpose
