@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 from astropy.modeling import fitting
 
+from soxspipe.commonutils.toolkit import least_squares_fit_converged, least_squares_fit_tally
 from tests.unit.test_arc_line_resolution_fit import _gaussian_cut, _resolution_mapper
 from tests.unit.test_continuum_detection import _detector
 
@@ -24,19 +25,28 @@ CONVERGED_CODES = [1, 2, 3, 4]
 NON_CONVERGED_CODES = [0, 5, 6, 7, 8]
 
 
-def _install_fitter_reporting(monkeypatch: pytest.MonkeyPatch, ierr: int) -> list[float]:
-    """Replace `LevMarLSQFitter` with a real fitter that reports ``ierr``; return the list of fitted means."""
+def _install_fitter_reporting(
+    monkeypatch: pytest.MonkeyPatch, ierr: int, raiseOnCall: int | None = None
+) -> list[float]:
+    """Replace `LevMarLSQFitter` with a real fitter that reports ``ierr``; return the list of fitted means.
+
+    With ``raiseOnCall`` set, that call (counted from 1) raises ``RuntimeError`` instead of fitting.
+    """
     calls: list[float] = []
+    attempts: list[int] = []
     realFitter = fitting.LevMarLSQFitter
 
-    class ReportingFitter(realFitter):
-        def __call__(self, *args, **kwargs):
+    class reporting_fitter(realFitter):
+        def __call__(self, *args: object, **kwargs: object) -> object:
+            attempts.append(1)
+            if len(attempts) == raiseOnCall:
+                raise RuntimeError("fit failed")
             model = super().__call__(*args, **kwargs)
             self.fit_info["ierr"] = ierr
             calls.append(float(model.mean.value))
             return model
 
-    monkeypatch.setattr(fitting, "LevMarLSQFitter", ReportingFitter)
+    monkeypatch.setattr(fitting, "LevMarLSQFitter", reporting_fitter)
     return calls
 
 
@@ -60,8 +70,6 @@ def _slice_detector(log: object, monkeypatch: pytest.MonkeyPatch, nSlices: int) 
 @pytest.mark.parametrize("ierr", CONVERGED_CODES)
 def test_least_squares_fit_converged_accepts_the_converged_codes(ierr: int) -> None:
     # ARRANGE
-    from soxspipe.commonutils.toolkit import least_squares_fit_converged
-
     fitter = fitting.LevMarLSQFitter()
     fitter.fit_info["ierr"] = ierr
 
@@ -72,8 +80,6 @@ def test_least_squares_fit_converged_accepts_the_converged_codes(ierr: int) -> N
 @pytest.mark.parametrize("ierr", NON_CONVERGED_CODES + [None])
 def test_least_squares_fit_converged_rejects_other_codes(ierr: int | None) -> None:
     # ARRANGE
-    from soxspipe.commonutils.toolkit import least_squares_fit_converged
-
     fitter = fitting.LevMarLSQFitter()
     fitter.fit_info["ierr"] = ierr
 
@@ -83,12 +89,27 @@ def test_least_squares_fit_converged_rejects_other_codes(ierr: int | None) -> No
 
 def test_least_squares_fit_converged_rejects_a_fitter_without_fit_info() -> None:
     # ARRANGE
-    from soxspipe.commonutils.toolkit import least_squares_fit_converged
-
     fitter = object()
 
     # ACT / ASSERT
     assert least_squares_fit_converged(fitter) is False
+
+
+def test_the_fit_tally_counts_fits_run_and_fits_that_did_not_converge() -> None:
+    # ARRANGE
+    tally = least_squares_fit_tally()
+    fitter = fitting.LevMarLSQFitter()
+
+    # ACT
+    verdicts = []
+    for ierr in (1, 5, 4, 8):
+        fitter.fit_info["ierr"] = ierr
+        verdicts.append(tally.record(fitter))
+
+    # ASSERT
+    assert verdicts == [True, False, True, False]
+    assert (tally.fits, tally.nonConverged) == (4, 2)
+    assert tally.summary("site") == "site: 2 of 4 Gaussian fits did not converge and were rejected"
 
 
 @pytest.mark.parametrize("ierr", [5, 8])
@@ -140,8 +161,21 @@ def test_the_continuum_slice_fit_logs_the_non_converged_count_once(
     # ASSERT
     assert len(calls) == 3
     notes = [m for level, m in log.messages if level == "debug" and "did not converge" in m]
-    assert len(notes) == 1
-    assert "3 of 3" in notes[0]
+    assert notes == ["fit_1d_gaussian_to_slices: 3 of 3 Gaussian fits did not converge and were rejected"]
+
+
+def test_the_continuum_slice_count_leaves_out_a_fit_that_raised(log: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    # ARRANGE: THE SECOND OF THREE FITS RAISES, SO ONLY TWO FITS RAN
+    calls = _install_fitter_reporting(monkeypatch, 5, raiseOnCall=2)
+    detector, pixels = _slice_detector(log, monkeypatch, nSlices=3)
+
+    # ACT
+    detector.fit_1d_gaussian_to_slices(pixels, sliceLength=21)
+
+    # ASSERT
+    assert len(calls) == 2
+    notes = [m for level, m in log.messages if level == "debug" and "did not converge" in m]
+    assert notes == ["fit_1d_gaussian_to_slices: 2 of 2 Gaussian fits did not converge and were rejected"]
 
 
 @pytest.mark.parametrize("ierr", [5, 8])
@@ -191,5 +225,20 @@ def test_the_slit_resolution_measurement_logs_the_non_converged_count_once(
     assert len(calls) == 2
     assert resolutions.isna().all().all()
     notes = [m for level, m in log.messages if level == "debug" and "did not converge" in m]
-    assert len(notes) == 1
-    assert "2 of 2" in notes[0]
+    assert notes == ["_measure_slit_resolutions: 2 of 2 Gaussian fits did not converge and were rejected"]
+
+
+def test_the_slit_resolution_count_leaves_out_a_fit_that_raised(log: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    # ARRANGE: THREE LINES, BUT THE SECOND FIT RAISES, SO ONLY TWO FITS RAN
+    calls = _install_fitter_reporting(monkeypatch, 5, raiseOnCall=2)
+    mapper, row = _resolution_mapper(log, _gaussian_cut(1.5))
+    table = pd.DataFrame([row, row, row])
+
+    # ACT
+    resolutions = mapper._measure_slit_resolutions(table)
+
+    # ASSERT
+    assert len(calls) == 2
+    assert resolutions.isna().all().all()
+    notes = [m for level, m in log.messages if level == "debug" and "did not converge" in m]
+    assert notes == ["_measure_slit_resolutions: 2 of 2 Gaussian fits did not converge and were rejected"]

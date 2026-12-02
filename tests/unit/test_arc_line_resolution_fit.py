@@ -81,15 +81,15 @@ def test_a_fit_whose_width_cannot_be_read_returns_no_resolution(log: object, mon
     brokenModel = SimpleNamespace(stddev=SimpleNamespace(value="not a number"))
     calls = []
 
-    class ConvergedFitter:
+    class converged_fitter:
         # A CONVERGED EXIT CODE, SO IT IS THE UNREADABLE WIDTH THAT REJECTS THE LINE (DY-2410)
         fit_info = {"ierr": 1}
 
-        def __call__(self, *args):
+        def __call__(self, *args: object) -> SimpleNamespace:
             calls.append(args)
             return brokenModel
 
-    monkeypatch.setattr(fitting, "LevMarLSQFitter", ConvergedFitter)
+    monkeypatch.setattr(fitting, "LevMarLSQFitter", converged_fitter)
 
     # ACT
     result = mapper._calculate_resolution_on_slit(row)

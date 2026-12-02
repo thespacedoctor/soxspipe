@@ -4143,6 +4143,51 @@ def least_squares_fit_converged(fitter: object) -> bool:
     return fitInfo.get("ierr") in LEAST_SQUARES_CONVERGED_CODES
 
 
+class least_squares_fit_tally:
+    """*count the least-squares fits a loop ran, and those it rejected because they did not converge*
+
+    Make one tally per loop, call ``record`` right after each fit that returned, and log ``summary`` once after the
+    loop. A fit that raised never reaches ``record``, so it is not counted.
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import least_squares_fit_tally
+    tally = least_squares_fit_tally()
+    for x, y in data:
+        g = fit_g(g_init, x, y)
+        if not tally.record(fit_g):
+            continue
+    log.debug(tally.summary("my_loop"))
+    ```
+    """
+
+    def __init__(self) -> None:
+        self.fits = 0
+        self.nonConverged = 0
+
+    def record(self, fitter: object) -> bool:
+        """*count one fit that ran and return True when it converged*
+
+        **Key Arguments:**
+
+        - ``fitter`` -- the fitter that ran the fit
+
+        **Return:**
+
+        - ``converged`` -- True when the fit converged; a False fit is counted as rejected
+        """
+        self.fits += 1
+        converged = least_squares_fit_converged(fitter)
+        if not converged:
+            self.nonConverged += 1
+        return converged
+
+    def summary(self, site: str) -> str:
+        """*return the one-line debug summary of the tally for the loop named ``site``*"""
+        return f"{site}: {self.nonConverged} of {self.fits} Gaussian fits did not converge and were rejected"
+
+
 def ignore_astropy_covariance_scaling_overflow() -> None:
     """*add a filter for the overflow astropy's non-linear fitters raise while they scale a covariance no caller reads*
 
