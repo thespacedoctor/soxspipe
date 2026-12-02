@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.join_arm_status import arm_qc_table, database_failure
 from soxspipe.commonutils.join_inputs import load_arm, read_join_sof
-from soxspipe.commonutils.join_product_rows import remove_orphan_products, set_product_rows
+from soxspipe.commonutils.join_product_rows import reduced_folders, remove_orphan_products, set_product_rows
 from soxspipe.commonutils.join_products import build_products
 from soxspipe.commonutils.join_settings import read_join_settings
 from soxspipe.commonutils.join_spectra import NIR_ARM, VIS_ARM
@@ -36,7 +36,7 @@ from soxspipe.commonutils.phase3_product_writer import (
 )
 from soxspipe.commonutils.phase3_rectified_files import RectifiedFilesError, find_rectified_sources
 from soxspipe.commonutils.spectrum_names import mode_from_join_sof_name, preview_file_name
-from soxspipe.commonutils.workspace_paths import expand_workspace_root
+from soxspipe.commonutils.workspace_paths import expand_workspace_root, path_within
 
 from .base_recipe import base_recipe
 
@@ -224,6 +224,15 @@ class soxs_join(base_recipe):
             )
         return sources
 
+    def _check_product_folder(self) -> None:
+        """*raise a* ``RectifiedFilesError`` *unless the product folder, links resolved, is below a reduced folder*"""
+        owners = reduced_folders(self.workspaceRootPath, self.currentSession)
+        if path_within(self.productDir, owners) is None:
+            raise RectifiedFilesError(
+                f"The product folder {self.productDir} does not lie below a reduced folder of the workspace, "
+                "so the product and its 2D files are not written."
+            )
+
     def _write_products(
         self,
         products: Sequence[phase3_product],
@@ -232,8 +241,10 @@ class soxs_join(base_recipe):
     ) -> list[Path]:
         """*write each product with its 2D files, check it, and rename the ones the checker fails* ``_FAILED``
 
-        The 2D files of every product are found first, so a missing one fails the SOF before any product is written.
+        The folder of the products must lie below a ``reduced`` folder of the workspace, and the 2D files of every
+        product are found first, so a folder outside it or a missing file fails the SOF before any product is written.
         """
+        self._check_product_folder()
         sourcesByProduct = [self._rectified_sources(conn, product, armsByName) for product in products]
         paths: list[Path] = []
         failures: list[str] = []

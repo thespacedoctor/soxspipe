@@ -108,6 +108,28 @@ def _retired_phase3_rows(conn: sqlite3.Connection, keepName: str) -> list[tuple[
     return [row for row in rows if row[1] != keepName]
 
 
+def reduced_folders(rootDir: str, session: str | None) -> list[Path]:
+    """*the ``reduced`` folders of a workspace that own its products: its own and the one of the session*
+
+    **Key Arguments:**
+
+    - ``rootDir`` -- the workspace root
+    - ``session`` -- the name of the session, or *None* for no session folder
+
+    **Return:**
+
+    - ``folders`` -- the folders, to give to ``workspace_paths.path_within``
+
+    **Usage:**
+
+    ```python
+    owner = path_within(self.productDir, reduced_folders(self.workspaceRootPath, self.currentSession))
+    ```
+    """
+    root = Path(expand_workspace_root(rootDir))
+    return [root / "reduced", *([root / "sessions" / session / "reduced"] if session else [])]
+
+
 def owned_product_path(filepath: str, file: str, rootDir: str, session: str | None) -> Path | None:
     """*the resolved path of a product row, or* None *when the database row cannot be trusted*
 
@@ -133,8 +155,7 @@ def owned_product_path(filepath: str, file: str, rootDir: str, session: str | No
     """
     if os.path.isabs(filepath) or ".." in Path(filepath).parts:
         return None
-    root = Path(expand_workspace_root(rootDir))
-    owners = [root / "reduced", *([root / "sessions" / session / "reduced"] if session else [])]
+    owners = reduced_folders(rootDir, session)
     path = path_within(path_under_root(session_reduced_path(filepath, session), rootDir), owners)
     return path if path is not None and path.name == file else None
 

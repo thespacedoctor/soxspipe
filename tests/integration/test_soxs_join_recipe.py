@@ -502,3 +502,20 @@ def test_a_workspace_with_no_database_fails_the_sof_because_the_2d_files_cannot_
     with pytest.raises(RectifiedFilesError, match="no database"):
         _run(log, workspace, arms=("VIS",))
     assert _products(workspace) == []
+
+
+def test_a_product_folder_that_leads_outside_the_reduced_folder_fails_the_sof_and_writes_no_file(
+    log: Any, workspace: Path, tmp_path: Path
+) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    folder = workspace / "sessions" / SESSION / NIGHT_FOLDER / "soxs-join"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.symlink_to(outside)
+
+    # ACT / ASSERT
+    with pytest.raises(RectifiedFilesError, match="reduced folder"):
+        _run(log, workspace, arms=("VIS",))
+    assert list(outside.iterdir()) == []

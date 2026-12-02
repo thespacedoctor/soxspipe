@@ -364,7 +364,7 @@ def test_a_failed_write_deletes_the_new_2d_files_and_leaves_no_temporary_file(
     assert list((tmp_path / "out").iterdir()) == []
 
 
-def test_a_failed_replace_keeps_the_bytes_of_the_product_and_of_every_2d_file_it_failed_to_replace(
+def test_a_failed_replace_keeps_the_bytes_of_the_product_its_preview_and_every_2d_file_it_failed_to_replace(
     tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
@@ -374,6 +374,7 @@ def test_a_failed_replace_keeps_the_bytes_of_the_product_and_of_every_2d_file_it
     before = _folder_bytes(existing.parent)
     for source in sources:
         rectified_2d_file(source.path, "NIR", source.isSkySubtracted)
+    product.header["OBJECT"] = "ANOTHER TARGET"
 
     def fail(**_: object) -> None:
         raise OSError("disk full")
@@ -453,3 +454,38 @@ def test_a_joined_product_with_2d_files_and_no_nir_scale_row_is_refused_before_a
     with pytest.raises(ValueError, match="NIR SCALE"):
         _write_with_2d(product, tmp_path, log, sources)
     assert not (tmp_path / "out").exists() or list((tmp_path / "out").iterdir()) == []
+
+
+def test_an_interrupt_during_the_write_leaves_no_new_file_and_no_temporary_file(
+    tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    sources = _rectified_sources(tmp_path, ("VIS",))
+
+    def interrupt(**_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("soxspipe.commonutils.phase3_product_writer.write_fits_table_to_disk", interrupt)
+
+    # ACT / ASSERT
+    with pytest.raises(KeyboardInterrupt):
+        _write_with_2d(product, tmp_path, log, sources)
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_a_failed_staging_of_a_replacement_keeps_the_old_preview(
+    tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    sources = _rectified_sources(tmp_path, ("VIS",))
+    existing = _write_with_2d(product, tmp_path, log, sources)
+    before = _folder_bytes(existing.parent)
+    product.header["OBJECT"] = "ANOTHER TARGET"
+    sources[1].path.write_bytes(b"not a FITS file")
+
+    # ACT / ASSERT
+    with pytest.raises(OSError):
+        _write_with_2d(product, tmp_path, log, sources)
+    assert _folder_bytes(existing.parent) == before

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -157,6 +158,17 @@ def test_a_2d_row_that_leaves_the_workspace_reduced_folder_or_is_a_link_is_an_er
 
     # ACT / ASSERT
     with pytest.raises(RectifiedFilesError, match="not a safe path"):
+        _find(conn, tmp_path)
+
+
+def test_two_rows_for_one_required_2d_file_are_an_error(tmp_path: Path, conn: sqlite3.Connection) -> None:
+    # ARRANGE
+    _arm_files(conn, tmp_path)
+    name = "20260102T030405_VIS_STARE_OBJ_TARGET_2D.fits"
+    _row(conn, "stare_obj", name, "SCI_SLIT_FLUX_2D_VIS")
+
+    # ACT / ASSERT
+    with pytest.raises(RectifiedFilesError, match="2 product rows.*SCI_SLIT_FLUX_2D_VIS"):
         _find(conn, tmp_path)
 
 
@@ -314,3 +326,28 @@ def test_a_committed_file_replaces_the_file_of_the_product_being_replaced(tmp_pa
 
     # ASSERT
     assert fits.getdata(target / f"{STEM}_2D.fits", "FLUX")[1, 1] == pytest.approx(VIS_FLUX)
+
+
+def test_a_staged_name_that_is_taken_is_not_deleted_when_staging_fails(
+    tmp_path: Path, target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    monkeypatch.setattr("soxspipe.commonutils.phase3_rectified_files.uuid.uuid4", lambda: SimpleNamespace(hex="a" * 32))
+    unrelated = target / f".{STEM}_2D.fits.{'a' * 32}.staged"
+    unrelated.write_bytes(b"a hidden file of someone else")
+
+    # ACT / ASSERT
+    with pytest.raises(FileExistsError):
+        stage_rectified_files(_sources(tmp_path, ("VIS",)), target, STEM)
+    assert unrelated.read_bytes() == b"a hidden file of someone else"
+
+
+def test_a_source_that_cannot_be_read_leaves_no_staged_file(tmp_path: Path, target: Path) -> None:
+    # ARRANGE
+    sources = _sources(tmp_path, ("VIS",))
+    sources[1].path.write_bytes(b"not a FITS file")
+
+    # ACT / ASSERT
+    with pytest.raises(OSError):
+        stage_rectified_files(sources, target, STEM)
+    assert list(target.iterdir()) == []

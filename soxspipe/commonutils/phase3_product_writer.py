@@ -99,6 +99,14 @@ def _set_association_cards(header: Header, preview: preview_file, staged: Sequen
         set_header_card(header, f"ASSOC{index}", file.category, None)
 
 
+def _restore_preview(path: Path, previous: bytes | None) -> None:
+    """*put back the preview that a failed write replaced, or delete the one it made when there was none*"""
+    if previous is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_bytes(previous)
+
+
 def write_phase3_product(
     product: phase3_product,
     directory: str | Path,
@@ -130,7 +138,8 @@ def write_phase3_product(
     - ``Phase3CollisionError`` -- if the file already exists with a different ``PROV1``. Nothing is written
     - ``ValueError`` -- if a header value is over 68 characters, or the preview cannot be drawn, or a joined product
       has 2D files and no ``NIR SCALE`` row
-    - Any failed write, an ``OSError`` too, deletes a new preview and new 2D copies again and is raised unchanged
+    - Any failed write, an ``OSError`` or an interrupt too, puts back the old preview or deletes a new one, deletes new
+      2D copies and temporary files, and is raised unchanged
 
     **Usage:**
 
@@ -146,10 +155,12 @@ def write_phase3_product(
     header = product.header.copy()
     isJoined = bool(rectified) and len(product.arms) >= JOINED_ARM_COUNT
     nirScale = _nir_scale(product) if isJoined else None
-    preview = write_preview_png(product.projection, target, header)
+    previewPath = target.with_name(preview_file_name(target.stem))
+    previousPreview = previewPath.read_bytes() if previewPath.is_file() else None
     staged: list[staged_file] = []
     try:
         staged = stage_rectified_files(rectified, directory, target.stem, isJoined, nirScale, mayReplace=not isNew)
+        preview = write_preview_png(product.projection, target, header)
         _set_association_cards(header, preview, staged)
         write_fits_table_to_disk(
             log=log,
@@ -163,10 +174,10 @@ def write_phase3_product(
             strict=True,
         )
         commit_rectified_files(staged)
-    except Exception:
+    except BaseException:
         discard_rectified_files(staged)
+        _restore_preview(previewPath, previousPreview)
         if isNew:
-            preview.path.unlink(missing_ok=True)
             for file in staged:
                 file.path.unlink(missing_ok=True)
         raise

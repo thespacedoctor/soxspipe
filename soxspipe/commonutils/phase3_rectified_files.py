@@ -133,8 +133,8 @@ def find_rectified_sources(
 
     **Raises:**
 
-    - ``RectifiedFilesError`` -- if the database does not know the merged spectrum, a required file has no row, or its
-      file is missing or not safe to follow. The message lists every problem of the arm
+    - ``RectifiedFilesError`` -- if the database does not know the merged spectrum, a required file has no row or more
+      than one, or its file is missing or not safe to follow. The message lists every problem of the arm
 
     **Usage:**
 
@@ -155,21 +155,25 @@ def find_rectified_sources(
             "SELECT file, filepath FROM product_frames WHERE sof = ? AND recipe != ? AND `eso pro catg` = ?",
             (sof, JOIN_RECIPE, catg),
         ).fetchall()
-        if not rows:
-            problems.append(f"The SOF {sof} has no product row with the PRO CATG {catg}.")
-        for file, filepath in rows:
-            path, problem = _source_path(file, filepath, rootDir, session)
-            if path is None:
-                problems.append(problem)
-            else:
-                sources.append(rectified_source(path, arm, isSkySubtracted))
+        if len(rows) != 1:
+            problems.append(f"The SOF {sof} has {len(rows)} product rows with the PRO CATG {catg}, and it needs 1.")
+            continue
+        path, problem = _source_path(*rows[0], rootDir, session)
+        if path is None:
+            problems.append(problem)
+        else:
+            sources.append(rectified_source(path, arm, isSkySubtracted))
     if problems:
         raise RectifiedFilesError(f"The {arm} arm lacks its 2D files. {' '.join(problems)}")
     return sources
 
 
 def _write_copy(source: rectified_source, stagedPath: Path, name: str, scale: float | None) -> None:
-    """*write a copy of a 2D file with its* ``ORIGFILE`` *set to the new name, and* ``FLUX`` *and* ``ERR`` *scaled*"""
+    """*write a copy of a 2D file with its* ``ORIGFILE`` *set to the new name, and* ``FLUX`` *and* ``ERR`` *scaled*
+
+    The temporary file is created exclusively, so a file that is already there raises ``FileExistsError`` and is never
+    touched. A failure after the file is created deletes it again.
+    """
     from astropy.io import fits
 
     from soxspipe.commonutils.fits_headers import set_header_card
@@ -179,7 +183,14 @@ def _write_copy(source: rectified_source, stagedPath: Path, name: str, scale: fl
         if scale is not None:
             for extension in SCALED_EXTENSIONS:
                 hdus[extension].data = hdus[extension].data * scale
-        hdus.writeto(stagedPath, checksum=True)
+        # EXCLUSIVE CREATE: astropy does not accept the "xb" MODE OF open()
+        descriptor = os.open(stagedPath, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        with os.fdopen(descriptor, "wb") as handle:
+            try:
+                hdus.writeto(handle, checksum=True)
+            except BaseException:
+                stagedPath.unlink(missing_ok=True)
+                raise
 
 
 def _check_target(path: Path, mayReplace: bool) -> None:
@@ -242,9 +253,9 @@ def stage_rectified_files(
             name = rectified_2d_file_name(ph3Stem, source.isSkySubtracted, arm=source.arm if isJoined else None)
             path = Path(directory) / name
             _check_target(path, mayReplace)
-            stagedPath = path.with_name(f".{name}.{uuid.uuid4().hex[:8]}{STAGED_SUFFIX}")
-            staged.append(staged_file(path, stagedPath, name, PRODUCT_CATEGORY))
+            stagedPath = path.with_name(f".{name}.{uuid.uuid4().hex}{STAGED_SUFFIX}")
             _write_copy(source, stagedPath, name, nirScale if isJoined and source.arm == NIR_ARM else None)
+            staged.append(staged_file(path, stagedPath, name, PRODUCT_CATEGORY))
     except BaseException:
         discard_rectified_files(staged)
         raise
@@ -253,6 +264,12 @@ def stage_rectified_files(
 
 def commit_rectified_files(staged: Sequence[staged_file]) -> None:
     """*move staged copies into place, replacing a file of the same name*
+
+    Each move is an ``os.replace`` inside one folder, so a file is never half written. The moves are not undone when
+    one fails: a rename of a file that was just written in the same folder fails only when the disk or the folder is
+    gone, and the product that is written beside it is then not reliable either. The error is raised, the join marks
+    the SOF failed, and a new run replaces every file of the product again. Rolling back the 2D files alone would not
+    give a consistent product, because the product itself is already in place.
 
     **Key Arguments:**
 
