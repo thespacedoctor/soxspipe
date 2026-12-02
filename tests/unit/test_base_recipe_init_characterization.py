@@ -24,6 +24,7 @@ from astropy.io import fits
 import soxspipe.commonutils as commonutils
 import soxspipe.commonutils.toolkit as toolkit
 import soxspipe.commonutils.workspace_database as workspace_database
+from soxspipe.commonutils.interrupted_run import INTERRUPTED_MESSAGE
 from soxspipe.recipes import base_recipe
 
 pytestmark = pytest.mark.unit
@@ -196,8 +197,8 @@ def test_the_session_database_records_the_recipe_as_failed_before_it_runs(
     # ARRANGE
     databasePath = tmp_path / "soxspipe.db"
     connection = sqlite3.connect(str(databasePath))
-    connection.execute(f"create table product_frames (sof text, status_{TEST_SESSION} text)")
-    connection.execute("insert into product_frames values ('synthetic.sof', 'pass')")
+    connection.execute(f"create table product_frames (sof text, error_message text, status_{TEST_SESSION} text)")
+    connection.execute(f"insert into product_frames (sof, status_{TEST_SESSION}) values ('synthetic.sof', 'pass')")  # noqa: S608
     connection.commit()
     connection.close()
     _isolate(
@@ -228,6 +229,8 @@ def test_the_session_database_records_the_recipe_as_failed_before_it_runs(
     ).fetchone()[0]
     stored.close()
     assert storedStatus == "fail"
+    storedMessage = sqlite3.connect(str(databasePath)).execute("select error_message from product_frames").fetchone()[0]
+    assert storedMessage == INTERRUPTED_MESSAGE
     recipe.conn.close()
 
 

@@ -255,10 +255,10 @@ def test_clean_up_binds_an_injection_shaped_sof_name_as_a_parameter(
     recipe.clean_up(forceFail=False)
 
     # ASSERT
-    assert len(conn.executedQueries) == 1
-    sqlQuery, params = conn.executedQueries[0]
-    assert hostileSofName not in sqlQuery
-    assert params == (f"{hostileSofName}.sof",)
+    assert len(conn.executedQueries) == 2
+    for sqlQuery, params in conn.executedQueries:
+        assert hostileSofName not in sqlQuery
+        assert params[0] == f"{hostileSofName}.sof"
 
 
 def test_clean_up_binds_an_injection_shaped_force_fail_message_as_a_parameter(
@@ -305,7 +305,7 @@ def test_clean_up_accepts_the_default_digit_leading_session_id(
     recipe.clean_up(forceFail=False)
 
     # ASSERT
-    assert len(conn.executedQueries) == 1
+    assert len(conn.executedQueries) == 2
     sqlQuery, params = conn.executedQueries[0]
     assert sqlQuery == f"update product_frames set status_{defaultShapedSessionId} = 'pass' where sof = ?"  # noqa: S608
     assert params == ("synthetic.sof",)
@@ -376,9 +376,9 @@ def test_clean_up_with_hostile_sof_name_updates_no_rows_in_a_real_database(
     # WHETHER THE VALUE WAS BOUND OR INTERPOLATED, MASKING THE BEHAVIOUR UNDER TEST.
     databasePath = tmp_path / "verify.db"
     connection = sqlite3.connect(str(databasePath), autocommit=True)
-    connection.execute("create table product_frames (sof text, status_base text)")
+    connection.execute("create table product_frames (sof text, status_base text, error_message text)")
     connection.executemany(
-        "insert into product_frames values (?, ?)",
+        "insert into product_frames (sof, status_base) values (?, ?)",
         [("one.sof", "fail"), ("two.sof", "fail")],
     )
     connection.commit()

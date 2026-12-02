@@ -26,6 +26,7 @@ from fundamentals import tools
 from soxspipe.commonutils.calibration_matching import has_calibration_matches_table, refresh_calibration_matches
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
+from soxspipe.commonutils.interrupted_run import write_interrupted_marker
 from soxspipe.commonutils.late_frame_rejoin import (
     collect_sof_name_pins,
     delete_stale_files,
@@ -2933,6 +2934,7 @@ class data_organiser:
                 results = self._restore_status_pass(snapshots, candidates)
                 for sessionId, result in results.items():
                     self._write_session_statuses(sessionId, result.toRestore)
+                    self._restore_interrupted_markers(snapshots[sessionId], result.toRestore)
             finally:
                 # A RESTORED FAIL CAN BE OVERTURNED BY QC ROWS THAT NOW PASS, AND QC FAILURES MARK THEIR PRODUCTS AGAIN.
                 # THIS RUNS EVEN WHEN A RESTORE STEP RAISES, SO NO RAISED ERROR LEAVES THE QC FLAGS UN-RECOMPUTED. THE
@@ -3022,6 +3024,23 @@ class data_organiser:
         sqlQuery = f"UPDATE product_frames SET {statusColumn} = ? WHERE sof = ?;"  # noqa: S608
         self.conn.executemany(sqlQuery, [(status, sof) for sof, status in sofStatuses.items()])
         self.conn.commit()
+
+    def _restore_interrupted_markers(self, snapshot, restoredStatuses):
+        """*write the interrupted-run marker back to the restored* ``fail`` *SOFs that held it in the backup*
+
+        The rebuild keeps no `error_message`, so a run cut off before its verdict would otherwise look like one that
+        failed its QC, and `reduce` would skip it for good (DY-2512).
+
+        **Key Arguments:**
+
+        - ``snapshot`` -- the `session_status_snapshot` the statuses came from
+        - ``restoredStatuses`` -- SOF name to the status just restored
+        """
+        statusColumn = validate_sql_identifier(f"status_{_validate_session_id(snapshot.sessionId)}", "status column")
+        sofs = sorted(sof for sof in snapshot.interrupted if restoredStatuses.get(sof) == "fail")
+        with closing(self.conn.cursor()) as c:
+            for sof in sofs:
+                write_interrupted_marker(c, statusColumn, sof)
 
     def _rebuild_database_that_failed_to_open(self, error):
         """*rebuild the workspace database after it repeatedly failed to open or pass its integrity check*

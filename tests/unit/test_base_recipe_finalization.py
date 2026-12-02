@@ -16,6 +16,9 @@ from tests.factories import product_table, qc_table
 
 pytestmark = pytest.mark.unit
 
+# THE VERDICT REPLACES THE INTERRUPTED-RUN MARKER THE START OF THE RUN STORED (DY-2512)
+CLEAR_MARKER_STATEMENT = "update product_frames set error_message = null where sof = ? and error_message like ?"
+
 
 @dataclass
 class RecordingCursor:
@@ -129,8 +132,11 @@ def test_clean_up_marks_successful_recipe_complete_and_removes_intermediates(
     result = recipe.clean_up()
 
     assert result is None
-    assert connection.statements == ["update product_frames set status_20240102 = 'pass' where sof = ?"]
-    assert connection.params == [("synthetic.sof",)]
+    assert connection.statements == [
+        "update product_frames set status_20240102 = 'pass' where sof = ?",
+        CLEAR_MARKER_STATEMENT,
+    ]
+    assert connection.params == [("synthetic.sof",), ("synthetic.sof", "Interrupted run:%")]
     assert connection.cursors[0].wasClosed
     assert connection.wasClosed
     assert not Path(recipe.outDir).exists()
@@ -157,7 +163,10 @@ def test_clean_up_refreshes_session_once_when_an_unfinished_recipe_now_passes(
 
     recipe.clean_up()
 
-    assert connection.statements == ["update product_frames set status_20240102 = 'pass' where sof = ?"]
+    assert connection.statements == [
+        "update product_frames set status_20240102 = 'pass' where sof = ?",
+        CLEAR_MARKER_STATEMENT,
+    ]
     assert refreshes == [False]
 
 
@@ -233,7 +242,7 @@ def test_clean_up_refreshes_session_when_failed_qc_reverses_passing_status(
 
     recipe.clean_up()
 
-    assert connection.statements == []
+    assert connection.statements == [CLEAR_MARKER_STATEMENT]
     assert connection.wasClosed
     assert organiserCalls == [
         ("init", {"log": log, "rootDir": str(tmp_path)}),

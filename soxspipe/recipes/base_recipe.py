@@ -18,6 +18,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils import detector_lookup, filenamer, keyword_lookup, subtract_background
+from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, write_interrupted_marker
 from soxspipe.commonutils.scratch import (
     absolute_path,
     register_scratch_directory,
@@ -412,11 +413,13 @@ class base_recipe:
         earlier run in place, so downstream recipes would trust a product that the last run did not finish. The
         connection is closed before the error is raised, and the write is not retried: the connection
         already waits for the busy timeout (DY-2263).
+
+        The write also stores the interrupted-run marker (see ``interrupted_run``), which ``clean_up`` replaces with
+        the verdict. A run killed before ``clean_up`` keeps it, so the next ``reduce`` rebuilds the recipe (DY-2512).
         """
         sofFile = f"{self.sofName}.sof"
-        sqlQuery = f"update product_frames set {statusColumn} = 'fail' where sof = ?"  # noqa: S608
         try:
-            cursor.execute(sqlQuery, (sofFile,))
+            write_interrupted_marker(cursor, statusColumn, sofFile)
         except sqlite3.Error as e:
             from contextlib import suppress
 
@@ -1639,13 +1642,17 @@ class base_recipe:
                 do.session_refresh(failure=isRegression)
                 do.close()
 
+            # THE VERDICT IS NOW RECORDED, SO THE START-OF-RUN INTERRUPTED MARKER GOES: A FAILURE MESSAGE REPLACES
+            # IT, AND ANY OTHER VERDICT CLEARS IT (DY-2512)
+            c = self.conn.cursor()
             if forceFail and isinstance(forceFail, str):
-                c = self.conn.cursor()
                 # BOTH THE FAILURE MESSAGE AND THE SOF NAME ARE BOUND PARAMETERS
                 # RATHER THAN INTERPOLATED INTO THE SQL TEXT.
                 sqlQuery = "update product_frames set error_message = ? where sof = ?"
                 c.execute(sqlQuery, (forceFail, f"{self.sofName}.sof"))
-                c.close()
+            else:
+                clear_interrupted_marker(c, [f"{self.sofName}.sof"])
+            c.close()
 
             self.conn.close()
 
