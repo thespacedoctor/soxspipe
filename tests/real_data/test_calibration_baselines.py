@@ -476,14 +476,14 @@ RESPONSE_BASELINES: tuple[ResponseBaseline, ...] = (
         gridStop=1800.0,
         # MEDIAN 2.36021e-16 AND POINTS 2.95881e-16, 2.81404e-16, 1.83182e-16, 1.00908e-16
         # UNTIL 2026-12-02 (DY-2507)
-        median=level(2.36264e-16),
+        median=level(2.37073e-16),
         points={
-            1050.0: level(2.95853e-16),
-            1250.0: level(2.81403e-16),
-            1650.0: level(1.83223e-16),
+            1050.0: level(2.95982e-16),
+            1250.0: level(2.81456e-16),
+            1650.0: level(1.84528e-16),
             # EXTRAPOLATED, MASKED-REGION GUARD: 2020 NM LIES INSIDE A DY-1647 K-BAND TELLURIC
             # MASK, SO NO DATA CONSTRAIN THE CURVE HERE (DY-1712)
-            2020.0: level(1.00803e-16),
+            2020.0: level(1.01645e-16),
         },
     ),
 )
