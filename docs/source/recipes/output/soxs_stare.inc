@@ -26,3 +26,4 @@
 
 :::
 
+All wavelengths in these products are in air. See [Wavelengths are in air](/user_manual/reductions/air_wavelengths.md).

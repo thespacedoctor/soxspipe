@@ -2045,6 +2045,17 @@ class create_dispersion_map:
 
         return goodAndClippedLines, goodLinesTable
 
+    def _write_line_table(self, table: "Table", filePath: str) -> None:
+        """*write a line table to a FITS file, with its wavelength column marked as air (DY-2256)*"""
+        from astropy.io import fits
+
+        from soxspipe.commonutils.air_wavelength import mark_air_wavelength_columns
+
+        # THE SAME HDU THAT `Table.write` MAKES, WITH THE AIR-WAVELENGTH UCD ADDED
+        hdu = fits.table_to_hdu(table, character_as_bytes=True)
+        mark_air_wavelength_columns(hdu, self.kw)
+        fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(filePath, overwrite=True)
+
     def _write_fitted_lines_file(self, goodAndClippedLines, goodLinesFN, utcnow):
         """*Write fitted lines (good + clipped) to FITS file*"""
         import pandas as pd
@@ -2054,7 +2065,7 @@ class create_dispersion_map:
         filePath = f"{self.qcDir}/{goodLinesFN}"
 
         if not self.settings["tune-pipeline"]:
-            t.write(filePath, overwrite=True)
+            self._write_line_table(t, filePath)
 
         self.products = pd.concat(
             [
@@ -2098,7 +2109,7 @@ class create_dispersion_map:
         filePath = f"{self.qcDir}/{missingLinesFN}"
 
         if not self.settings["tune-pipeline"]:
-            t.write(filePath, overwrite=True)
+            self._write_line_table(t, filePath)
 
         self.products = pd.concat(
             [

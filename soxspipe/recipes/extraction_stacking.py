@@ -18,6 +18,7 @@ from soxspipe.commonutils.log_wavelength_grid import grid_index, grid_step_kms, 
 from soxspipe.commonutils.on_target_frames import without_pointing
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, QUAL_STACK_REJECTED, no_data_mask
 from soxspipe.commonutils.response_basis import dispersion_binning
+from soxspipe.commonutils.spectrum_ascii import write_angstrom_ascii
 from soxspipe.commonutils.spectrum_columns import (
     error_counts,
     is_soxs_instrument,
@@ -494,10 +495,7 @@ class extraction_stacking(rectified_2d_output):
         if notFlattened:
             asciiFilename = filename.replace(".fits", ".txt")
             asciiFilePath = f"{self.productDir}/{asciiFilename}"
-            stackedSpectrum2 = stackedSpectrum.copy()
-            stackedSpectrum2["WAVE"] = stackedSpectrum2["WAVE"] * 10
-            stackedSpectrum2["WAVE"].format = "{:.2f}"  # CONVERTING TO ANGSTROMS
-            stackedSpectrum2.write(asciiFilePath, format="ascii", overwrite=True)
+            write_angstrom_ascii(stackedSpectrum, asciiFilePath)
             self.add_product(
                 productLabel=SPECTRUM_ASCII_LABEL,
                 fileName=asciiFilename,

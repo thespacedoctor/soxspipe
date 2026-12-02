@@ -14,7 +14,7 @@
 ### Static Calibration Data
 
 * Reference bad pixel map 
-* Line reference table to wavelength calibrate spectra (wavelength solution is in air)
+* Line reference table to wavelength calibrate spectra (wavelength solution is in air; see [Wavelengths are in air](../../user_manual/reductions/air_wavelengths.md))
 * Standard star flux table
 * Atmospheric extinction table
 * Sky Lines reference table
