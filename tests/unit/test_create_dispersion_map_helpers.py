@@ -378,6 +378,7 @@ def test_detection_qc_metrics_append_complete_rows(
         "GOODLINES FRAC",
     ]
     assert mapper.qc["qc_value"].tolist() == [10, 8, 0.8, 0.75]
+    assert [type(value) for value in mapper.qc["qc_value"]] == [int, int, float, float]
     assert mapper.qc["to_header"].tolist() == [True] * 4
 
 
@@ -778,6 +779,7 @@ def test_output_filenames_and_clipped_line_qc_use_sof_name(log: object) -> None:
     assert mapper.CLINE == 2
     assert mapper.qc.iloc[-1]["qc_name"] == "DETLINES CLIP NUM"
     assert mapper.qc.iloc[-1]["qc_value"] == 2
+    assert isinstance(mapper.qc.iloc[-1]["qc_value"], (int, np.integer))
 
 
 def test_output_filenames_derive_line_list_names_from_frame(

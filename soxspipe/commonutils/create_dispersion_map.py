@@ -709,7 +709,7 @@ class create_dispersion_map:
         qc_units = ["lines", "lines", None, None]
 
         for qc_name, qc_value, qc_comment, qc_unit in zip(qc_names, qc_values, qc_comments, qc_units):
-            self.qc = pd.concat(
+            self.qc = concat_tables(
                 [
                     self.qc,
                     pd.DataFrame(
@@ -1642,7 +1642,7 @@ class create_dispersion_map:
 
             self.minpin = modeCounts["pinhole count"].min()
 
-            self.qc = pd.concat(
+            self.qc = concat_tables(
                 [
                     self.qc,
                     pd.DataFrame(
@@ -1989,7 +1989,7 @@ class create_dispersion_map:
 
         self.CLINE = len(clippedLinesTable.index)
 
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(
