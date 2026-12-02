@@ -52,7 +52,7 @@ def test_recipe_session_database_connection_uses_full_synchronous_and_the_rollba
     databasePath = tmp_path / "soxspipe.db"
     setup = sqlite3.connect(databasePath)
     setup.execute(f"create table product_frames (sof text, status_{TEST_SESSION} text)")
-    setup.execute("insert into product_frames values ('synthetic.sof', 'pass')")
+    setup.execute(f"insert into product_frames (sof, status_{TEST_SESSION}) values ('synthetic.sof', 'pass')")  # noqa: S608
     setup.commit()
     setup.close()
     _isolate(

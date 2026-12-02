@@ -67,6 +67,25 @@ The default is 0.05, set in each stare, nod and offset recipe block of the setti
 
 On 10 recorded VIS and NIR stare, nod and offset frames, the lowest unmasked profile fraction of an ordinary slice is 0.12 (NIR) and 0.32 (VIS). Every slice below 0.05 has a variance at least 99 times the median variance of the slices around it. The default is therefore 2.4 times below the lowest ordinary NIR slice.
 
+#### Slit edge: spill and the slit-end margin of a flux standard
+
+Each rectified order is a window of rows across the slit, centred on the object. The utility checks the window for a usable slit end: the rows next to the top or the bottom of the window that are off the order, or masked with too few good pixels around them, followed by the first row with good flux.
+
+The utility makes two checks of the object against that slit end.
+
+- **Spill (`N ORDERS SLIT EDGE`).** A wavelength slice spills when the first good row holds at least half the peak flux of the slice, so the slit edge cuts the object. An order spills when more than 20% of its slices spill. Every recipe records this QC. A flux standard that spills fails the recipe.
+- **Slit-end margin (`N ORDERS NEAR SLIT EDGE`).** The rotator moves the slit image along the slit. On the SOXS VIS arm, the slit ends in night frames at rotator angles of 132 to 171 deg sit 2.3 to 3.9 px (0.6 to 1.1 arcsec) away from the slit ends of the master flat and the 2D map, which are made at rotator angle 0 deg. A standard can therefore pass the spill check and still have starlight on the roll-off of the flat at the slit end. The margin allows for this. A wavelength slice is near the slit end when the flux holds at least half the peak flux of the slice anywhere between the slit end and the margin. An order counts when more than 20% of its slices are near the slit end. A flux standard with one such order fails the recipe, and its response curve is not used to flux-calibrate other frames. The calibration matching then uses the nearest response that passed.
+
+Set the margin, in arcsec, with `slit-end-margin-arcsec` in the `vis` and `nir` blocks of `soxs-stare-std` and `soxs-nod-std`. The default is 1.2 for VIS, which is above the largest measured move of 1.1 arcsec. The default is `null` for NIR, which switches the check off, because the move of the NIR slit image has not been measured. A settings file without the key does not check the margin. The value must be `null` or a finite number above 0. `soxspipe prep` adds the key to the `soxspipe.yaml` of an existing workspace and keeps a value that you chose.
+
+The utility converts the margin from arcsec to rows with the slit scale of each order, so the margin is the same on the sky for every order. Only the flat-fielded extraction of a flux standard that builds a response curve checks the margin. Science frames, the `QUAL` bit 4, and the spill check do not change.
+
+The utility checks a margin that is less than half a row as half a row (about 0.14 arcsec for VIS).
+
+The check can only see a slit end that is inside the window. The window is 15 rows long for a VIS stare standard and 11 rows long for a VIS nod standard (`horne-extraction-slit-length`). A row is about 0.27 arcsec, so the window reaches about 2.0 arcsec (stare) and 1.5 arcsec (nod) each side of the object. The margin must stay below that half-window. The default margin of 1.2 arcsec leaves about 0.3 arcsec of slack for a nod standard. If the half-window of an order is shorter than the margin, the utility writes a warning to the log that names the order.
+
+An order that uses the fallback slit centre has a window that is centred on the mean slit position of all trace points, not on the object. The utility cannot know whether such a window holds the nearest slit end, so the check can miss an object near the slit end in that order. The utility writes a warning to the log that names the order. An order gets the fallback only when its trace has no usable points or its trace fit is degenerate at every degree, which did not occur in the three VIS standards that were checked (stare 084107, nod 081233 and nod 082608). A stare standard with no object trace at all is extracted as a boxcar and already fails the recipe.
+
 ### 3 Tuning the wavelength solution to the sky lines
 
 The dispersion map is made from daytime calibration frames. At night, flexure moves the spectra on the detector by a small amount. After extraction, the utility corrects for this order by order. It matches the sky lines in each extracted order to the catalogue of sky lines, measures the offset of every matched line, clips the outliers, and adds the median offset to the wavelength solution of the order. Each order gets a `SKY SHIFT O<N>` QC (in nm), a `SKY SHIFT O<N> PX` QC (the same shift in detector pixels along the dispersion axis), and a `SKY SHIFT O<N> SRC` QC (where the shift came from). A SOXS VIS order also gets a `SKY SHIFT O<N> ERR` QC (the uncertainty of the shift).

@@ -18,6 +18,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils import detector_lookup, filenamer, keyword_lookup, subtract_background
+from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, write_interrupted_marker
 from soxspipe.commonutils.scratch import (
     absolute_path,
     register_scratch_directory,
@@ -412,10 +413,17 @@ class base_recipe:
         earlier run in place, so downstream recipes would trust a product that the last run did not finish. The
         connection is closed before the error is raised, and the write is not retried: the connection
         already waits for the busy timeout (DY-2263).
+
+        The write also inserts the interrupted-run marker (see ``interrupted_run``), which ``clean_up`` deletes once
+        it records a verdict. A run killed before ``clean_up`` keeps it, so the next ``reduce`` rebuilds the recipe
+        (DY-2512).
         """
         sofFile = f"{self.sofName}.sof"
         sqlQuery = f"update product_frames set {statusColumn} = 'fail' where sof = ?"  # noqa: S608
         try:
+            # MARKER FIRST: A KILL BETWEEN THE TWO WRITES THEN LEAVES A MARKER BESIDE THE OLD STATUS, WHICH IS
+            # IGNORED UNLESS THAT STATUS IS 'fail', INSTEAD OF AN UNMARKED 'fail' THAT IS NEVER RETRIED
+            write_interrupted_marker(cursor, self.currentSession, sofFile)
             cursor.execute(sqlQuery, (sofFile,))
         except sqlite3.Error as e:
             from contextlib import suppress
@@ -1626,6 +1634,17 @@ class base_recipe:
                 c.execute(sqlQuery, (f"{self.sofName}.sof",))
                 c.close()
 
+            # THE VERDICT IS RECORDED BEFORE THE SESSION REFRESH, SO A REFRESH THAT RAISES CANNOT LEAVE THE RUN
+            # MARKED AS INTERRUPTED. EVERY VERDICT DELETES THE MARKER (DY-2512)
+            c = self.conn.cursor()
+            clear_interrupted_marker(c, self.currentSession, [f"{self.sofName}.sof"])
+            if forceFail and isinstance(forceFail, str):
+                # BOTH THE FAILURE MESSAGE AND THE SOF NAME ARE BOUND PARAMETERS
+                # RATHER THAN INTERPOLATED INTO THE SQL TEXT.
+                sqlQuery = "update product_frames set error_message = ? where sof = ?"
+                c.execute(sqlQuery, (forceFail, f"{self.sofName}.sof"))
+            c.close()
+
             # SELF.STATUS IS THE STATUS STORED BEFORE THIS RUN, READ BEFORE THE START-OF-RUN WRITE. A RECIPE THAT
             # WAS NOT 'PASS' (FAILED OR INTERRUPTED) AND HAS NOW PASSED UNBLOCKS ITS DEPENDENTS, SO THE SOF FILES
             # ARE REBUILT. A FIRST RUN (NO STORED STATUS) OR A REPEAT PASS CHANGES NOTHING DOWNSTREAM, SO IT IS
@@ -1638,14 +1657,6 @@ class base_recipe:
                 do = data_organiser(log=self.log, rootDir=self.workspaceRootPath)
                 do.session_refresh(failure=isRegression)
                 do.close()
-
-            if forceFail and isinstance(forceFail, str):
-                c = self.conn.cursor()
-                # BOTH THE FAILURE MESSAGE AND THE SOF NAME ARE BOUND PARAMETERS
-                # RATHER THAN INTERPOLATED INTO THE SQL TEXT.
-                sqlQuery = "update product_frames set error_message = ? where sof = ?"
-                c.execute(sqlQuery, (forceFail, f"{self.sofName}.sof"))
-                c.close()
 
             self.conn.close()
 

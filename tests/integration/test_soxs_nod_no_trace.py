@@ -231,6 +231,8 @@ def _extracting_nod_recipe(
         flatPassHandoff = None
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
+        nearSlitEdgeOrders = ()
         noddingSequence = ""
         extractionNotes: tuple = ()
         slitEdgeOrders: list = []

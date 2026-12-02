@@ -98,15 +98,6 @@ class RecordingDaemon:
         self.calls.append(("init", kwargs))
         self.instances.append(self)
 
-    def start(self) -> None:
-        self.calls.append(("start", None))
-
-    def stop(self) -> None:
-        self.calls.append(("stop", None))
-
-    def status(self) -> None:
-        self.calls.append(("status", None))
-
 
 def _run_cli(
     monkeypatch: pytest.MonkeyPatch,
@@ -125,6 +116,7 @@ def _run_cli(
     clUtils = import_module("soxspipe.cl_utils")
     commonutilsModule = import_module("soxspipe.commonutils")
     fundamentalsModule = import_module("fundamentals")
+    watchDaemonModule = import_module("soxspipe.commonutils.watch_daemon")
     parsedArguments = parse_docopt(clUtils.__doc__, argv=argv[1:] if parseArgv is None else parseArgv)
     if argumentOverrides:
         parsedArguments = {**parsedArguments, **argumentOverrides}
@@ -168,6 +160,31 @@ def _run_cli(
     monkeypatch.setattr(clUtils, "times", FixedTimes)
     monkeypatch.setattr(commonutilsModule, "data_organiser", RecordingOrganiser)
     monkeypatch.setattr(fundamentalsModule, "daemonise", RecordingDaemon)
+    monkeypatch.setattr(
+        watchDaemonModule,
+        "start_watch_daemon",
+        lambda daemon, command: RecordingDaemon.calls.append(("start", command)),
+    )
+    monkeypatch.setattr(
+        watchDaemonModule,
+        "stop_watch_daemon",
+        lambda daemon: RecordingDaemon.calls.append(("stop", None)),
+    )
+    monkeypatch.setattr(
+        watchDaemonModule,
+        "install_early_sigterm_handler",
+        lambda pidFile: RecordingDaemon.calls.append(("early_handler", (pidFile, list(RecordingOrganiser.calls)))),
+    )
+    monkeypatch.setattr(
+        watchDaemonModule,
+        "run_watch_daemon",
+        lambda daemon: RecordingDaemon.calls.append(("run", None)),
+    )
+    monkeypatch.setattr(
+        watchDaemonModule,
+        "watch_daemon_status",
+        lambda daemon: RecordingDaemon.calls.append(("status", None)),
+    )
     monkeypatch.setattr(clUtils.readline, "set_completer_delims", lambda value: None)
     monkeypatch.setattr(clUtils.readline, "parse_and_bind", lambda value: None)
     monkeypatch.setattr(clUtils.readline, "set_completer", lambda value: None)
@@ -671,7 +688,7 @@ def test_main_uses_current_session_settings_when_no_path_is_supplied(
     assert sys.argv[-2:] == ["-s", "./sessions/night1/soxspipe.yaml"]
 
 
-@pytest.mark.parametrize("daemonCommand", ["start", "stop", "status"])
+@pytest.mark.parametrize("daemonCommand", ["stop", "status"])
 def test_main_watch_dispatches_daemon_lifecycle_without_starting_action(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -681,6 +698,47 @@ def test_main_watch_dispatches_daemon_lifecycle_without_starting_action(
     _run_cli(monkeypatch, tmp_path, ["soxspipe", "watch", daemonCommand])
 
     assert (daemonCommand, None) in RecordingDaemon.calls
+
+
+def test_main_watch_start_launches_a_fresh_interpreter_with_the_same_arguments(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """`watch start` re-runs the CLI in a new interpreter instead of forking the running one (DY-2516)."""
+    monkeypatch.delenv("SOXSPIPE_WATCH_DAEMON_CHILD", raising=False)
+
+    _run_cli(monkeypatch, tmp_path, ["soxspipe", "watch", "start", "-s", "my.yaml"])
+
+    startCalls = [call for call in RecordingDaemon.calls if call[0] == "start"]
+    assert startCalls == [
+        (
+            "start",
+            [
+                sys.executable,
+                "-P",
+                "-c",
+                "from soxspipe.cl_utils import main; main()",
+                "watch",
+                "start",
+                "-s",
+                "my.yaml",
+            ],
+        )
+    ]
+    assert ("run", None) not in RecordingDaemon.calls
+
+
+def test_main_watch_start_in_the_launched_child_runs_the_action_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The process that `watch start` launched runs the daemon action and does not launch another daemon."""
+    monkeypatch.setenv("SOXSPIPE_WATCH_DAEMON_CHILD", "1")
+
+    _run_cli(monkeypatch, tmp_path, ["soxspipe", "watch", "start"])
+
+    assert ("run", None) in RecordingDaemon.calls
+    assert [call for call in RecordingDaemon.calls if call[0] == "start"] == []
 
 
 def test_main_existing_product_exits_successfully(
@@ -1671,3 +1729,29 @@ def test_main_skips_a_nod_command_whose_product_exists_under_the_settings_worksp
     # ASSERT
     assert calls == []
     assert "already exists" in capsys.readouterr().out
+
+
+def test_main_installs_the_sigterm_handler_first_in_the_launched_child(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A `watch stop` during the slow CLI start-up must find a handler that clears the pid file."""
+    monkeypatch.setenv("SOXSPIPE_WATCH_DAEMON_CHILD", "1")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    _run_cli(monkeypatch, tmp_path, ["soxspipe", "watch", "start"])
+
+    handlerCalls = [call for call in RecordingDaemon.calls if call[0] == "early_handler"]
+    assert handlerCalls == [("early_handler", (str(tmp_path / ".config/soxspipe/daemon.pid"), []))]
+
+
+def test_main_does_not_install_the_early_handler_outside_the_launched_child(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A normal CLI run keeps its default SIGTERM behaviour."""
+    monkeypatch.delenv("SOXSPIPE_WATCH_DAEMON_CHILD", raising=False)
+
+    _run_cli(monkeypatch, tmp_path, ["soxspipe", "watch", "status"])
+
+    assert [call for call in RecordingDaemon.calls if call[0] == "early_handler"] == []

@@ -44,6 +44,15 @@ SLIT_EDGE_STANDARD_MESSAGE = (
     "The standard star spills over the slit edge, so this recipe and its response curve are flagged "
     "as failed and will not be used to flux-calibrate other frames."
 )
+# THE FAILURE OF A STANDARD STAR WHOSE OBJECT COMES WITHIN THE SLIT-END MARGIN OF A USABLE SLIT END (DY-2509). THE
+# MARGIN ALLOWS FOR THE SLIT IMAGE MOVING ALONG THE SLIT WITH THE ROTATOR, WHICH THE ROTATOR-0 FLAT AND 2D MAP DO NOT
+# SHOW
+NEAR_SLIT_EDGE_STANDARD_MESSAGE = (
+    "The standard star is within the slit-end margin of a usable slit end. The slit image moves with the rotator, "
+    "so the slit end of the rotator-0 flat can lie under the star. The margin is the `slit-end-margin-arcsec` "
+    "setting. This recipe and its response curve are flagged as failed and will not be used to flux-calibrate "
+    "other frames."
+)
 # THE LARGE-N VARIANCE OF THE MEDIAN OF GAUSSIAN SAMPLES IS THIS FACTOR TIMES THE VARIANCE OF THEIR MEAN
 MEDIAN_VARIANCE_FACTOR = math.pi / 2
 # X-SHOOTER, WHICH KEEPS LINEAR GRIDS, GROUPS THE BINS OF A STACK BY THEIR WAVELENGTH TO THIS MANY DECIMALS (NM)
@@ -133,6 +142,25 @@ class extraction_stacking(rectified_2d_output):
         from soxspipe.commonutils.order_join_levels import response_order_level_factors
 
         self.orderLevelFactors = response_order_level_factors(responseFunctionPath, self.settings, arm, self.log)
+
+    def _slit_end_margin_arcsec(self, buildsResponse: bool) -> float | None:
+        """*the slit-end margin (arcsec) that an extraction must keep, or None when it keeps none (DY-2509)*
+
+        Only the flat-fielded extraction of a flux standard that builds a response curve keeps a margin. A science
+        extraction never does, whatever the recipe settings hold.
+
+        **Key Arguments:**
+
+        - ``buildsResponse`` -- True for the flat-fielded extraction of a standard star that builds a response curve
+
+        **Return:**
+
+        - ``marginArcsec`` -- the ``slit-end-margin-arcsec`` setting of the recipe and arm, or *None* when it is off,
+          absent, or the extraction is not that of a response-building standard
+        """
+        from soxspipe.commonutils.horne_extraction import read_slit_end_margin_arcsec
+
+        return read_slit_end_margin_arcsec(self.recipeSettings) if buildsResponse else None
 
     def _is_standard_star(self) -> bool:
         """*check whether the SOF is a standard star, whose SOF gives one response curve*

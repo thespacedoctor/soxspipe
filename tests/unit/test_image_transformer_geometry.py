@@ -1334,3 +1334,17 @@ def test_dispersion_bin_ratio_defaults_to_unbinned_when_the_solution_has_no_binn
 
     # ASSERT
     assert ratio == (1.0, 1.0)
+
+
+def test_the_row_height_of_each_order_is_its_slit_scale_whatever_the_zoom(log: object) -> None:
+    # ARRANGE: TWO ORDERS WITH 0.28 AND 0.32 ARCSEC PER PIXEL ON AN 11-ROW APERTURE, EACH ROW 5 ZOOM CELLS WIDE
+    transformer = _transformer(log, zoomFactorSlit=5)
+    transformer.fullSlit = False
+    transformer.slitHalfLength = 5.5
+    transformer.orderSlitEdges = transformer._slit_edges([(np.arange(3.0), 0.28), (np.arange(3.0), 0.32)])
+
+    # ACT
+    rowArcsec = transformer.get_order_row_arcsec()
+
+    # ASSERT
+    assert rowArcsec == pytest.approx([0.28, 0.32])

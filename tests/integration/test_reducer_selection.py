@@ -393,6 +393,10 @@ def test_reduce_serial_dispatches_rows_and_refreshes_after_failure(
     organiserCalls: list[tuple[str, object]] = []
     runCalls: list[tuple[tuple[object, ...], dict[str, object]]] = []
     workspacePath = tmp_path / "workspace"
+    workspacePath.mkdir()
+    with sqlite3.connect(workspacePath / "soxspipe.db") as connection:
+        connection.execute("CREATE TABLE product_frames (sof TEXT, status_night1 TEXT)")
+        connection.execute("INSERT INTO product_frames VALUES ('exists.sof', 'pass')")
     collection = _uninitialized_reducer(log, workspacePath / "soxspipe.db")
     collection.sessionId = "night1"
     collection.sessionPath = str(workspacePath / "sessions" / "night1")

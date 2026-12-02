@@ -197,7 +197,7 @@ def test_the_session_database_records_the_recipe_as_failed_before_it_runs(
     databasePath = tmp_path / "soxspipe.db"
     connection = sqlite3.connect(str(databasePath))
     connection.execute(f"create table product_frames (sof text, status_{TEST_SESSION} text)")
-    connection.execute("insert into product_frames values ('synthetic.sof', 'pass')")
+    connection.execute(f"insert into product_frames (sof, status_{TEST_SESSION}) values ('synthetic.sof', 'pass')")  # noqa: S608
     connection.commit()
     connection.close()
     _isolate(
@@ -228,6 +228,8 @@ def test_the_session_database_records_the_recipe_as_failed_before_it_runs(
     ).fetchone()[0]
     stored.close()
     assert storedStatus == "fail"
+    markers = sqlite3.connect(str(databasePath)).execute("select session_id, sof from interrupted_runs").fetchall()
+    assert markers == [(TEST_SESSION, "synthetic.sof")]
     recipe.conn.close()
 
 
