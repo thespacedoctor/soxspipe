@@ -106,6 +106,11 @@ QUICK_SKIP_COMMANDS = (
 )
 
 
+# THE LAUNCH COMMAND OF THE WATCH DAEMON: A NEW INTERPRETER THAT RUNS THE CLI WITH THE ARGUMENTS OF `watch start`
+# -P KEEPS THE WORKSPACE (THE CURRENT DIRECTORY) OFF THE IMPORT PATH, SO A STRAY MODULE THERE CANNOT SHADOW A DEPENDENCY
+WATCH_DAEMON_COMMAND = [sys.executable, "-P", "-c", "from soxspipe.cl_utils import main; main()"]
+
+
 def tab_complete(text, state):
     return (glob.glob(text + "*") + [None])[state]
 
@@ -263,6 +268,14 @@ def main(arguments=None):
     """
     *The main function used when `cl_utils.py` is run as a single script from the cl, or when installed as a cl command*
     """
+    from soxspipe.commonutils import watch_daemon
+
+    if watch_daemon.is_watch_child():
+        # A `watch stop` DURING THE SLOW START-UP BELOW MUST CLEAR THE PID FILE
+        watch_daemon.install_early_sigterm_handler(
+            os.path.join(os.path.expanduser("~"), ".config", "soxspipe", "daemon.pid")
+        )
+
     # DETERMINE CURRENT DATA-REDUCTION SESSION
     from fundamentals.logs import emptyLogger
 
@@ -706,6 +719,20 @@ def main(arguments=None):
     from fundamentals import daemonise
 
     class myDaemon(daemonise):
+        def start(self):
+            # THE DAEMON IS A NEW INTERPRETER, NEVER A FORK OF THIS ONE:
+            # A FORK AFTER ACCELERATE HAS STARTED CAN SEGFAULT IN LSTSQ (DY-2516)
+            if watch_daemon.is_watch_child():
+                watch_daemon.run_watch_daemon(self)
+            else:
+                watch_daemon.start_watch_daemon(self, WATCH_DAEMON_COMMAND + sys.argv[1:])
+
+        def stop(self):
+            watch_daemon.stop_watch_daemon(self)
+
+        def status(self):
+            watch_daemon.watch_daemon_status(self)
+
         def action(self, **kwargs):
             import time
 
