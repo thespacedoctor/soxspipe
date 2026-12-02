@@ -733,7 +733,8 @@ def test_stack_extractions_writes_wave_in_angstrom_with_two_decimal_formatting_f
 
     _, fitsPath = recipe.stack_extractions([first, second], notFlattened=True, orderJoins={"10-11": 1})
 
-    asciiLines = Path(fitsPath.replace(".fits", ".txt")).read_text().splitlines()
+    # THE FIRST LINE IS THE AIR-WAVELENGTH COMMENT (DY-2256)
+    asciiLines = Path(fitsPath.replace(".fits", ".txt")).read_text().splitlines()[1:]
     assert asciiLines[0] == "WAVE FLUX_COUNTS ERR_COUNTS FLUX_DENSITY_COUNTS SNR"
     # THE LITERAL IS INDEPENDENT OF THE GRID CODE: THE GRID POINT 1000 NM * EXP(-11650 * 17.83 / C) = 500.1348 NM
     assert asciiLines[1].startswith("5001.35 ")

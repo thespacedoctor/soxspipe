@@ -6,49 +6,25 @@ extractions the way the nod recipe combines its cycles. These tests run `stack_e
 
 from __future__ import annotations
 
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import pytest
-from astropy import units as u
 from astropy.io import fits
 from astropy.table import Table
 
 from soxspipe.commonutils.on_target_frames import build_on_target_frames
 from soxspipe.recipes import soxs_nod, soxs_stare
 from soxspipe.recipes.extraction_stacking import extraction_stacking
-from tests.factories import VIS_GRID_STEP_KMS, grid_point_nm, pipeline_settings, qc_table, synthetic_ccd
 from tests.factories.on_target_frames import raw_science_header
+from tests.factories.stacking_recipes import STACKING_SOF_NAME
+from tests.factories.stacking_recipes import stacking_recipe as _recipe
+from tests.factories.stacking_recipes import stacking_spectrum as _spectrum
 
 pytestmark = pytest.mark.unit
 
-SOF_NAME = "20251212T045200_VIS_1X1_1_NOD_OBJ_SOXS"
+SOF_NAME = STACKING_SOF_NAME
 MARKER = "_STAREMODE"
-
-
-def _recipe(recipeClass: type, log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, marker: str) -> Any:
-    """Return an unconstructed recipe that can run `stack_extractions`, with the SNR QCs passed through."""
-    monkeypatch.setattr(
-        import_module("soxspipe.commonutils.toolkit"),
-        "add_snr_efficiency_qcs",
-        lambda **kwargs: kwargs["qcTable"],
-    )
-    recipe = recipeClass.__new__(recipeClass)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.recipeName = "soxs-stare" if recipeClass is soxs_stare else "soxs-nod"
-    recipe.sofName = SOF_NAME
-    recipe.productNameMarker = marker
-    recipe.settings = pipeline_settings(tmpPath)
-    recipe.productDir = str(tmpPath)
-    _, recipe.products = recipe._empty_qc_and_product_tables(pd)
-    recipe.qc = qc_table().iloc[0:0].copy()
-    recipe.masterHeaderFrame = synthetic_ccd(shape=(3, 3), prepared=True)
-    recipe.detectorParams = {"log-wavelength-step-kms": VIS_GRID_STEP_KMS}
-    recipe.update_fits_keywords = lambda **_: None
-    return recipe
 
 
 @pytest.fixture
@@ -59,20 +35,6 @@ def stare(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> soxs_sta
 @pytest.fixture
 def nod(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> soxs_nod:
     return _recipe(soxs_nod, log, tmp_path, monkeypatch, "")
-
-
-def _spectrum(flux: float, sky: float = 1.0, variance: float = 4.0) -> pd.DataFrame:
-    """Return an order-merged spectrum of one wavelength, shaped like the extraction's output."""
-    return pd.DataFrame(
-        {
-            "WAVE": [grid_point_nm(500.0) * u.nm],
-            "FLUX_COUNTS": [flux],
-            "ERR_COUNTS": [variance**0.5],
-            "SKY_COUNTS": [sky],
-            "SNR": [0.0],
-            "FLUX_DENSITY_COUNTS": [flux],
-        }
-    )
 
 
 def test_the_stare_and_nod_recipes_share_the_stacking_mixin() -> None:

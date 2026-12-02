@@ -1033,6 +1033,31 @@ def test_extract_writes_order_and_merged_product_contracts(
     assert joins == {"10-11": 501.0}
 
 
+def test_extract_marks_the_wavelength_column_of_both_tables_as_air(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The real writes of the extracted orders and the merged spectrum carry the air-wavelength UCD (DY-2256)."""
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    ucds = {}
+    for name, column in (("EXTRACTED_ORDERS", "wavelengthMean"), ("SPECTRUM", "WAVE")):
+        with fits.open(tmp_path / f"SYNTHETIC_{name}.fits") as hdus:
+            header = hdus[1].header
+            index = hdus[1].columns.names.index(column) + 1
+            ucds[name] = header.get(f"TUCD{index}")
+    assert ucds == {"EXTRACTED_ORDERS": "em.wl;obs.atmos", "SPECTRUM": "em.wl;obs.atmos"}
+
+
 def _two_on_target_frames(log: object) -> tuple[object, ...]:
     """Return the on-target list of two VIS frames of 600 s."""
     from soxspipe.commonutils.on_target_frames import build_on_target_frames

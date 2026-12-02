@@ -679,6 +679,7 @@ class response_function:
 
         from astropy.io import fits
 
+        from soxspipe.commonutils.air_wavelength import mark_air_wavelength_columns
         from soxspipe.commonutils.atomic_fits import write_hdulist_atomically
         from soxspipe.commonutils.fits_headers import set_header_card
         from soxspipe.commonutils.phase3 import add_qc_to_header
@@ -704,6 +705,7 @@ class response_function:
 
         curveHDU = fits.table_to_hdu(_sampled_response_table(wavelength, response))
         curveHDU.name = "RESPONSE"
+        mark_air_wavelength_columns(curveHDU, kw)
 
         hduList = fits.HDUList([priHDU, curveHDU])
         if self.orderLevels is not None:

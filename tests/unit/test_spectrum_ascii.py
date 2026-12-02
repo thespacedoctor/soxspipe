@@ -19,6 +19,8 @@ pytestmark = pytest.mark.unit
 
 MERGED_HEADER = "WAVE FLUX_COUNTS ERR_COUNTS SKY_COUNTS SNR"
 FLUXCAL_HEADER = "WAVE FLUX ERR FLUX_COUNTS ERR_COUNTS SKY_COUNTS SNR"
+# THE FIRST LINE OF EVERY ASCII SPECTRUM SAYS THE WAVELENGTHS ARE IN AIR (DY-2256)
+AIR_COMMENT = "# WAVE is the wavelength in air (standard dry air), in Angstrom"
 
 
 def _write_merged_fits(directory: Path, *, withSky: bool = True) -> Path:
@@ -68,8 +70,9 @@ def test_ascii_of_a_flux_calibrated_spectrum_holds_the_seven_columns(tmp_path):
 
     # ASSERT: THE HEADER HOLDS THE SEVEN COLUMNS AND WAVE IS IN ANGSTROM
     lines = (tmp_path / "STEM_SPECTRUM.txt").read_text().splitlines()
-    assert lines[0] == FLUXCAL_HEADER
-    assert lines[1].split()[0] == "5000.00"
+    assert lines[0] == AIR_COMMENT
+    assert lines[1] == FLUXCAL_HEADER
+    assert lines[2].split()[0] == "5000.00"
     assert products.loc[0, "file_name"] == "STEM_SPECTRUM.txt"
     assert products.loc[0, "product_desc"] == "ASCII version of the flux-calibrated extracted spectrum"
 
@@ -83,8 +86,9 @@ def test_ascii_of_an_uncalibrated_spectrum_is_in_counts(tmp_path):
 
     # ASSERT
     lines = (tmp_path / "STEM_SPECTRUM.txt").read_text().splitlines()
-    assert lines[0] == MERGED_HEADER
-    assert lines[1].split()[0] == "5000.00"
+    assert lines[0] == AIR_COMMENT
+    assert lines[1] == MERGED_HEADER
+    assert lines[2].split()[0] == "5000.00"
     assert products.loc[0, "file_name"] == "STEM_SPECTRUM.txt"
     assert products.loc[0, "product_desc"] == "ASCII version of the extracted spectrum (not flux calibrated)"
 
@@ -97,7 +101,7 @@ def test_ascii_of_a_spectrum_with_no_sky_has_no_sky_column(tmp_path):
     write_ascii_spectrum_product(str(merged), False, product_table().iloc[0:0], "soxs-nod", "2024")
 
     # ASSERT
-    header = (tmp_path / "STEM_SPECTRUM.txt").read_text().splitlines()[0]
+    header = (tmp_path / "STEM_SPECTRUM.txt").read_text().splitlines()[1]
     assert header == "WAVE FLUX_COUNTS ERR_COUNTS SNR"
 
 
@@ -153,7 +157,7 @@ def test_ascii_keeps_a_nan_sky_as_nan_not_zero(tmp_path):
     write_ascii_spectrum_product(str(fluxcalPath), True, product_table().iloc[0:0], "soxs-stare", "2024")
 
     # ASSERT
-    row = (tmp_path / "STEM_SPECTRUM.txt").read_text().splitlines()[1].split()
+    row = (tmp_path / "STEM_SPECTRUM.txt").read_text().splitlines()[2].split()
     assert row[FLUXCAL_HEADER.split().index("SKY_COUNTS")].lower() == "nan"
 
 
@@ -173,4 +177,4 @@ def test_ascii_writes_a_masked_cell_as_nan_not_blank(tmp_path, monkeypatch):
 
     # ASSERT
     lines = (tmp_path / "STEM.txt").read_text().splitlines()
-    assert lines[2].split() == ["5000.20", "nan", "5.0"]
+    assert lines[3].split() == ["5000.20", "nan", "5.0"]
