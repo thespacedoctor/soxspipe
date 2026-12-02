@@ -608,6 +608,7 @@ def _rerun_alone_after_a_pool_break(
         )
 
     def break_then_run_alone(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
+        # CALLS `_isolated_input` DIRECTLY: THE SPAWN-POOL TEST COVERS `_settle_in_flight`
         # THE KILLED FIRST ATTEMPT WROTE ITS PRODUCT (NO VERDICT, AS A `-m` WORKER WRITES NONE)
         if not productBeforeDispatch:
             killed = reducerModule.run_recipe

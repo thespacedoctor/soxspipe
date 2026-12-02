@@ -1323,7 +1323,8 @@ def _sofs_with_a_product(conn, workspaceDirectory, sofNames):
     A recipe refuses to run over either, so this is what the isolated rerun of ``_settle_in_flight`` must not
     overwrite. The paths are the ``filepath`` values the data organiser predicted. A database with no ``filepath``
     column gives no path to look at, so every SOF counts as having a product: the safe reading, as no rerun then builds
-    over a file that may not be its own.
+    over a file that may not be its own. The check is per SOF, so a secondary product row on disk makes the whole SOF
+    count as having a product and its rerun then refuses. That is accepted, because it errs towards refusing.
 
     **Key Arguments:**
 

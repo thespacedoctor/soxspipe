@@ -118,12 +118,13 @@ def test_the_log_manager_does_not_import_the_package(monkeypatch: pytest.MonkeyP
 
     reducerModule = import_module("soxspipe.commonutils.reducer")
     monkeypatch.setattr(SyncManager, "_registry", dict(SyncManager._registry))
+    # `register` ADDS A `probe` METHOD TO THE CLASS: MONKEYPATCH SETS THE NAME FIRST, SO IT IS REMOVED AT THE END
+    monkeypatch.setattr(SyncManager, "probe", None, raising=False)
     SyncManager.register("probe", callable=manager_probe)
     manager = reducerModule._start_log_manager()
     try:
         hasSoxspipe = manager.probe().get("hasSoxspipe")
     finally:
         manager.shutdown()
-        monkeypatch.delattr(SyncManager, "probe", raising=False)
 
     assert hasSoxspipe is False
