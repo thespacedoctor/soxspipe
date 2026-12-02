@@ -353,7 +353,7 @@ def _extract_with_window(
         extraction["nearSlitEdge"] = False
     transformerClass = importlib.import_module("soxspipe.commonutils.image_transformer").image_transformer
     monkeypatch.setattr(transformerClass, "get_order_row_arcsec", lambda self: [rowArcsec], raising=False)
-    monkeypatch.setattr(transformerClass, "uniqueOrders", [10], raising=False)
+    monkeypatch.setattr(transformerClass, "uniqueOrders", [13], raising=False)
     monkeypatch.setattr(transformerClass, "orderSlitCentreFallback", list(fallbackFlags), raising=False)
     extractor.extract()
     return [message for level, message in log.messages if level == "warning"]
@@ -369,7 +369,7 @@ def test_extract_warns_when_the_window_is_narrower_than_the_slit_end_margin(
 
     # ASSERT
     assert len(warnings) == 1
-    for expected in ("10", "1.10 arcsec", "1.2 arcsec", SLIT_END_MARGIN_SETTING, "horne-extraction-slit-length"):
+    for expected in ("13 (1.10 arcsec)", "1.2 arcsec", SLIT_END_MARGIN_SETTING, "horne-extraction-slit-length"):
         assert expected in warnings[0]
 
 
@@ -399,6 +399,38 @@ def test_extract_warns_that_an_order_on_the_fallback_slit_centre_cannot_be_check
 
     # ASSERT
     assert len(warnings) == 1
-    assert "10" in warnings[0]
+    assert "Order(s) 13 use" in warnings[0]
     assert "fallback" in warnings[0]
     assert SLIT_END_MARGIN_SETTING in warnings[0]
+
+
+def test_the_window_check_names_only_the_narrow_order_and_the_fallback_order_when_both_warnings_fire(
+    log: object,
+) -> None:
+    # ARRANGE: ORDER 13 HAS 0.2 ARCSEC ROWS (1.1 ARCSEC REACH) AND ORDER 14 HAS 0.273 ARCSEC ROWS ON THE FALLBACK CENTRE
+    extractor = _margin_extractor(log)
+    extractor.slitHalfLength = 5.5
+    transformer = type("transformer", (), {"uniqueOrders": [13, 14], "orderSlitCentreFallback": [False, True]})()
+
+    # ACT
+    extractor._warn_if_margin_cannot_be_checked(transformer, [0.2, 0.273])
+
+    # ASSERT
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert len(warnings) == 2
+    assert "order(s) 13 (1.10 arcsec) reaches" in warnings[0]
+    assert "14 (" not in warnings[0]
+    assert "Order(s) 14 use" in warnings[1]
+
+
+def test_extract_measures_a_fractional_half_window_as_the_rows_it_builds(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: A 3.75 ROW HALF-LENGTH BUILDS FLOOR(2 * 3.75 + 0.5) = 8 ROWS, 4 EACH SIDE, AND 4 * 0.3 ARCSEC
+    # MEETS THE 1.2 ARCSEC MARGIN
+
+    # ACT
+    warnings = _extract_with_window(log, monkeypatch, slitHalfLength=3.75, rowArcsec=0.3, margin=1.2)
+
+    # ASSERT
+    assert warnings == []

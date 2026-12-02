@@ -9,6 +9,7 @@ Date Created
 : May 17, 2023
 """
 
+import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -1082,20 +1083,23 @@ class horne_extraction(base_util):
     def _warn_if_margin_cannot_be_checked(self, transformer, rowArcsecs):
         """*warn about the orders whose slit-end margin check cannot see a slit end or an object near it (DY-2509)*
 
-        The check only sees a slit end inside the extraction window, which reaches ``slitHalfLength`` rows either side
-        of the trace centre. A window narrower than the margin cannot see an end that is within the margin but beyond
-        the window. An order on the fallback slit centre has a window that is centred on the global slit centre, not on
-        the object, so its window is not known to hold the object or its nearest slit end.
+        The check only sees a slit end inside the extraction window, which reaches half of its
+        ``floor(2 * slitHalfLength + 0.5)`` rows either side of the trace centre. A window narrower than the margin
+        cannot see an end that is within the margin but beyond the window. An order on the fallback slit centre has a
+        window that is centred on the global slit centre, not on the object, so its window is not known to hold the
+        object or its nearest slit end.
 
         **Key Arguments:**
 
         - ``transformer`` -- the image transformer, which holds the order numbers and the fallback flags
         - ``rowArcsecs`` -- the height of a row of each order's rectified image, in arcsec
         """
+        # THE WINDOW HOLDS FLOOR(2 * slitHalfLength + 0.5) ROWS (SEE image_transformer._slit_edges), HALF EACH SIDE
+        halfRows = math.floor(2 * self.slitHalfLength + 0.5) / 2
         narrow = [
-            f"{order} ({self.slitHalfLength * rowArcsec:.2f} arcsec)"
+            f"{order} ({halfRows * rowArcsec:.2f} arcsec)"
             for order, rowArcsec in zip(transformer.uniqueOrders, rowArcsecs, strict=True)
-            if self.slitHalfLength * rowArcsec < self.slitEndMarginArcsec
+            if halfRows * rowArcsec < self.slitEndMarginArcsec
         ]
         if narrow:
             self.log.warning(
