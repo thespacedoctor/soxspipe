@@ -64,6 +64,7 @@ from soxspipe.commonutils.toolkit import (
     QC_STRIP_ROW_HEIGHT_INCHES,
     concat_tables,
     get_calibrations_path,
+    least_squares_fit_tally,
     legend_below_axis,
     order_label,
     qc_image_panel_height,
@@ -2797,11 +2798,12 @@ class create_dispersion_map:
             ("WAVE NLINES", waveLineCount, "lines", "Number of distinct arc lines in the dispersion solution", None),
         ]
 
-    def _measure_slit_resolutions(self, orderPixelTable):
+    def _measure_slit_resolutions(self, orderPixelTable: "pd.DataFrame") -> "pd.DataFrame":
         """*measure the slit resolution and FWHM of every arc line*
 
         The whole table is measured inside one ``quiet_least_squares_fit`` block: entering the block once per line
-        would invalidate the warning registries once per line.
+        would invalidate the warning registries once per line. A line whose Gaussian fit did not converge gets no
+        resolution, and the count of those fits is logged at debug level.
 
         **Key Arguments:**
 
@@ -2811,10 +2813,27 @@ class create_dispersion_map:
 
         - ``resolutions`` -- a two-column table, ``R_slit`` then ``fwhm_slit_px``, one row per line
         """
+        fitTally = least_squares_fit_tally()
         with quiet_least_squares_fit():
-            return orderPixelTable.apply(self._calculate_resolution_on_slit, axis=1)
+            resolutions = orderPixelTable.apply(self._calculate_resolution_on_slit, axis=1, fitTally=fitTally)
+        self.log.debug(fitTally.summary("_measure_slit_resolutions"))
+        return resolutions
 
-    def _calculate_resolution_on_slit(self, row):
+    def _calculate_resolution_on_slit(
+        self, row: "pd.Series", fitTally: least_squares_fit_tally | None = None
+    ) -> "pd.Series":
+        """*fit a Gaussian across one arc line and return its slit resolution and FWHM*
+
+        **Key Arguments:**
+
+        - ``row`` -- one line of the line table, with the observed position, wavelength and pixel scale
+        - ``fitTally`` -- the tally of the calling loop; a fresh one is used when it is not given
+
+        **Return:**
+
+        - ``resolution`` -- a two-value series, the resolution then the FWHM in pixels, or ``[None, None]`` when
+          the fit failed, did not converge, or gave a width outside what the slit allows
+        """
         import math
 
         import numpy as np
@@ -2848,9 +2867,14 @@ class create_dispersion_map:
         # FITTING THE LINE WITH A GAUSSIAN PROFILE
         g_init = models.Gaussian1D(amplitude=1.0, mean=0, stddev=guessStd)
         fit_g = fitting.LevMarLSQFitter()
+        if fitTally is None:
+            fitTally = least_squares_fit_tally()
 
         try:
             g = fit_g(g_init, np.arange(0, len(detector_row)), detector_row)
+            if not fitTally.record(fit_g):
+                return pd.Series([None, None])
+
             stddev_corrected = float(g.stddev.value)
 
             # ENFORCING RESONABLE VALUES EXCLUDING OUTLIERS. A 1.0 SLIT CANNOT BE LESS THAN 1.0 px
