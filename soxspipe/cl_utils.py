@@ -106,6 +106,10 @@ QUICK_SKIP_COMMANDS = (
 )
 
 
+# THE LAUNCH COMMAND OF THE WATCH DAEMON: A NEW INTERPRETER THAT RUNS THE CLI WITH THE ARGUMENTS OF `watch start`
+WATCH_DAEMON_COMMAND = [sys.executable, "-c", "from soxspipe.cl_utils import main; main()"]
+
+
 def tab_complete(text, state):
     return (glob.glob(text + "*") + [None])[state]
 
@@ -705,7 +709,20 @@ def main(arguments=None):
 
     from fundamentals import daemonise
 
+    from soxspipe.commonutils import watch_daemon
+
     class myDaemon(daemonise):
+        def start(self):
+            # THE DAEMON IS A NEW INTERPRETER, NEVER A FORK OF THIS ONE:
+            # A FORK AFTER ACCELERATE HAS STARTED CAN SEGFAULT IN LSTSQ (DY-2516)
+            if watch_daemon.is_watch_child():
+                watch_daemon.run_watch_daemon(self)
+            else:
+                watch_daemon.start_watch_daemon(self, WATCH_DAEMON_COMMAND + sys.argv[1:])
+
+        def status(self):
+            watch_daemon.watch_daemon_status(self)
+
         def action(self, **kwargs):
             import time
 
