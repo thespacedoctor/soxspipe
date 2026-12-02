@@ -47,6 +47,7 @@ from soxspipe.commonutils.toolkit import (
     cut_image_slice,
     get_calibration_lamp,
     has_sequence_suffixed_traces,
+    least_squares_fit_converged,
     legend_below_axis,
     nodding_sequence_suffix,
     order_label,
@@ -1366,6 +1367,8 @@ class detect_continuum(_base_detect):
 
         # Initialize fitter once
         fit_g = fitting.LevMarLSQFitter()
+        fitCount = 0
+        nonConvergedCount = 0
 
         # Process each slice
         # THE WHOLE LOOP IS ONE QUIET BLOCK: ENTERING IT PER FIT WOULD INVALIDATE THE WARNING REGISTRIES FOR EVERY SLICE
@@ -1414,6 +1417,12 @@ class detect_continuum(_base_detect):
                     x_range = np.arange(len(slice_data))
                     # OPTIMISE: 7s - 3185 hits
                     g = fit_g(g_init, x_range[mask], slice_data[mask])
+                    fitCount += 1
+
+                    # A FIT THAT DID NOT CONVERGE IS DROPPED LIKE ONE THAT FAILS THE RANGE CHECK
+                    if not least_squares_fit_converged(fit_g):
+                        nonConvergedCount += 1
+                        continue
 
                     if 0 <= g.mean.value <= sliceLength and g.stddev.value > 0.5:
                         contSliceAxis[i] = g.mean.value + max(0, slice_length_offset)
@@ -1427,6 +1436,11 @@ class detect_continuum(_base_detect):
                         f"fit_1d_gaussian_to_slices: `mask = np.isfinite(slice_data)` failed, continuing: {e}"
                     )
                     continue
+
+        self.log.debug(
+            f"fit_1d_gaussian_to_slices: {nonConvergedCount} of {fitCount} Gaussian slice fits did not converge "
+            "and were rejected"
+        )
 
         # Assign results back to DataFrame using vectorized operations
         orderPixelTable[f"cont_{self.sliceAxis}"] = contSliceAxis

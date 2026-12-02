@@ -69,6 +69,9 @@ FIT_UNSUCCESSFUL_PREFIX = "The fit may be unsuccessful"
 # FOR A COVARIANCE NO CALLER READS
 MINPACK_MODULE = "scipy.optimize._minpack_py"
 MINPACK_COVARIANCE_MESSAGES = ("invalid value encountered in matmul", "overflow encountered in matmul")
+# THE `ier` CODES OF SCIPY'S `leastsq` THAT MEAN A SOLUTION WAS FOUND. ASTROPY'S LEVMAR FITTER STORES IT AS
+# `fit_info['ierr']` AND WARNS "THE FIT MAY BE UNSUCCESSFUL" FOR ANY OTHER CODE
+LEAST_SQUARES_CONVERGED_CODES = frozenset({1, 2, 3, 4})
 # THE NUMPY WARNING ASTROPY'S NON-LINEAR FITTERS RAISE WHEN THEY SCALE THAT SAME UNREAD COVARIANCE BY THE RESIDUAL SUM
 ASTROPY_FITTING_MODULE = "astropy.modeling.fitting"
 ASTROPY_COVARIANCE_SCALING_MESSAGE = "overflow encountered in multiply"
@@ -4110,6 +4113,34 @@ def quiet_least_squares_fit() -> Iterator[None]:
             )
         ignore_astropy_covariance_scaling_overflow()
         yield
+
+
+def least_squares_fit_converged(fitter: object) -> bool:
+    """*report whether the last fit of an astropy least-squares fitter converged*
+
+    Astropy's ``LevMarLSQFitter`` stores SciPy's ``leastsq`` exit code as ``fit_info['ierr']``. Codes 1 to 4 mean a
+    solution was found; any other code, or a missing code, means the fit did not converge (for example, the
+    evaluation limit was hit). Call this right after the fit, because the next fit overwrites ``fit_info``.
+
+    **Key Arguments:**
+
+    - ``fitter`` -- the fitter that ran the fit
+
+    **Return:**
+
+    - ``converged`` -- True when the fit converged
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import least_squares_fit_converged
+    g = fit_g(g_init, x, y)
+    if not least_squares_fit_converged(fit_g):
+        ...
+    ```
+    """
+    fitInfo = getattr(fitter, "fit_info", None) or {}
+    return fitInfo.get("ierr") in LEAST_SQUARES_CONVERGED_CODES
 
 
 def ignore_astropy_covariance_scaling_overflow() -> None:
