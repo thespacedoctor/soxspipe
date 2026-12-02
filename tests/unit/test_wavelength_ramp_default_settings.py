@@ -1,4 +1,4 @@
-"""Only the SOXS NIR spatial solution ships wavelength ramps: the DY-2473 ramps with the slopes refitted in DY-2503."""
+"""Only the SOXS NIR spatial solution ships wavelength ramps: the DY-2473 ramps, refitted in DY-2503 and DY-2507."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def test_the_soxs_nir_spatial_solution_ships_the_refitted_ramps() -> None:
     ramps = read_ramp_settings(block)
 
     # ASSERT
-    assert ramps == {13: order_end_ramp(1549.097, 0.010), 14: order_end_ramp(1436.499, 0.002)}
+    assert ramps == {13: order_end_ramp(1549.097, 0.009), 14: order_end_ramp(1438.496, -0.001)}
 
 
 def test_the_soxs_vis_spatial_solution_ships_no_ramps() -> None:
@@ -64,7 +64,7 @@ def test_an_older_workspace_settings_file_gets_the_ramps_from_the_migration() ->
 
     # ASSERT
     migrated = result.settings["soxs-spat-solution"]["nir"]["wavelength-ramps"]
-    assert read_ramp_settings(migrated) == {13: order_end_ramp(1549.097, 0.010), 14: order_end_ramp(1436.499, 0.002)}
+    assert read_ramp_settings(migrated) == {13: order_end_ramp(1549.097, 0.009), 14: order_end_ramp(1438.496, -0.001)}
     assert [change.path for change in result.changes] == ["soxs-spat-solution/nir/wavelength-ramps"]
 
 
