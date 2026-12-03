@@ -128,9 +128,13 @@ class soxs_join(base_recipe):
 
         **Raises:**
 
-        - ``JoinInputError``, ``JoinedKeywordError`` (the arms are not of one observation), ``Phase3CollisionError``,
-          ``RectifiedFilesError`` or ``JoinFailedError`` -- the SOF failed. The recipe has marked it failed in the
-          database. It wrote no product, or renamed the product that failed the checker ``_FAILED``
+        - ``ValueError`` -- the SOF failed. This covers ``JoinInputError``, ``JoinedKeywordError`` (the arms are not of
+          one observation), ``Phase3CollisionError``, ``RectifiedFilesError``, a header value that the writer refuses,
+          and any other ``ValueError`` that the build raises, such as an astropy unit error
+        - ``JoinFailedError`` -- the SOF failed: no arm is good, or the Phase 3 checker failed a product
+
+          The recipe has marked the SOF failed in the database. It wrote no product, or renamed the product that
+          failed the checker ``_FAILED``
 
         **Usage:**
 

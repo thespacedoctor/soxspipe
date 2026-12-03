@@ -149,7 +149,10 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
 
     from soxspipe.commonutils.background_flux import background_counts
 
-    require_error_column(spectrum.columns, isSoxs=True)
+    try:
+        require_error_column(spectrum.columns, isSoxs=True)
+    except ValueError as error:
+        raise Phase3SpectrumError(str(error)) from error
     needed = [WAVE_COLUMN, FLUX_COUNTS_COLUMN] + ([FLUX_COLUMN, ERR_COLUMN] if isCalibrated else [])
     missing = [name for name in needed if name not in spectrum.columns]
     if missing:
@@ -324,7 +327,7 @@ def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None
 
     **Raises:**
 
-    - ``Phase3SpectrumError`` -- if the spectrum lacks a column, holds the pre-DY-2350 ``VARIANCE`` column, has a
+    - ``Phase3SpectrumError`` -- if the spectrum lacks a column (including the ``ERR_COUNTS`` error column), has a
       ``WAVE`` that is not finite and strictly rising, has no bin with data, has fewer than 2 bins, has no bin with
       ``QUAL`` 0 to measure the SNR from, or has an ``EXPOSURE`` that is not finite and above 0
 

@@ -23,6 +23,7 @@ from soxspipe.commonutils.join_spectra import JOINED, NIR_ARM, NO_PRODUCT, VIS_A
 from soxspipe.commonutils.joined_keywords import JoinedKeywordError, check_same_observation
 from soxspipe.commonutils.phase3_product import build_joined_product, build_single_arm_product, phase3_product
 from soxspipe.commonutils.phase3_spectrum import Phase3SpectrumError
+from soxspipe.commonutils.spectrum_names import Phase3NameError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -33,9 +34,12 @@ if TYPE_CHECKING:
     from soxspipe.commonutils.join_settings import join_settings
 
 
-# THE ERRORS OF THE JOIN STEP: THE JOIN, ITS KEYWORDS AND THE PROJECTION OF THE JOINED SPECTRUM. OTHER VALUE ERRORS,
+# THE DATA ERRORS OF A SINGLE-ARM BUILD: THE KEYWORDS, THE ONE-ROW PROJECTION AND THE PRODUCT NAME
+SINGLE_ARM_ERRORS = (JoinedKeywordError, Phase3SpectrumError, Phase3NameError)
+
+# THE ERRORS OF THE JOIN STEP: THE JOIN, AND THE DATA ERRORS OF ITS KEYWORDS, PROJECTION AND NAME. OTHER VALUE ERRORS,
 # SUCH AS ASTROPY UNIT ERRORS, ARE BUGS AND STOP THE RUN
-JOIN_ERRORS = (JoinError, JoinedKeywordError, Phase3SpectrumError)
+JOIN_ERRORS = (JoinError, *SINGLE_ARM_ERRORS)
 
 
 @dataclass(frozen=True)
@@ -67,7 +71,7 @@ def _single_arm_products(
     for name in names:
         try:
             products.append(build_single_arm_product(good[name], mode, kw, qcByArm.get(name)))
-        except (JoinedKeywordError, ValueError) as error:
+        except SINGLE_ARM_ERRORS as error:
             failed[name] = str(error)
     return products, failed
 
@@ -95,14 +99,16 @@ def build_products(
 ) -> product_set:
     """*build the Phase 3 products that the arms of one join SOF give*
 
-    Two good arms that are of one observation are joined. If the join step raises a ``JoinError``, a
-    ``JoinedKeywordError`` or a ``Phase3SpectrumError`` (the scale windows hold too few bins, an exposure time or a
-    wavelength is bad, a column is missing, the arms differ in ``SPECSYS``, the joined spectrum has no good bin for
-    ``SNR``, and so on), the arms fall back to a single-arm product each, and a warning gives the join error. Each arm
-    then goes through the single-arm build, which fails an arm on its own if the arm is not valid. Arms that differ in
-    ``ESO OBS ID`` or ``ESO TPL START`` never fall back. Any other error, such as an astropy ``UnitConversionError``,
-    stops the run, and the writer and the 2D files keep their errors. The Phase 3 checker still judges each product,
-    so the SOF passes only when every written product passes it.
+    Two good arms that are of one observation are joined. If the join step raises a ``JoinError`` or one of the data
+    errors of the single-arm build (``JOIN_ERRORS``: ``JoinedKeywordError``, ``Phase3SpectrumError`` or
+    ``Phase3NameError``), the arms fall back to a single-arm product each, and a warning gives the join error. The
+    causes include too few bins in the scale windows, a bad exposure time or wavelength, a missing column, arms that
+    differ in ``SPECSYS``, a joined spectrum with no good bin for ``SNR``, and an ``ESO TPL START`` that is not a time.
+    Each arm then goes through the single-arm build, which fails an arm on its own if the arm is not valid. Arms that
+    differ in ``ESO OBS ID`` or ``ESO TPL START`` never fall back. Any other error, such as an astropy
+    ``UnitConversionError``, stops the run, in the join step and in the single-arm build, and the writer and the 2D
+    files keep their errors. The Phase 3 checker still judges each product, so the SOF passes only when every written
+    product passes it.
 
     **Key Arguments:**
 

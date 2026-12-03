@@ -18,6 +18,7 @@ from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
 from soxspipe.commonutils.phase3_spectrum import (
     CALIBRATED_FLUX_UNIT,
     COUNTS_UNIT,
+    Phase3SpectrumError,
     median_snr,
     phase3_spectrum,
     phase3_spectrum_projection,
@@ -541,7 +542,7 @@ def test_a_spectrum_with_the_old_variance_column_is_refused() -> None:
     spectrum = _calibrated_spectrum().rename(columns={"ERR_COUNTS": "VARIANCE"})
 
     # ACT, ASSERT
-    with pytest.raises(ValueError, match="VARIANCE"):
+    with pytest.raises(Phase3SpectrumError, match="VARIANCE"):
         phase3_spectrum_projection(spectrum, isCalibrated=True)
 
 

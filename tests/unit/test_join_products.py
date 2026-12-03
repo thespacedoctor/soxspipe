@@ -316,6 +316,37 @@ def test_an_error_that_is_not_of_the_join_step_is_not_turned_into_a_fallback(
         build_products(arms, shipped_join_settings(), "STARE", kw)
 
 
+def test_an_error_that_is_not_of_the_single_arm_build_is_not_turned_into_a_failed_arm(
+    tmp_path: Path, kw: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE JOIN FAILS, AND THEN THE SINGLE-ARM BUILD RAISES AN ERROR THAT IS NO DATA ERROR
+    def broken(*_: object, **__: object) -> None:
+        raise UnitConversionError("'erg' and 'm' are not convertible")
+
+    monkeypatch.setattr(join_products, "build_single_arm_product", broken)
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")]
+
+    # ACT / ASSERT
+    with pytest.raises(UnitConversionError):
+        build_products(arms, TOO_STRICT_FOR_THE_SCALE_WINDOWS, "STARE", kw)
+
+
+def test_a_template_start_that_is_not_a_time_falls_back_and_fails_each_arm_in_the_single_arm_build(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, arm, **{"ESO TPL START": "not a time"}) for arm in ("VIS", "NIR")]
+
+    # ACT
+    result = build_products(arms, shipped_join_settings(), "STARE", kw)
+
+    # ASSERT
+    assert result.products == ()
+    assert set(result.failed) == {"VIS", "NIR"}
+    assert "not a time" in result.failed["VIS"]
+    assert any("cannot be joined" in warning and "not a time" in warning for warning in result.warnings)
+
+
 def test_a_projection_error_of_the_joined_spectrum_falls_back_to_single_arm_products(
     tmp_path: Path, kw: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
