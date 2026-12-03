@@ -312,3 +312,24 @@ def test_reports_the_fraction_of_s_n_lost_by_a_cut_away_from_the_best_cut() -> N
 
     # ASSERT
     assert farAway.lossAtCut > atBest.lossAtCut + 0.1
+
+
+def test_reads_the_count_columns_of_an_uncalibrated_spectrum(tmp_path: Path) -> None:
+    # ARRANGE: AN UNCALIBRATED MERGED SPECTRUM HAS FLUX_COUNTS AND ERR_COUNTS IN PLACE OF FLUX AND ERR
+    path = tmp_path / "std_SPECTRUM.fits"
+    table = Table(
+        {
+            "WAVE": [500.0, 501.0],
+            "FLUX_COUNTS": [10.0, 12.0],
+            "ERR_COUNTS": [1.0, 2.0],
+            "QUAL": np.zeros(2, dtype=np.int32),
+        }
+    )
+    fits.HDUList([fits.PrimaryHDU(), fits.table_to_hdu(table)]).writeto(path)
+
+    # ACT
+    spectrum = crossover_tool.read_spectrum(path)
+
+    # ASSERT
+    assert spectrum.flux.tolist() == [10.0, 12.0]
+    assert spectrum.err.tolist() == [1.0, 2.0]

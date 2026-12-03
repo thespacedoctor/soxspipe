@@ -6,7 +6,8 @@ This is a developer tool for DY-2379. It is not part of a reduction and not in t
 
 **Method**
 
-1. Read the `WAVE`, `FLUX`, `ERR` and `QUAL` columns of each merged spectrum (`_SPECTRUM` file, HDU 1). A bin is used
+1. Read the `WAVE`, `FLUX`, `ERR` and `QUAL` columns of each merged spectrum (`_SPECTRUM` file, HDU 1; `FLUX_COUNTS`
+   and `ERR_COUNTS` when the spectrum is uncalibrated and has no `FLUX`). A bin is used
    when its flux is finite, its error is above 0 and `QUAL` is 0.
 2. The overlap is the wavelength range that both arms cover. A grid with a step of 0.5 nm runs across it.
 3. The S/N of a bin is `FLUX / ERR`. The smoothed S/N at a grid point is the median of the S/N of the used bins of the
@@ -315,12 +316,26 @@ def summarise(values: Sequence[float]) -> tuple[float, float]:
     return median, MAD_SCALE * float(np.median(np.abs(array - median)))
 
 
+def _flux_columns(names: Sequence[str], path: Path) -> tuple[str, str]:
+    """*the flux and error column names of a merged spectrum: the calibrated pair, or the count pair when it has none*
+
+    **Raises:**
+
+    - ``ToolError`` -- if the table has neither pair
+    """
+    for pair in (("FLUX", "ERR"), ("FLUX_COUNTS", "ERR_COUNTS")):
+        if all(name in names for name in pair):
+            return pair
+    raise ToolError(f"{path.name} lacks the column(s) FLUX and ERR, or FLUX_COUNTS and ERR_COUNTS")
+
+
 def read_spectrum(path: Path) -> Spectrum:
     """*read the table of a merged spectrum*
 
     **Key Arguments:**
 
-    - ``path`` -- the ``_SPECTRUM`` file
+    - ``path`` -- the ``_SPECTRUM`` file. An uncalibrated spectrum has ``FLUX_COUNTS`` and ``ERR_COUNTS`` in place of
+      ``FLUX`` and ``ERR``, and the script reads those
 
     **Return:**
 
@@ -340,10 +355,16 @@ def read_spectrum(path: Path) -> Spectrum:
         with fits.open(path) as hdus:
             data = hdus[SPECTRUM_HDU].data
             names = [str(name).upper() for name in data.columns.names]
-            missing = [column for column in COLUMNS if column not in names]
+            fluxName, errName = _flux_columns(names, path)
+            missing = [column for column in ("WAVE", "QUAL") if column not in names]
             if missing:
                 raise ToolError(f"{path.name} lacks the column(s) {', '.join(missing)}")
-            columns = {column: np.asarray(data[column]).astype(float) for column in COLUMNS}
+            columns = {
+                "WAVE": np.asarray(data["WAVE"]).astype(float),
+                "FLUX": np.asarray(data[fluxName]).astype(float),
+                "ERR": np.asarray(data[errName]).astype(float),
+                "QUAL": np.asarray(data["QUAL"]).astype(float),
+            }
     except (OSError, IndexError, AttributeError) as error:
         raise ToolError(f"cannot read {path}: {error}") from error
     order = np.argsort(columns["WAVE"])
