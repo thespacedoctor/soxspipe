@@ -22,7 +22,8 @@ is not changed: the binning is for display only. A binned cell is masked only wh
 
 The panel shows the slit from -``SLIT_DISPLAY_LIMIT`` to +``SLIT_DISPLAY_LIMIT`` arcsec, or the edges of a shorter slit,
 so the image fills the axes. Cells with no data are masked: flux that is not finite, the ``QUAL_NO_DATA`` bit, or the
-``QUAL_MASKED_PIXEL`` bit with flux exactly 0. Masked cells are drawn in ``MASKED_COLOUR``, and a legend says so.
+``QUAL_MASKED_PIXEL`` bit with flux exactly 0. Masked cells are drawn in ``MASKED_COLOUR``. The panel has no legend:
+the legend of the whole QC figure names the masked cells with ``MASKED_LEGEND_LABEL``.
 
 Author
 : David Young
@@ -67,7 +68,7 @@ SNR_COLUMN_PERCENTILE = 50.0
 
 SLIT_AXIS_LABEL = "slit (arcsec)"
 WAVELENGTH_AXIS_LABEL = "wavelength (nm)"
-PANEL_CAPTION = "sky-subtracted, flux calibrated (asinh)"
+PANEL_CAPTION = "sky-subtracted, order merged image"
 PANEL_COLOUR_MAP = "gray"
 # THE PANEL SHOWS THE SLIT FROM -SLIT_DISPLAY_LIMIT TO +SLIT_DISPLAY_LIMIT ARCSEC, OR THE EDGES OF A SHORTER SLIT, SO
 # THE IMAGE FILLS THE AXES
@@ -450,15 +451,30 @@ def usable_rectified_2d_image(
     return image
 
 
+def has_masked_cells(image: rectified_2d_image) -> bool:
+    """*does the image have a cell with no data, which the panel draws in ``MASKED_COLOUR``?*
+
+    **Key Arguments:**
+
+    - ``image`` -- the image, from ``usable_rectified_2d_image``
+
+    **Return:**
+
+    - ``hasMasked`` -- *True* if at least one cell is masked
+    """
+    return not bool(np.all(_good_cells(image.flux, image.qual)))
+
+
 def draw_rectified_2d_panel(
     fig: Figure, gridCell: SubplotSpec, image: rectified_2d_image, merged_orders: DataFrame
 ) -> Axes:
     """*draw the 2D spectrum on a grid cell of the QC figure, on the wavelength axis of the 1D spectrum*
 
     The image takes one asinh stretch (see ``asinh_display_limits``). The bad cells are masked and drawn in
-    ``MASKED_COLOUR``, and a legend in the upper right says so. The y axis shows the slit from -``SLIT_DISPLAY_LIMIT``
-    to +``SLIT_DISPLAY_LIMIT`` arcsec, clipped to the edges of the image. It has no colour bar, because a colour bar
-    would narrow the axes and break the alignment of the x axis with the panels above.
+    ``MASKED_COLOUR``. ``PANEL_CAPTION`` is the title of the panel, above the image, and the panel has no legend. The
+    y axis shows the slit from -``SLIT_DISPLAY_LIMIT`` to +``SLIT_DISPLAY_LIMIT`` arcsec, clipped to the edges of the
+    image. It has no colour bar, because a colour bar would narrow the axes and break the alignment of the x axis with
+    the panels above.
 
     **Key Arguments:**
 
@@ -477,7 +493,6 @@ def draw_rectified_2d_panel(
     """
     import matplotlib
     from astropy.visualization import AsinhStretch, ImageNormalize
-    from matplotlib.patches import Patch
 
     from soxspipe.commonutils.toolkit import _set_wavelength_xlim
 
@@ -495,22 +510,8 @@ def draw_rectified_2d_panel(
     )
     slitLow, slitHigh = float(np.min(image.slitEdges)), float(np.max(image.slitEdges))
     panel.set_ylim(max(-SLIT_DISPLAY_LIMIT, slitLow), min(SLIT_DISPLAY_LIMIT, slitHigh))
-    panel.legend(
-        handles=[Patch(facecolor=MASKED_COLOUR, label=MASKED_LEGEND_LABEL)],
-        loc="upper right",
-        fontsize=CAPTION_FONT_SIZE,
-        framealpha=0.8,
-    )
     panel.set_ylabel(SLIT_AXIS_LABEL, fontsize=LABEL_FONT_SIZE)
     panel.set_xlabel(WAVELENGTH_AXIS_LABEL, fontsize=LABEL_FONT_SIZE)
-    panel.text(
-        0.005,
-        0.96,
-        PANEL_CAPTION,
-        transform=panel.transAxes,
-        verticalalignment="top",
-        fontsize=CAPTION_FONT_SIZE,
-        color="white",
-    )
+    panel.set_title(PANEL_CAPTION, loc="left", fontsize=CAPTION_FONT_SIZE)
     _set_wavelength_xlim(panel, merged_orders)
     return panel
