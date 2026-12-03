@@ -146,6 +146,7 @@ def _wing_side_mask(
     binLog: Any,
     binErr: Any,
     isUsable: Any,
+    isReferenceCandidate: Any,
     distance: Any,
     wingLimits: tuple[float, float, float, float],
     sideLabel: str,
@@ -154,15 +155,16 @@ def _wing_side_mask(
     """Return the wing bins on one side of a region edge, by walking outward from the edge over raised bins.
 
     ``distance`` is each bin's distance (nm) outward from the edge, so it is positive on the outer side. The
-    reference window and the wing reach are measured in that distance. ``wingLimits`` holds the wing reach, the
-    reference width, the rise threshold and the largest step (nm) the walk may take between neighbouring bins.
+    reference window and the wing reach are measured in that distance. ``isReferenceCandidate`` marks the usable
+    bins that may define the continuum. ``wingLimits`` holds the wing reach, the reference width, the rise threshold
+    and the largest step (nm) the walk may take between neighbouring bins.
     """
     import numpy as np
 
     wingMaxNm, wingRefNm, wingThreshold, maxStepNm = wingLimits
     wingMask = np.zeros(binWave.size, dtype=bool)
     # THE REFERENCE WINDOW STARTS WHERE THE WING REACH ENDS
-    isReference = isUsable & (distance > wingMaxNm) & (distance <= wingMaxNm + wingRefNm)
+    isReference = isReferenceCandidate & (distance > wingMaxNm) & (distance <= wingMaxNm + wingRefNm)
     if np.count_nonzero(isReference) < WING_MIN_REFERENCE_BINS:
         if log is not None:
             log.debug(
@@ -198,7 +200,8 @@ def grow_telluric_wings(
     """*flag the bins in the raised wings just outside each telluric region*
 
     Absorption raises the response in the wings of a masked band. For each side of each region, a weighted straight
-    line is fitted to the bins in a reference window beyond the reach of the wing. Walking outward from the region
+    line is fitted to the bins in a reference window beyond the reach of the wing. A bin within ``wingMaxNm`` of
+    another region is raised by that region, so it is not used as a reference bin. Walking outward from the region
     edge, a bin is flagged while it sits above that continuum by more than the larger of ``wingThreshold`` and
     three times its own error. The walk stops at the first bin that is not raised, at the first unusable bin, and at
     a hole in the bins wider than twice the median bin spacing. Only positive excursions count.
@@ -237,7 +240,11 @@ def grow_telluric_wings(
             & (binErr > 0)
             & ~_in_any_region(binWave, telluricRegions)
         )
-        for lower, upper in telluricRegions:
+        for regionIndex, (lower, upper) in enumerate(telluricRegions):
+            # A BIN IN THE WING REACH OF ANOTHER REGION IS RAISED BY THAT REGION, SO IT CANNOT DEFINE THE CONTINUUM
+            otherRegions = [region for index, region in enumerate(telluricRegions) if index != regionIndex]
+            otherReach = [[otherLower - wingMaxNm, otherUpper + wingMaxNm] for otherLower, otherUpper in otherRegions]
+            isReferenceCandidate = isUsable & ~_in_any_region(binWave, otherReach)
             sides = (("blue side", lower - binWave), ("red side", binWave - upper))
             for sideName, distance in sides:
                 wingMask |= _wing_side_mask(
@@ -245,6 +252,7 @@ def grow_telluric_wings(
                     binLog,
                     binErr,
                     isUsable,
+                    isReferenceCandidate,
                     distance,
                     (wingMaxNm, wingRefNm, wingThreshold, maxStepNm),
                     f"{sideName} of the {lower:.0f}-{upper:.0f} nm region",
@@ -354,10 +362,10 @@ def _fit_spline(binWave: Any, binLog: Any, binErr: Any, keep: Any, knotSpacing: 
     return _fit_lsq_spline(binWave, binLog, binErr, keep, knotSpacing)
 
 
-def _clip_mask(
+def _clip_limits(
     spline: Any, binWave: Any, binLog: Any, binErr: Any, keep: Any, clipSigmaLow: float, clipSigmaHigh: float
-) -> Any:
-    """Return the bins within the asymmetric robust clipping limits of the spline, in log space.
+) -> tuple[Any, Any]:
+    """Return two masks over the bins: those not too far above the spline, and those not too far below it.
 
     Each residual is divided by its bin error before the robust sigma is taken, so a noisy bin (for example at the
     low-signal end of an arm) is judged against its own noise, not against the scatter of the bright bins.
@@ -369,7 +377,33 @@ def _clip_mask(
         scaled = (binLog - spline(binWave)) / binErr
         keptScaled = scaled[keep]
         sigma = max(MAD_TO_SIGMA * np.median(np.abs(keptScaled - np.median(keptScaled))), SCALED_SIGMA_FLOOR)
-        return (scaled <= clipSigmaHigh * sigma) & (scaled >= -clipSigmaLow * sigma)
+        return scaled <= clipSigmaHigh * sigma, scaled >= -clipSigmaLow * sigma
+
+
+def _arm_end_high_runs(binWave: Any, usable: Any, notHigh: Any, guarded: Any, minRunBins: int) -> Any:
+    """Return the bins already guarded plus each run of high-clipped bins that starts at an end of the usable range.
+
+    The usable bins are taken in wavelength order. From each end, the run is the bins the high-side clip rejects or
+    that are already guarded, up to the first other bin. A run shorter than ``minRunBins`` is not added, so a single
+    high bin at an arm end is still clipped. ``minRunBins`` of zero or less disables the guard.
+    """
+    import numpy as np
+
+    guarded = np.array(guarded, dtype=bool)
+    if minRunBins <= 0:
+        return guarded
+    endsRun = notHigh & ~guarded
+    ordered = np.flatnonzero(usable)
+    ordered = ordered[np.argsort(binWave[ordered])]
+    for endOrder in (ordered, ordered[::-1]):
+        run = []
+        for index in endOrder:
+            if endsRun[index]:
+                break
+            run.append(index)
+        if len(run) >= minRunBins:
+            guarded[run] = True
+    return guarded
 
 
 def _usable_bins(binWave: Any, binLog: Any, binErr: Any) -> tuple[Any, Any, Any, Any]:
@@ -410,6 +444,7 @@ def fit_log_spline(
     log: Any = None,
     excludeMask: Any = None,
     penalty: float = 0.0,
+    armEndMinRunBins: int = 0,
 ) -> tuple[Any, Any]:
     """*fit the log response with a clipped cubic spline*
 
@@ -432,6 +467,9 @@ def fit_log_spline(
     - ``penalty`` -- dimensionless weight of a second-difference penalty on the spline coefficients. Zero fits the
       plain least-squares spline; above zero fits a penalised spline that is close to a straight line in log where
       no bins constrain it
+    - ``armEndMinRunBins`` -- the arm-end guard. When the high-side clip would reject a run of at least this many
+      bins that starts at either end of the usable bins, those bins stay in the fit and an info message is logged.
+      A steep response at an arm end, not absorption, raises such a run. Zero or less disables the guard
 
     **Return:**
 
@@ -445,17 +483,37 @@ def fit_log_spline(
         usable = usable & ~np.asarray(excludeMask, dtype=bool)
     keep = usable.copy()
     safeWave = np.where(usable, binWave, 0.0)
+    guarded = np.zeros(binWave.size, dtype=bool)
 
     for _ in range(max(int(maxIterations), 1)):
         spline = _fit_spline(binWave, binLog, binErr, keep, knotSpacing, penalty)
-        newKeep = usable & _clip_mask(spline, safeWave, binLog, binErr, keep, clipSigmaLow, clipSigmaHigh)
+        notHigh, notLow = _clip_limits(spline, safeWave, binLog, binErr, keep, clipSigmaLow, clipSigmaHigh)
+        # A GUARDED BIN STAYS GUARDED AND STAYS PART OF ITS RUN, SO THE CLIPPING CANNOT FLIP THE RUN IN AND OUT
+        guarded = _arm_end_high_runs(safeWave, usable, notHigh, guarded, armEndMinRunBins)
+        newKeep = usable & notLow & (notHigh | guarded)
         if np.array_equal(newKeep, keep):
+            _log_arm_end_guard(safeWave, guarded & keep, log)
             return spline, keep
         keep = newKeep
 
     # THE CAP WAS REACHED MID-REJECTION: THE SPLINE PREDATES THE LAST CLIP, SO REFIT THE SURVIVORS
     spline = _refit_after_iteration_cap(binWave, binLog, binErr, keep, knotSpacing, maxIterations, log, penalty)
+    _log_arm_end_guard(safeWave, guarded & keep, log)
     return spline, keep
+
+
+def _log_arm_end_guard(binWave: Any, guarded: Any, log: Any) -> None:
+    """Log at info level the arm-end bins the guard kept in the final fit."""
+    import numpy as np
+
+    if log is None or not guarded.any():
+        return
+    guardedWave = ", ".join(f"{wave:.1f}" for wave in np.sort(binWave[guarded]))
+    log.info(
+        f"The response fit kept {int(guarded.sum())} bins at {guardedWave} nm that the high-side clip would have "
+        "rejected: they form a run at an end of the usable range, so they trace a steep response there, not "
+        "absorption."
+    )
 
 
 def evaluate_log_spline(spline: Any, wave: Any, fitRange: tuple[float, float]) -> Any:
@@ -596,6 +654,7 @@ def fit_response_curve(wave: Any, ratio: Any, fitSettings: Any, log: Any = None)
         log=log,
         excludeMask=wingMask,
         penalty=fitSettings.get("smoothing_penalty", 0.0),
+        armEndMinRunBins=fitSettings.get("arm_end_min_run_bins", 0),
     )
     fitRange = (float(binWave[keptMask].min()), float(binWave[keptMask].max()))
     return ResponseFit(wave, ratio, mask, binWave, binLog, keptMask, spline, fitRange, wingMask)
