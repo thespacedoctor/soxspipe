@@ -96,6 +96,11 @@ NIR_MAX_DETECTOR_TEMP_SETTING = "nir-max-detector-temp-k"
 NIR_MAX_DETECTOR_TEMP_DEFAULT_K = 80.0
 # VALUES OF `ESO DET SOFW MODE` (UPPERCASE) THAT MEAN THE DETECTOR IS NOT SIMULATED, A MISSING CARD INCLUDED
 NORMAL_DETECTOR_MODES = ("NORMAL", HARVEST_FILL_TEXT, str(HARVEST_FILL_NUMBER))
+# A FLUX-STANDARD SET IN THE "CANNOT BE REDUCED" REPORT: ITS RECIPES, ITS DPR TYPES (AS IN THE SOF MAP) AND THE MARK
+# APPENDED TO ITS `eso dpr type` CELL (DY-2517). NO OFFSET FLUX STANDARDS EXIST (DY-2500)
+FLUX_STANDARD_RECIPES = ("nod_std", "stare_std")
+FLUX_STANDARD_DPR_TYPES = ("STD,FLUX", "STD")
+FLUX_STANDARD_MARK = " (flux standard)"
 
 
 def _fits_entries(pathToDirectory: str, skipNames: frozenset[str] = frozenset()) -> list[os.DirEntry]:
@@ -3185,7 +3190,7 @@ class data_organiser:
 
     # METHOD TO GROUP INCOMPLETE RAW-FRAME SETS AND WORK OUT WHICH CALIBRATIONS EACH GROUP LACKS, AND WHY
     def _missing_calibrations_by_group(self):
-        """*group incomplete science sets and find which calibrations each group lacks, and why*
+        """*group incomplete science and flux-standard sets and find which calibrations each group lacks, and why*
 
         Called once per report by `get_incomplete_sets_report`, which both `get_incomplete_raw_frames_set`
         and `get_blocking_calibration_sets` build on, so a report never re-runs this grouping-plus-reason
@@ -3203,12 +3208,25 @@ class data_organiser:
         """
         import pandas as pd
 
+        # FLUX-STANDARD SETS ARE LISTED TOO, SO A RUN THAT CANNOT MAKE A RESPONSE CURVE SAYS SO (DY-2517)
+        recipeMarks = ", ".join("?" for _ in FLUX_STANDARD_RECIPES)
+        typeMarks = ", ".join("?" for _ in FLUX_STANDARD_DPR_TYPES)
         query = (
-            'select "eso seq arm", round("mjd-obs",1) as "mjd-obs", "eso dpr tech","eso dpr type","slit",'
+            'select "eso seq arm", round("mjd-obs",1) as "mjd-obs", "eso dpr tech","eso dpr type","slit",'  # noqa: S608
             '"eso obs name","eso obs id", sof, recipe, binning, rospeed, gain from raw_frame_sets '
-            'where complete = 0 and recipe in ("nod_obj","stare_obj","offset_obj")'
+            'where complete = 0 and (recipe in ("nod_obj","stare_obj","offset_obj") '
+            f'or (recipe in ({recipeMarks}) and "eso dpr type" in ({typeMarks})))'
         )
-        rawSets = pd.read_sql(query, con=self.conn)
+        # ONLY PLACEHOLDERS ARE INTERPOLATED; THE RECIPES AND DPR TYPES ARE BOUND
+        rawSets = pd.read_sql(query, con=self.conn, params=(*FLUX_STANDARD_RECIPES, *FLUX_STANDARD_DPR_TYPES))
+        isFluxStandard = rawSets["recipe"].isin(FLUX_STANDARD_RECIPES)
+        rawSets = rawSets.assign(
+            **{
+                "eso dpr type": rawSets["eso dpr type"].where(
+                    ~isFluxStandard, rawSets["eso dpr type"] + FLUX_STANDARD_MARK
+                )
+            }
+        )
 
         # SOF MAP MAY NOT BE LOADED YET IF THIS data_organiser WAS BUILT WITHOUT CALLING prepare() FIRST
         if not hasattr(self, "sofMapLookup"):
@@ -3263,7 +3281,12 @@ class data_organiser:
 
     # METHOD TO RETURN ALL THE RAW FRAME SETS THAT ARE NOT COMPLETE FROM THE DATABASE AS A PANDAS TABLE
     def get_incomplete_raw_frames_set(self):
-        """*return the science raw-frame sets that cannot be reduced yet, and the calibrations each one lacks*
+        """*return the science and flux-standard raw-frame sets that cannot be reduced yet, and the calibrations each
+        one lacks*
+
+        Object sets (`nod_obj`, `stare_obj`, `offset_obj`) and flux-standard sets (`nod_std`, `stare_std` with an
+        `eso dpr type` of `STD,FLUX` or `STD`) are listed. A flux-standard row has `FLUX_STANDARD_MARK` after its
+        `eso dpr type`.
 
         **Return:**
 
