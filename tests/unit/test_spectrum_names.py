@@ -8,6 +8,8 @@ from soxspipe.commonutils.spectrum_names import (
     FAILED_SUFFIX,
     PHASE3_STEM_SUFFIX,
     SPECTRUM_SUFFIX,
+    failed_file_name,
+    original_file_name,
     preview_file_name,
     rectified_2d_file_name,
     rectified_2d_label,
@@ -119,6 +121,75 @@ def test_the_phase_3_stem_and_failed_suffixes_are_the_ones_the_checker_recognise
     assert FAILED_SUFFIX == "_FAILED"
     assert phase3_check_framework.is_phase3_name(f"SOXS_20260112T012345_STARE{PHASE3_STEM_SUFFIX}.fits")
     assert phase3_check_framework.is_phase3_name(f"SOXS_20260112T012345_STARE{PHASE3_STEM_SUFFIX}{FAILED_SUFFIX}.fits")
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("SOXS_20260102T030405_STARE_ph3.fits", "SOXS_20260102T030405_STARE_ph3_FAILED.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_2D.fits", "SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits", "SOXS_20260102T030405_STARE_ph3_FAILED_UVVIS_2D.fits"),
+        (
+            "SOXS_NIR_20260102T030405_STARE_ph3_NIR_2D_NOSKYSUB.fits",
+            "SOXS_NIR_20260102T030405_STARE_ph3_FAILED_NIR_2D_NOSKYSUB.fits",
+        ),
+        ("SOXS_20260102T030405_STARE_ph3_preview.png", "SOXS_20260102T030405_STARE_ph3_FAILED_preview.png"),
+    ],
+)
+def test_a_failed_file_name_puts_the_failed_suffix_after_the_ph3_stem(name: str, expected: str) -> None:
+    # ACT
+    failedName = failed_file_name(name)
+
+    # ASSERT
+    assert failedName == expected
+    assert f"{PHASE3_STEM_SUFFIX}{FAILED_SUFFIX}" in failedName
+
+
+@pytest.mark.parametrize(
+    "name", ["SOXS_VIS_SPECTRUM.fits", "SOXS_20260102T030405_STARE_ph3_FAILED.fits", "SOXS_x_ph3x_2D.fits"]
+)
+def test_a_file_that_has_no_open_ph3_stem_or_is_already_failed_cannot_be_given_a_failed_name(name: str) -> None:
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="_ph3"):
+        failed_file_name(name)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("SOXS_20260102T030405_STARE_ph3.fits", "SOXS_20260102T030405_STARE_ph3.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_FAILED.fits", "SOXS_20260102T030405_STARE_ph3.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits", "SOXS_20260102T030405_STARE_ph3_2D.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_FAILED_UVVIS_2D.fits", "SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits"),
+        ("SOXS_20260102T030405_STARE_ph3_2D_FAILED.fits", "SOXS_20260102T030405_STARE_ph3_2D_FAILED.fits"),
+        ("VIS_SPECTRUM_FAILED.fits", "VIS_SPECTRUM_FAILED.fits"),
+    ],
+)
+def test_the_original_file_name_removes_the_failed_suffix_that_follows_the_ph3_stem_only(
+    name: str, expected: str
+) -> None:
+    # ACT / ASSERT
+    assert original_file_name(name) == expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../SOXS_20260102T030405_STARE_ph3.fits",
+        "out/SOXS_20260102T030405_STARE_ph3.fits",
+        "/tmp/SOXS_20260102T030405_STARE_ph3.fits",  # noqa: S108
+        "..\\SOXS_20260102T030405_STARE_ph3.fits",
+        "../x_ph3",
+        "..",
+        "",
+    ],
+)
+def test_a_name_that_is_not_a_bare_file_name_is_refused_by_both_name_functions(name: str) -> None:
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="bare file name"):
+        failed_file_name(name)
+    with pytest.raises(ValueError, match="bare file name"):
+        original_file_name(name)
 
 
 def test_the_2d_file_name_refuses_an_arm_that_has_no_arm_field() -> None:

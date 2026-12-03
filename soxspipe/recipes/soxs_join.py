@@ -30,6 +30,7 @@ from soxspipe.commonutils.join_spectra import NIR_ARM, VIS_ARM
 from soxspipe.commonutils.joined_keywords import indexed_values
 from soxspipe.commonutils.on_target_frames import PROVENANCE_PATTERN
 from soxspipe.commonutils.phase3_product_writer import (
+    Phase3RenameError,
     failures_of,
     reject_failed_product,
     write_phase3_product,
@@ -252,12 +253,20 @@ class soxs_join(base_recipe):
             path = write_phase3_product(product, self.productDir, self.log, self.settings, rectified=sources)
             problems = failures_of(path, [armsByName[name].path for name in product.arms])
             if problems:
-                failures.append(f"{reject_failed_product(path).name}: {'; '.join(problems)}")
+                failures.append(f"{self._reject(path)}: {'; '.join(problems)}")
             else:
                 paths.append(path)
         if failures:
             raise JoinFailedError(f"The Phase 3 checker failed the product(s): {' | '.join(failures)}")
         return paths
+
+    def _reject(self, path: Path) -> str:
+        """*rename a failing product* ``_FAILED``, *and name the new file, or say that the rename was refused*"""
+        try:
+            owners = reduced_folders(self.workspaceRootPath, self.currentSession)
+            return reject_failed_product(path, owners, self.log).name
+        except Phase3RenameError as error:
+            return f"{path.name} (not renamed: {error} {path.name} is still on disk although it failed, remove it)"
 
     def _update_database(
         self, conn: sqlite3.Connection | None, paths: list[Path], products: Sequence[phase3_product]

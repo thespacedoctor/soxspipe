@@ -6,6 +6,8 @@ writer, and the Phase 3 checker reads the files back.
 
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,11 +21,13 @@ from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
 from soxspipe.commonutils.phase3_product import build_joined_product, build_single_arm_product
 from soxspipe.commonutils.phase3_product_writer import (
     Phase3CollisionError,
+    Phase3RenameError,
     failures_of,
     reject_failed_product,
     write_phase3_product,
 )
 from soxspipe.commonutils.phase3_rectified_files import RectifiedFilesError, rectified_source
+from soxspipe.commonutils.spectrum_names import ancillary_file_names
 from tests.factories.join_spectra import NIR_STEP_KMS, VIS_STEP_KMS, shipped_join_settings
 from tests.factories.joined_keywords import merged_spectrum_file
 from tests.factories.rectified_2d_files import NIR_FLUX, VIS_FLUX, rectified_2d_file
@@ -178,13 +182,392 @@ def test_a_failing_product_is_renamed_failed_and_loses_its_preview(
     path = _write(product, tmp_path, log)
 
     # ACT
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, [tmp_path / "out"])
 
     # ASSERT
     assert rejected.name == product.name.replace("_ph3.fits", "_ph3_FAILED.fits")
     assert rejected.is_file()
     assert not path.exists()
     assert not list(path.parent.glob("*_preview.png"))
+
+
+def _write_2d_files(path: Path) -> dict[str, bytes]:
+    """Write the two 2D files beside a product and an unrelated file with the stem, and return their bytes by name."""
+    contents = {}
+    for name in (
+        f"{path.stem}_2D.fits",
+        f"{path.stem}_2D_NOSKYSUB.fits",
+        f"{path.stem}_notes.txt",
+    ):
+        contents[name] = f"content of {name}".encode()
+        (path.parent / name).write_bytes(contents[name])
+    return contents
+
+
+def test_a_failing_product_renames_its_2d_files_failed_with_it(tmp_path: Path, log: object, kw: object, arms) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    contents = _write_2d_files(path)
+
+    # ACT
+    rejected = reject_failed_product(path, [tmp_path / "out"])
+
+    # ASSERT
+    folder = rejected.parent
+    for name in (f"{path.stem}_2D.fits", f"{path.stem}_2D_NOSKYSUB.fits"):
+        renamed = folder / name.replace("_ph3_2D", "_ph3_FAILED_2D")
+        assert renamed.read_bytes() == contents[name]
+        assert not (folder / name).exists()
+
+
+def test_a_failing_product_leaves_the_files_that_are_not_its_ancillary_files_alone(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    contents = _write_2d_files(path)
+    other = f"{path.stem}_notes.txt"
+
+    # ACT
+    reject_failed_product(path, [tmp_path / "out"])
+
+    # ASSERT
+    assert (path.parent / other).read_bytes() == contents[other]
+
+
+def test_the_failed_rename_does_not_rewrite_the_header_of_the_product(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    before = path.read_bytes()
+
+    # ACT
+    rejected = reject_failed_product(path, [tmp_path / "out"])
+
+    # ASSERT
+    assert rejected.read_bytes() == before
+    assert fits.getheader(rejected, 0)["ORIGFILE"] == product.name
+
+
+def test_the_renamed_2d_files_are_found_under_the_failed_stem(tmp_path: Path, log: object, kw: object, arms) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    _write_2d_files(path)
+
+    # ACT
+    rejected = reject_failed_product(path, [tmp_path / "out"])
+
+    # ASSERT
+    found = ancillary_file_names(rejected.stem, os.listdir(rejected.parent))
+    assert found == [f"{rejected.stem}_2D.fits", f"{rejected.stem}_2D_NOSKYSUB.fits"]
+
+
+def test_an_older_failed_file_stops_the_rename_before_any_file_changes(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    contents = _write_2d_files(path)
+    older = path.parent / f"{path.stem}_FAILED_2D.fits"
+    older.write_bytes(b"from an earlier failure")
+    before = sorted(os.listdir(path.parent))
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match="already exists"):
+        reject_failed_product(path, [tmp_path / "out"])
+    assert sorted(os.listdir(path.parent)) == before
+    assert older.read_bytes() == b"from an earlier failure"
+    assert (path.parent / f"{path.stem}_2D.fits").read_bytes() == contents[f"{path.stem}_2D.fits"]
+
+
+def test_an_older_failed_product_stops_the_rename_before_any_file_changes(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    _write_2d_files(path)
+    (path.parent / f"{path.stem}_FAILED.fits").write_bytes(b"from an earlier failure")
+    before = sorted(os.listdir(path.parent))
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match="already exists"):
+        reject_failed_product(path, [tmp_path / "out"])
+    assert sorted(os.listdir(path.parent)) == before
+
+
+def test_an_ancillary_file_that_is_a_symlink_stops_the_rename_before_any_file_changes(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    outside = tmp_path / "outside.fits"
+    outside.write_bytes(b"not part of the product")
+    (path.parent / f"{path.stem}_2D.fits").symlink_to(outside)
+    before = sorted(os.listdir(path.parent))
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match="symbolic link"):
+        reject_failed_product(path, [tmp_path / "out"])
+    assert sorted(os.listdir(path.parent)) == before
+    assert outside.read_bytes() == b"not part of the product"
+
+
+def test_a_rename_that_fails_midway_puts_back_the_files_it_had_renamed(
+    tmp_path: Path, log: object, kw: object, arms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    contents = _write_2d_files(path)
+    before = sorted(os.listdir(path.parent))
+    realRename = Path.rename
+
+    def failing_rename(source: Path, target: Path) -> Path:
+        if source.name == path.name:
+            raise OSError("disk full")
+        return realRename(source, target)
+
+    monkeypatch.setattr(Path, "rename", failing_rename)
+
+    # ACT / ASSERT
+    with pytest.raises(OSError, match="disk full"):
+        reject_failed_product(path, [tmp_path / "out"])
+    assert sorted(os.listdir(path.parent)) == before
+    for name, content in contents.items():
+        assert (path.parent / name).read_bytes() == content
+
+
+def test_the_preview_is_not_deleted_when_the_rename_is_refused(tmp_path: Path, log: object, kw: object, arms) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    (path.parent / f"{path.stem}_FAILED.fits").write_bytes(b"from an earlier failure")
+
+    # ACT
+    with pytest.raises(Phase3RenameError):
+        reject_failed_product(path, [tmp_path / "out"])
+
+    # ASSERT
+    assert (path.parent / f"{path.stem}_preview.png").is_file()
+
+
+def test_a_preview_that_cannot_be_deleted_is_a_warning_and_the_failed_path_is_still_returned(
+    tmp_path: Path, log: object, kw: object, arms, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+    realUnlink = Path.unlink
+
+    def failing_unlink(target: Path, missing_ok: bool = False) -> None:
+        if target.name.endswith("_preview.png"):
+            raise PermissionError("not allowed")
+        realUnlink(target, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+
+    # ACT
+    with caplog.at_level("WARNING"):
+        rejected = reject_failed_product(path, [tmp_path / "out"], logging.getLogger("reject-test"))
+
+    # ASSERT
+    assert rejected.name == path.name.replace("_ph3.fits", "_ph3_FAILED.fits")
+    assert rejected.is_file()
+    assert any(f"{path.stem}_preview.png" in record.getMessage() for record in caplog.records)
+
+
+def _product_in_a_workspace_folder(
+    tmp_path: Path, log: object, kw: object, arms, folder: Path
+) -> tuple[Path, list[Path]]:
+    """Write a product into ``folder`` and return its path and the ``reduced`` owner folders of the workspace."""
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = write_phase3_product(product, folder, log, pipeline_settings(tmp_path))
+    return path, [tmp_path / "ws" / "reduced"]
+
+
+def test_a_product_folder_that_is_a_symlink_stops_the_rename_before_any_file_changes(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    realFolder = tmp_path / "ws" / "reduced" / "real"
+    realFolder.mkdir(parents=True)
+    (tmp_path / "ws" / "reduced" / "linked").symlink_to(realFolder, target_is_directory=True)
+    written, owners = _product_in_a_workspace_folder(tmp_path, log, kw, arms, realFolder)
+    before = sorted(os.listdir(realFolder))
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match="symbolic link"):
+        reject_failed_product(tmp_path / "ws" / "reduced" / "linked" / written.name, owners)
+    assert sorted(os.listdir(realFolder)) == before
+
+
+def test_a_parent_of_the_product_folder_below_the_reduced_folder_that_is_a_symlink_stops_the_rename(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    realFolder = tmp_path / "ws" / "reduced" / "real" / "night"
+    realFolder.mkdir(parents=True)
+    (tmp_path / "ws" / "reduced" / "linked").symlink_to(tmp_path / "ws" / "reduced" / "real", target_is_directory=True)
+    written, owners = _product_in_a_workspace_folder(tmp_path, log, kw, arms, realFolder)
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match="symbolic link"):
+        reject_failed_product(tmp_path / "ws" / "reduced" / "linked" / "night" / written.name, owners)
+    assert written.is_file()
+
+
+def test_a_reduced_folder_that_is_a_symlink_to_the_session_does_not_stop_the_rename(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE: THE `reduced` FOLDER OF A WORKSPACE IS A LINK TO THE REDUCED FOLDER OF ITS SESSION
+    sessionReduced = tmp_path / "ws" / "sessions" / "base" / "reduced"
+    (sessionReduced / "night").mkdir(parents=True)
+    (tmp_path / "ws" / "reduced").symlink_to(sessionReduced, target_is_directory=True)
+    written, owners = _product_in_a_workspace_folder(tmp_path, log, kw, arms, tmp_path / "ws" / "reduced" / "night")
+
+    # ACT
+    rejected = reject_failed_product(written, owners)
+
+    # ASSERT
+    assert rejected.name.endswith("_ph3_FAILED.fits")
+    assert rejected.is_file()
+
+
+def _tree_state(root: Path) -> dict[str, bytes | str]:
+    """Every path below ``root`` with its bytes, or its target for a link, so that any change shows."""
+    state: dict[str, bytes | str] = {}
+    for folder, folders, files in os.walk(root):
+        for name in folders + files:
+            path = Path(folder) / name
+            key = str(path.relative_to(root))
+            if path.is_symlink():
+                state[key] = f"-> {os.readlink(path)}"
+            else:
+                state[key] = path.read_bytes() if path.is_file() else b"<folder>"
+    return state
+
+
+def _plain_product_files(folder: Path, stem: str = "SOXS_20260102T030405_STARE_ph3") -> Path:
+    """Write a product and its preview and 2D files as plain bytes, and return the product path."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in (f"{stem}.fits", f"{stem}_preview.png", f"{stem}_2D.fits", f"{stem}_2D_NOSKYSUB.fits"):
+        (folder / name).write_bytes(name.encode())
+    return folder / f"{stem}.fits"
+
+
+def test_a_product_path_with_a_dotdot_behind_a_symlink_is_refused_and_no_file_changes(tmp_path: Path) -> None:
+    # ARRANGE: `lnk/..` IS `out`, NOT `reduced`, SO THE PATH NAMES A FILE OUTSIDE THE WORKSPACE
+    reduced = tmp_path / "ws" / "reduced"
+    reduced.mkdir(parents=True)
+    (tmp_path / "out" / "y").mkdir(parents=True)
+    (reduced / "lnk").symlink_to(tmp_path / "out" / "y", target_is_directory=True)
+    realProduct = _plain_product_files(tmp_path / "out" / "x")
+    _plain_product_files(reduced / "x")
+    before = _tree_state(tmp_path)
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match=r"\.\."):
+        reject_failed_product(reduced / "lnk" / ".." / "x" / realProduct.name, [reduced])
+    assert _tree_state(tmp_path) == before
+
+
+def test_a_product_placed_directly_in_the_owner_folder_is_renamed(tmp_path: Path) -> None:
+    # ARRANGE
+    reduced = tmp_path / "ws" / "reduced"
+    product = _plain_product_files(reduced)
+
+    # ACT
+    rejected = reject_failed_product(product, [reduced])
+
+    # ASSERT
+    assert rejected == reduced / product.name.replace("_ph3.fits", "_ph3_FAILED.fits")
+    assert rejected.read_bytes() == product.name.encode()
+    assert not product.exists()
+
+
+def test_a_relative_product_path_is_renamed_and_returned_as_an_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    reduced = tmp_path / "ws" / "reduced"
+    product = _plain_product_files(reduced / "night")
+    monkeypatch.chdir(tmp_path / "ws")
+
+    # ACT
+    rejected = reject_failed_product(Path("reduced") / "night" / product.name, [Path("reduced")])
+
+    # ASSERT
+    assert rejected == reduced / "night" / product.name.replace("_ph3.fits", "_ph3_FAILED.fits")
+    assert rejected.is_file()
+    assert not product.exists()
+
+
+def test_a_symlink_below_the_reduced_folder_that_points_outside_every_owner_is_refused(tmp_path: Path) -> None:
+    # ARRANGE
+    reduced = tmp_path / "ws" / "reduced"
+    reduced.mkdir(parents=True)
+    product = _plain_product_files(tmp_path / "elsewhere")
+    (reduced / "escape").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    before = _tree_state(tmp_path)
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError):
+        reject_failed_product(reduced / "escape" / product.name, [reduced])
+    assert _tree_state(tmp_path) == before
+
+
+def test_a_joined_product_in_a_symlinked_folder_is_refused_and_no_file_changes(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    realFolder = tmp_path / "ws" / "reduced" / "real"
+    (tmp_path / "ws" / "reduced" / "linked").parent.mkdir(parents=True)
+    (tmp_path / "ws" / "reduced" / "linked").symlink_to(realFolder, target_is_directory=True)
+    product = build_joined_product(arms["VIS"], arms["NIR"], shipped_join_settings(), "STARE", kw)
+    written = write_phase3_product(
+        product, realFolder, log, pipeline_settings(tmp_path), rectified=_rectified_sources(tmp_path, ("VIS", "NIR"))
+    )
+    assert len(ancillary_file_names(written.stem, os.listdir(realFolder))) == 5
+    before = _tree_state(tmp_path)
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match="symbolic link"):
+        reject_failed_product(tmp_path / "ws" / "reduced" / "linked" / written.name, [tmp_path / "ws" / "reduced"])
+    assert _tree_state(tmp_path) == before
+
+
+def test_a_product_folder_outside_the_reduced_folders_stops_the_rename(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    written, _ = _product_in_a_workspace_folder(tmp_path, log, kw, arms, tmp_path / "elsewhere")
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3RenameError, match="reduced folder"):
+        reject_failed_product(written, [tmp_path / "ws" / "reduced"])
+    assert written.is_file()
+
+
+def test_the_renamed_product_has_no_origfile_failure_from_the_checker(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    path = _write(product, tmp_path, log)
+
+    # ACT
+    rejected = reject_failed_product(path, [tmp_path / "out"])
+
+    # ASSERT
+    assert not [f for f in check_phase3(rejected) if "ORIGFILE" in f.message]
 
 
 def test_the_checker_failures_of_a_broken_product_are_listed(tmp_path: Path, log: object, kw: object, arms) -> None:
@@ -223,7 +606,7 @@ def test_a_file_that_is_not_a_phase_3_product_cannot_be_renamed_failed(tmp_path:
 
     # ACT / ASSERT
     with pytest.raises(ValueError, match="not a Phase 3 product"):
-        reject_failed_product(path)
+        reject_failed_product(path, [tmp_path])
 
 
 def _rectified_sources(tmp_path: Path, arms: tuple[str, ...], isStare: bool = True) -> list[rectified_source]:
@@ -297,6 +680,49 @@ def test_a_joined_stare_product_links_the_uvvis_and_nir_files_in_the_order_of_dy
     assert fits.getdata(path.parent / header["ASSON3"], "FLUX")[1, 1] == pytest.approx(NIR_FLUX * scale)
     assert fits.getdata(path.parent / header["ASSON3"], "ERR")[1, 1] == pytest.approx(0.1 * NIR_FLUX * scale)
     assert failures_of(path, [arms["VIS"].path, arms["NIR"].path]) == []
+
+
+def test_a_joined_product_that_fails_the_checker_has_every_file_renamed_to_the_failed_stem(
+    tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    product = build_joined_product(arms["VIS"], arms["NIR"], shipped_join_settings(), "STARE", kw)
+    del product.header["FLUXCAL"]
+    path = _write_with_2d(product, tmp_path, log, _rectified_sources(tmp_path, ("VIS", "NIR")))
+    stem = path.stem
+    contents = _folder_bytes(path.parent)
+    assert failures_of(path, [arms["VIS"].path, arms["NIR"].path])
+
+    # ACT
+    rejected = reject_failed_product(path, [tmp_path / "out"])
+
+    # ASSERT
+    expected = {
+        f"{stem}_FAILED.fits": contents[f"{stem}.fits"],
+        f"{stem}_FAILED_UVVIS_2D.fits": contents[f"{stem}_UVVIS_2D.fits"],
+        f"{stem}_FAILED_NIR_2D.fits": contents[f"{stem}_NIR_2D.fits"],
+        f"{stem}_FAILED_UVVIS_2D_NOSKYSUB.fits": contents[f"{stem}_UVVIS_2D_NOSKYSUB.fits"],
+        f"{stem}_FAILED_NIR_2D_NOSKYSUB.fits": contents[f"{stem}_NIR_2D_NOSKYSUB.fits"],
+    }
+    assert rejected.name == f"{stem}_FAILED.fits"
+    assert _folder_bytes(path.parent) == expected
+
+
+def test_the_renamed_files_of_a_failed_joined_product_are_found_under_the_failed_stem(
+    tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    product = build_joined_product(arms["VIS"], arms["NIR"], shipped_join_settings(), "STARE", kw)
+    path = _write_with_2d(product, tmp_path, log, _rectified_sources(tmp_path, ("VIS", "NIR")))
+
+    # ACT
+    rejected = reject_failed_product(path, [tmp_path / "out"])
+
+    # ASSERT
+    found = ancillary_file_names(rejected.stem, os.listdir(rejected.parent))
+    assert found == sorted(
+        f"{rejected.stem}_{field}{tag}.fits" for field in ("UVVIS", "NIR") for tag in ("_2D", "_2D_NOSKYSUB")
+    )
 
 
 def test_a_joined_nod_product_links_only_the_two_sky_subtracted_files(
