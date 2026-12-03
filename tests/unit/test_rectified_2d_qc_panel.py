@@ -311,6 +311,54 @@ def test_limits_ignore_the_no_data_bit_and_cells_that_are_not_finite() -> None:
     assert _expected_limits(np.nan_to_num(flux, posinf=9.0).ravel()) != pytest.approx(limits, rel=1e-3, abs=0)
 
 
+def test_limits_ignore_masked_pixel_cells_with_zero_flux() -> None:
+    # ARRANGE: A MASKED PIXEL AT ZERO FLUX HAS NO DATA; A MASKED PIXEL WITH FLUX AND A ZERO WITHOUT THE BIT STAY GOOD
+    flux = _flux_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    flux[0, :], qual[0, :] = 0.0, QUAL_MASKED_PIXEL
+    qual[4, 4] = QUAL_MASKED_PIXEL
+    flux[5, 5] = 0.0
+    isGood = np.ones(flux.shape, dtype=bool)
+    isGood[0, :] = False
+
+    # ACT
+    limits = asinh_display_limits(flux, qual)
+
+    # ASSERT
+    assert limits == pytest.approx(_expected_limits(flux[isGood]), rel=1e-12, abs=0)
+    assert _expected_limits(flux.ravel()) != pytest.approx(limits, rel=1e-3, abs=0)
+
+
+def test_a_block_of_zero_flux_masked_pixel_cells_bins_to_no_data() -> None:
+    # ARRANGE
+    image = _small_image()
+    flux, qual = image.flux.copy(), image.qual.copy()
+    flux[2, 0:3], qual[2, 0:3] = 0.0, QUAL_MASKED_PIXEL
+    zeroMasked = replace(image, flux=flux, qual=qual)
+
+    # ACT
+    binned = bin_columns(zeroMasked, 3)
+
+    # ASSERT
+    assert binned.qual[2, 0] & QUAL_NO_DATA
+    assert not binned.qual[2, 1] & QUAL_NO_DATA
+
+
+def test_a_zero_flux_masked_pixel_cell_is_left_out_of_the_mean_of_its_block() -> None:
+    # ARRANGE: ROW 2, BLOCK 0 HOLDS ONE ZERO-FLUX MASKED PIXEL AND TWO GOOD CELLS
+    image = _small_image()
+    flux = image.flux.copy()
+    flux[2, 0] = 0.0
+    zeroMasked = replace(image, flux=flux)
+
+    # ACT
+    binned = bin_columns(zeroMasked, 3)
+
+    # ASSERT
+    assert binned.flux[2, 0] == pytest.approx(np.mean(flux[2, 1:3]), rel=1e-12)
+    assert not binned.qual[2, 0] & QUAL_NO_DATA
+
+
 def test_limits_are_none_when_no_cell_is_good() -> None:
     # ARRANGE
     flux = _flux_image()
@@ -993,6 +1041,24 @@ def test_panel_draws_masked_cells_red_without_changing_the_shared_colour_map(tmp
     assert tuple(colours[4, 7]) == pytest.approx(matplotlib.colors.to_rgba("red"))
     assert tuple(colours[4, 6]) != pytest.approx(matplotlib.colors.to_rgba("red"))
     assert tuple(matplotlib.colormaps["gray"].get_bad()) == tuple(sharedBad)
+
+
+def test_panel_draws_masked_pixel_cells_with_zero_flux_red(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    flux = _flux_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    flux[4, 7], qual[4, 7] = 0.0, QUAL_MASKED_PIXEL
+    qual[4, 8] = QUAL_MASKED_PIXEL
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files", flux=flux, qual=qual), log)
+
+    # ACT
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    mesh = next(artist for artist in panel.collections if isinstance(artist, QuadMesh))
+    colours = mesh.to_rgba(mesh.get_array()).reshape(SLIT_ROWS, BINS, 4)
+    assert tuple(colours[4, 7]) == pytest.approx(matplotlib.colors.to_rgba("red"))
+    assert tuple(colours[4, 8]) != pytest.approx(matplotlib.colors.to_rgba("red"))
 
 
 def test_panel_legend_reports_masked_cells_in_red(tmp_path: Path, log: object) -> None:

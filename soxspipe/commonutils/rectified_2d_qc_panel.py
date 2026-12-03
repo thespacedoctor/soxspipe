@@ -21,7 +21,8 @@ most (``bin_columns``), and the trace columns, the limits and the drawn image al
 is not changed: the binning is for display only. A binned cell is masked only when every cell of its block is bad.
 
 The panel shows the slit from -``SLIT_DISPLAY_LIMIT`` to +``SLIT_DISPLAY_LIMIT`` arcsec, or the edges of a shorter slit,
-so the image fills the axes. Masked cells are drawn in ``MASKED_COLOUR``, and a legend says so.
+so the image fills the axes. Cells with no data are masked: flux that is not finite, the ``QUAL_NO_DATA`` bit, or the
+``QUAL_MASKED_PIXEL`` bit with flux exactly 0. Masked cells are drawn in ``MASKED_COLOUR``, and a legend says so.
 
 Author
 : David Young
@@ -38,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT
-from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
+from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA
 from soxspipe.commonutils.rectified_spectrum_file import FLUX_EXTNAME, QUAL_EXTNAME, SLIT_CTYPE, WAVELENGTH_CTYPE
 
 if TYPE_CHECKING:
@@ -224,7 +225,7 @@ def read_rectified_2d_image(path: str | os.PathLike[str]) -> rectified_2d_image:
 def bin_columns(image: rectified_2d_image, factor: int) -> rectified_2d_image:
     """*average each block of ``factor`` wavelength columns into one, for display*
 
-    Each binned cell is the mean of the good cells (finite flux, ``QUAL_NO_DATA`` clear) of its block in the same slit
+    Each binned cell is the mean of the good cells (see ``_good_cells``) of its block in the same slit
     row. A binned cell with no good cell has flux 0 and ``QUAL_NO_DATA``. No other ``QUAL`` bit is kept, because only
     ``QUAL_NO_DATA`` matters for display. The last block holds the remaining columns when ``factor`` does not divide
     their number. The wavelength edges are those of the first column of each block and the final edge of the image,
@@ -271,8 +272,14 @@ def _display_factor(columns: int) -> int:
 
 
 def _good_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[np.bool_]:
-    """*the cells with finite flux and the ``QUAL_NO_DATA`` bit clear*"""
-    return np.isfinite(flux) & ((np.asarray(qual, dtype=np.int64) & QUAL_NO_DATA) == 0)
+    """*the cells with finite flux, the ``QUAL_NO_DATA`` bit clear, and not a ``QUAL_MASKED_PIXEL`` cell at zero flux*
+
+    A masked-pixel cell with flux exactly 0 is one that no unmasked pixel reached, so it has no data. A masked-pixel
+    cell with any other finite flux and ``QUAL_NO_DATA`` clear is good.
+    """
+    qualBits = np.asarray(qual, dtype=np.int64)
+    isZeroMasked = (flux == 0) & ((qualBits & QUAL_MASKED_PIXEL) != 0)
+    return np.isfinite(flux) & ((qualBits & QUAL_NO_DATA) == 0) & ~isZeroMasked
 
 
 def _column_values(column: Any) -> npt.NDArray[np.float64]:
@@ -340,7 +347,7 @@ def asinh_display_limits(
 ) -> tuple[float, float] | None:
     """*the display limits of one asinh stretch for the whole image, from its good cells*
 
-    A good cell has finite flux and the ``QUAL_NO_DATA`` bit clear. The lower limit is the sigma-clipped median of the
+    A good cell is one ``_good_cells`` keeps. The lower limit is the sigma-clipped median of the
     good cells less ``LOWER_LIMIT_SIGMA`` sigma, and the upper limit is their ``UPPER_LIMIT_PERCENTILE`` percentile.
 
     **Key Arguments:**
