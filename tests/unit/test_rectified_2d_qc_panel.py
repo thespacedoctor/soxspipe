@@ -7,6 +7,7 @@ the linear flux panel, and a run with no usable 2D image removes the row instead
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -34,13 +35,14 @@ from soxspipe.commonutils.rectified_2d_qc_panel import (
     asinh_display_limits,
     bin_columns,
     draw_rectified_2d_panel,
+    has_masked_cells,
     read_rectified_2d_image,
     rectified_2d_image,
     usable_rectified_2d_image,
 )
 from soxspipe.commonutils.rectified_spectrum import RectifiedSpectrum
 from soxspipe.commonutils.rectified_spectrum_file import write_rectified_spectrum
-from tests.unit._plot_spies import spy_figures
+from tests.unit._plot_spies import probe_on_savefig, spy_figures
 from tests.unit._qc_plot_builders import call_plot_merged_spectrum_qc, stub_merged_skylines, synthetic_merged_orders
 
 pytestmark = pytest.mark.unit
@@ -979,7 +981,8 @@ def test_panel_draws_one_masked_asinh_image_with_a_slit_label(tmp_path: Path, lo
     )
     assert np.ma.getmaskarray(meshes[0].get_array())[0, 0]
     assert meshes[0].get_rasterized()
-    assert panel.texts[0].get_text() == "sky-subtracted, flux calibrated (asinh)"
+    assert panel.get_title(loc="left") == "sky-subtracted, order merged image"
+    assert len(panel.texts) == 0
     assert len(fig.axes) == 1
 
 
@@ -1061,7 +1064,7 @@ def test_panel_draws_masked_pixel_cells_with_zero_flux_red(tmp_path: Path, log: 
     assert tuple(colours[4, 8]) != pytest.approx(matplotlib.colors.to_rgba("red"))
 
 
-def test_panel_legend_reports_masked_cells_in_red(tmp_path: Path, log: object) -> None:
+def test_panel_has_no_legend_of_its_own(tmp_path: Path, log: object) -> None:
     # ARRANGE
     image = usable_rectified_2d_image(_write_2d(tmp_path / "files"), log)
 
@@ -1069,10 +1072,56 @@ def test_panel_legend_reports_masked_cells_in_red(tmp_path: Path, log: object) -
     panel = _drawn_panel(image)
 
     # ASSERT
-    legend = panel.get_legend()
-    assert legend is not None
-    assert [text.get_text() for text in legend.get_texts()] == ["masked (no data)"]
-    assert tuple(legend.legend_handles[0].get_facecolor()) == matplotlib.colors.to_rgba("red")
+    assert panel.get_legend() is None
+
+
+def test_calibrated_plot_with_a_2d_file_lists_masked_cells_in_the_figure_legend_in_red(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    qual = np.zeros((SLIT_ROWS, BINS), dtype=np.int32)
+    qual[4, 7] = QUAL_NO_DATA
+    path = _write_2d(tmp_path / "files", qual=qual)
+
+    # ACT
+    figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
+
+    # ASSERT
+    legend = figure.axes[-1].get_legend()
+    labels = [text.get_text() for text in legend.get_texts()]
+    assert labels[-1] == "masked (no data)"
+    assert tuple(legend.legend_handles[-1].get_facecolor()) == matplotlib.colors.to_rgba("red")
+    assert figure.axes[1].get_legend() is None
+
+
+def test_calibrated_plot_with_a_fully_valid_2d_image_has_no_masked_entry_in_its_legend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    path = _write_2d(tmp_path / "files")
+
+    # ACT
+    figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
+
+    # ASSERT
+    assert any(isinstance(artist, QuadMesh) for artist in figure.axes[1].collections)
+    labels = [text.get_text() for text in figure.axes[-1].get_legend().get_texts()]
+    assert "masked (no data)" not in labels
+
+
+@pytest.mark.parametrize("case", ["no path", "uncalibrated file"])
+def test_calibrated_plot_without_a_2d_image_has_no_masked_entry_in_its_legend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, case: str
+) -> None:
+    # ARRANGE
+    path = None if case == "no path" else _write_2d(tmp_path / "files", isCalibrated=False)
+
+    # ACT
+    figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
+
+    # ASSERT
+    labels = [text.get_text() for text in figure.axes[-1].get_legend().get_texts()]
+    assert "masked (no data)" not in labels
 
 
 def test_calibrated_plot_with_a_2d_file_has_an_image_and_no_log_flux_panel(
@@ -1091,7 +1140,7 @@ def test_calibrated_plot_with_a_2d_file_has_an_image_and_no_log_flux_panel(
     assert any(isinstance(artist, QuadMesh) for artist in figure.axes[1].collections)
     assert [axes.get_ylabel() for axes in figure.axes if axes.get_yscale() == "log"] == [SKY_LABEL]
     assert figure.axes[1].get_xlim() == pytest.approx(figure.axes[0].get_xlim(), rel=1e-12)
-    assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1, 1, 0]
+    assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1, 1]
     assert [axes.get_subplotspec().rowspan.start for axes in figure.axes] == [0, 1, 2, 3]
 
 
@@ -1114,7 +1163,7 @@ def test_calibrated_plot_without_a_usable_2d_image_removes_the_row(
     assert len(figure.axes) == 3
     assert not any(isinstance(artist, QuadMesh) for axes in figure.axes for artist in axes.collections)
     assert [axes.get_ylabel() for axes in figure.axes if axes.get_yscale() == "log"] == [SKY_LABEL]
-    assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1, 0]
+    assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1]
     assert [axes.get_subplotspec().rowspan.start for axes in figure.axes] == [0, 1, 2]
     assert any(level == "debug" and "2D" in message for level, message in log.messages)
 
@@ -1134,7 +1183,7 @@ def test_uncalibrated_plot_keeps_its_log_panel_and_ignores_the_2d_path(
     assert not any(isinstance(artist, QuadMesh) for axes in figure.axes for artist in axes.collections)
 
 
-def test_order_joins_mark_the_image_panel_and_skylines_do_not(
+def test_order_joins_and_skylines_do_not_mark_the_image_panel(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
 ) -> None:
     # ARRANGE
@@ -1145,7 +1194,85 @@ def test_order_joins_mark_the_image_panel_and_skylines_do_not(
 
     # ASSERT
     imagePanel = figure.axes[1]
-    joinLines = [line for line in imagePanel.lines if line.get_linestyle() == "--"]
-    assert len(joinLines) == 1
-    assert [text.get_text() for text in imagePanel.texts].count("ORDER JOIN") == 1
-    assert len(imagePanel.lines) == 1
+    assert len(imagePanel.lines) == 0
+    assert len(imagePanel.texts) == 0
+    topPanel = figure.axes[0]
+    assert len([line for line in topPanel.lines if line.get_linestyle() == "--"]) == 1
+
+
+def _layout_probe(figure: matplotlib.figure.Figure) -> dict[str, object]:
+    """Lay out the figure as it is saved and report the layout warnings and the overlaps of the 2D panel title."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        figure.draw_without_rendering()
+    renderer = figure.canvas.get_renderer()
+    tickBoxes = [label.get_window_extent(renderer) for label in figure.axes[0].get_xticklabels() if label.get_text()]
+    image = next((axes for axes in figure.axes if axes.get_ylabel() == SLIT_LABEL), None)
+    titleBox = None if image is None else image._left_title.get_window_extent(renderer)
+    return {
+        "layoutWarnings": [str(w.message) for w in caught if "constrained_layout not applied" in str(w.message)],
+        "titleOverlaps": [] if titleBox is None else [box for box in tickBoxes if box.overlaps(titleBox)],
+        "tickCount": len(tickBoxes),
+    }
+
+
+@pytest.mark.parametrize("case", ["2d image", "no 2d image", "uncalibrated"])
+def test_the_qc_figure_lays_out_without_a_collapsed_axes_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, case: str
+) -> None:
+    # ARRANGE
+    (tmp_path / "qc").mkdir()
+    probes = probe_on_savefig(monkeypatch, _layout_probe)
+    stub_merged_skylines(monkeypatch)
+    overrides = {
+        "2d image": {"fluxCalibrated": True, "rectified2dPath": _write_2d(tmp_path / "files")},
+        "no 2d image": {"fluxCalibrated": True},
+        "uncalibrated": {"fluxCalibrated": False},
+    }[case]
+
+    # ACT
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path / "qc", log, synthetic_merged_orders(), **overrides)
+
+    # ASSERT
+    assert probes[0]["layoutWarnings"] == []
+
+
+def test_the_2d_panel_title_does_not_overlap_the_tick_labels_of_the_top_panel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    (tmp_path / "qc").mkdir()
+    probes = probe_on_savefig(monkeypatch, _layout_probe)
+    stub_merged_skylines(monkeypatch)
+
+    # ACT
+    call_plot_merged_spectrum_qc(
+        monkeypatch,
+        tmp_path / "qc",
+        log,
+        synthetic_merged_orders(),
+        fluxCalibrated=True,
+        rectified2dPath=_write_2d(tmp_path / "files"),
+    )
+
+    # ASSERT
+    assert probes[0]["tickCount"] > 0
+    assert probes[0]["titleOverlaps"] == []
+
+
+def test_an_image_has_masked_cells_when_a_cell_has_no_data(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    qual = np.zeros((SLIT_ROWS, BINS), dtype=np.int32)
+    qual[4, 7] = QUAL_NO_DATA
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files", qual=qual), log)
+
+    # ACT / ASSERT
+    assert has_masked_cells(image)
+
+
+def test_an_image_has_no_masked_cells_when_every_cell_is_good(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files"), log)
+
+    # ACT / ASSERT
+    assert not has_masked_cells(image)
