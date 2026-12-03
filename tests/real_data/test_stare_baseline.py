@@ -109,6 +109,16 @@ them. The old centre, the ratio and the new centre of each:
 
 The NIR row count, the SNR median and the fluxcal median already fail on develop (DY-2348, DY-2350) and still fail
 here; they stay with DY-2376. The VIS stare was not run: a NIR line table cannot move it.
+
+On 2026-12-03 the two baselines moved to the two arms of one template run (DY-2375): the CD-32 5613 stare of
+2026-01-24 (OBS ID 1000609316, TPL START 2026-01-24T08:07:48, slit 5.0 arcsec in both arms). The gate joins them, so
+they must share their `(OBS ID, TPL START)` set. Every value above is the old Feige110 VIS and CD-32 5613 NIR
+history, which no longer applies to a gate SOF. The new centres are single local arm64 reductions on the staged
+dataset (none of the 1433 QC rows of the whole chain failed), so they are provisional: they carry the offset between a
+Mac and CI that the earlier re-records measured at up to 5%. DY-2376 re-records them from six CI runs. The wave step
+is the median of the log-lambda grid (DY-2326), where the old centres held the 0.02 nm and 0.06 nm grids. The
+spectrum table now also holds `BGFLUX` and `QUAL`, and the product folder also holds the `_2D` and `_2D_NOSKYSUB`
+files (DY-2367).
 """
 
 from __future__ import annotations
@@ -130,6 +140,9 @@ pytestmark = pytest.mark.real_data
 LEVEL_REL = 0.05
 # SAMPLES DET FRAC IS A FRACTION OF ~600 (VIS) OR ~3700 (NIR) TRACE SAMPLES
 DETECTED_FRACTION_ABS = 0.02
+# THE STEP OF THE LOG-LAMBDA GRID GROWS WITH WAVELENGTH, SO ITS MEDIAN FOLLOWS THE ENDS OF THE SPECTRUM.
+# 1E-4 NM IS 0.3% OF IT
+WAVE_STEP_ABS = 1e-4
 
 
 @dataclass(frozen=True)
@@ -158,45 +171,45 @@ class StareBaseline:
 BASELINES = [
     pytest.param(
         StareBaseline(
-            stem="20251013T043511_VIS_1X1_1_STARE_OBJ_SLIT5_0_300_0S_SOXS_Feige110",
-            obsDate="2025-10-13T04:35:11.440",
+            stem="20260124T080811_VIS_1X1_1_STARE_OBJ_SLIT5_0_300_0S_SOXS_CD-325613",
+            obsDate="2026-01-24T08:08:11.480",
             nOrders=4,
-            # 0.02 NM STEPS, SO ±50 ROWS IS ±1 NM OF SPECTRAL COVERAGE
-            rows=25_094,
+            # LOG-LAMBDA STEPS OF ABOUT 0.032 NM, SO ±50 ROWS IS ±1.6 NM OF SPECTRAL COVERAGE
+            rows=15_013,
             rowsAbs=50,
-            waveMin=348.14,
+            waveMin=347.99,
             waveMinAbs=0.04,
-            waveMax=850.0,
-            waveStep=0.02,
-            snrMedian=155.72,
-            fluxcalMedian=6.034633199242182e-14,
-            skyCountsMedian=23.88184356689453,
-            skyModelMedian=43.19798278808594,
-            skyModelP90=307.6141235351561,
+            waveMax=849.80,
+            waveStep=0.032342,
+            snrMedian=182.12,
+            fluxcalMedian=1.06113e-13,
+            skyCountsMedian=35.1840,
+            skyModelMedian=36.2115,
+            skyModelP90=136.610,
             detectedFraction=0.931,
-            objtraceStem="20251013T043511_VIS_1X1_1_STARE_OBJ_SLIT5_0_300_0S_SOXS_FEIGE110",
+            objtraceStem="20260124T080811_VIS_1X1_1_STARE_OBJ_SLIT5_0_300_0S_SOXS_CD-325613",
         ),
         id="vis",
     ),
     pytest.param(
         StareBaseline(
-            stem="20260111T080347_NIR_3_STARE_OBJ_SLIT5_0_30_0S_SOXS_CD-325613",
-            obsDate="2026-01-11T08:03:47.6362",
+            stem="20260124T080809_NIR_3_STARE_OBJ_SLIT5_0_150_0S_SOXS_CD-325613",
+            obsDate="2026-01-24T08:08:09.5705",
             nOrders=15,
-            # 0.06 NM STEPS, SO ±25 ROWS IS ±1.5 NM OF SPECTRAL COVERAGE
-            rows=20_600,
+            # LOG-LAMBDA STEPS OF ABOUT 0.056 NM, SO ±25 ROWS IS ±1.4 NM OF SPECTRAL COVERAGE
+            rows=21_369,
             rowsAbs=25,
-            waveMin=794.94,
+            waveMin=795.13,
             waveMinAbs=0.12,
-            waveMax=2030.88,
-            waveStep=0.06,
-            snrMedian=23.78,
-            fluxcalMedian=2.83096e-15,
-            skyCountsMedian=17.8513,
-            skyModelMedian=21.0637,
-            skyModelP90=95.9994,
-            detectedFraction=0.937,
-            objtraceStem="20260111T080347_NIR_3_STARE_OBJ_SLIT5_0_30_0S_SOXS_CD-325613",
+            waveMax=2031.43,
+            waveStep=0.055790,
+            snrMedian=75.643,
+            fluxcalMedian=5.78305e-15,
+            skyCountsMedian=80.4761,
+            skyModelMedian=101.127,
+            skyModelP90=372.745,
+            detectedFraction=0.972,
+            objtraceStem="20260124T080809_NIR_3_STARE_OBJ_SLIT5_0_150_0S_SOXS_CD-325613",
         ),
         id="nir",
     ),
@@ -237,10 +250,12 @@ def _measure_stare_reduction(
             "WAVE",
             "FLUX",
             "ERR",
+            "BGFLUX",
             "FLUX_COUNTS",
             "ERR_COUNTS",
             "SKY_COUNTS",
             "SNR",
+            "QUAL",
         ]
         merged_wave = np.asarray(spectrum_table["WAVE"], dtype=float)
         measured = {
@@ -285,9 +300,14 @@ def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, base
         f"{stem}_SKYMODEL.fits",
         f"{stem}_SKYSUB.fits",
         f"{stem}_SKYSUB_RESIDUALS.fits",
+        f"{stem}_2D.fits",
+        f"{stem}_2D_NOSKYSUB.fits",
         f"{baseline.objtraceStem}_OBJTRACE.fits",
     }
-    found_products = {path.name for path in product_directory.iterdir()}
+    # THE TWO ARMS OF ONE TEMPLATE RUN SHARE A NIGHT, SO THEY SHARE A PRODUCT FOLDER: ONLY THIS ARM'S FILES COUNT
+    found_products = {
+        path.name for path in product_directory.iterdir() if path.name.startswith((stem, baseline.objtraceStem))
+    }
     assert found_products == expected_products, f"unexpected or missing products: {found_products ^ expected_products}"
 
     measured = _measure_stare_reduction(reduced_workspace, product_directory, baseline)
@@ -300,7 +320,7 @@ def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, base
     # THE BLUE END IS PINNED BY THE ORDER LAYOUT, SO IT IS HELD TO TWO GRID STEPS
     assert measured["wave min"] == pytest.approx(baseline.waveMin, abs=baseline.waveMinAbs)
     assert measured["wave max"] == pytest.approx(baseline.waveMax, abs=1.0)
-    assert measured["wave step median"] == pytest.approx(baseline.waveStep, abs=1e-6)
+    assert measured["wave step median"] == pytest.approx(baseline.waveStep, abs=WAVE_STEP_ABS)
     assert measured["snr median"] == pytest.approx(baseline.snrMedian, rel=LEVEL_REL)
     assert measured["sky counts median"] == pytest.approx(baseline.skyCountsMedian, rel=LEVEL_REL)
     assert measured["fluxcal rows"] == measured["merged rows"]
