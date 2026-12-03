@@ -12,11 +12,16 @@ from tests.real_data.phase3_products import (
     ProductName,
     checker_failures,
     find_phase3_files,
+    find_product,
     parse_product_name,
     phase3_product_problems,
 )
 
 pytestmark = pytest.mark.unit
+
+JOINED_STARE = ExpectedProduct(arms=("VIS", "NIR"), mode="STARE")
+NIR_OFFSET = ExpectedProduct(arms=("NIR",), mode="OFFSET")
+NIR_OFFSET_NAME = "SOXS_NIR_20250514T040311_OFFSET_ph3.fits"
 
 
 def test_a_joined_product_name_has_no_arm_and_names_both_arms() -> None:
@@ -156,11 +161,6 @@ def test_a_file_that_is_not_fits_is_a_checker_failure(tmp_path: Path) -> None:
     assert "cannot be opened" in failures[0]
 
 
-JOINED_STARE = ExpectedProduct(arms=("VIS", "NIR"), mode="STARE")
-NIR_OFFSET = ExpectedProduct(arms=("NIR",), mode="OFFSET")
-NIR_OFFSET_NAME = "SOXS_NIR_20250514T040311_OFFSET_ph3.fits"
-
-
 def _product_folder(workspace: Path) -> Path:
     folder = workspace / "reduced" / "2026-01-23" / "soxs-join"
     folder.mkdir(parents=True)
@@ -245,3 +245,55 @@ def test_a_checker_failure_names_the_product_that_has_it(tmp_path: Path, log: ob
     # ASSERT
     assert problems
     assert all(problem.startswith(f"{PRODUCT_NAME}: [") for problem in problems)
+
+
+def test_find_product_returns_the_one_product_of_the_expected_kind(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    folder = _product_folder(tmp_path)
+    joined = phase3_spectrum_file(folder / PRODUCT_NAME, log)
+    phase3_spectrum_file(folder / NIR_OFFSET_NAME, log)
+
+    # ACT
+    found = find_product(tmp_path, JOINED_STARE)
+
+    # ASSERT
+    assert found == joined
+
+
+def test_find_product_raises_when_no_product_has_the_expected_kind(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    folder = _product_folder(tmp_path)
+    phase3_spectrum_file(folder / NIR_OFFSET_NAME, log)
+
+    # ACT
+    with pytest.raises(LookupError) as raised:
+        find_product(tmp_path, JOINED_STARE)
+
+    # ASSERT
+    assert str(raised.value) == "expected one VIS+NIR STARE Phase 3 product, found none"
+
+
+def test_find_product_raises_when_two_products_have_the_expected_kind(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    folder = _product_folder(tmp_path)
+    phase3_spectrum_file(folder / PRODUCT_NAME, log)
+    phase3_spectrum_file(folder / "SOXS_20260102T030406_STARE_ph3.fits", log)
+
+    # ACT
+    with pytest.raises(LookupError) as raised:
+        find_product(tmp_path, JOINED_STARE)
+
+    # ASSERT
+    assert "found 2:" in str(raised.value)
+
+
+def test_find_product_ignores_a_failed_product_of_the_expected_kind(tmp_path: Path) -> None:
+    # ARRANGE
+    _touch(_product_folder(tmp_path), "SOXS_20260102T030405_STARE_ph3_FAILED.fits")
+
+    # ACT
+    with pytest.raises(LookupError) as raised:
+        find_product(tmp_path, JOINED_STARE)
+
+    # ASSERT
+    assert str(raised.value).endswith("found none")

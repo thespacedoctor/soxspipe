@@ -131,6 +131,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from tests.real_data.phase3_products import STARE_NIR_SOF, STARE_VIS_SOF
 from tests.real_data.reporting import report
 
 pytestmark = pytest.mark.real_data
@@ -168,10 +169,13 @@ class StareBaseline:
     objtraceStem: str
 
 
+_VIS_STEM = STARE_VIS_SOF.removesuffix(".sof")
+_NIR_STEM = STARE_NIR_SOF.removesuffix(".sof")
+
 BASELINES = [
     pytest.param(
         StareBaseline(
-            stem="20260124T080811_VIS_1X1_1_STARE_OBJ_SLIT5_0_300_0S_SOXS_CD-325613",
+            stem=_VIS_STEM,
             obsDate="2026-01-24T08:08:11.480",
             nOrders=4,
             # LOG-LAMBDA STEPS OF ABOUT 0.032 NM, SO ±50 ROWS IS ±1.6 NM OF SPECTRAL COVERAGE
@@ -187,13 +191,13 @@ BASELINES = [
             skyModelMedian=36.2115,
             skyModelP90=136.610,
             detectedFraction=0.931,
-            objtraceStem="20260124T080811_VIS_1X1_1_STARE_OBJ_SLIT5_0_300_0S_SOXS_CD-325613",
+            objtraceStem=_VIS_STEM,
         ),
         id="vis",
     ),
     pytest.param(
         StareBaseline(
-            stem="20260124T080809_NIR_3_STARE_OBJ_SLIT5_0_150_0S_SOXS_CD-325613",
+            stem=_NIR_STEM,
             obsDate="2026-01-24T08:08:09.5705",
             nOrders=15,
             # LOG-LAMBDA STEPS OF ABOUT 0.056 NM, SO ±25 ROWS IS ±1.4 NM OF SPECTRAL COVERAGE
@@ -209,7 +213,7 @@ BASELINES = [
             skyModelMedian=101.127,
             skyModelP90=372.745,
             detectedFraction=0.972,
-            objtraceStem="20260124T080809_NIR_3_STARE_OBJ_SLIT5_0_150_0S_SOXS_CD-325613",
+            objtraceStem=_NIR_STEM,
         ),
         id="nir",
     ),

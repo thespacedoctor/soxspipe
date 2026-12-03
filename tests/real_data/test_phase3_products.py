@@ -15,25 +15,28 @@ import pytest
 from astropy.io import fits
 
 from soxspipe.commonutils.join_sofs import read_science_arms
+from soxspipe.commonutils.join_spectra import NIR_ARM, VIS_ARM
 from tests.real_data.phase3_products import (
+    OFFSET_MODE,
+    STARE_MODE,
+    STARE_NIR_SOF,
+    STARE_TPL_START,
+    STARE_VIS_SOF,
     ExpectedProduct,
     find_phase3_files,
-    parse_product_name,
+    find_product,
     phase3_product_problems,
 )
 from tests.real_data.reporting import report
 
 pytestmark = pytest.mark.real_data
 
-VIS_STARE_SOF = "20260124T080811_VIS_1X1_1_STARE_OBJ_SLIT5_0_300_0S_SOXS_CD-325613.sof"
-NIR_STARE_SOF = "20260124T080809_NIR_3_STARE_OBJ_SLIT5_0_150_0S_SOXS_CD-325613.sof"
 # THE DATA ORGANISER NAMES THE TABLE OF THE `base` SESSION THAT THE GATE REDUCES IN
 SOF_MAP_TABLE = "sof_map_base"
 
-EXPECTED_PRODUCTS = (
-    ExpectedProduct(arms=("VIS", "NIR"), mode="STARE"),
-    ExpectedProduct(arms=("NIR",), mode="OFFSET"),
-)
+JOINED_STARE = ExpectedProduct(arms=(VIS_ARM, NIR_ARM), mode=STARE_MODE)
+NIR_OFFSET = ExpectedProduct(arms=(NIR_ARM,), mode=OFFSET_MODE)
+EXPECTED_PRODUCTS = (JOINED_STARE, NIR_OFFSET)
 # ONLY A JOINED PRODUCT HAS THESE: THE EXPOSURE TIMES OF THE ARMS AS A COLUMN, AND THE SCALE OF THE NIR ARM
 JOINED_COLUMN = "EXPOSURE"
 JOINED_CARD = "ESO QC NIR SCALE"
@@ -44,30 +47,24 @@ def _read_only(workspace: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{(workspace / 'soxspipe.db').as_uri()}?mode=ro", uri=True)
 
 
-def _product_of(workspace: Path, arms: tuple[str, ...], mode: str) -> Path:
-    paths = [
-        path
-        for path in find_phase3_files(workspace)
-        if (name := parse_product_name(path.name)) and name.arms == arms and name.mode == mode and not name.isFailed
-    ]
-    assert len(paths) == 1, f"expected one {'+'.join(arms)} {mode} product, found {paths}"
-    return paths[0]
-
-
 def test_the_stare_arms_are_one_template_run(reduced_workspace: Path) -> None:
+    # ARRANGE
     connection = _read_only(reduced_workspace)
+
+    # ACT
     try:
         arms, warnings = read_science_arms(connection, SOF_MAP_TABLE)
     finally:
         connection.close()
     armsBySof = {arm.sof: arm for arm in arms}
-    visArm = armsBySof[VIS_STARE_SOF]
-    nirArm = armsBySof[NIR_STARE_SOF]
-
+    visArm = armsBySof[STARE_VIS_SOF]
+    nirArm = armsBySof[STARE_NIR_SOF]
     report("stare template runs", sorted(visArm.templateRuns))
+
+    # ASSERT
     assert not warnings
-    assert (visArm.arm, nirArm.arm) == ("VIS", "NIR")
-    assert (visArm.mode, nirArm.mode) == ("STARE", "STARE")
+    assert (visArm.arm, nirArm.arm) == (VIS_ARM, NIR_ARM)
+    assert (visArm.mode, nirArm.mode) == (STARE_MODE, STARE_MODE)
     assert visArm.unusableFrames == nirArm.unusableFrames == 0
     # ONE `(OBS ID, TPL START)` SET, AND NOT AN EMPTY ONE: THIS IS WHAT PAIRS THE ARMS IN A JOIN SOF
     assert visArm.templateRuns
@@ -75,32 +72,45 @@ def test_the_stare_arms_are_one_template_run(reduced_workspace: Path) -> None:
 
 
 def test_the_gate_writes_the_expected_phase_3_products_and_the_checker_passes_them(reduced_workspace: Path) -> None:
+    # ACT
     problems = phase3_product_problems(reduced_workspace, EXPECTED_PRODUCTS)
-
     report("phase 3 products", [path.name for path in find_phase3_files(reduced_workspace)])
     report("phase 3 problems", len(problems))
+
+    # ASSERT
     assert not problems, "Phase 3 product problems in the gate's workspace:\n" + "\n".join(problems)
 
 
 def test_the_stare_product_joins_both_arms(reduced_workspace: Path) -> None:
-    product = _product_of(reduced_workspace, ("VIS", "NIR"), "STARE")
+    # ARRANGE
+    product = find_product(reduced_workspace, JOINED_STARE)
 
+    # ACT
     with fits.open(product) as hdus:
-        table = hdus[1].data
+        columns = hdus[1].data.names
         nirScale = hdus[0].header[JOINED_CARD]
-        report("joined columns", table.names)
+        tplStart = hdus[0].header["ESO TPL START"]
+        report("joined columns", columns)
         report("joined NIR scale", nirScale)
         report("joined object", hdus[0].header["OBJECT"])
-        assert JOINED_COLUMN in table.names
-        assert hdus[0].header["ESO TPL START"] == "2026-01-24T08:07:48"
+
+    # ASSERT
+    assert JOINED_COLUMN in columns
+    assert tplStart == STARE_TPL_START
     # THE JOIN SCALES THE NIR ARM TO THE UV-VIS ARM, SO A SCALE OF ZERO OR LESS IS A BROKEN JOIN
     assert nirScale > 0
 
 
 def test_the_offset_product_holds_the_nir_arm_alone(reduced_workspace: Path) -> None:
-    product = _product_of(reduced_workspace, ("NIR",), "OFFSET")
+    # ARRANGE
+    product = find_product(reduced_workspace, NIR_OFFSET)
 
+    # ACT
     with fits.open(product) as hdus:
-        report("single-arm columns", hdus[1].data.names)
-        assert JOINED_COLUMN not in hdus[1].data.names
-        assert JOINED_CARD not in hdus[0].header
+        columns = hdus[1].data.names
+        hasJoinedCard = JOINED_CARD in hdus[0].header
+        report("single-arm columns", columns)
+
+    # ASSERT
+    assert JOINED_COLUMN not in columns
+    assert not hasJoinedCard
