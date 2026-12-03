@@ -268,20 +268,18 @@ LATE_TEMPLATE = "2026-01-02T05:00:00"
 EARLY_TEMPLATE = "2026-01-02T03:00:00"
 
 
-def _with_two_templates(recipe: Any, log: Any, names: list[str]) -> Any:
-    """Give the recipe a master header of the later template and the on-target list of an earlier template (DY-2593)."""
+def _two_template_inputs(recipe: Any, log: Any, names: list[str]) -> tuple[Any, Any]:
+    """Return a master header frame of the later template and the on-target list of both templates (DY-2593)."""
     from soxspipe.commonutils.on_target_frames import build_on_target_frames
 
     def frame(index: int, mjd: float, templateStart: str) -> Any:
         header = raw_science_header(
             "VIS", mjd=mjd, arcfile=f"SOXS.2026-01-02T03:04:0{index}.fits", tplStart=templateStart
         )
-        return synthetic_ccd(prepared=True, headerOverrides={**{key: header[key] for key in header}})
+        return synthetic_ccd(prepared=True, headerOverrides={key: header[key] for key in header})
 
     late, early = frame(1, 61000.5, LATE_TEMPLATE), frame(3, 61000.1, EARLY_TEMPLATE)
-    recipe.masterHeaderFrame = late
-    recipe.onTargetFrames = build_on_target_frames([late.header, early.header], names, recipe.kw, "VIS", log)
-    return recipe
+    return late, build_on_target_frames([late.header, early.header], names, recipe.kw, "VIS", log)
 
 
 @pytest.mark.parametrize(
@@ -297,7 +295,8 @@ def test_the_written_merged_spectrum_carries_the_template_start_of_the_earliest_
     from soxspipe.commonutils.spectrum_names import template_start_stamp
 
     # ARRANGE: THE FIRST FRAME READ, WHICH THE MASTER HEADER COPIES, BELONGS TO THE LATER TEMPLATE
-    recipe = _with_two_templates(_recipe(recipeClass, tmp_path, log, monkeypatch, names), log, onNames)
+    recipe = _recipe(recipeClass, tmp_path, log, monkeypatch, names)
+    recipe.masterHeaderFrame, recipe.onTargetFrames = _two_template_inputs(recipe, log, onNames)
 
     # ACT
     _, filePath = recipe.stack_extractions([_spectrum()])
@@ -313,9 +312,8 @@ def test_the_header_given_to_the_nod_flux_calibration_carries_the_template_start
     tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
-    recipe = _with_two_templates(
-        _recipe(soxs_nod, tmp_path, log, monkeypatch, NOD_NAMES), log, ["nod-A1.fits", "nod-A2.fits"]
-    )
+    recipe = _recipe(soxs_nod, tmp_path, log, monkeypatch, NOD_NAMES)
+    recipe.masterHeaderFrame, recipe.onTargetFrames = _two_template_inputs(recipe, log, ["nod-A1.fits", "nod-A2.fits"])
     captured = _capture_flux_calibration(monkeypatch, "soxspipe.recipes.soxs_nod")
     stacked, _ = recipe.stack_extractions([_spectrum(), _spectrum()])
     responsePath = str(response_product_fits(tmp_path / "RESP_TAB_VIS.fits"))

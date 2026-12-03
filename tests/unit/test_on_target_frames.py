@@ -22,6 +22,7 @@ from soxspipe.commonutils.on_target_frames import (
     with_frame_accounting,
     with_product_template_start,
     without_frames,
+    without_product_template_start,
     without_untraced_positions,
 )
 from tests.factories.on_target_frames import raw_science_header
@@ -531,7 +532,13 @@ def test_a_frame_has_no_product_template_start_until_the_list_is_given_one(log: 
 
 def test_the_product_template_start_is_that_of_the_earliest_frame_by_mjd_obs_whatever_the_list_order(log: Any) -> None:
     # ARRANGE
-    entries = _two_templates(log)
+    headers = [
+        raw_science_header("VIS", mjd=61000.5, arcfile="late.fits", tplStart=LATER_TEMPLATE),
+        raw_science_header("VIS", mjd=61000.1, arcfile="early.fits", tplStart=EARLIER_TEMPLATE),
+    ]
+
+    # ACT
+    entries = build_on_target_frames(headers, ["late_raw.fits", "early_raw.fits"], _kw(log), "VIS", log)
 
     # ASSERT: THE LIST IS BUILT IN TIME ORDER, SO THE SOF ORDER DOES NOT MATTER
     assert [entry.productTplStart for entry in entries] == [EARLIER_TEMPLATE, EARLIER_TEMPLATE]
@@ -584,16 +591,67 @@ def test_the_product_template_start_stays_when_the_earliest_frame_leaves_the_lis
     assert frames_named(entries, ["late_raw.fits"])[0].productTplStart == EARLIER_TEMPLATE
 
 
-def test_the_product_template_start_is_none_when_the_earliest_frame_has_no_template_start(log: Any) -> None:
-    # ARRANGE
+def test_the_product_template_start_is_that_of_the_earliest_frame_that_has_one(log: Any) -> None:
+    # ARRANGE: THE EARLIEST FRAME HAS NO TPL START, SO THE SOF ORDER MUST NOT DECIDE THE NAME EITHER
     bare = _entry(log, "bare", mjd=61000.1, tplStart=None)
     later = _entry(log, "later", mjd=61000.5, tplStart=LATER_TEMPLATE)
+    latest = _entry(log, "latest", mjd=61000.9, tplStart="2026-01-02T07:00:00")
 
     # ACT
-    stamped = with_product_template_start((bare, later))
+    stamped = with_product_template_start((latest, bare, later))
+
+    # ASSERT
+    assert [entry.productTplStart for entry in stamped] == [LATER_TEMPLATE] * 3
+
+
+def test_the_product_template_start_is_none_when_no_frame_has_a_template_start(log: Any) -> None:
+    # ARRANGE
+    entries = (_entry(log, "a", mjd=61000.1, tplStart=None), _entry(log, "b", mjd=61000.5, tplStart=None))
+
+    # ACT
+    stamped = with_product_template_start(entries)
 
     # ASSERT
     assert [entry.productTplStart for entry in stamped] == [None, None]
+
+
+def test_a_list_for_an_intermediate_spectrum_has_no_product_template_start_and_keeps_every_other_field(
+    log: Any,
+) -> None:
+    # ARRANGE
+    entries = _two_templates(log)
+
+    # ACT
+    plain = without_product_template_start(entries)
+
+    # ASSERT
+    assert [entry.productTplStart for entry in plain] == [None, None]
+    assert [(entry.name, entry.tplStart, entry.mjdObs) for entry in plain] == [
+        (entry.name, entry.tplStart, entry.mjdObs) for entry in entries
+    ]
+
+
+def test_stamping_an_intermediate_list_leaves_the_template_start_of_the_frame_header(log: Any) -> None:
+    # ARRANGE: THE HEADER IS THE LATER TEMPLATE'S, AS IS THE FRAME OF A PER-FRAME SPECTRUM
+    header = raw_science_header("VIS", arcfile="late.fits", tplStart=LATER_TEMPLATE)
+    entries = without_product_template_start(_two_templates(log))
+
+    # ACT
+    stamped = with_frame_accounting(header, entries[1:])
+
+    # ASSERT
+    assert stamped["ESO TPL START"] == LATER_TEMPLATE
+
+
+def test_the_template_start_card_that_stamping_adds_has_a_comment(log: Any) -> None:
+    # ARRANGE
+    header = raw_science_header("VIS", tplStart=None)
+
+    # ACT
+    stamped = with_frame_accounting(header, _two_templates(log))
+
+    # ASSERT
+    assert stamped.comments["ESO TPL START"]
 
 
 def test_an_empty_list_has_no_product_template_start() -> None:

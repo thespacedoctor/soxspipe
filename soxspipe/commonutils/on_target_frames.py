@@ -84,6 +84,9 @@ class on_target_frame:
       *None* when the card is missing or does not decode
     - ``targetDec`` -- the declination of the target in degrees (J2000), decoded from ``ESO TEL TARG DELTA``, or
       *None* when the card is missing or does not decode
+    - ``productTplStart`` -- the ``TPL START`` of the earliest frame of the final list, which names the Phase 3 product,
+      or *None* (see ``with_product_template_start``). It sits on each entry so that it survives ``frames_named`` and
+      ``without_frames``, which a frame that is rejected later must not change
     """
 
     sourceName: str
@@ -360,6 +363,29 @@ def without_untraced_positions(
     return kept
 
 
+def without_product_template_start(entries: Sequence[on_target_frame]) -> tuple[on_target_frame, ...]:
+    """*take the product template start off a list, for a spectrum that is not the final one of its SOF*
+
+    A per-frame (``_F<n>``) or per-cycle spectrum is not a Phase 3 product, so its header keeps the ``ESO TPL START`` of
+    its own frame (DY-2593).
+
+    **Key Arguments:**
+
+    - ``entries`` -- the on-target list of the spectrum
+
+    **Return:**
+
+    - ``plain`` -- new entries, in the order of ``entries``, each with ``productTplStart`` *None*
+
+    **Usage:**
+
+    ```python
+    self.onTargetFrames = without_product_template_start(frames_named(onTargetFrames, [name]))
+    ```
+    """
+    return tuple(dataclasses.replace(entry, productTplStart=None) for entry in entries)
+
+
 def _earliest_first_key(entry: on_target_frame) -> tuple[bool, float]:
     """*the sort key that puts the frame observed first first, and a frame with no* ``MJD-OBS`` *last*"""
     return (entry.mjdObs is None, entry.mjdObs or 0.0)
@@ -370,8 +396,9 @@ def with_product_template_start(entries: Sequence[on_target_frame]) -> tuple[on_
 
     The product name does not follow the order of the SOF, and it does not change when a frame is left out of the list
     later, because a frame that is on target counts even if it is rejected afterwards (DY-2593). Narrowing the list
-    with ``frames_named`` or ``without_frames`` keeps the value. When the earliest frame has no ``TPL START``, the
-    product has none either and its header keeps the card of the frame it was copied from.
+    with ``frames_named`` or ``without_frames`` keeps the value. A frame with no ``TPL START`` cannot name the product,
+    so the earliest frame that has one does. When no frame has one, the product has none and its header keeps the card
+    of the frame it was copied from.
 
     **Key Arguments:**
 
@@ -389,7 +416,8 @@ def with_product_template_start(entries: Sequence[on_target_frame]) -> tuple[on_
     """
     if not entries:
         return ()
-    templateStart = min(entries, key=_earliest_first_key).tplStart
+    withTemplate = [entry for entry in entries if entry.tplStart]
+    templateStart = min(withTemplate, key=_earliest_first_key).tplStart if withTemplate else None
     return tuple(dataclasses.replace(entry, productTplStart=templateStart) for entry in entries)
 
 
@@ -550,5 +578,5 @@ def with_frame_accounting(header: Any, entries: Sequence[on_target_frame] | None
         set_header_card(stamped, keyword, value, comment)
     templateStart = next((entry.productTplStart for entry in entries if entry.productTplStart), None)
     if templateStart is not None:
-        set_header_card(stamped, TPL_START_CARD, templateStart)
+        set_header_card(stamped, TPL_START_CARD, templateStart, "Start of the template of the earliest frame")
     return stamped

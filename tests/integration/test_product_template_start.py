@@ -16,7 +16,6 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from soxspipe.commonutils.on_target_frames import frames_named
 from tests.factories import response_product_fits, synthetic_ccd
 from tests.integration.test_nod_offset_on_target_frames import (
     _list_at_each_stack,
@@ -154,19 +153,51 @@ def test_an_offset_off_frame_does_not_set_the_template_start_even_when_it_is_the
     assert _template_starts(seen[0]) == {LATE_TEMPLATE}
 
 
-def test_the_offset_cycle_pass_takes_its_on_frames_from_the_candidates_with_the_same_template_start(
+def _cycle_pass_lists(recipe: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Run the cycle-inspection pass on the recipe's frames and return the on-target list it extracts from."""
+    seen: list[Any] = []
+    monkeypatch.setattr(recipe, "_inspect_each_cycle", lambda *_: seen.append(recipe.onTargetFrames) or pd.DataFrame())
+    return seen
+
+
+def test_the_nod_cycle_pass_keeps_its_own_template_starts_and_the_recipe_gets_its_list_back(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE: AN OFF FRAME IS THE EARLIEST FRAME OF THE SOF, AND THE CYCLE PASS TAKES ITS ON FRAMES FROM THE CANDIDATES
-    recipe, _ = _offset_recipe(log, tmp_path, _two_offset_runs(60000.5, 60000.6, 60000.0))
-    _patch_offset(recipe, monkeypatch, tmp_path)
+    # ARRANGE: THE FINAL SPECTRUM TAKES THE EARLIER TEMPLATE, WHICH THE CYCLE SPECTRA MUST NOT CLAIM
+    recipe, _ = _nod_recipe(log, tmp_path, _nod_pair_out_of_time_order())
+    _patch_nod(recipe, monkeypatch, tmp_path)
+    recipe.produce_product()
+    finalList = recipe.onTargetFrames
+    seen = _cycle_pass_lists(recipe, monkeypatch)
 
     # ACT
-    recipe.produce_product()
+    recipe._extract_each_cycle_as_well(([], [], ["nod-0.fits"], ["nod-1.fits"]), pd.DataFrame(), "order.fits", False)
 
-    # ASSERT: THE FILES OFFSET-0 AND OFFSET-2 ARE THE ON FRAMES
-    onFrames = frames_named(recipe.onTargetCandidates, ["offset-0.fits", "offset-2.fits"])
-    assert {entry.productTplStart for entry in onFrames} == {LATE_TEMPLATE}
+    # ASSERT
+    assert _template_starts(seen[0]) == {None}
+    assert {entry.tplStart for entry in seen[0]} == {LATE_TEMPLATE, EARLY_TEMPLATE}
+    assert recipe.onTargetFrames == finalList
+    assert _template_starts(recipe.onTargetFrames) == {EARLY_TEMPLATE}
+
+
+def test_the_offset_cycle_pass_keeps_its_own_template_starts(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, _ = _offset_recipe(log, tmp_path, _two_offset_runs(60000.5, 60000.0, 60000.1))
+    _patch_offset(recipe, monkeypatch, tmp_path)
+    recipe.produce_product()
+    seen = _cycle_pass_lists(recipe, monkeypatch)
+
+    # ACT: THE ON FRAMES OF THE TWO RUNS ARE OFFSET-0 AND OFFSET-2
+    recipe._extract_each_cycle_as_well(
+        ([], [], ["offset-0.fits", "offset-2.fits"], []), pd.DataFrame(), "order.fits", False
+    )
+
+    # ASSERT
+    assert _template_starts(seen[0]) == {None}
+    assert {entry.tplStart for entry in seen[0]} == {LATE_TEMPLATE, EARLY_TEMPLATE}
+    assert _template_starts(recipe.onTargetFrames) == {EARLY_TEMPLATE}
 
 
 # STARE
@@ -214,3 +245,35 @@ def test_a_stare_sof_listed_out_of_time_order_is_stamped_with_the_earliest_frame
     # ASSERT
     assert headers[0][TPL_CARD] == EARLY_TEMPLATE
     assert (headers[0]["PROV1"], headers[0]["PROV2"]) == ("SOXS.1", "SOXS.0")
+
+
+def test_a_per_frame_stare_spectrum_of_the_second_template_keeps_that_templates_start(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: TWO TEMPLATES IN ONE STARE SOF, EACH FRAME EXTRACTED ON ITS OWN (THE `_F<n>` SPECTRA)
+    frameCards = [{"mjd": 61000.1, "tplStart": EARLY_TEMPLATE}, {"mjd": 61000.5, "tplStart": LATE_TEMPLATE}]
+    recipe = _listed_stare(log, tmp_path, count=2, frameCards=frameCards, **{"stack_before_extraction": False})
+    captured = _patch_stare(recipe, monkeypatch, tmp_path)
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT: THE FRAME OF THE LATER TEMPLATE DOES NOT CLAIM THE EARLIER ONE
+    secondFrame = captured["extractor"][1]["onTargetFrames"]
+    assert [(entry.tplStart, entry.productTplStart) for entry in secondFrame] == [(LATE_TEMPLATE, None)]
+    assert _template_starts(recipe.onTargetFrames) == {EARLY_TEMPLATE}
+
+
+def test_a_stacked_stare_spectrum_of_two_templates_takes_the_earlier_one(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    frameCards = [{"mjd": 61000.5, "tplStart": LATE_TEMPLATE}, {"mjd": 61000.1, "tplStart": EARLY_TEMPLATE}]
+    recipe = _listed_stare(log, tmp_path, count=2, frameCards=frameCards)
+    captured = _patch_stare(recipe, monkeypatch, tmp_path)
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert _template_starts(captured["extractor"][0]["onTargetFrames"]) == {EARLY_TEMPLATE}

@@ -236,9 +236,6 @@ class soxs_offset(soxs_nod):
         # AN OFF FRAME IS AN INPUT OF THE PRODUCT, BUT ITS LIGHT IS SKY ONLY. IT DOES NOT NAME THE PRODUCT EITHER: THE
         # TEMPLATE START OF THE EARLIEST ON FRAME DOES (DY-2593)
         self.onTargetFrames = with_product_template_start(frames_named(self.onTargetCandidates, allFrameONNames))
-        # THE CYCLE PASS SELECTS ITS ON FRAMES FROM THE CANDIDATES, SO THEY CARRY THE SAME TEMPLATE START
-        named = {entry.sourceName: entry for entry in self.onTargetFrames}
-        self.onTargetCandidates = tuple(named.get(entry.sourceName, entry) for entry in self.onTargetCandidates)
 
         forceFailure = False
         shouldStack = self._should_align_and_stack()
