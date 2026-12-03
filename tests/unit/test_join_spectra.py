@@ -57,8 +57,8 @@ def test_the_cut_sits_on_a_nir_bin_edge_within_half_a_bin_of_the_setting(joinSet
     # ASSERT: AN EDGE IS AN INTEGER NUMBER OF STEPS FROM THE GRID ORIGIN, PLUS A HALF
     edgePosition = np.log(joined.cutWavelengthNm / 1000.0) / (NIR_STEP_KMS / SPEED_OF_LIGHT_KMS) + 0.5
     assert edgePosition == pytest.approx(round(edgePosition), abs=1e-9)
-    halfBinNm = 822.0 * 0.5 * NIR_STEP_KMS / SPEED_OF_LIGHT_KMS
-    assert abs(joined.cutWavelengthNm - 822.0) <= halfBinNm * (1 + 1e-9)
+    halfBinNm = joinSettings.joinWavelengthNm * 0.5 * NIR_STEP_KMS / SPEED_OF_LIGHT_KMS
+    assert abs(joined.cutWavelengthNm - joinSettings.joinWavelengthNm) <= halfBinNm * (1 + 1e-9)
 
 
 def test_a_different_join_wavelength_moves_the_cut(joinSettings) -> None:
@@ -342,7 +342,7 @@ def test_an_arm_whose_wavelength_does_not_increase_fails_the_join(joinSettings) 
 
 def test_a_cut_that_leaves_an_arm_with_no_bin_fails_the_join(joinSettings) -> None:
     # ARRANGE: THE UV-VIS ARM STARTS ABOVE THE CUT
-    vis = arm_spectrum(calibrated_arm_spectrum(830.0, 900.0, VIS_STEP_KMS), "VIS", VIS_STEP_KMS, VIS_EXPOSURE_S)
+    vis = arm_spectrum(calibrated_arm_spectrum(860.0, 900.0, VIS_STEP_KMS), "VIS", VIS_STEP_KMS, VIS_EXPOSURE_S)
 
     # ACT / ASSERT
     with pytest.raises(JoinError, match="VIS"):
