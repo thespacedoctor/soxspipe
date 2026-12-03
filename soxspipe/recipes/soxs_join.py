@@ -31,6 +31,7 @@ from soxspipe.commonutils.joined_keywords import indexed_values
 from soxspipe.commonutils.on_target_frames import PROVENANCE_PATTERN
 from soxspipe.commonutils.phase3_product_writer import (
     Phase3RenameError,
+    check_products_do_not_collide,
     failures_of,
     reject_failed_product,
     write_phase3_product,
@@ -247,6 +248,7 @@ class soxs_join(base_recipe):
         """
         self._check_product_folder()
         sourcesByProduct = [self._rectified_sources(conn, product, armsByName) for product in products]
+        check_products_do_not_collide(products, self.productDir)
         paths: list[Path] = []
         failures: list[str] = []
         for product, sources in zip(products, sourcesByProduct, strict=True):
@@ -261,12 +263,22 @@ class soxs_join(base_recipe):
         return paths
 
     def _reject(self, path: Path) -> str:
-        """*rename a failing product* ``_FAILED``, *and name the new file, or say that the rename was refused*"""
+        """*rename a failing product* ``_FAILED``, *and name the new file, or say that the rename was refused or failed*
+
+        A rename that fails part way puts back the files it renamed (``reject_failed_product``) and raises an
+        ``OSError``. It is reported as a refusal, so the SOF fails with the findings of the checker.
+        """
         try:
             owners = reduced_folders(self.workspaceRootPath, self.currentSession)
             return reject_failed_product(path, owners, self.log).name
         except Phase3RenameError as error:
             return f"{path.name} (not renamed: {error} {path.name} is still on disk although it failed, remove it)"
+        except OSError as error:
+            notes = " ".join(getattr(error, "__notes__", []))
+            return (
+                f"{path.name} (not renamed: a rename failed part way with {error!s}, and the files already renamed "
+                f"were put back. {notes} {path.name} is still on disk although it failed, remove it)"
+            )
 
     def _update_database(
         self, conn: sqlite3.Connection | None, paths: list[Path], products: Sequence[phase3_product]

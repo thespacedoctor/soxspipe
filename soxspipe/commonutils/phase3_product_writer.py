@@ -90,6 +90,31 @@ def _check_no_collision(target: Path, product: phase3_product) -> None:
         )
 
 
+def check_products_do_not_collide(products: Iterable[phase3_product], directory: str | Path) -> None:
+    """*raise a* ``Phase3CollisionError`` *if any product would replace the file of another observation*
+
+    A join of two uncalibrated arms writes two products. Checking all of them before the first is written means a
+    collision of the second leaves no file of the first on disk.
+
+    **Key Arguments:**
+
+    - ``products`` -- the ``phase3_product`` objects that are about to be written
+    - ``directory`` -- the folder they are written into
+
+    **Raises:**
+
+    - ``Phase3CollisionError`` -- if a product's file exists with a different ``PROV1``. Nothing has been written
+
+    **Usage:**
+
+    ```python
+    check_products_do_not_collide(products, self.productDir)
+    ```
+    """
+    for product in products:
+        _check_no_collision(Path(directory) / product.name, product)
+
+
 def _nir_scale(product: phase3_product) -> float | None:
     """*the NIR scale factor of a joined product, from its* ``NIR SCALE`` *QC row*"""
     values = product.qc.loc[product.qc["qc_name"] == NIR_SCALE_QC, "qc_value"] if product.qc is not None else []

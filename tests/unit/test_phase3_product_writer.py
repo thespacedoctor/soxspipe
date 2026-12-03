@@ -22,6 +22,7 @@ from soxspipe.commonutils.phase3_product import build_joined_product, build_sing
 from soxspipe.commonutils.phase3_product_writer import (
     Phase3CollisionError,
     Phase3RenameError,
+    check_products_do_not_collide,
     failures_of,
     reject_failed_product,
     write_phase3_product,
@@ -172,6 +173,34 @@ def test_a_product_with_the_same_first_frame_under_the_same_name_replaces_the_fi
 
     # ASSERT
     assert fits.getheader(existing, 0)["SPEC_RES"] == 1234
+
+
+def test_a_collision_on_the_second_of_two_products_is_found_before_any_product_is_written(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE: THE FILE OF ANOTHER OBSERVATION HOLDS THE NAME OF THE NIR PRODUCT, AND THE VIS NAME IS FREE
+    vis = build_single_arm_product(arms["VIS"], "STARE", kw)
+    nir = build_single_arm_product(arms["NIR"], "STARE", kw)
+    existing = _write(nir, tmp_path, log)
+    files = sorted(os.listdir(existing.parent))
+    nir.header["PROV1"] = "SOXS.2026-01-02T09:09:09.999"
+
+    # ACT / ASSERT
+    with pytest.raises(Phase3CollisionError, match=existing.name):
+        check_products_do_not_collide([vis, nir], existing.parent)
+    assert sorted(os.listdir(existing.parent)) == files
+
+
+def test_products_with_free_names_or_the_same_first_frame_do_not_collide(
+    tmp_path: Path, log: object, kw: object, arms
+) -> None:
+    # ARRANGE: THE VIS PRODUCT IS ON DISK FROM AN EARLIER RUN OF THE SAME OBSERVATION, THE NIR NAME IS FREE
+    vis = build_single_arm_product(arms["VIS"], "STARE", kw)
+    nir = build_single_arm_product(arms["NIR"], "STARE", kw)
+    _write(vis, tmp_path, log)
+
+    # ACT / ASSERT
+    check_products_do_not_collide([vis, nir], tmp_path / "out")
 
 
 def test_a_failing_product_is_renamed_failed_and_loses_its_preview(
