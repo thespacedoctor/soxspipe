@@ -20,8 +20,17 @@ import pandas as pd
 import pytest
 from astropy import units as u
 from astropy.stats import sigma_clip, sigma_clipped_stats
+from astropy.table import Column, MaskedColumn, Table
 
 from soxspipe.commonutils import toolkit
+from soxspipe.commonutils.merged_spectrum_qc_overlays import (
+    CALIBRATION_SKYLINE_ALPHA,
+    SKYLINE_ALPHA,
+    SKYLINE_LINEWIDTH,
+    SPECTRUM_COLOUR_CALIBRATED,
+    SPECTRUM_COLOUR_UNCALIBRATED,
+    savgol_smooth,
+)
 from tests.unit._plot_spies import probe_on_savefig, spy_figures
 from tests.unit._qc_plot_builders import call_plot_merged_spectrum_qc, stub_merged_skylines, synthetic_merged_orders
 
@@ -39,7 +48,8 @@ def _expected_flux_ylims(flux: np.ndarray) -> tuple[tuple[float, float], tuple[f
 
 
 def _expected_snr_ylim(snr: np.ndarray) -> tuple[float, float]:
-    mean, _, std = sigma_clipped_stats(snr, sigma=5.0, stdfunc="std", cenfunc="mean", maxiters=3)
+    """The SNR y limit comes from the smoothed SNR, because that is the line the panel draws."""
+    mean, _, std = sigma_clipped_stats(savgol_smooth(snr), sigma=5.0, stdfunc="std", cenfunc="mean", maxiters=3)
     return (0.0, mean + 4 * std)
 
 
@@ -290,13 +300,11 @@ def test_plot_merged_spectrum_qc_snr_text_absent_when_no_snr_median_rows(
     assert len(bottom.texts) == 0
 
 
-def test_plot_merged_spectrum_qc_order_joins_draw_axvline_and_text_on_three_panels_not_sky(
+def test_plot_merged_spectrum_qc_order_joins_draw_axvline_and_text_on_the_top_panel_only(
     tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each order join draws a dashed black `axvline` and an "ORDER JOIN"
-    text on the top/middle/bottom panels -- but *not* the sky panel -- with
-    the text placed at `(v + 5, 0.9 * ylim[1])` using each panel's own ylim
-    at that point."""
+    """Each order join draws a dashed black `axvline` and an "ORDER JOIN" text on the top panel only, with the text
+    placed at `(v + 5, 0.9 * ylim[1])` using the top panel's ylim at that point."""
     figures = spy_figures(monkeypatch)
     stub_merged_skylines(monkeypatch)
     merged = synthetic_merged_orders()
@@ -304,35 +312,28 @@ def test_plot_merged_spectrum_qc_order_joins_draw_axvline_and_text_on_three_pane
     call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, orderJoins={"11-12": 550.0})
 
     top, middle, bottom, sky = figures[-1].axes
-    expectedTopYlim, expectedMiddleYlim = _expected_flux_ylims(merged["FLUX_COUNTS"].to_numpy())
-    expectedBottomYlim = _expected_snr_ylim(merged["SNR"].to_numpy())
+    expectedTopYlim, _ = _expected_flux_ylims(merged["FLUX_COUNTS"].to_numpy())
 
-    for panel, expectedYlimTop in (
-        (top, expectedTopYlim[1]),
-        (middle, expectedMiddleYlim[1]),
-        (bottom, expectedBottomYlim[1]),
-    ):
-        joinLines = [line for line in panel.lines if line.get_linestyle() == "--"]
-        assert len(joinLines) == 1
-        assert joinLines[0].get_color() == "black"
-        assert joinLines[0].get_xdata()[0] == pytest.approx(550.0)
+    joinLines = [line for line in top.lines if line.get_linestyle() == "--"]
+    assert len(joinLines) == 1
+    assert joinLines[0].get_color() == "black"
+    assert joinLines[0].get_xdata()[0] == pytest.approx(550.0)
+    joinTexts = [text for text in top.texts if text.get_text() == "ORDER JOIN"]
+    assert len(joinTexts) == 1
+    x, y = joinTexts[0].get_position()
+    assert x == pytest.approx(555.0)
+    assert y == pytest.approx(0.9 * expectedTopYlim[1], rel=1e-12)
 
-        joinTexts = [text for text in panel.texts if text.get_text() == "ORDER JOIN"]
-        assert len(joinTexts) == 1
-        x, y = joinTexts[0].get_position()
-        assert x == pytest.approx(555.0)
-        assert y == pytest.approx(0.9 * expectedYlimTop, rel=1e-12)
-
-    assert not any(line.get_linestyle() == "--" for line in sky.lines)
-    assert not any(text.get_text() == "ORDER JOIN" for text in sky.texts)
+    for panel in (middle, bottom, sky):
+        assert not any(line.get_linestyle() == "--" for line in panel.lines)
+        assert not any(text.get_text() == "ORDER JOIN" for text in panel.texts)
 
 
-def test_plot_merged_spectrum_qc_skylines_isolated_vs_other_colour_and_label(
+def test_plot_merged_spectrum_qc_skylines_isolated_vs_other_colour_and_alpha(
     tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Isolated skylines draw blue lines labelled "calibration skyline" (only
-    on the top panel); non-isolated ones draw grey lines labelled
-    "skyline" (also only on the top panel)."""
+    """Isolated skylines draw faint blue lines (alpha 0.08, unchanged) and non-isolated ones draw grey lines at
+    `SKYLINE_ALPHA`. Neither carries a label of its own: the figure legend uses proxy handles."""
     figures = spy_figures(monkeypatch)
     monkeypatch.setattr(
         toolkit,
@@ -347,9 +348,12 @@ def test_plot_merged_spectrum_qc_skylines_isolated_vs_other_colour_and_label(
     isolatedLine = next(line for line in top.lines if line.get_xdata()[0] == pytest.approx(520.0))
     otherLine = next(line for line in top.lines if line.get_xdata()[0] == pytest.approx(540.0))
     assert isolatedLine.get_color() == "blue"
-    assert isolatedLine.get_label() == "calibration skyline"
+    assert isolatedLine.get_alpha() == CALIBRATION_SKYLINE_ALPHA == 0.08
+    assert isolatedLine.get_linewidth() == otherLine.get_linewidth() == SKYLINE_LINEWIDTH
     assert otherLine.get_color() == "grey"
-    assert otherLine.get_label() == "skyline"
+    assert otherLine.get_alpha() == SKYLINE_ALPHA == 0.25
+    assert isolatedLine.get_label().startswith("_child")
+    assert otherLine.get_label().startswith("_child")
 
     middle = figures[-1].axes[1]
     middleIsolatedLine = next(line for line in middle.lines if line.get_xdata()[0] == pytest.approx(520.0))
@@ -477,3 +481,229 @@ def test_plot_merged_spectrum_qc_title_names_the_extraction_method(
     call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, synthetic_merged_orders(), **overrides)
 
     assert figures[-1].axes[0].get_title() == expectedTitle
+
+
+def _plot_top_panel_lines(top: object) -> list:
+    """The flux lines of the top panel: the lines that are not skyline or order-join markers."""
+    return [line for line in top.lines if line.get_color() not in ("blue", "grey", "black")]
+
+
+@pytest.mark.parametrize("fluxCalibrated", [False, True])
+def test_plot_merged_spectrum_qc_top_panel_overplots_the_smoothed_flux_on_the_raw_flux(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch, fluxCalibrated: bool
+) -> None:
+    figures = spy_figures(monkeypatch)
+    stub_merged_skylines(monkeypatch)
+    merged = synthetic_merged_orders()
+
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, fluxCalibrated=fluxCalibrated)
+
+    top = figures[-1].axes[0]
+    rawLine, smoothedLine = _plot_top_panel_lines(top)
+    assert rawLine.get_ydata() == pytest.approx(merged["FLUX_COUNTS"].to_numpy())
+    assert smoothedLine.get_ydata() == pytest.approx(savgol_smooth(merged["FLUX_COUNTS"].to_numpy()), nan_ok=True)
+    assert smoothedLine.get_zorder() > rawLine.get_zorder()
+    assert smoothedLine.get_linewidth() > rawLine.get_linewidth()
+    assert smoothedLine.get_color() != rawLine.get_color()
+    assert top.get_ylim() == pytest.approx(_expected_flux_ylims(merged["FLUX_COUNTS"].to_numpy())[0], rel=1e-12)
+
+
+def test_plot_merged_spectrum_qc_snr_panel_draws_one_smoothed_line_in_place_of_the_raw_snr(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    figures = spy_figures(monkeypatch)
+    stub_merged_skylines(monkeypatch)
+    merged = synthetic_merged_orders()
+
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, orderJoins=False)
+
+    bottom = figures[-1].axes[2]
+    snrLines = [line for line in bottom.lines if line.get_color() not in ("blue", "grey")]
+    assert len(snrLines) == 1
+    assert snrLines[0].get_ydata() == pytest.approx(savgol_smooth(merged["SNR"].to_numpy()), nan_ok=True)
+    assert snrLines[0].get_ydata() != pytest.approx(merged["SNR"].to_numpy(), nan_ok=True)
+
+
+def test_plot_merged_spectrum_qc_snr_panel_draws_the_raw_snr_when_it_is_too_short_to_smooth(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    figures = spy_figures(monkeypatch)
+    stub_merged_skylines(monkeypatch)
+    merged = synthetic_merged_orders().iloc[:5].reset_index(drop=True)
+
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, orderJoins=False)
+
+    bottom = figures[-1].axes[2]
+    snrLines = [line for line in bottom.lines if line.get_color() not in ("blue", "grey")]
+    assert len(snrLines) == 1
+    assert snrLines[0].get_ydata() == pytest.approx(merged["SNR"].to_numpy())
+    assert all(np.isfinite(bottom.get_ylim()))
+
+
+def test_plot_merged_spectrum_qc_snr_panel_keeps_a_finite_ylim_when_no_snr_is_finite(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    figures = spy_figures(monkeypatch)
+    stub_merged_skylines(monkeypatch)
+    merged = synthetic_merged_orders()
+    merged["SNR"] = np.nan
+
+    # ACT
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, orderJoins=False)
+
+    # ASSERT
+    bottom = figures[-1].axes[2]
+    assert bottom.get_ylim() == pytest.approx((0.0, 1.0))
+
+
+def test_plot_merged_spectrum_qc_shades_and_labels_the_telluric_bands_on_the_top_panel_only(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    figures = spy_figures(monkeypatch)
+    stub_merged_skylines(monkeypatch)
+    merged = synthetic_merged_orders()
+    merged["WAVE"] = np.linspace(700.0, 800.0, len(merged.index))
+
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, orderJoins=False)
+
+    top, middle, bottom, sky = figures[-1].axes
+    assert len(top.patches) == 2
+    assert sorted(text.get_text() for text in top.texts) == ["H$_2$O", "O$_2$ A"]
+    for panel in (middle, bottom, sky):
+        assert len(panel.patches) == 0
+
+
+def _legend_labels(axes: object) -> list[str]:
+    legend = axes.get_legend()
+    return [] if legend is None else [text.get_text() for text in legend.get_texts()]
+
+
+def test_plot_merged_spectrum_qc_legend_sits_below_the_sky_panel_in_one_row(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    figures = spy_figures(monkeypatch)
+    monkeypatch.setattr(
+        toolkit,
+        "get_skylines_dataframe",
+        lambda log, settings, arm: pd.DataFrame({"WAVELENGTH": [740.0], "ISOLATED": [False]}),
+    )
+    merged = synthetic_merged_orders()
+    merged["WAVE"] = np.linspace(700.0, 800.0, len(merged.index))
+
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, orderJoins={"11-12": 750.0})
+
+    top, middle, bottom, sky = figures[-1].axes
+    assert _legend_labels(sky) == [
+        "spectrum",
+        "Savitzky-Golay smoothed",
+        "telluric band",
+        "order join",
+        "skyline",
+    ]
+    assert all(panel.get_legend() is None for panel in (top, middle, bottom))
+    legend = sky.get_legend()
+    figures[-1].draw_without_rendering()
+    renderer = figures[-1].canvas.get_renderer()
+    assert legend.get_window_extent(renderer).y1 <= sky.get_window_extent(renderer).y0
+    assert legend.get_window_extent(renderer).y1 <= sky.xaxis.label.get_window_extent(renderer).y0
+    rowPositions = {round(text.get_window_extent(renderer).y0) for text in legend.get_texts()}
+    assert len(rowPositions) == 1
+
+
+def test_plot_merged_spectrum_qc_legend_lists_every_marker_the_plot_draws(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    figures = spy_figures(monkeypatch)
+    stub_merged_skylines(monkeypatch)
+    merged = synthetic_merged_orders()
+    merged["WAVE"] = np.linspace(700.0, 800.0, len(merged.index))
+    monkeypatch.setattr(
+        toolkit,
+        "get_skylines_dataframe",
+        lambda log, settings, arm: pd.DataFrame({"WAVELENGTH": [720.0, 740.0], "ISOLATED": [True, False]}),
+    )
+
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, orderJoins={"11-12": 750.0})
+
+    assert _legend_labels(figures[-1].axes[-1]) == [
+        "spectrum",
+        "Savitzky-Golay smoothed",
+        "telluric band",
+        "order join",
+        "calibration skyline",
+        "skyline",
+    ]
+
+
+def test_plot_merged_spectrum_qc_legend_leaves_out_what_the_plot_does_not_draw(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    figures = spy_figures(monkeypatch)
+    monkeypatch.setattr(
+        toolkit,
+        "get_skylines_dataframe",
+        lambda log, settings, arm: pd.DataFrame({"WAVELENGTH": [], "ISOLATED": []}),
+    )
+
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, synthetic_merged_orders(), orderJoins=False)
+
+    assert _legend_labels(figures[-1].axes[-1]) == ["spectrum", "Savitzky-Golay smoothed"]
+
+
+def test_plot_merged_spectrum_qc_legend_leaves_out_the_smoothed_entry_when_nothing_could_be_smoothed(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    figures = spy_figures(monkeypatch)
+    stub_merged_skylines(monkeypatch)
+    merged = synthetic_merged_orders().iloc[:5].reset_index(drop=True)
+
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, orderJoins=False)
+
+    labels = _legend_labels(figures[-1].axes[-1])
+    assert "Savitzky-Golay smoothed" not in labels
+    assert labels[0] == "spectrum"
+
+
+@pytest.mark.parametrize(
+    ("fluxCalibrated", "expectedColour"),
+    [(False, SPECTRUM_COLOUR_UNCALIBRATED), (True, SPECTRUM_COLOUR_CALIBRATED)],
+)
+def test_plot_merged_spectrum_qc_spectrum_legend_handle_and_line_share_the_named_colour(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch, fluxCalibrated: bool, expectedColour: str
+) -> None:
+    figures = spy_figures(monkeypatch)
+    stub_merged_skylines(monkeypatch)
+
+    call_plot_merged_spectrum_qc(
+        monkeypatch, tmp_path, log, synthetic_merged_orders(), fluxCalibrated=fluxCalibrated, orderJoins=False
+    )
+
+    figure = figures[-1]
+    assert figure.axes[0].lines[0].get_color() == expectedColour
+    assert figure.axes[-1].get_legend().legend_handles[0].get_color() == expectedColour
+
+
+def test_plot_merged_spectrum_qc_short_snr_fallback_keeps_the_mask_and_drops_the_unit(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    figures = spy_figures(monkeypatch)
+    stub_merged_skylines(monkeypatch)
+    plain = synthetic_merged_orders().iloc[:5]
+    merged = Table(
+        {
+            "WAVE": Column(plain["WAVE"].to_numpy(), unit=u.nm),
+            "FLUX_COUNTS": Column(plain["FLUX_COUNTS"].to_numpy(), unit=u.electron),
+            "SNR": MaskedColumn(plain["SNR"].to_numpy(), unit=u.electron**0.5, mask=[False, False, True, False, False]),
+            "SKY_COUNTS": Column(plain["SKY_COUNTS"].to_numpy(), unit=u.electron),
+        }
+    )
+
+    call_plot_merged_spectrum_qc(monkeypatch, tmp_path, log, merged, orderJoins=False)
+
+    bottom = figures[-1].axes[2]
+    snrLine = next(line for line in bottom.lines if line.get_color() == "black")
+    ydata = np.asarray(snrLine.get_ydata(), dtype=float)
+    assert np.isnan(ydata[2])
+    assert ydata[[0, 1, 3, 4]] == pytest.approx(plain["SNR"].to_numpy()[[0, 1, 3, 4]])
+    assert all(np.isfinite(bottom.get_ylim()))
