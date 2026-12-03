@@ -266,19 +266,28 @@ def test_the_header_given_to_the_nod_flux_calibration_has_the_target_position(
 
 LATE_TEMPLATE = "2026-01-02T05:00:00"
 EARLY_TEMPLATE = "2026-01-02T03:00:00"
+LATE_ID, EARLY_ID = "SOXS_slt_obs_LATE", "SOXS_slt_obs_EARLY"
+LATE_EXPNO, EARLY_EXPNO = 4, 2
+TEMPLATE_CARDS = ("ESO TPL START", "ESO TPL ID", "ESO TPL EXPNO")
+EARLY_CARDS = (EARLY_TEMPLATE, EARLY_ID, EARLY_EXPNO)
 
 
 def _two_template_inputs(recipe: Any, log: Any, names: list[str]) -> tuple[Any, Any]:
     """Return a master header frame of the later template and the on-target list of both templates (DY-2593)."""
     from soxspipe.commonutils.on_target_frames import build_on_target_frames
 
-    def frame(index: int, mjd: float, templateStart: str) -> Any:
+    def frame(index: int, mjd: float, templateStart: str, templateId: str, expno: int) -> Any:
         header = raw_science_header(
-            "VIS", mjd=mjd, arcfile=f"SOXS.2026-01-02T03:04:0{index}.fits", tplStart=templateStart
+            "VIS",
+            mjd=mjd,
+            arcfile=f"SOXS.2026-01-02T03:04:0{index}.fits",
+            tplStart=templateStart,
+            **{"HIERARCH ESO TPL ID": templateId, "HIERARCH ESO TPL EXPNO": expno},
         )
         return synthetic_ccd(prepared=True, headerOverrides={key: header[key] for key in header})
 
-    late, early = frame(1, 61000.5, LATE_TEMPLATE), frame(3, 61000.1, EARLY_TEMPLATE)
+    late = frame(1, 61000.5, LATE_TEMPLATE, LATE_ID, LATE_EXPNO)
+    early = frame(3, 61000.1, EARLY_TEMPLATE, EARLY_ID, EARLY_EXPNO)
     return late, build_on_target_frames([late.header, early.header], names, recipe.kw, "VIS", log)
 
 
@@ -289,7 +298,7 @@ def _two_template_inputs(recipe: Any, log: Any, names: list[str]) -> tuple[Any, 
         (soxs_offset, OFFSET_NAMES, ["off-ON1.fits", "off-ON2.fits"]),
     ],
 )
-def test_the_written_merged_spectrum_carries_the_template_start_of_the_earliest_frame_not_the_first_one_read(
+def test_the_written_merged_spectrum_carries_the_template_cards_of_the_earliest_frame_not_the_first_one_read(
     tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, recipeClass: type, names: list[str], onNames: list[str]
 ) -> None:
     from soxspipe.commonutils.spectrum_names import template_start_stamp
@@ -303,12 +312,13 @@ def test_the_written_merged_spectrum_carries_the_template_start_of_the_earliest_
 
     # ASSERT: THE CARD IS READ BACK FROM THE FILE, AS THE PHASE 3 NAME READS IT
     header = fits.getheader(filePath)
-    assert header["ESO TPL START"] == EARLY_TEMPLATE
+    assert tuple(header[card] for card in TEMPLATE_CARDS) == EARLY_CARDS
     assert template_start_stamp(header["ESO TPL START"]) == "20260102T030000"
     assert recipe.masterHeaderFrame.header["ESO TPL START"] == LATE_TEMPLATE
+    assert header["ESO OBS ID"] == recipe.masterHeaderFrame.header["ESO OBS ID"]
 
 
-def test_the_header_given_to_the_nod_flux_calibration_carries_the_template_start_of_the_earliest_frame(
+def test_the_header_given_to_the_nod_flux_calibration_carries_the_template_cards_of_the_earliest_frame(
     tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
@@ -322,4 +332,4 @@ def test_the_header_given_to_the_nod_flux_calibration_carries_the_template_start
     recipe._flux_calibrate_nod_stack(responsePath, stacked, [_frame(1), _frame(3)], [_frame(2), _frame(4)])
 
     # ASSERT
-    assert captured[0]["header"]["ESO TPL START"] == EARLY_TEMPLATE
+    assert tuple(captured[0]["header"][card] for card in TEMPLATE_CARDS) == EARLY_CARDS

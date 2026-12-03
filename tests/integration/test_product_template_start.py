@@ -251,7 +251,10 @@ def test_a_per_frame_stare_spectrum_of_the_second_template_keeps_that_templates_
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE: TWO TEMPLATES IN ONE STARE SOF, EACH FRAME EXTRACTED ON ITS OWN (THE `_F<n>` SPECTRA)
-    frameCards = [{"mjd": 61000.1, "tplStart": EARLY_TEMPLATE}, {"mjd": 61000.5, "tplStart": LATE_TEMPLATE}]
+    frameCards = [
+        {"mjd": 61000.1, "tplStart": EARLY_TEMPLATE, "HIERARCH ESO TPL ID": "EARLY_ID", "HIERARCH ESO TPL EXPNO": 1},
+        {"mjd": 61000.5, "tplStart": LATE_TEMPLATE, "HIERARCH ESO TPL ID": "LATE_ID", "HIERARCH ESO TPL EXPNO": 3},
+    ]
     recipe = _listed_stare(log, tmp_path, count=2, frameCards=frameCards, **{"stack_before_extraction": False})
     captured = _patch_stare(recipe, monkeypatch, tmp_path)
 
@@ -260,8 +263,11 @@ def test_a_per_frame_stare_spectrum_of_the_second_template_keeps_that_templates_
 
     # ASSERT: THE FRAME OF THE LATER TEMPLATE DOES NOT CLAIM THE EARLIER ONE
     secondFrame = captured["extractor"][1]["onTargetFrames"]
-    assert [(entry.tplStart, entry.productTplStart) for entry in secondFrame] == [(LATE_TEMPLATE, None)]
+    assert [(entry.tplStart, entry.tplId, entry.tplExpno, entry.productTemplate) for entry in secondFrame] == [
+        (LATE_TEMPLATE, "LATE_ID", 3, None)
+    ]
     assert _template_starts(recipe.onTargetFrames) == {EARLY_TEMPLATE}
+    assert {entry.productTemplate.templateId for entry in recipe.onTargetFrames} == {"EARLY_ID"}
 
 
 def test_a_stacked_stare_spectrum_of_two_templates_takes_the_earlier_one(

@@ -52,6 +52,8 @@ MJD_OBS_CARD = "MJD-OBS"
 MJD_END_CARD = "MJD-END"
 PROG_ID_CARD = "PROG_ID"
 TPL_START_CARD = "ESO TPL START"
+TPL_ID_CARD = "ESO TPL ID"
+TPL_EXPNO_CARD = "ESO TPL EXPNO"
 
 # THE CARDS AN EARLIER STAMP OR A RAW FRAME MAY HAVE LEFT IN A HEADER, WHICH A NEW STAMP REPLACES
 STALE_CARD_PATTERN = re.compile(r"PROV\d+|OBID\d+|PROGID\d+")
@@ -64,6 +66,22 @@ POINTING_CARDS = (RA_CARD, DEC_CARD, RADESYS_CARD, "RADECSYS", EQUINOX_CARD)
 
 KeywordLookup = Callable[..., str]
 MODULE_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class product_template:
+    """The template cards that follow the earliest on-target frame into the final merged spectrum (DY-2593).
+
+    **Key Arguments:**
+
+    - ``start`` -- the ``ESO TPL START`` of the frame, which names the Phase 3 product
+    - ``templateId`` -- the ``ESO TPL ID`` of the frame, or *None* when it has none
+    - ``exposureNumber`` -- the ``ESO TPL EXPNO`` of the frame, or *None* when it has none
+    """
+
+    start: str
+    templateId: str | None = None
+    exposureNumber: int | None = None
 
 
 @dataclass(frozen=True)
@@ -84,9 +102,11 @@ class on_target_frame:
       *None* when the card is missing or does not decode
     - ``targetDec`` -- the declination of the target in degrees (J2000), decoded from ``ESO TEL TARG DELTA``, or
       *None* when the card is missing or does not decode
-    - ``productTplStart`` -- the ``TPL START`` of the earliest frame of the final list, which names the Phase 3 product,
-      or *None* (see ``with_product_template_start``). It sits on each entry so that it survives ``frames_named`` and
-      ``without_frames``, which a frame that is rejected later must not change
+    - ``tplId`` -- the ``TPL ID`` of the template the frame belongs to, or *None*
+    - ``tplExpno`` -- the ``TPL EXPNO`` of the frame, or *None*
+    - ``productTemplate`` -- the ``product_template`` of the earliest frame of the final list, which names the Phase 3
+      product, or *None* (see ``with_product_template_start``). It sits on each entry so that it survives
+      ``frames_named`` and ``without_frames``, which a frame that is rejected later must not change
     """
 
     sourceName: str
@@ -99,7 +119,14 @@ class on_target_frame:
     tplStart: str | None
     targetRa: float | None = None
     targetDec: float | None = None
-    productTplStart: str | None = None
+    tplId: str | None = None
+    tplExpno: int | None = None
+    productTemplate: product_template | None = None
+
+    @property
+    def productTplStart(self) -> str | None:  # noqa: N802
+        """*the* ``TPL START`` *that names the product, or None*"""
+        return None if self.productTemplate is None else self.productTemplate.start
 
     @property
     def provenance(self) -> str:
@@ -219,6 +246,8 @@ def read_on_target_frame(header: Any, kw: KeywordLookup, sourceName: str, arm: s
         obsId=obsId,
         progId=progId,
         tplStart=tplStart,
+        tplId=_text(header, kw("TPL_ID")),
+        tplExpno=_whole_number(header, kw("TPL_EXPNO")),
         targetRa=_target_coordinate(header, kw("TEL_TARG_ALPHA"), decode_packed_ra, sourceName, log),
         targetDec=_target_coordinate(header, kw("TEL_TARG_DELTA"), decode_packed_dec, sourceName, log),
     )
@@ -375,7 +404,7 @@ def without_product_template_start(entries: Sequence[on_target_frame]) -> tuple[
 
     **Return:**
 
-    - ``plain`` -- new entries, in the order of ``entries``, each with ``productTplStart`` *None*
+    - ``plain`` -- new entries, in the order of ``entries``, each with ``productTemplate`` *None*
 
     **Usage:**
 
@@ -383,7 +412,7 @@ def without_product_template_start(entries: Sequence[on_target_frame]) -> tuple[
     self.onTargetFrames = without_product_template_start(frames_named(onTargetFrames, [name]))
     ```
     """
-    return tuple(dataclasses.replace(entry, productTplStart=None) for entry in entries)
+    return tuple(dataclasses.replace(entry, productTemplate=None) for entry in entries)
 
 
 def _earliest_first_key(entry: on_target_frame) -> tuple[bool, float]:
@@ -392,10 +421,11 @@ def _earliest_first_key(entry: on_target_frame) -> tuple[bool, float]:
 
 
 def with_product_template_start(entries: Sequence[on_target_frame]) -> tuple[on_target_frame, ...]:
-    """*give every frame of a list the template start that names the product: that of the earliest frame by* ``MJD-OBS``
+    """*give every frame of a list the template of the earliest frame by* ``MJD-OBS``, *which names the product*
 
-    The product name does not follow the order of the SOF, and it does not change when a frame is left out of the list
-    later, because a frame that is on target counts even if it is rejected afterwards (DY-2593). Narrowing the list
+    The template is the ``TPL START``, ``TPL ID`` and ``TPL EXPNO`` of that frame. The product name does not follow the
+    order of the SOF, and it does not change when a frame is left out of the list later, because a frame that is on
+    target counts even if it is rejected afterwards (DY-2593). Narrowing the list
     with ``frames_named`` or ``without_frames`` keeps the value. A frame with no ``TPL START`` cannot name the product,
     so the earliest frame that has one does. When no frame has one, the product has none and its header keeps the card
     of the frame it was copied from.
@@ -406,7 +436,7 @@ def with_product_template_start(entries: Sequence[on_target_frame]) -> tuple[on_
 
     **Return:**
 
-    - ``stamped`` -- new entries, in the order of ``entries``, each with ``productTplStart`` set. Empty for no entries
+    - ``stamped`` -- new entries, in the order of ``entries``, each with ``productTemplate`` set. Empty for no entries
 
     **Usage:**
 
@@ -417,8 +447,11 @@ def with_product_template_start(entries: Sequence[on_target_frame]) -> tuple[on_
     if not entries:
         return ()
     withTemplate = [entry for entry in entries if entry.tplStart]
-    templateStart = min(withTemplate, key=_earliest_first_key).tplStart if withTemplate else None
-    return tuple(dataclasses.replace(entry, productTplStart=templateStart) for entry in entries)
+    template = None
+    if withTemplate:
+        earliest = min(withTemplate, key=_earliest_first_key)
+        template = product_template(earliest.tplStart, earliest.tplId, earliest.tplExpno)
+    return tuple(dataclasses.replace(entry, productTemplate=template) for entry in entries)
 
 
 def _distinct(values: Sequence[Any]) -> list[Any]:
@@ -537,6 +570,18 @@ def without_pointing(header: Any) -> Any:
     return copied
 
 
+def _template_cards(template: product_template | None) -> list[tuple[str, Any, str]]:
+    """*the template cards of a product template, without the ones it has no value for*"""
+    if template is None:
+        return []
+    cards = [
+        (TPL_START_CARD, template.start, "Start of the template of the earliest frame"),
+        (TPL_ID_CARD, template.templateId, "Template ID of the earliest frame"),
+        (TPL_EXPNO_CARD, template.exposureNumber, "Exposure number in the template of the earliest frame"),
+    ]
+    return [card for card in cards if card[1] is not None]
+
+
 def with_frame_accounting(header: Any, entries: Sequence[on_target_frame] | None, log: Any = None) -> Any:
     """*give a header the frame-accounting and target position cards of an on-target list, on a copy*
 
@@ -551,8 +596,9 @@ def with_frame_accounting(header: Any, entries: Sequence[on_target_frame] | None
     **Key Arguments:**
 
     - ``header`` -- the header to stamp. It is not changed
-    - ``entries`` -- the on-target list. Its ``productTplStart``, the ``TPL START`` of the earliest frame, replaces the
-      ``ESO TPL START`` card, which names the Phase 3 product (DY-2593)
+    - ``entries`` -- the on-target list. Its ``productTemplate``, the ``TPL START``, ``TPL ID`` and ``TPL EXPNO`` of the
+      earliest frame, replaces the ``ESO TPL START``, ``ESO TPL ID`` and ``ESO TPL EXPNO`` cards. The start names the
+      Phase 3 product (DY-2593)
     - ``log`` -- logger for the missing-position warning. Default *None*, which uses the module logger
 
     **Return:**
@@ -576,7 +622,7 @@ def with_frame_accounting(header: Any, entries: Sequence[on_target_frame] | None
         stamped.pop(EXPTIME_CARD, None)
     for keyword, value, comment in cards:
         set_header_card(stamped, keyword, value, comment)
-    templateStart = next((entry.productTplStart for entry in entries if entry.productTplStart), None)
-    if templateStart is not None:
-        set_header_card(stamped, TPL_START_CARD, templateStart, "Start of the template of the earliest frame")
+    template = next((entry.productTemplate for entry in entries if entry.productTemplate), None)
+    for keyword, value, comment in _template_cards(template):
+        set_header_card(stamped, keyword, value, comment)
     return stamped

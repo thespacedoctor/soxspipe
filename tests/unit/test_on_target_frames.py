@@ -17,6 +17,7 @@ from soxspipe.commonutils.on_target_frames import (
     build_on_target_frames,
     frame_accounting_cards,
     frames_named,
+    product_template,
     programme_cards,
     read_on_target_frame,
     with_frame_accounting,
@@ -513,11 +514,27 @@ LATER_TEMPLATE = "2026-01-02T05:00:00"
 EARLIER_TEMPLATE = "2026-01-02T03:00:00"
 
 
+LATER_ID, EARLIER_ID = "SOXS_slt_obs_LATE", "SOXS_slt_obs_EARLY"
+LATER_EXPNO, EARLIER_EXPNO = 4, 2
+
+
+def _template_cards(templateId: str, expno: int) -> dict[str, Any]:
+    return {"HIERARCH ESO TPL ID": templateId, "HIERARCH ESO TPL EXPNO": expno}
+
+
 def _two_templates(log: Any) -> tuple[Any, ...]:
     """Return a SOF listed out of time order: the later template first, a frame of the earlier template after it."""
     headers = [
-        raw_science_header("VIS", mjd=61000.5, arcfile="late.fits", tplStart=LATER_TEMPLATE),
-        raw_science_header("VIS", mjd=61000.1, arcfile="early.fits", tplStart=EARLIER_TEMPLATE),
+        raw_science_header(
+            "VIS", mjd=61000.5, arcfile="late.fits", tplStart=LATER_TEMPLATE, **_template_cards(LATER_ID, LATER_EXPNO)
+        ),
+        raw_science_header(
+            "VIS",
+            mjd=61000.1,
+            arcfile="early.fits",
+            tplStart=EARLIER_TEMPLATE,
+            **_template_cards(EARLIER_ID, EARLIER_EXPNO),
+        ),
     ]
     return build_on_target_frames(headers, ["late_raw.fits", "early_raw.fits"], _kw(log), "VIS", log)
 
@@ -709,6 +726,91 @@ def test_stamping_leaves_the_template_start_card_alone_when_the_list_has_none(lo
 
     # ASSERT
     assert stamped["ESO TPL START"] == LATER_TEMPLATE
+
+
+def test_a_frame_reads_its_template_id_and_exposure_number(log: Any) -> None:
+    # ARRANGE
+    header = raw_science_header("VIS", **_template_cards(EARLIER_ID, EARLIER_EXPNO))
+
+    # ACT
+    entry = read_on_target_frame(header, _kw(log), "frame.fits", "VIS", log)
+
+    # ASSERT
+    assert (entry.tplId, entry.tplExpno) == (EARLIER_ID, EARLIER_EXPNO)
+
+
+def test_the_product_template_is_the_three_template_cards_of_the_earliest_frame(log: Any) -> None:
+    # ARRANGE / ACT
+    entries = _two_templates(log)
+
+    # ASSERT
+    expected = product_template(EARLIER_TEMPLATE, EARLIER_ID, EARLIER_EXPNO)
+    assert [entry.productTemplate for entry in entries] == [expected, expected]
+
+
+def test_the_product_template_comes_from_the_earliest_frame_that_has_a_template_start(log: Any) -> None:
+    # ARRANGE: THE EARLIEST FRAME HAS AN ID BUT NO START, SO ITS ID MUST NOT MIX WITH THE START OF ANOTHER FRAME
+    noStart = _entry(log, "nostart", mjd=61000.1, tplStart=None, **_template_cards("OTHER_ID", 9))
+    later = _entry(log, "later", mjd=61000.5, tplStart=LATER_TEMPLATE, **_template_cards(LATER_ID, LATER_EXPNO))
+
+    # ACT
+    stamped = with_product_template_start((later, noStart))
+
+    # ASSERT
+    assert {entry.productTemplate for entry in stamped} == {product_template(LATER_TEMPLATE, LATER_ID, LATER_EXPNO)}
+
+
+def test_stamping_sets_the_three_template_cards_of_the_earliest_frame_and_leaves_the_obs_id_card(log: Any) -> None:
+    # ARRANGE: THE HEADER IS THAT OF THE FIRST FRAME READ FROM THE SOF, WHICH IS THE LATER TEMPLATE
+    header = raw_science_header(
+        "VIS", arcfile="late.fits", tplStart=LATER_TEMPLATE, **_template_cards(LATER_ID, LATER_EXPNO)
+    )
+
+    # ACT
+    stamped = with_frame_accounting(header, _two_templates(log))
+
+    # ASSERT
+    assert (stamped["ESO TPL START"], stamped["ESO TPL ID"], stamped["ESO TPL EXPNO"]) == (
+        EARLIER_TEMPLATE,
+        EARLIER_ID,
+        EARLIER_EXPNO,
+    )
+    assert stamped["ESO OBS ID"] == header["ESO OBS ID"]
+    assert stamped["MJD-OBS"] == 61000.1
+
+
+def test_stamping_leaves_a_template_card_alone_when_the_earliest_frame_has_no_value_for_it(log: Any) -> None:
+    # ARRANGE
+    header = raw_science_header("VIS", tplStart=LATER_TEMPLATE, **_template_cards(LATER_ID, LATER_EXPNO))
+    entry = _entry(log, "early", mjd=61000.1, tplStart=EARLIER_TEMPLATE)
+
+    # ACT
+    stamped = with_frame_accounting(header, with_product_template_start((entry,)))
+
+    # ASSERT
+    assert (stamped["ESO TPL START"], stamped["ESO TPL ID"], stamped["ESO TPL EXPNO"]) == (
+        EARLIER_TEMPLATE,
+        LATER_ID,
+        LATER_EXPNO,
+    )
+
+
+def test_stamping_an_intermediate_list_leaves_all_three_template_cards_of_the_frame_header(log: Any) -> None:
+    # ARRANGE
+    header = raw_science_header(
+        "VIS", arcfile="late.fits", tplStart=LATER_TEMPLATE, **_template_cards(LATER_ID, LATER_EXPNO)
+    )
+    entries = without_product_template_start(_two_templates(log))
+
+    # ACT
+    stamped = with_frame_accounting(header, entries[1:])
+
+    # ASSERT
+    assert (stamped["ESO TPL START"], stamped["ESO TPL ID"], stamped["ESO TPL EXPNO"]) == (
+        LATER_TEMPLATE,
+        LATER_ID,
+        LATER_EXPNO,
+    )
 
 
 # STAMPING A HEADER
