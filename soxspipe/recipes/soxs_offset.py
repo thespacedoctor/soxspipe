@@ -464,20 +464,8 @@ class soxs_offset(soxs_nod):
         filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
         self.twoDMap = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
 
-        # CHECK IF FLUX CALIBRATION IS REQUESTED
-        try:
-            filterDict = {kw("PRO_CATG"): f"RESP_TAB_{arm}"}
-            responseFunctionPath = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
-
-        except IndexError as e:
-            self.log.debug(f"produce_product: no response function frame for this arm, continuing: {e}")
-            responseFunctionPath = False
-
-        # REFUSE A RESP PRODUCT OF AN OLD BASIS NOW, NOT AFTER THE FULL EXTRACTION
-        if responseFunctionPath:
-            from soxspipe.commonutils.response_basis import require_response_product_basis
-
-            require_response_product_basis(responseFunctionPath)
+        # CHECK IF FLUX CALIBRATION IS REQUESTED. AN OLD-BASIS RESP FAILS HERE, NOT AFTER THE EXTRACTION
+        responseFunctionPath = self._locate_response_product(kw, arm)
 
         self._read_order_level_factors(responseFunctionPath, arm)
 

@@ -43,6 +43,7 @@ from soxspipe.commonutils.toolkit import (
     QC_RESIDUAL_ROW_HEIGHT_INCHES,
     QC_STRIP_ROW_HEIGHT_INCHES,
     append_qc,
+    concat_tables,
     cut_image_slice,
     get_calibration_lamp,
     has_sequence_suffixed_traces,
@@ -432,7 +433,7 @@ class _base_detect:
                     # THE COUNT INCLUDES A TRANSFERRED FAINT ORDER ON PURPOSE
                     c += ", a transferred faint order included"
 
-            self.qc = pd.concat(
+            self.qc = concat_tables(
                 [
                     self.qc,
                     pd.DataFrame(
@@ -491,12 +492,10 @@ class _base_detect:
             filename = filename.upper().replace("FLAT", "OLOC").replace(".FITS", ".fits")
 
         elif "stare" in self.recipeName.lower():
-            filename = filename.upper().split(".FITS")[0] + "_OBJTRACE" + self.notFlattened + ".fits"
+            filename = filename.upper().split(".FITS")[0] + "_OBJTRACE.fits"
         elif has_sequence_suffixed_traces(self.recipeName):
             # sequence = "A" if int(frame.header['HIERARCH ESO SEQ CUMOFF Y'] > 0) else "B"
-            filename = (
-                filename.upper().split(".FITS")[0] + "_OBJTRACE" + self.noddingSequence + self.notFlattened + ".fits"
-            )
+            filename = filename.upper().split(".FITS")[0] + "_OBJTRACE" + self.noddingSequence + ".fits"
 
         if self.lampTag and self.inst.upper() != "SOXS":
             filename = filename.replace(".fits", f"{self.lampTag}.fits")
@@ -635,8 +634,6 @@ class detect_continuum(_base_detect):
     - ``orderPixelTable`` -- this is used for tuning the pipeline.  Default *False*
     - ``startNightDate`` -- YYYY-MM-DD date of the observation night. Default ""
     - ``debug`` -- if *True* then extra debugging information is printed. Default *False*
-    - ``notFlattened`` -- if *True* the trace is the repeat that a stare, nod or offset standard makes for the
-      response curve: its files get a ``_NOTFLAT`` suffix and it adds no product row. Default *False*
     - ``slitOffsetsArcsec`` -- ``{order: offset}`` slit-illumination offsets in arcsec, used to anchor a faint VIS
       order on its bright neighbour. Default *None*
 
@@ -680,7 +677,6 @@ class detect_continuum(_base_detect):
         orderPixelTable=False,
         startNightDate="",
         debug=False,
-        notFlattened=False,
         slitOffsetsArcsec=None,
     ):
         self.log = log
@@ -693,7 +689,6 @@ class detect_continuum(_base_detect):
             header=traceFrame.header, locationSetIndex=locationSetIndex, recipeName=recipeName
         )
 
-        self.notFlattened = "_NOTFLAT" if notFlattened else ""
         self.recipeName = recipeName
         self.traceFrame = traceFrame
         self.dispersion_map = dispersion_map
@@ -898,7 +893,7 @@ class detect_continuum(_base_detect):
         except (AttributeError, TypeError) as e:
             self.log.debug(f"get: `nclip = len(clippedData.index)` failed, continuing: {e}")
             nclip = 0
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(
@@ -920,7 +915,7 @@ class detect_continuum(_base_detect):
         )
 
         pclip = nclip / foundLines if foundLines > 0 else 0
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(
@@ -979,8 +974,7 @@ class detect_continuum(_base_detect):
             label = "OBJECT_TRACE_RES"
             product_desc = "Residuals of the object trace polynomial fit"
 
-        # THE NOT-FLATTENED REPEAT FINDS THE SAME TRACE, SO IT ADDS NO SECOND ROW FOR THE PDF
-        if not isinstance(self.products, bool) and not self.notFlattened:
+        if not isinstance(self.products, bool):
             self.products = pd.concat(
                 [
                     self.products,
@@ -1811,10 +1805,9 @@ class detect_continuum(_base_detect):
         elif "order" in self.recipeName.lower():
             filename = self.sofName + f"_residuals_{polyOrders}.pdf"
         elif has_sequence_suffixed_traces(self.recipeName):
-            sequence = self.noddingSequence + self.notFlattened
-            filename = self.sofName + "_OBJECT_TRACE_residuals" + sequence + f"_{polyOrders}.pdf"
+            filename = self.sofName + "_OBJECT_TRACE_residuals" + self.noddingSequence + f"_{polyOrders}.pdf"
         else:
-            filename = self.sofName + f"_OBJECT_TRACE_residuals{self.notFlattened}_{polyOrders}.pdf"
+            filename = self.sofName + f"_OBJECT_TRACE_residuals_{polyOrders}.pdf"
 
         filePath = f"{self.qcDir}/{filename}"
         # plt.tight_layout()
@@ -2215,7 +2208,7 @@ class detect_continuum(_base_detect):
 
         utcnow = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
 
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(
@@ -2236,7 +2229,7 @@ class detect_continuum(_base_detect):
             ignore_index=True,
         )
 
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(
@@ -2258,7 +2251,7 @@ class detect_continuum(_base_detect):
         )
 
         self.psamp = percent / 100
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(

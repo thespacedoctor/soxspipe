@@ -156,7 +156,10 @@ def test_dispersion_residual_qcs_append_onto_the_empty_qc_table_without_a_future
     )
 
     assert len(mapper.qc) > 0
-    assert mapper.qc["qc_value"].dtype == np.float64
+    # THE WAVE NLINES COUNT SITS BESIDE THE FLOAT MEASURES, SO THE COLUMN HOLDS EACH VALUE AS IT WAS RECORDED (DY-2112)
+    assert mapper.qc["qc_value"].dtype == object
+    counts = mapper.qc.loc[mapper.qc["qc_name"] == "WAVE NLINES", "qc_value"]
+    assert [type(value) for value in counts] == [int]
     assert mapper.qc["qc_order"].dtype == object
 
 

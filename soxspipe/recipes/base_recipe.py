@@ -15,7 +15,8 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal
 
 from soxspipe.commonutils import detector_lookup, filenamer, keyword_lookup, subtract_background
 from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, write_interrupted_marker
@@ -1553,6 +1554,34 @@ class base_recipe:
 
         return
 
+    def _locate_response_product(self, kw: Callable[[str], str], arm: str) -> str | Literal[False]:
+        """*find the RESP product of this arm in the SOF and refuse one of an old basis*
+
+        The check runs as soon as the product is located, so an old product fails before any extraction runs.
+
+        **Key Arguments:**
+
+        - ``kw`` -- the keyword lookup
+        - ``arm`` -- the arm the frames were taken with
+
+        **Return:**
+
+        - ``responseFunctionPath`` -- the path to the response table, or False when the SOF names none
+        """
+        try:
+            filterDict = {kw("PRO_CATG"): f"RESP_TAB_{arm}"}
+            responseFunctionPath = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
+
+        except IndexError as e:
+            self.log.debug(f"produce_product: no response function frame for this arm, continuing: {e}")
+            return False
+
+        from soxspipe.commonutils.response_basis import require_response_product_basis
+
+        require_response_product_basis(responseFunctionPath)
+
+        return responseFunctionPath
+
     def _collect_frame_classifications(self):
         """*collect the type, technology and category of the input frames*
 
@@ -2689,7 +2718,10 @@ class base_recipe:
 
     @staticmethod
     def _format_qc_for_display(qcRows):
-        """*render the numeric values of a QC table to four decimal places*
+        """*render the numeric values of a QC table: counts with no decimals, other numbers to four decimal places*
+
+        A count is a value of an integer type (Python or numpy). The type decides, never the value, so a float QC that
+        equals ``2.0`` keeps its four decimals.
 
         **Key Arguments:**
 
@@ -2705,17 +2737,20 @@ class base_recipe:
         qc_display = self._format_qc_for_display(self.qc.loc[mask][columns])
         ```
         """
-        # Format float values to 3 decimal places
+        import numpy as np
+
+        def render(x: object) -> object:
+            if isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_)):
+                return str(int(x))
+            if isinstance(x, (int, float)) or (
+                isinstance(x, str) and x.replace(".", "", 1).replace("-", "", 1).isdigit()
+            ):
+                return f"{float(x):.4f}"
+            return x
+
         qc_display = qcRows.copy()
         for col in qc_display.columns:
-            qc_display[col] = qc_display[col].apply(
-                lambda x: (
-                    f"{float(x):.4f}"
-                    if isinstance(x, (int, float))
-                    or (isinstance(x, str) and x.replace(".", "", 1).replace("-", "", 1).isdigit())
-                    else x
-                )
-            )
+            qc_display[col] = qc_display[col].apply(render)
         return qc_display
 
     def report_output(self, rformat="stdout"):

@@ -64,6 +64,11 @@ def test_calculate_residuals_matches_exact_global_trace(log: object) -> None:
     assert median == pytest.approx(1.0)
 
 
+def _holds_only_numbers(values: pd.Series) -> bool:
+    """True when every QC value is a number, whatever mix of counts and measures the column holds (DY-2112)."""
+    return all(isinstance(value, (int, float, np.integer, np.floating)) for value in values)
+
+
 def test_calculate_residuals_records_numeric_rounded_qcs(log: object) -> None:
     detector = _detector(log, orderDeg=0, axisBDeg=0)
     detector.recipeName = "soxs-order-centres"
@@ -85,7 +90,7 @@ def test_calculate_residuals_records_numeric_rounded_qcs(log: object) -> None:
     resQc = detector.qc[detector.qc["qc_name"].str.contains("RES")]
     assert resQc["qc_name"].tolist() == ["X RES MIN", "X RES MAX", "X RES SD", "X RES MEDIAN"]
     assert resQc["qc_value"].tolist() == [-0.2, 0.123, round(float(np.std(offsets)), 3), 0.108]
-    assert pd.api.types.is_numeric_dtype(detector.qc["qc_value"])
+    assert _holds_only_numbers(detector.qc["qc_value"])
     assert resQc["to_header"].all()
 
 
@@ -231,7 +236,8 @@ def test_get_records_fitted_trace_qc_product_and_order_table(
     assert fittedCalls == ["cont_x", "gauss_stddev"]
     assert qc["qc_name"].tolist() == ["SAMPLES CLIP NUM", "SAMPLES CLIP FRAC"]
     assert qc["qc_value"].tolist() == [1, 0.5]
-    assert pd.api.types.is_numeric_dtype(qc["qc_value"])
+    assert [type(value) for value in qc["qc_value"]] == [int, float]
+    assert _holds_only_numbers(qc["qc_value"])
     assert products["product_label"].tolist() == ["ORDER_CENTRES_RES"]
     assert products["file_name"].tolist() == ["continuum.pdf"]
     assert orderPoly.loc[0, "cent_11"] == 4.0
@@ -267,7 +273,6 @@ def test_get_reports_when_the_fitted_trace_is_extrapolated_across_a_sample_free_
     detector.qc = pd.DataFrame({"qc_name": []})
     detector.products = False
     detector.noddingSequence = ""
-    detector.notFlattened = ""
     detector.traceFrame = object()
     detector.recipeSettings["max-unsampled-trace-fraction"] = 0.2
 
@@ -495,7 +500,7 @@ def test_sample_trace_records_detection_qc_for_analytic_trace(
         "SAMPLES DET FRAC",
     ]
     assert detector.qc["qc_value"].tolist() == [50, 50, 1.0]
-    assert pd.api.types.is_numeric_dtype(detector.qc["qc_value"])
+    assert [type(value) for value in detector.qc["qc_value"]] == [int, int, float]
 
 
 def test_sample_trace_keeps_soxs_vis_order_groups_separate_until_fitted(

@@ -181,6 +181,8 @@ def test_synthetic_rows_are_left_out_of_the_x_res_qcs(log: object) -> None:
     assert qcs["X RES SD"] == round(float(residuals.std()), 3)
     assert qcs["X RES MEDIAN"] == round(float(np.abs(residuals).mean()), 3)
     assert qcs["N ORDERS"] == len(ORDERS) + 1
+    assert isinstance(qcs["N ORDERS"], int)
+    assert isinstance(qcs["X RES SD"], float)
 
 
 @pytest.mark.parametrize("axisACol", ["cont_x", "gauss_stddev"])

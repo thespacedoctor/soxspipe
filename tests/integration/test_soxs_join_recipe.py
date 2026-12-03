@@ -243,6 +243,68 @@ def test_a_product_that_fails_the_checker_is_renamed_failed_and_fails_the_sof(lo
     assert failed.endswith("_ph3_FAILED.fits")
 
 
+def test_a_failed_product_takes_the_2d_files_beside_it_along_with_the_failed_name(log: Any, workspace: Path) -> None:
+    # ARRANGE: A GOOD RUN, THEN THE SAME OBSERVATION RE-REDUCED INTO A FAILING PRODUCT WITH ITS 2D FILES BESIDE IT
+    _write_arm(workspace, "VIS")
+    productPath, _ = _run(log, workspace, arms=("VIS",))
+    stem = Path(productPath).stem
+    twoDNames = [f"{stem}_2D.fits", f"{stem}_2D_NOSKYSUB.fits"]
+    for name in twoDNames:
+        (Path(productPath).parent / name).write_bytes(b"a 2d spectrum")
+    _write_arm(workspace, "VIS", TEXPTIME=99999.0)
+
+    # ACT
+    with pytest.raises(JoinFailedError, match="TEXPTIME"):
+        _run(log, workspace, arms=("VIS",))
+
+    # ASSERT
+    assert _products(workspace) == sorted(
+        [f"{stem}_FAILED.fits", *(name.replace("_ph3_2D", "_ph3_FAILED_2D") for name in twoDNames)]
+    )
+
+
+def test_a_product_that_fails_again_beside_an_earlier_failed_set_reports_the_checker_and_the_refusal(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE: A GOOD RUN, THE FILES OF AN EARLIER FAILURE BESIDE IT, THEN THE SAME OBSERVATION FAILING AGAIN
+    _write_arm(workspace, "VIS")
+    productPath, _ = _run(log, workspace, arms=("VIS",))
+    earlier = Path(productPath).with_name(f"{Path(productPath).stem}_FAILED.fits")
+    earlier.write_bytes(b"from an earlier failure")
+    _write_arm(workspace, "VIS", TEXPTIME=99999.0)
+
+    # ACT
+    with pytest.raises(JoinFailedError) as error:
+        _run(log, workspace, arms=("VIS",))
+
+    # ASSERT
+    assert "TEXPTIME" in str(error.value)
+    assert "already exists" in str(error.value)
+    assert f"{Path(productPath).name} is still on disk" in str(error.value)
+    assert "remove it" in str(error.value)
+    assert earlier.read_bytes() == b"from an earlier failure"
+
+
+def test_a_failing_product_in_a_product_folder_that_is_a_symlink_is_not_renamed_and_the_error_says_so(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE: THE JOIN FOLDER IS A LINK TO ANOTHER FOLDER BELOW THE SAME REDUCED FOLDER
+    folder = workspace / "sessions" / SESSION / NIGHT_FOLDER
+    (folder / "real_join").mkdir(parents=True)
+    (folder / "soxs-join").symlink_to(folder / "real_join", target_is_directory=True)
+    _write_arm(workspace, "VIS", TEXPTIME=99999.0)
+
+    # ACT
+    with pytest.raises(JoinFailedError) as error:
+        _run(log, workspace, arms=("VIS",))
+
+    # ASSERT
+    assert "TEXPTIME" in str(error.value)
+    assert "symbolic link" in str(error.value)
+    assert [path.name for path in (folder / "real_join").glob("*_ph3.fits")]
+    assert not list((folder / "real_join").glob("*_FAILED*"))
+
+
 def test_a_product_of_another_observation_under_the_same_name_fails_the_sof_and_stays_as_it_was(
     log: Any, workspace: Path
 ) -> None:

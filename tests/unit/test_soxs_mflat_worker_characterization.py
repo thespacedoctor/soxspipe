@@ -449,8 +449,8 @@ def test_low_sensitivity_pixels_are_masked_and_recorded_with_write_qc(
     ]
     row = recipe.qc.iloc[0]
     assert row["qc_name"] == "N LOW SENS"
-    assert row["qc_value"] == 1.0
-    assert isinstance(row["qc_value"], float)
+    assert row["qc_value"] == 1
+    assert isinstance(row["qc_value"], int)
     assert row["qc_unit"] == "pixels"
     assert row["qc_comment"] == "Number of low-sensitivity pixels found in master flat"
     assert row["obs_date_utc"] == recipe.dateObs

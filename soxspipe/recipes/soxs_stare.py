@@ -40,7 +40,7 @@ from soxspipe.commonutils.unusable_flat_pixels import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
+from .extraction_stacking import NEAR_SLIT_EDGE_STANDARD_MESSAGE, SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
 from .nod_stare_stacking import nod_stare_stacking, reduction_inputs, response_inputs, stack_extraction
 
 if TYPE_CHECKING:
@@ -898,6 +898,9 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             scienceHeaders=self.scienceHeaders,
             slitOffsetsArcsec=self.slitIlluminationOffsets,
             readNoise=self._extraction_read_noise(skySubtractedCCDData),
+            slitEndMarginArcsec=self._slit_end_margin_arcsec(
+                bool(self.generateReponseCurve and not responseFunctionPath)
+            ),
             onTargetFrames=self.onTargetFrames,
             # A STANDARD THAT BUILDS A RESPONSE MEASURES THE ORDER LEVELS; A SPECTRUM WITH A RESPONSE APPLIES THEM
             measureOrderLevels=bool(self.generateReponseCurve and not responseFunctionPath),
@@ -933,6 +936,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             notFlatSpectrum=None,
             traceFallback=optimalExtractor.traceFallback,
             slitEdgeSpill=bool(optimalExtractor.slitEdgeOrders),
+            nearSlitEdge=bool(optimalExtractor.nearSlitEdgeOrders),
             extractionNotes=list(optimalExtractor.extractionNotes),
             rectified=rectified,
             joinRatios=tuple(optimalExtractor.joinRatios),
@@ -981,9 +985,13 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             extractionNotes.append(("ERROR", NO_TRACE_STANDARD_MESSAGE))
 
         elif self.generateReponseCurve:
-            forceFailure = self._build_response(extraction, objectFrames) or extraction.slitEdgeSpill
+            forceFailure = (
+                self._build_response(extraction, objectFrames) or extraction.slitEdgeSpill or extraction.nearSlitEdge
+            )
             if extraction.slitEdgeSpill:
                 self.log.error(SLIT_EDGE_STANDARD_MESSAGE)
+            if extraction.nearSlitEdge:
+                self.log.error(NEAR_SLIT_EDGE_STANDARD_MESSAGE)
 
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         if extraction.extractionPath:
@@ -1270,20 +1278,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
         twoDMap = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
 
-        # FIND THE RESPONSE FUNCTION, IF PRESENT
-        try:
-            filterDict = {kw("PRO_CATG"): f"RESP_TAB_{arm}"}
-            responseFunctionPath = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
-
-        except IndexError as e:
-            self.log.debug(f"produce_product: no response function frame for this arm, continuing: {e}")
-            responseFunctionPath = False
-
-        # REFUSE A RESP PRODUCT OF AN OLD BASIS NOW, NOT AFTER THE FULL EXTRACTION
-        if responseFunctionPath:
-            from soxspipe.commonutils.response_basis import require_response_product_basis
-
-            require_response_product_basis(responseFunctionPath)
+        # FIND THE RESPONSE FUNCTION, IF PRESENT. AN OLD-BASIS RESP FAILS HERE, NOT AFTER THE EXTRACTION
+        responseFunctionPath = self._locate_response_product(kw, arm)
 
         self._read_order_level_factors(responseFunctionPath, arm)
 
@@ -1827,7 +1823,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         dispMap,
         extractionPath,
         orderJoins,
-        flatPass=None,
+        flatPass,
         *,
         objectFrames,
         orderJoinRatios=(),
@@ -1844,8 +1840,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``dispMap`` -- the path to the dispersion map table
         - ``extractionPath`` -- the path to the flat-fielded extraction of the standard
         - ``orderJoins`` -- the order joins of the flat-fielded extraction
-        - ``flatPass`` -- the flat-fielded extraction's ``FlatPassHandoff``, whose sky shifts the unflattened
-          extraction applies instead of tuning its own (DY-1680). Default *None*
+        - ``flatPass`` -- the flat-fielded extraction's ``FlatPassHandoff``, whose object trace and sky shifts the
+          unflattened extraction uses instead of finding its own (DY-1650, DY-1680)
         - ``objectFrames`` -- the raw standard-star frames stacked into the extraction; they must share one exposure
           time (DY-1714), and the response uses their mean airmass, as flux calibration does (DY-1713)
         - ``orderJoinRatios`` -- the order-level join ratios the flat-fielded extraction measured (DY-2485). Default
@@ -1862,7 +1858,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             extractionPath, extractionPath_notflat, orderJoins, objectFrames, orderJoinRatios=orderJoinRatios
         )
 
-    def _extract_not_flattened(self, unflattenedSkySubtractedCCDData, skymodelCCDData, twoDMap, dispMap, flatPass=None):
+    def _extract_not_flattened(self, unflattenedSkySubtractedCCDData, skymodelCCDData, twoDMap, dispMap, flatPass):
         """*extract the unflattened standard-star spectrum*
 
         Updates ``self.qc`` and ``self.products``.
@@ -1873,8 +1869,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``skymodelCCDData`` -- the sky model, or False when no sky was subtracted
         - ``twoDMap`` -- the path to the dispersion map image
         - ``dispMap`` -- the path to the dispersion map table
-        - ``flatPass`` -- the flat-fielded extraction's ``FlatPassHandoff``, whose sky shifts this extraction applies
-          instead of tuning its own (DY-1680). Default *None*
+        - ``flatPass`` -- the flat-fielded extraction's ``FlatPassHandoff``, whose object trace and sky shifts this
+          extraction uses instead of finding its own (DY-1650, DY-1680)
 
         **Return:**
 
