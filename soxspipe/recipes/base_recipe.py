@@ -88,6 +88,13 @@ class RecipeProductExistsError(FileExistsError):
     """A recipe refused to run because its product, or the error log of an earlier failed run, is already in place."""
 
 
+class RecipePreviouslyFailedError(RecipeProductExistsError):
+    """A recipe refused to run because the error log of an earlier failed run is in place (DY-2515).
+
+    The reducer tells this refusal from the product-exists refusal by type, so no one has to match the message text.
+    """
+
+
 class base_recipe:
     """
     The base recipe class which all other recipes inherit
@@ -328,7 +335,7 @@ class base_recipe:
                     print(
                         f"This recipe previously failed (see `{basename}`). To rerun the recipe, run the recipe command with the overwrite flag (-x)."
                     )
-                raise RecipeProductExistsError(
+                raise RecipePreviouslyFailedError(
                     f"This recipe previously failed (see `{basename}`). To rerun the recipe, run the recipe command with the overwrite flag (-x)."
                 )
             if not overwrite and self._complete_product_exists(log):

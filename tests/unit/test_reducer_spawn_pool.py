@@ -20,14 +20,19 @@ pytestmark = pytest.mark.unit
 # A CRASHED WORKER USED TO LEAVE THE PARENT WAITING FOR TEN HOURS, SO ANY TEST THAT RETURNS IS FAST
 MAX_POOL_SECONDS = 60
 # THE POOL'S OWN DEADLINE IS THE BOUND ON EVERY TEST HERE: A REGRESSION FAILS AFTER THIS LONG INSTEAD OF HANGING CI
-TEST_POOL_TIMEOUT_SECONDS = 90
+TEST_POOL_TIMEOUT_SECONDS = 150
 # LONG ENOUGH FOR A SPAWNED WORKER TO START AND WRITE ITS PID FILE ON A LOADED CI RUNNER
 SHORT_POOL_TIMEOUT_SECONDS = 15
 PROCESS_EXIT_SECONDS = 10
 CRASH_COMMAND = "crash"
 SIBLING_COMMAND = "sibling"
-SIBLING_RUN_SECONDS = 5
-SIGNAL_WAIT_SECONDS = 30
+# LONGER THAN THE POOL DEADLINE: THE FIRST ATTEMPT OF THE SIBLING NEVER RETURNS, SO ONLY A RERUN CAN PASS IT
+SIBLING_FIRST_ATTEMPT_SECONDS = 600
+# A SPAWNED WORKER ON A LOADED CI RUNNER CAN TAKE TENS OF SECONDS TO START, AND THE CRASH MUST COME AFTER IT
+SIGNAL_WAIT_SECONDS = 90
+LATE_SPAWN_SECONDS = 1
+# ROOM FOR THE BROKEN ROUND AND TWO COLD-START RERUNS ON A LOADED RUNNER. A CRASH THE POOL SEES ENDS THE TEST FAR SOONER
+SHORT_BREAK_TIMEOUT_SECONDS = 120
 
 
 @pytest.fixture(autouse=True)
@@ -67,12 +72,21 @@ def sleep_after_recording_pid(inputDict: dict[str, Any], log: Any, **kwargs: Any
 
 
 def crash_after_sibling_starts(inputDict: dict[str, Any], log: Any, **kwargs: Any) -> dict[str, Any]:
-    """Crash once the sibling task has started, or be the sibling: signal, run for a while, then pass."""
+    """Crash once the sibling task has started, or be the sibling: signal, wait to be killed, and pass when rerun."""
     signalPath = Path(inputDict["signalPath"])
     if inputDict["command"] == SIBLING_COMMAND:
+        isRerun = signalPath.exists()
         signalPath.write_text("started")
-        time.sleep(SIBLING_RUN_SECONDS)
-        return {"status": "pass", "sof": inputDict["sof"], "error_message": None}
+        if not isRerun:
+            # THE FIRST ATTEMPT MUST NEVER RETURN: HOWEVER LONG THE CRASHED WORKER TAKES TO DIE, THE BROKEN POOL KILLS
+            # THIS WORKER. A POOL THAT NEVER BREAKS HITS ITS DEADLINE AND THE TEST FAILS
+            time.sleep(SIBLING_FIRST_ATTEMPT_SECONDS)
+        return {
+            "status": "pass",
+            "sof": inputDict["sof"],
+            "error_message": None,
+            "overwrite": inputDict.get("overwrite"),
+        }
     deadline = time.monotonic() + SIGNAL_WAIT_SECONDS
     while not signalPath.exists() and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -249,6 +263,86 @@ def test_a_sibling_task_in_flight_when_another_worker_crashes_still_passes(tmp_p
     assert [result["sof"] for result in results] == [inputDict["sof"] for inputDict in inputDicts]
     assert [result["status"] for result in results] == ["fail", "pass"]
     assert results[0]["error_message"] == reducerModule.WORKER_CRASH_MESSAGE
+
+
+def test_a_started_input_is_run_again_over_its_own_product_when_the_pool_breaks(tmp_path: Path, log: Any) -> None:
+    # ARRANGE: THE SIBLING WAS RUNNING WHEN THE CRASHER BROKE THE POOL, SO ITS FIRST ATTEMPT MAY HAVE LEFT A PRODUCT
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    signalPath = str(tmp_path / "sibling-started")
+    inputDicts = [
+        {"sof": "/workspace/sof/crasher.sof", "command": CRASH_COMMAND, "signalPath": signalPath},
+        {"sof": "/workspace/sof/sibling.sof", "command": SIBLING_COMMAND, "signalPath": signalPath},
+    ]
+
+    # ACT
+    results = reducerModule._run_in_spawn_pool(crash_after_sibling_starts, inputDicts, 2, log)
+
+    # ASSERT: THE RERUN OVERWRITES, SO A PRODUCT OF THE FIRST ATTEMPT IS NOT TAKEN FOR A FINISHED ONE
+    assert results[1]["status"] == "pass"
+    assert results[1]["overwrite"] is True
+    assert "overwrite" not in inputDicts[1]
+
+
+def test_a_worker_that_the_pool_spawned_late_and_then_crashed_still_breaks_the_pool(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
+) -> None:
+    # ARRANGE: THE EXECUTOR WAKES ITS MANAGER THREAD BEFORE IT SPAWNS THE SECOND WORKER. WHEN THE MANAGER RUNS FIRST,
+    # IT WAITS ON THE FIRST WORKER ONLY. DELAYING THE SPAWN MAKES THAT ORDER CERTAIN, AND THE CRASHER IS THE LATE WORKER
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    from concurrent.futures import ProcessPoolExecutor
+
+    spawn = ProcessPoolExecutor._spawn_process
+
+    def spawn_second_worker_late(executor: ProcessPoolExecutor) -> None:
+        if executor._processes:
+            time.sleep(LATE_SPAWN_SECONDS)
+        spawn(executor)
+
+    monkeypatch.setattr(ProcessPoolExecutor, "_spawn_process", spawn_second_worker_late)
+    monkeypatch.setattr(reducerModule, "POOL_TIMEOUT_SECONDS", SHORT_BREAK_TIMEOUT_SECONDS)
+    signalPath = str(tmp_path / "sibling-started")
+    inputDicts = [
+        {"sof": "/workspace/sof/sibling.sof", "command": SIBLING_COMMAND, "signalPath": signalPath},
+        {"sof": "/workspace/sof/crasher.sof", "command": CRASH_COMMAND, "signalPath": signalPath},
+    ]
+
+    # ACT
+    startTime = time.monotonic()
+    results = reducerModule._run_in_spawn_pool(crash_after_sibling_starts, inputDicts, 2, log)
+
+    # ASSERT: THE CRASH IS SEEN AS A BREAK, SO THE SIBLING IS RUN AGAIN AND PASSES INSTEAD OF WAITING FOR THE DEADLINE
+    assert time.monotonic() - startTime < MAX_POOL_SECONDS
+    assert [result["status"] for result in results] == ["pass", "fail"]
+    assert results[0]["overwrite"] is True
+    assert results[1]["error_message"] == reducerModule.WORKER_CRASH_MESSAGE
+
+
+@pytest.mark.parametrize(
+    ("extraKeys", "expectedOverwrite"),
+    [
+        ({"productExisted": True}, None),
+        ({"productExisted": True, "overwrite": True}, True),
+        ({"productExisted": False}, True),
+    ],
+    ids=["product-before-dispatch", "interrupted-or-overwrite-run", "no-product-before-dispatch"],
+)
+def test_an_isolated_rerun_overwrites_only_a_product_that_the_killed_attempt_can_have_written(
+    tmp_path: Path, log: Any, extraKeys: dict[str, Any], expectedOverwrite: bool | None
+) -> None:
+    # ARRANGE: THE SIBLING WAS RUNNING WHEN THE CRASHER BROKE THE POOL
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    signalPath = str(tmp_path / "sibling-started")
+    inputDicts = [
+        {"sof": "/workspace/sof/crasher.sof", "command": CRASH_COMMAND, "signalPath": signalPath},
+        {"sof": "/workspace/sof/sibling.sof", "command": SIBLING_COMMAND, "signalPath": signalPath, **extraKeys},
+    ]
+
+    # ACT
+    results = reducerModule._run_in_spawn_pool(crash_after_sibling_starts, inputDicts, 2, log)
+
+    # ASSERT: A PRODUCT THAT WAS THERE BEFORE THE BATCH IS NOT THE KILLED ATTEMPT'S, SO ITS REFUSAL STANDS
+    assert results[1]["status"] == "pass"
+    assert results[1]["overwrite"] is expectedOverwrite
 
 
 def test_the_default_pool_deadline_is_ten_hours(bounded_pool: int) -> None:

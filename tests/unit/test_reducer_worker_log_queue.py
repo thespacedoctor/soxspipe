@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import logging
-import multiprocessing
 import os
 import queue
 import signal
@@ -302,11 +301,7 @@ def test_a_manager_that_fails_to_shut_down_is_logged_and_not_raised(
         def shutdown(self) -> None:
             raise OSError("the manager process was killed")
 
-    class FakeContext:
-        def Manager(self) -> DeadManager:  # noqa: N802
-            return DeadManager()
-
-    monkeypatch.setattr(multiprocessing, "get_context", lambda method: FakeContext())
+    monkeypatch.setattr(reducerModule, "_start_log_manager", DeadManager)
 
     # ACT
     with reducerModule._worker_log_queue(log):
