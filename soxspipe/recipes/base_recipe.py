@@ -15,7 +15,8 @@ from __future__ import annotations
 import os
 import sqlite3
 import sys
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Literal
 
 from soxspipe.commonutils import detector_lookup, filenamer, keyword_lookup, subtract_background
 from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, write_interrupted_marker
@@ -1552,6 +1553,34 @@ class base_recipe:
             self.detectorParams["ron"] = self.readNoise.singleFrame * u.electron
 
         return
+
+    def _locate_response_product(self, kw: Callable[[str], str], arm: str) -> str | Literal[False]:
+        """*find the RESP product of this arm in the SOF and refuse one of an old basis*
+
+        The check runs as soon as the product is located, so an old product fails before any extraction runs.
+
+        **Key Arguments:**
+
+        - ``kw`` -- the keyword lookup
+        - ``arm`` -- the arm the frames were taken with
+
+        **Return:**
+
+        - ``responseFunctionPath`` -- the path to the response table, or False when the SOF names none
+        """
+        try:
+            filterDict = {kw("PRO_CATG"): f"RESP_TAB_{arm}"}
+            responseFunctionPath = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
+
+        except IndexError as e:
+            self.log.debug(f"produce_product: no response function frame for this arm, continuing: {e}")
+            return False
+
+        from soxspipe.commonutils.response_basis import require_response_product_basis
+
+        require_response_product_basis(responseFunctionPath)
+
+        return responseFunctionPath
 
     def _collect_frame_classifications(self):
         """*collect the type, technology and category of the input frames*
