@@ -4,8 +4,10 @@
 
 The data organiser writes one ``soxs-join`` SOF for each observation. This recipe reads the merged spectra it lists,
 decides which arms are good, and writes the Phase 3 ``_ph3`` product with its preview: a joined product for two good
-arms, a single-arm product for one, and no file (and a failed SOF) for none. The Phase 3 checker is the verdict on each
-file. A failing product is renamed ``_FAILED`` and fails the SOF. The recipe is the only writer of Phase 3 products.
+arms, a single-arm product for one, and no file (and a failed SOF) for none. Two good arms that fail to join give a
+single-arm product each, and a warning that gives the join error (see ``build_products``). The Phase 3 checker is the
+verdict on each file. A failing product is renamed ``_FAILED`` and fails the SOF. The recipe is the only writer of
+Phase 3 products.
 
 Author
 : David Young
@@ -31,12 +33,13 @@ from soxspipe.commonutils.joined_keywords import indexed_values
 from soxspipe.commonutils.on_target_frames import PROVENANCE_PATTERN
 from soxspipe.commonutils.phase3_product_writer import (
     Phase3RenameError,
+    check_products_do_not_collide,
     failures_of,
     reject_failed_product,
     write_phase3_product,
 )
 from soxspipe.commonutils.phase3_rectified_files import RectifiedFilesError, find_rectified_sources
-from soxspipe.commonutils.spectrum_names import mode_from_join_sof_name, preview_file_name
+from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, mode_from_join_sof_name, preview_file_name
 from soxspipe.commonutils.workspace_paths import expand_workspace_root, path_within
 
 from .base_recipe import base_recipe
@@ -126,9 +129,13 @@ class soxs_join(base_recipe):
 
         **Raises:**
 
-        - ``JoinInputError``, ``JoinError``, ``JoinedKeywordError``, ``Phase3CollisionError``,
-          ``RectifiedFilesError`` or ``JoinFailedError`` -- the SOF failed. The recipe has marked it failed in the
-          database. It wrote no product, or renamed the product that failed the checker ``_FAILED``
+        - ``ValueError`` -- the SOF failed. This covers ``JoinInputError``, ``JoinedKeywordError`` (the arms are not of
+          one observation), ``Phase3CollisionError``, ``RectifiedFilesError``, a header value that the writer refuses,
+          and any other ``ValueError`` that the build raises, such as an astropy unit error
+        - ``JoinFailedError`` -- the SOF failed: no arm is good, or the Phase 3 checker failed a product
+
+          The recipe has marked the SOF failed in the database. It wrote no product, or renamed the product that
+          failed the checker ``_FAILED``
 
         **Usage:**
 
@@ -247,6 +254,8 @@ class soxs_join(base_recipe):
         """
         self._check_product_folder()
         sourcesByProduct = [self._rectified_sources(conn, product, armsByName) for product in products]
+        # BOTH COLLISION CHECKS STAY ON PURPOSE: THIS ONE SO NOTHING IS WRITTEN, THE WRITER'S FOR DIRECT CALLERS
+        check_products_do_not_collide(products, self.productDir)
         paths: list[Path] = []
         failures: list[str] = []
         for product, sources in zip(products, sourcesByProduct, strict=True):
@@ -261,12 +270,25 @@ class soxs_join(base_recipe):
         return paths
 
     def _reject(self, path: Path) -> str:
-        """*rename a failing product* ``_FAILED``, *and name the new file, or say that the rename was refused*"""
+        """*rename a failing product* ``_FAILED``, *and name the new file, or say that the rename was refused or failed*
+
+        A refused rename (``Phase3RenameError``) and a rename that fails (``OSError``) are both reported in the text, so
+        the SOF fails with the findings of the checker. A failed rename has put back the files renamed before it, and
+        names the ones it could not put back in the notes of its error. The failure is logged.
+        """
+        owners = reduced_folders(self.workspaceRootPath, self.currentSession)
         try:
-            owners = reduced_folders(self.workspaceRootPath, self.currentSession)
             return reject_failed_product(path, owners, self.log).name
         except Phase3RenameError as error:
-            return f"{path.name} (not renamed: {error} {path.name} is still on disk although it failed, remove it)"
+            reason = str(error)
+        except OSError as error:
+            notes = ", ".join(getattr(error, "__notes__", [])) or "none"
+            reason = (
+                f"the {FAILED_SUFFIX} rename failed with {error}. "
+                f"The files renamed before it were put back, except those named here: {notes}."
+            )
+            self.log.error(f"The {FAILED_SUFFIX} rename of {path.name} failed: {error}")
+        return f"{path.name} (not renamed: {reason} {path.name} is still on disk although it failed, remove it)"
 
     def _update_database(
         self, conn: sqlite3.Connection | None, paths: list[Path], products: Sequence[phase3_product]

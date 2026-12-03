@@ -36,16 +36,15 @@ An arm is a failed arm when any of these is true:
 - The binning or the exposure time gives no grid step or exposure.
 - The workspace database says the SOF that made the spectrum failed, or flags any of its QC metrics `fail`. This check runs only when the workspace has a database, the session is set, and the database knows the spectrum.
 - The arm is `UNCALIBRATED` (`FLUXCAL`) and the other arm is `ABSOLUTE`. The recipe treats the `UNCALIBRATED` arm as failed so that a joined file never mixes units.
-- The cards or the spectrum of the arm cannot make a product. For example, the slit name gives no slit width, or the arm lacks a card that the join needs.
+- The cards or the spectrum of the arm cannot make a single-arm product. For example, the slit name gives no slit width, the arm lacks a table column, the wavelengths of the arm do not rise, or no bin has a measurable `SNR`.
 
 An arm that the SOF does not list is a missing arm, not a failed arm. It has no reason to log. The recipe plans with the arm that the SOF lists.
 
-When an arm fails, the recipe makes the plan again without it, so the other arm can still give a product. The recipe logs the reason for each failed arm as a warning.
+When an arm fails, the other arm can still give a product. The recipe logs the reason for each failed arm as a warning. When both arms were good before the single-arm build and one then fails (for example, the slit name gives no slit width), the recipe also logs the "cannot be joined" warning of the fallback (see [When the join fails](#when-the-join-fails)), because the join of the two arms failed first.
 
 Some problems fail the whole SOF and are not treated as a failed arm:
 
 - The two arms are not of one observation: their `ESO OBS ID` or `ESO TPL START` differ.
-- The two arms are good but cannot be joined. For example, an arm has fewer good bins in the scale windows than `scale-min-bins`, a median flux in the windows is not positive, an arm lacks a table column, an arm has no bin on its side of the cut, or the wavelengths of an arm do not rise.
 - The SOF name has no observing mode.
 - The product folder does not lie below a `reduced` folder of the workspace.
 - The workspace has no database, or an arm has no 2D file (see [The 2D files](#the-2d-files)).
@@ -54,7 +53,7 @@ Some problems fail the whole SOF and are not treated as a failed arm:
 
 | Good arms | Outcome | Files |
 |:----------|:--------|:------|
-| UV-VIS and NIR, both `ABSOLUTE` | Joined | One joined product |
+| UV-VIS and NIR, both `ABSOLUTE` | Joined, or single-arm when the join fails (see [When the join fails](#when-the-join-fails)) | One joined product, or one product for each arm |
 | One arm, or one `ABSOLUTE` arm next to an `UNCALIBRATED` arm | Single-arm | One product for the good arm |
 | UV-VIS and NIR, both `UNCALIBRATED` | Single-arm | One product for each arm, and no join |
 | None | No file | None. The recipe fails the SOF |
@@ -65,7 +64,7 @@ When there is no good arm, the recipe fails the SOF. The error message gives the
 
 Each arm keeps its own fixed log-wavelength grid, so the join resamples nothing. The recipe takes these steps:
 
-1. It measures `NIR SCALE`, the factor that scales the NIR flux to the UV-VIS flux. The factor is the median `FLUX` of the UV-VIS arm divided by the median `FLUX` of the NIR arm. Each median uses the bins of its arm that lie in the scale windows, have `QUAL` 0 and lie in no telluric region, after a sigma clip.
+1. It measures `NIR SCALE`, the factor that scales the NIR flux to the UV-VIS flux. The factor is the median `FLUX` of the UV-VIS arm divided by the median `FLUX` of the NIR arm. Each median uses the bins of its arm that lie in the scale windows, have `QUAL` 0 and lie in no telluric region, after a sigma clip. The scale does not depend on the cut: each median reads the whole of its arm in the windows, also the bins on the other side of the cut. The default upper window therefore contains the cut.
 2. It moves the cut wavelength `join-wavelength-nm` to the nearest NIR bin edge.
 3. It keeps the UV-VIS bins that end at or below the cut and the NIR bins that start at or above it, so no bin takes flux from both arms.
 4. It multiplies the NIR `FLUX` and `ERR` by `NIR SCALE`. It also multiplies the NIR `BGFLUX`, when both arms have a `BGFLUX` column. It does not change `FLUX_COUNTS` or `ERR_COUNTS`.
@@ -73,6 +72,24 @@ Each arm keeps its own fixed log-wavelength grid, so the join resamples nothing.
 `NIR SCALE ERR` is the standard error of the factor. Each median has a standard error equal to the median-absolute-deviation standard deviation of its bins divided by the square root of the number of bins, and the two combine in quadrature in the ratio. It is a QC value only and does not enter `ERR`.
 
 The joined table has an `EXPOSURE` column. It holds the exposure time of the arm that each bin comes from. If `NIR SCALE` is outside `scale-acceptable-range`, the recipe logs a warning and applies the factor.
+
+### When the join fails
+
+Two good `ABSOLUTE` arms can fail to join. The recipe then falls back to the single-arm products and does not fail the SOF for the join error alone. Any error of the join step causes the fallback: an error of the join itself, of the keywords of the joined product, or of the one-row table of the joined spectrum. For example:
+
+- An arm has fewer good bins in the scale windows than `scale-min-bins`, or a median flux in the windows is not positive.
+- An arm has no bin on its side of the cut.
+- An arm lacks a table column, has no positive exposure time, or has wavelengths that do not rise.
+- The arms have different `SPECSYS` values.
+- The joined spectrum has no good bin to measure `SNR` from.
+
+The recipe checks first that the two arms are of one observation. If their `ESO OBS ID` or `ESO TPL START` differ, the recipe fails the SOF and does not fall back, whatever else is wrong.
+
+After a fallback, each arm goes through the single-arm build, as when only one arm is good. Each product has the same name, preview, 2D files, and database row that a single-arm product has. If the build fails for an arm (for example, the slit name gives no slit width, or the spectrum has no bin with a measurable `SNR`), the recipe treats the arm as failed, logs the reason, and writes the product of the other arm. If neither arm builds, the recipe fails the SOF. The Phase 3 checker then judges each product, so a product that fails the checker still fails the SOF. For example, a product with `EXPTIME` 0 or a `SPECSYS` that is not `BARYCENT` fails the checker.
+
+The SOF passes only when every product that the recipe writes passes the Phase 3 checker. A fallback does not excuse a product from the checker.
+
+The recipe logs a warning in the recipe log. The warning says that the arms cannot be joined and gives the text of the join error. The fallback adds no header card and no QC row. The recipe removes no single-arm product, because no joined product replaces them.
 
 ### Product file names
 
@@ -123,7 +140,7 @@ The rename is a plain file rename. The recipe opens no file and changes no heade
 
 The recipe checks the rename before it starts. It changes no file if a file is a symbolic link, if a new name is already taken (by the files of an earlier failure, for example), or if the product folder is not below a `reduced` folder of the workspace or has a symbolic link in its path. In these cases the product stays on disk under its `_ph3` name although it failed, and the error message says so. Remove it, and the files of any earlier failure, then run the recipe again.
 
-If a rename fails part way, the recipe puts back the files it already renamed and raises the error of the failed rename. A merged spectrum whose name ends in `_FAILED` is a failed arm in a later join.
+If a rename fails, for example part way, the recipe puts back the files it already renamed, and the product stays on disk under its `_ph3` name. The recipe marks the SOF as failed, as it does for any failed product. It logs the error of the failed rename, and the error message of the SOF gives the findings of the checker and that error. If a file cannot be put back, the message names it. Remove the product, then run the recipe again. A merged spectrum whose name ends in `_FAILED` is a failed arm in a later join.
 
 ### Name collisions
 
@@ -132,7 +149,7 @@ The product name comes from `ESO TPL START` and the mode, so two observations ca
 - When they are equal, the new product is a re-reduction of the same observation and replaces the file.
 - When they differ, the recipe stops with an error and fails the SOF. The existing file stays as it is. If the existing file cannot be read, its `PROV1` counts as different.
 
-The check runs for each product just before the recipe writes it. With two `UNCALIBRATED` arms, the recipe writes the first product (UV-VIS) before it checks the name of the second. If the second name is taken by another observation, the recipe fails the SOF, but the first product and its ancillary files stay on disk. The recipe does not update the database row in that case.
+The recipe checks the names of all products before it writes any of them. With two `UNCALIBRATED` arms, a name of the second product that is taken by another observation fails the SOF before the recipe writes the first product. The recipe writes no file and does not update the database row in that case.
 
 ### Database and retired products
 
