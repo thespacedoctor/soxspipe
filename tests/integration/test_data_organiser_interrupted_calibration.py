@@ -12,6 +12,7 @@ import pytest
 
 from soxspipe.commonutils.interrupted_run import write_interrupted_marker
 from soxspipe.commonutils.recovered_pending import pending_recoveries, write_recovered_pending
+from soxspipe.commonutils.stale_files_pending import pending_stale_files
 from tests.factories import (
     flux_standard_stare,
     pinhole_frame,
@@ -521,6 +522,8 @@ def test_a_kill_between_the_requeue_commit_and_the_file_delete_still_rebuilds_th
         with pytest.raises(_Killed):
             _refresh(organiser, failure=False)
     assert all(path.exists() for path in stale)
+    recorded = {Path(staleFile.filepath).name for staleFile in pending_stale_files(organiser.conn, SESSION)}
+    assert {path.name for path in stale} <= recorded
 
     # ACT: THE NEXT RUN IS TOLD NOTHING
     _refresh(organiser, failure=False)

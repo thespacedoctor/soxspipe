@@ -161,8 +161,9 @@ def test_a_recorded_path_outside_the_reduced_directory_is_never_deleted(connecti
     assert any("notes.txt" in message and "not a safe path" in message for message in warnings)
 
 
-def test_nothing_is_written_when_no_stale_file_is_recorded(connection, tmp_path, log) -> None:
-    # ARRANGE
+def test_nothing_is_written_when_the_session_has_no_stale_file(connection, tmp_path, log) -> None:
+    # ARRANGE: THE TABLE HOLDS A ROW OF ANOTHER SESSION ONLY
+    write_stale_files_pending(connection.cursor(), "other", [_stale(tmp_path, "other.fits")])
     connection.execute("BEGIN")
 
     # ACT: A CONNECTION INSIDE A TRANSACTION IS FINE WHEN THERE IS NOTHING TO DELETE
@@ -171,3 +172,5 @@ def test_nothing_is_written_when_no_stale_file_is_recorded(connection, tmp_path,
     # ASSERT
     connection.execute("ROLLBACK")
     assert undeleted == []
+    assert (tmp_path / "other.fits").exists()
+    assert len(pending_stale_files(connection, "other")) == 1

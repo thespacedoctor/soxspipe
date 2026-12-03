@@ -153,8 +153,8 @@ def requeue_fallback_dependents(
     the delete of the pending rows of the SOFs that passed, are one transaction: a failure rolls all of them back.
     The product and `_ERROR.log` of each queued SOF are recorded in the same transaction and deleted after the commit;
     a file that a killed run or a failed delete left behind is deleted by the next call (`delete_pending_stale_files`).
-    A dependent that is running (it has
-    an interrupted marker) is skipped with a warning, and then every row stays pending so a later build tries again.
+    A dependent that is running (it has an interrupted marker) is skipped with a warning, and then every row stays
+    pending so a later build tries again.
     A dependent with no raw frames in the SOF map is warned about and not queued: it cannot be grouped again. The log
     says which SOF is rebuilt and which calibration it uses now.
 
