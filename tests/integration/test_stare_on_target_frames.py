@@ -33,13 +33,19 @@ EXPOSURE_SECONDS = 600.0
 TARGET_CARDS = {"HIERARCH ESO TEL TARG ALPHA": 3019.8, "HIERARCH ESO TEL TARG DELTA": -331501.08}
 
 
-def _frame_paths(tmpPath: Path, count: int, dprType: str = "OBJECT") -> list[str]:
-    """Write ``count`` prepared stare frames whose ARCFILE differs from the file name, and return their paths."""
+def _frame_paths(
+    tmpPath: Path, count: int, dprType: str = "OBJECT", frameCards: list[dict[str, Any]] | None = None
+) -> list[str]:
+    """Write ``count`` prepared stare frames whose ARCFILE differs from the file name, and return their paths.
+
+    ``frameCards`` gives each frame its own ``mjd`` and ``tplStart`` cards for the raw-header factory.
+    """
     paths = []
     for index in range(count):
+        own = frameCards[index] if frameCards else {}
         header = raw_science_header(
             "VIS",
-            mjd=61000.0 + index / 10,
+            **{"mjd": 61000.0 + index / 10, **own},
             arcfile=f"SOXS.{index}.fits",
             exptime=EXPOSURE_SECONDS,
             RA=7.9,
@@ -62,9 +68,10 @@ def _listed_stare(
     *,
     dprType: str = "OBJECT",
     extraRoutes: dict | None = None,
+    frameCards: list[dict[str, Any]] | None = None,
     **settings: Any,
 ) -> soxs_stare:
-    paths = _frame_paths(tmpPath, count, dprType)
+    paths = _frame_paths(tmpPath, count, dprType, frameCards)
     # THE OBJECT ROUTE COMES FIRST, SO IT IS EMPTIED WHEN THE FRAMES ARE OF ANOTHER TYPE
     routes = {
         _route(DPR_TYPE="OBJECT", DPR_TECH=STARE_TECHNIQUE): [],

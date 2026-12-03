@@ -21,7 +21,11 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.offset_frames import SKY_TYPE
-from soxspipe.commonutils.on_target_frames import build_on_target_frames, frames_named, without_untraced_positions
+from soxspipe.commonutils.on_target_frames import (
+    build_on_target_frames,
+    frames_named,
+    without_untraced_positions,
+)
 from soxspipe.commonutils.rectified_frame import combine_shifted_counts
 from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
 from soxspipe.commonutils.stack_counts import pool_stack_counts

@@ -76,6 +76,7 @@ def keyword(keyword: str) -> str:
         "OFFSET_DEC": "HIERARCH ESO SEQ FIXOFF DEC",
         "NOD_JITTER_BOX": "ESO SEQ JITTER WIDTH",
         "TPL_START": "ESO TPL START",
+        "TPL_ID": "ESO TPL ID",
         "TPL_EXPNO": "ESO TPL EXPNO",
         "DPR_TECH": "ESO DPR TECH",
         "DPR_TYPE": "ESO DPR TYPE",

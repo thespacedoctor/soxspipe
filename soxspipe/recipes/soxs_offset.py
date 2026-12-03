@@ -22,7 +22,7 @@ from soxspipe.commonutils.offset_frames import (
     SKY_TYPE,
     classify_offset_frames,
 )
-from soxspipe.commonutils.on_target_frames import frames_named
+from soxspipe.commonutils.on_target_frames import frames_named, with_product_template_start
 from soxspipe.commonutils.stack_counts import pool_stack_counts
 from soxspipe.commonutils.toolkit import (
     concat_tables,
@@ -233,8 +233,9 @@ class soxs_offset(soxs_nod):
         )
         # THE SPLIT HOLDS THE FRAMES NOW. DROPPING THIS LIST LETS THE ALIGNED FRAMES REPLACE THE ORIGINALS IN MEMORY
         del allObjectFrames
-        # AN OFF FRAME IS AN INPUT OF THE PRODUCT, BUT ITS LIGHT IS SKY ONLY
-        self.onTargetFrames = frames_named(self.onTargetCandidates, allFrameONNames)
+        # AN OFF FRAME IS AN INPUT OF THE PRODUCT, BUT ITS LIGHT IS SKY ONLY. IT DOES NOT NAME THE PRODUCT EITHER: THE
+        # TEMPLATE START OF THE EARLIEST ON FRAME DOES (DY-2593)
+        self.onTargetFrames = with_product_template_start(frames_named(self.onTargetCandidates, allFrameONNames))
 
         forceFailure = False
         shouldStack = self._should_align_and_stack()
