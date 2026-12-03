@@ -12,10 +12,12 @@ This is a developer tool for DY-2379. It is not part of a reduction and not in t
 2. The overlap is the wavelength range that both arms cover. A grid with a step of 0.5 nm, on multiples of 0.5 nm,
    runs across it.
 3. The S/N of a bin is `FLUX / ERR`. The smoothed S/N at a grid point is the median of the S/N of the used bins of the
-   arm within `smooth-nm` (full width, 10 nm by default) of that point. The window must be full: a grid point whose
+   arm within `smooth-nm` (full width, 4 nm by default) of that point. The window must be full: a grid point whose
    window runs past the first or last used bin of an arm, or holds fewer than 5 bins, is left out. A half window at the
    end of an arm would hold the bins on one side only and bias the median. The usable grid therefore stops
-   `smooth-nm / 2` short of each end of the overlap.
+   `smooth-nm / 2` short of each end of the overlap. The UV-VIS arm ends at about 850 nm and the crossover lies within
+   5 nm of that end, so a window of 10 nm cannot reach it: it finds a crossover in a few observations only. The default
+   of 4 nm (6 nm gives the same answer within 0.2 nm) is the window that the measurement of the join wavelength used.
 4. The two arms have different bin widths (the grid steps of `soxs_detector_parameters.yaml`: 17.83 km/s in VIS and
    13.16 km/s in NIR), so the S/N of one bin is not the S/N of one unit of spectrum. The script therefore gives two
    measures. "Per bin" is `FLUX / ERR` as it stands. "Per 50 km/s" multiplies each bin S/N by `sqrt(50 / step)`, where
@@ -24,18 +26,22 @@ This is a developer tool for DY-2379. It is not part of a reduction and not in t
    arms are only fair per 50 km/s, so the loss and the best cut of that measure are the ones to use.
 5. The difference `NIR - VIS` of the smoothed S/N is followed along the grid. Telluric bands and order edges can make
    it cross zero more than once. The crossover is the **sustained crossing**: the last grid point where the NIR S/N is
-   not above the VIS S/N, linearly interpolated to the next grid point. From there to the end of the overlap the NIR is
-   better. Every crossing is also reported. When the NIR is above the VIS everywhere, or the VIS is above the NIR
-   everywhere, or the NIR is below the VIS at the end of the overlap, there is no crossover and the status says which.
+   not above the VIS S/N, linearly interpolated to the next grid point. A grid point where the two are equal is
+   skipped, and the crossing is interpolated between its neighbours, exactly as for the list of crossings. From there
+   to the end of the overlap the NIR is better. Every crossing is also reported. When the NIR is above the VIS
+   everywhere, or the VIS is above the NIR everywhere, or the NIR is below the VIS at the end of the overlap, there is
+   no crossover and the status says which. A difference that only touches zero is not a crossing.
 
 A second measure does not depend on how many times the curves cross. The best cut is the wavelength that maximises the
 summed smoothed S/N of a joined spectrum that takes the UV-VIS bins below it and the NIR bins above it. The loss at the
 cut is the fraction of that sum that a cut at `cut-nm` gives away.
 
-The script also gives the smoothed S/N of each arm, and the loss, at the cut (`cut-nm`, 822 nm by default), for both
-measures. A cut outside the overlap gives *nan* for the arm that does not cover it. Each pair of files is one
-observation: the UV-VIS spectrum first, then the NIR spectrum. With several pairs it prints the median crossover and
-its scatter (1.4826 times the median absolute deviation).
+The script also gives the smoothed S/N of each arm, and the loss, at the cut, for both measures. The cut (`cut-nm`)
+is 844.78 nm by default, the `join-wavelength-nm` of the `soxs-join` block of `soxs_default_settings.yaml`. A cut
+outside
+the overlap gives *nan* for the arm that does not cover it. Each pair of files is one observation: the UV-VIS spectrum
+first, then the NIR spectrum. With several pairs it prints the median crossover and its scatter (1.4826 times the median
+absolute deviation).
 
 **Usage**
 
@@ -64,8 +70,10 @@ from measurement_common import ToolError
 LIGHT_SPEED_KMS = 299792.458
 REFERENCE_STEP_KMS = 50.0
 GRID_STEP_NM = 0.5
-DEFAULT_SMOOTH_NM = 10.0
-DEFAULT_CUT_NM = 822.0
+# A FULL WINDOW OF 4 nm REACHES TO 2 nm FROM THE END OF THE UV-VIS ARM (ABOUT 850 nm), WHERE THE CROSSOVER IS
+DEFAULT_SMOOTH_NM = 4.0
+# THE join-wavelength-nm OF THE soxs-join BLOCK OF soxs_default_settings.yaml (A TEST CHECKS THEY AGREE)
+DEFAULT_CUT_NM = 844.78
 MIN_BINS = 5
 MAD_SCALE = 1.4826
 SPECTRUM_HDU = 1
@@ -215,18 +223,19 @@ def _crossings(grid: FloatArray, difference: FloatArray) -> tuple[float, ...]:
 
 
 def _sustained_crossover(grid: FloatArray, difference: FloatArray) -> tuple[str, float | None]:
-    """*the status and the wavelength after which the NIR S/N stays above the VIS S/N to the end of the grid*"""
-    notAbove = np.flatnonzero(difference <= 0)
-    if notAbove.size == 0:
-        return STATUS_NIR_ABOVE, None
-    if notAbove.size == difference.size:
+    """*the status and the wavelength after which the NIR S/N stays above the VIS S/N to the end of the grid*
+
+    The wavelength is the last entry of ``_crossings``, so a grid point where the difference is 0 is skipped and the
+    crossing is interpolated between its neighbours. A difference that only touches 0 does not count as the NIR
+    being below the VIS.
+    """
+    if not (difference > 0).any():
         return STATUS_VIS_ABOVE, None
-    last = int(notAbove[-1])
-    if last == difference.size - 1:
+    if not (difference < 0).any():
+        return STATUS_NIR_ABOVE, None
+    if difference[np.flatnonzero(difference != 0)[-1]] < 0:
         return STATUS_NIR_BELOW_AT_END, None
-    first, second = difference[last], difference[last + 1]
-    step = grid[last + 1] - grid[last]
-    return STATUS_CROSSOVER, float(grid[last] + step * (0.0 - first) / (second - first))
+    return STATUS_CROSSOVER, _crossings(grid, difference)[-1]
 
 
 def _best_cut(grid: FloatArray, visSnr: FloatArray, nirSnr: FloatArray, cutNm: float) -> tuple[float, float]:
@@ -283,7 +292,7 @@ def find_crossover(
     **Usage:**
 
     ```python
-    result = find_crossover(vis, nir, smoothNm=10.0, cutNm=822.0)
+    result = find_crossover(vis, nir, smoothNm=4.0, cutNm=844.78)
     ```
     """
     lower, upper = _overlap(vis, nir)
@@ -410,7 +419,7 @@ def plot_pair(label: str, perBin: Crossover, normalised: Crossover, cutNm: float
     **Usage:**
 
     ```python
-    plot_pair("SN2025pht", perBin, normalised, 822.0, Path("sn2025pht.png"))
+    plot_pair("SN2025pht", perBin, normalised, 844.78, Path("sn2025pht.png"))
     ```
     """
     import matplotlib
@@ -497,27 +506,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     paths = [Path(name).expanduser() for name in arguments.spectra]
     if arguments.plot_dir:
         arguments.plot_dir.mkdir(parents=True, exist_ok=True)
-    columns = {"per bin": ([], []), "per 50 km/s": ([], [])}
     print(
         f"{'observation':<62} {'cross':>6} {'cross50':>7} {'best':>6} {'best50':>6} "
         f"{'VIS S/N':>7} {'NIR S/N':>7} {'loss':>6} {'VIS S/N50':>9} {'NIR S/N50':>9} {'loss50':>6}  status"
     )
+    columns = {"per bin": ([], []), "per 50 km/s": ([], [])}
     for visPath, nirPath in zip(paths[0::2], paths[1::2], strict=True):
-        vis, nir = read_spectrum(visPath), read_spectrum(nirPath)
-        options = {"smoothNm": arguments.smooth_nm, "cutNm": arguments.cut_nm}
-        perBin = find_crossover(vis, nir, **options)
-        normalised = find_crossover(vis, nir, normalise=True, **options)
-        print(
-            f"{visPath.name[:62]:<62} {_format_crossover(perBin)} {_format_crossover(normalised):>7} "
-            f"{perBin.bestCutNm:6.1f} {normalised.bestCutNm:6.1f} {perBin.visSnrAtCut:7.1f} {perBin.nirSnrAtCut:7.1f} "
-            f"{perBin.lossAtCut:6.1%} {normalised.visSnrAtCut:9.1f} {normalised.nirSnrAtCut:9.1f} "
-            f"{normalised.lossAtCut:6.1%}  {perBin.status}/{normalised.status}"
-        )
+        perBin, normalised = _report_pair(visPath, nirPath, arguments)
         for name, result in (("per bin", perBin), ("per 50 km/s", normalised)):
             columns[name][0].append(result.crossoverNm)
             columns[name][1].append(result.bestCutNm)
-        if arguments.plot_dir:
-            plot_pair(visPath.name, perBin, normalised, arguments.cut_nm, arguments.plot_dir / f"{visPath.stem}.png")
+    _print_summary(columns)
+    return 0
+
+
+def _report_pair(visPath: Path, nirPath: Path, arguments: argparse.Namespace) -> tuple[Crossover, Crossover]:
+    """*measure one pair per bin and per 50 km/s, print its row, and write its figure when asked*"""
+    vis, nir = read_spectrum(visPath), read_spectrum(nirPath)
+    options = {"smoothNm": arguments.smooth_nm, "cutNm": arguments.cut_nm}
+    perBin = find_crossover(vis, nir, **options)
+    normalised = find_crossover(vis, nir, normalise=True, **options)
+    print(
+        f"{visPath.name[:62]:<62} {_format_crossover(perBin)} {_format_crossover(normalised):>7} "
+        f"{perBin.bestCutNm:6.1f} {normalised.bestCutNm:6.1f} {perBin.visSnrAtCut:7.1f} {perBin.nirSnrAtCut:7.1f} "
+        f"{perBin.lossAtCut:6.1%} {normalised.visSnrAtCut:9.1f} {normalised.nirSnrAtCut:9.1f} "
+        f"{normalised.lossAtCut:6.1%}  {perBin.status}/{normalised.status}"
+    )
+    if arguments.plot_dir:
+        plot_pair(visPath.name, perBin, normalised, arguments.cut_nm, arguments.plot_dir / f"{visPath.stem}.png")
+    return perBin, normalised
+
+
+def _print_summary(columns: dict[str, tuple[list[float | None], list[float]]]) -> None:
+    """*print the median and the scatter of the crossovers and of the best cuts of each measure*"""
     for name, (crossovers, bestCuts) in columns.items():
         found = [value for value in crossovers if value is not None]
         for label, values in (("crossover", found), ("best cut", bestCuts)):
@@ -525,7 +546,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 continue
             median, scatter = summarise(values)
             print(f"median {label} {name}: {median:.1f} nm, scatter {scatter:.1f} nm, {len(values)} observations")
-    return 0
 
 
 if __name__ == "__main__":

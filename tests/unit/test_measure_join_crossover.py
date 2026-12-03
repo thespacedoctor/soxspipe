@@ -12,9 +12,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import yaml
 from astropy.io import fits
 from astropy.table import Table
 
+import soxspipe
 from tests.unit._tools_loader import load_tool
 
 crossover_tool = load_tool("measure_join_crossover")
@@ -29,6 +31,8 @@ OVERLAP_START_NM = 780.0
 OVERLAP_END_NM = 860.0
 TRUE_CROSSOVER_NM = 820.0
 TOLERANCE_NM = 1.5
+
+SHIPPED_SETTINGS = Path(soxspipe.__file__).parent / "soxs_default_settings.yaml"
 
 SnrCurve = Callable[[np.ndarray], np.ndarray]
 
@@ -369,7 +373,7 @@ def test_does_not_use_a_window_that_runs_past_the_end_of_an_arm() -> None:
 
     # ASSERT
     assert result.crossoverNm is None
-    assert np.nanmax(result.grid[np.isfinite(result.visSnr)]) <= 845.0
+    assert np.nanmax(result.grid[np.isfinite(result.visSnr)]) == pytest.approx(844.5)
 
 
 def test_finds_a_crossing_that_sits_exactly_on_a_grid_point() -> None:
@@ -514,15 +518,96 @@ def test_prints_the_s_n_at_the_cut_and_the_loss_for_both_measures(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # ARRANGE
+    vis = _spectrum(700.0, 860.0, VIS_STEP_KMS, _falling)
+    nir = _spectrum(780.0, 1000.0, NIR_STEP_KMS, _rising)
     visPath = tmp_path / "vis_SPECTRUM.fits"
     nirPath = tmp_path / "nir_SPECTRUM.fits"
-    _write_spectrum_file(visPath, _spectrum(700.0, 860.0, VIS_STEP_KMS, _falling))
-    _write_spectrum_file(nirPath, _spectrum(780.0, 1000.0, NIR_STEP_KMS, _rising))
+    _write_spectrum_file(visPath, vis)
+    _write_spectrum_file(nirPath, nir)
+    perBin = _measure(vis, nir, smoothNm=5.0, cutNm=810.0)
+    normalised = _measure(vis, nir, smoothNm=5.0, cutNm=810.0, normalise=True)
 
     # ACT
-    crossover_tool.main([str(visPath), str(nirPath), "--smooth-nm", "5"])
+    crossover_tool.main([str(visPath), str(nirPath), "--smooth-nm", "5", "--cut-nm", "810"])
 
-    # ASSERT
-    header = capsys.readouterr().out.splitlines()[0]
+    # ASSERT: THE COLUMNS AFTER THE FILE NAME ARE THE TWO CROSSOVERS, THE TWO BEST CUTS, THEN PER BIN AND PER 50 km/s
+    # S/N OF EACH ARM AT THE CUT AND THE LOSS
+    lines = capsys.readouterr().out.splitlines()
+    header = lines[0]
     for column in ("VIS S/N", "NIR S/N", "loss", "VIS S/N50", "NIR S/N50", "loss50"):
         assert column in header
+    cells = lines[1].split()
+    assert cells[0] == "vis_SPECTRUM.fits"
+    expected = [
+        perBin.crossoverNm,
+        normalised.crossoverNm,
+        perBin.bestCutNm,
+        normalised.bestCutNm,
+        perBin.visSnrAtCut,
+        perBin.nirSnrAtCut,
+        100.0 * perBin.lossAtCut,
+        normalised.visSnrAtCut,
+        normalised.nirSnrAtCut,
+        100.0 * normalised.lossAtCut,
+    ]
+    printed = [float(cell.rstrip("%")) for cell in cells[1:11]]
+    assert printed == pytest.approx(expected, abs=0.06)
+    assert perBin.visSnrAtCut > perBin.nirSnrAtCut
+    assert normalised.visSnrAtCut != pytest.approx(perBin.visSnrAtCut, abs=0.5)
+
+
+def test_the_script_defaults_to_the_shipped_cut_and_a_window_that_reaches_it() -> None:
+    # ARRANGE
+    settings = yaml.safe_load(SHIPPED_SETTINGS.read_text())["soxs-join"]
+
+    # ACT
+    parser = crossover_tool.build_parser()
+    arguments = parser.parse_args(["vis.fits", "nir.fits"])
+
+    # ASSERT: THE VIS ARM ENDS AT ABOUT 850 nm, SO THE WINDOW CAN BE 2 * (850 - CUT) AT MOST
+    assert arguments.cut_nm == pytest.approx(settings["join-wavelength-nm"])
+    assert arguments.smooth_nm <= 2.0 * (849.0 - arguments.cut_nm)
+
+
+def test_best_cut_crosses_a_gap_in_the_grid_half_way_and_counts_it_as_nothing() -> None:
+    # ARRANGE: NO GRID POINT BETWEEN 3 AND 10, WHERE THE UV-VIS S/N ENDS AND THE NIR S/N STARTS
+    grid = np.array([1.0, 2.0, 3.0, 10.0, 11.0])
+    visSnr = np.array([5.0, 5.0, 5.0, 0.0, 0.0])
+    nirSnr = np.array([0.0, 0.0, 0.0, 5.0, 5.0])
+
+    # ACT
+    bestCutNm, lossAtCut = crossover_tool._best_cut(grid, visSnr, nirSnr, 2.5)
+
+    # ASSERT: THE BEST SUM IS 25 AND A CUT AT 2.5 GIVES 20
+    assert bestCutNm == pytest.approx(6.5)
+    assert lossAtCut == pytest.approx(0.2)
+
+
+def test_puts_the_sustained_crossover_where_the_crossings_function_puts_it_when_the_difference_is_zero_at_a_point() -> (
+    None
+):
+    # ARRANGE: -1, 0, +3: THE ZERO POINT IS SKIPPED AND THE CROSSING IS INTERPOLATED BETWEEN THE NEIGHBOURS
+    grid = np.array([829.5, 830.0, 830.5])
+    difference = np.array([-1.0, 0.0, 3.0])
+
+    # ACT
+    status, crossover = crossover_tool._sustained_crossover(grid, difference)
+    crossings = crossover_tool._crossings(grid, difference)
+
+    # ASSERT
+    assert status == crossover_tool.STATUS_CROSSOVER
+    assert crossover == pytest.approx(829.75)
+    assert crossings == pytest.approx((829.75,))
+
+
+def test_a_difference_that_only_touches_zero_is_not_a_sustained_crossover() -> None:
+    # ARRANGE: THE NIR S/N REACHES THE VIS S/N AT ONE POINT AND STAYS ABOVE IT
+    grid = np.array([829.5, 830.0, 830.5])
+    difference = np.array([2.0, 0.0, 3.0])
+
+    # ACT
+    status, crossover = crossover_tool._sustained_crossover(grid, difference)
+
+    # ASSERT
+    assert status == crossover_tool.STATUS_NIR_ABOVE
+    assert crossover is None
