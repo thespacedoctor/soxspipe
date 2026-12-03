@@ -2,21 +2,26 @@
 """*find the wavelength where the S/N of the UV-VIS and the NIR merged spectra cross*
 
 This is a developer tool for DY-2379. It is not part of a reduction and not in the soxspipe command line. It checks the
-`join-wavelength-nm` setting of `soxs-join` (822 nm to start) against the data.
+`join-wavelength-nm` setting of `soxs-join` against the data.
 
 **Method**
 
 1. Read the `WAVE`, `FLUX`, `ERR` and `QUAL` columns of each merged spectrum (`_SPECTRUM` file, HDU 1; `FLUX_COUNTS`
    and `ERR_COUNTS` when the spectrum is uncalibrated and has no `FLUX`). A bin is used
    when its flux is finite, its error is above 0 and `QUAL` is 0.
-2. The overlap is the wavelength range that both arms cover. A grid with a step of 0.5 nm runs across it.
+2. The overlap is the wavelength range that both arms cover. A grid with a step of 0.5 nm, on multiples of 0.5 nm,
+   runs across it.
 3. The S/N of a bin is `FLUX / ERR`. The smoothed S/N at a grid point is the median of the S/N of the used bins of the
-   arm within `smooth-nm` (full width, 10 nm by default) of that point. A grid point with fewer than 5 such bins in
-   either arm is left out.
-4. The two arms have different bin widths (about 18 km/s in VIS and 11 km/s in NIR), so the S/N of one bin is not the
-   S/N of one unit of spectrum. The script therefore gives two measures. "Per bin" is `FLUX / ERR` as it stands.
-   "Per 50 km/s" multiplies each bin S/N by `sqrt(50 / step)`, where `step` is the median velocity step of the arm. It
-   assumes that neighbouring bins are independent, which is an approximation: the merged spectra are resampled.
+   arm within `smooth-nm` (full width, 10 nm by default) of that point. The window must be full: a grid point whose
+   window runs past the first or last used bin of an arm, or holds fewer than 5 bins, is left out. A half window at the
+   end of an arm would hold the bins on one side only and bias the median. The usable grid therefore stops
+   `smooth-nm / 2` short of each end of the overlap.
+4. The two arms have different bin widths (the grid steps of `soxs_detector_parameters.yaml`: 17.83 km/s in VIS and
+   13.16 km/s in NIR), so the S/N of one bin is not the S/N of one unit of spectrum. The script therefore gives two
+   measures. "Per bin" is `FLUX / ERR` as it stands. "Per 50 km/s" multiplies each bin S/N by `sqrt(50 / step)`, where
+   `step` is the median velocity step of the used bins of the arm, read from the spectrum itself. It assumes that
+   neighbouring bins are independent, which is an approximation: the merged spectra are resampled. Sums of S/N across
+   arms are only fair per 50 km/s, so the loss and the best cut of that measure are the ones to use.
 5. The difference `NIR - VIS` of the smoothed S/N is followed along the grid. Telluric bands and order edges can make
    it cross zero more than once. The crossover is the **sustained crossing**: the last grid point where the NIR S/N is
    not above the VIS S/N, linearly interpolated to the next grid point. From there to the end of the overlap the NIR is
@@ -27,7 +32,8 @@ A second measure does not depend on how many times the curves cross. The best cu
 summed smoothed S/N of a joined spectrum that takes the UV-VIS bins below it and the NIR bins above it. The loss at the
 cut is the fraction of that sum that a cut at `cut-nm` gives away.
 
-The script also gives the smoothed S/N of each arm at the cut (`cut-nm`, 822 nm by default). Each pair of files is one
+The script also gives the smoothed S/N of each arm, and the loss, at the cut (`cut-nm`, 822 nm by default), for both
+measures. A cut outside the overlap gives *nan* for the arm that does not cover it. Each pair of files is one
 observation: the UV-VIS spectrum first, then the NIR spectrum. With several pairs it prints the median crossover and
 its scatter (1.4826 times the median absolute deviation).
 
@@ -82,13 +88,14 @@ class Spectrum:
     - ``wave`` -- the bin centres (nm), in increasing order
     - ``flux`` -- the flux
     - ``err`` -- the error of the flux
-    - ``qual`` -- the quality bits of each bin. A bin is used only when its quality is 0
+    - ``qual`` -- the quality bits of each bin. A bin is used only when its quality is 0, so a bin with a quality that
+      is not a number is left out
     """
 
     wave: FloatArray
     flux: FloatArray
     err: FloatArray
-    qual: npt.NDArray[np.integer]
+    qual: npt.NDArray[np.number]
 
 
 @dataclass(frozen=True)
@@ -144,7 +151,9 @@ def smoothed_snr(spectrum: Spectrum, points: FloatArray, smoothNm: float, normal
 
     **Return:**
 
-    - ``snr`` -- the smoothed S/N at each point, *nan* where fewer than ``MIN_BINS`` used bins fall in the window
+    - ``snr`` -- the smoothed S/N at each point. *nan* where the window runs past the first or last used bin of the
+      arm (a half window holds the bins on one side of the point only, which biases the median of a falling or rising
+      S/N), and where fewer than ``MIN_BINS`` used bins fall in it
 
     **Usage:**
 
@@ -160,8 +169,11 @@ def smoothed_snr(spectrum: Spectrum, points: FloatArray, smoothNm: float, normal
     lower = np.searchsorted(wave, points - smoothNm / 2.0, side="left")
     upper = np.searchsorted(wave, points + smoothNm / 2.0, side="right")
     result = np.full(points.shape, np.nan)
+    if wave.size == 0:
+        return result
+    isFullWindow = (points - smoothNm / 2.0 >= wave[0]) & (points + smoothNm / 2.0 <= wave[-1])
     for index, (start, stop) in enumerate(zip(lower, upper, strict=True)):
-        if stop - start >= MIN_BINS:
+        if isFullWindow[index] and stop - start >= MIN_BINS:
             result[index] = np.median(snr[start:stop])
     return result
 
@@ -188,12 +200,17 @@ def _overlap(vis: Spectrum, nir: Spectrum) -> tuple[float, float]:
 
 
 def _crossings(grid: FloatArray, difference: FloatArray) -> tuple[float, ...]:
-    """*every wavelength where the difference changes sign, linearly interpolated between grid points*"""
+    """*every wavelength where the difference changes sign, linearly interpolated between grid points*
+
+    A grid point where the difference is exactly 0 is skipped, so the crossing is interpolated between the nearest
+    points on each side. A difference that touches 0 and returns to the same sign is not a crossing.
+    """
+    nonzero = np.flatnonzero(difference != 0)
     found = []
-    for index in range(len(grid) - 1):
-        first, second = difference[index], difference[index + 1]
-        if first * second < 0 or (first != 0 and second == 0):
-            found.append(float(grid[index] + (grid[index + 1] - grid[index]) * first / (first - second)))
+    for before, after in zip(nonzero[:-1], nonzero[1:], strict=True):
+        first, second = difference[before], difference[after]
+        if first * second < 0:
+            found.append(float(grid[before] + (grid[after] - grid[before]) * first / (first - second)))
     return tuple(found)
 
 
@@ -217,7 +234,8 @@ def _best_cut(grid: FloatArray, visSnr: FloatArray, nirSnr: FloatArray, cutNm: f
 
     **Key Arguments:**
 
-    - ``grid`` -- the wavelengths (nm) of the smoothed curves, without gaps
+    - ``grid`` -- the wavelengths (nm) of the smoothed curves. These are the grid points where both arms have a value.
+      They can have gaps, and a gap adds nothing to either sum
     - ``visSnr`` -- the smoothed UV-VIS S/N on the grid
     - ``nirSnr`` -- the smoothed NIR S/N on the grid
     - ``cutNm`` -- the cut (nm) to measure the loss of
@@ -225,12 +243,14 @@ def _best_cut(grid: FloatArray, visSnr: FloatArray, nirSnr: FloatArray, cutNm: f
     **Return:**
 
     - ``bestCutNm`` -- the best cut: half way between two grid points, or the first or last grid point
-    - ``lossAtCut`` -- ``(best sum - sum at cutNm) / best sum``
+    - ``lossAtCut`` -- ``(best sum - sum at cutNm) / best sum``, or *nan* when the best sum is not positive
     """
     # TOTAL[k] IS THE SUM WHEN THE UV-VIS TAKES THE FIRST k GRID POINTS AND THE NIR THE REST
     total = np.concatenate(([0.0], np.cumsum(visSnr))) + np.concatenate((np.cumsum(nirSnr[::-1])[::-1], [0.0]))
     edges = np.concatenate(([grid[0]], (grid[:-1] + grid[1:]) / 2.0, [grid[-1]]))
     best = int(np.argmax(total))
+    if total[best] <= 0:
+        return float(edges[best]), float("nan")
     atCut = total[int(np.searchsorted(grid, cutNm, side="left"))]
     return float(edges[best]), float((total[best] - atCut) / total[best])
 
@@ -267,7 +287,7 @@ def find_crossover(
     ```
     """
     lower, upper = _overlap(vis, nir)
-    grid = np.arange(lower, upper, GRID_STEP_NM)
+    grid = np.arange(np.ceil(lower / GRID_STEP_NM) * GRID_STEP_NM, upper, GRID_STEP_NM)
     visSnr = smoothed_snr(vis, grid, smoothNm, normalise)
     nirSnr = smoothed_snr(nir, grid, smoothNm, normalise)
     isValid = np.isfinite(visSnr) & np.isfinite(nirSnr)
@@ -372,7 +392,7 @@ def read_spectrum(path: Path) -> Spectrum:
         wave=columns["WAVE"][order],
         flux=columns["FLUX"][order],
         err=columns["ERR"][order],
-        qual=columns["QUAL"][order].astype(np.int64),
+        qual=columns["QUAL"][order],
     )
 
 
@@ -480,7 +500,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     columns = {"per bin": ([], []), "per 50 km/s": ([], [])}
     print(
         f"{'observation':<62} {'cross':>6} {'cross50':>7} {'best':>6} {'best50':>6} "
-        f"{'VIS S/N':>7} {'NIR S/N':>7} {'loss':>6}  status"
+        f"{'VIS S/N':>7} {'NIR S/N':>7} {'loss':>6} {'VIS S/N50':>9} {'NIR S/N50':>9} {'loss50':>6}  status"
     )
     for visPath, nirPath in zip(paths[0::2], paths[1::2], strict=True):
         vis, nir = read_spectrum(visPath), read_spectrum(nirPath)
@@ -488,9 +508,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         perBin = find_crossover(vis, nir, **options)
         normalised = find_crossover(vis, nir, normalise=True, **options)
         print(
-            f"{visPath.name[:62]:<62} {_format_crossover(perBin)} {_format_crossover(normalised)} "
+            f"{visPath.name[:62]:<62} {_format_crossover(perBin)} {_format_crossover(normalised):>7} "
             f"{perBin.bestCutNm:6.1f} {normalised.bestCutNm:6.1f} {perBin.visSnrAtCut:7.1f} {perBin.nirSnrAtCut:7.1f} "
-            f"{perBin.lossAtCut:6.1%}  {perBin.status}/{normalised.status}"
+            f"{perBin.lossAtCut:6.1%} {normalised.visSnrAtCut:9.1f} {normalised.nirSnrAtCut:9.1f} "
+            f"{normalised.lossAtCut:6.1%}  {perBin.status}/{normalised.status}"
         )
         for name, result in (("per bin", perBin), ("per 50 km/s", normalised)):
             columns[name][0].append(result.crossoverNm)

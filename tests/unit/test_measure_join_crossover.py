@@ -22,8 +22,9 @@ crossover_tool = load_tool("measure_join_crossover")
 pytestmark = pytest.mark.unit
 
 LIGHT_SPEED_KMS = 299792.458
-VIS_STEP_KMS = 18.0
-NIR_STEP_KMS = 11.0
+# THE MEASURED GRID STEPS OF soxs_detector_parameters.yaml (DY-2348)
+VIS_STEP_KMS = 17.83
+NIR_STEP_KMS = 13.16
 OVERLAP_START_NM = 780.0
 OVERLAP_END_NM = 860.0
 TRUE_CROSSOVER_NM = 820.0
@@ -88,7 +89,7 @@ def test_reports_the_s_n_of_each_arm_at_the_cut_wavelength() -> None:
 
 
 def test_picks_the_crossing_after_which_the_nir_stays_above_when_there_are_several() -> None:
-    # ARRANGE: A NARROW NIR DIP-FREE BUMP AT 795 nm (A TELLURIC-LIKE EXCURSION) CROSSES THE VIS CURVE EARLY
+    # ARRANGE: A NARROW NIR BUMP AT 795 nm (A TELLURIC-LIKE EXCURSION) ADDS TWO CROSSINGS BEFORE THE LAST ONE
     def bumped_nir(wave: np.ndarray) -> np.ndarray:
         bump = 60.0 * np.exp(-0.5 * ((wave - 795.0) / 2.0) ** 2)
         return _rising(wave) + bump
@@ -174,7 +175,7 @@ def test_normalising_to_one_velocity_width_removes_the_bin_size_difference() -> 
 
     # ASSERT
     assert normalised.crossoverNm == pytest.approx(TRUE_CROSSOVER_NM, abs=TOLERANCE_NM)
-    assert perBin.crossoverNm > normalised.crossoverNm + 3.0
+    assert perBin.crossoverNm > normalised.crossoverNm + 2.0
 
 
 def test_raises_when_the_arms_do_not_overlap() -> None:
@@ -333,3 +334,195 @@ def test_reads_the_count_columns_of_an_uncalibrated_spectrum(tmp_path: Path) -> 
     # ASSERT
     assert spectrum.flux.tolist() == [10.0, 12.0]
     assert spectrum.err.tolist() == [1.0, 2.0]
+
+
+def _uniform_spectrum(startNm: float, endNm: float, stepNm: float, snr: SnrCurve) -> crossover_tool.Spectrum:
+    """*a spectrum on a uniform wavelength grid whose bin centres sit half a step off the round wavelengths*
+
+    A symmetric window on this grid holds as many bins on each side of its centre, so the median of a straight S/N
+    curve is exactly the value at the centre and a crossing can be checked to 0.01 nm.
+    """
+    wave = np.arange(startNm + stepNm / 2.0, endNm, stepNm)
+    return crossover_tool.Spectrum(wave, snr(wave), np.ones(wave.size), np.zeros(wave.size))
+
+
+def test_gives_the_crossover_to_a_hundredth_of_a_nanometre_on_a_straight_s_n_curve() -> None:
+    # ARRANGE: THE VIS S/N FALLS FROM 40 AT 840 nm TO 0 AT 850 nm, WHERE THE VIS SPECTRUM ENDS. THE NIR S/N IS 24
+    vis = _uniform_spectrum(700.0, 850.0, 0.05, lambda wave: np.clip(40.0 - 4.0 * (wave - 840.0), None, 40.0))
+    nir = _uniform_spectrum(780.0, 1000.0, 0.05, lambda wave: np.full(wave.size, 24.0))
+
+    # ACT
+    result = _measure(vis, nir, smoothNm=4.0)
+
+    # ASSERT
+    assert result.crossoverNm == pytest.approx(844.0, abs=0.01)
+
+
+def test_does_not_use_a_window_that_runs_past_the_end_of_an_arm() -> None:
+    # ARRANGE: THE SAME FALLING VIS S/N, BUT THE NIR S/N OF 12 MEETS IT AT 847 nm, 3 nm FROM THE END OF THE VIS
+    # SPECTRUM. A WINDOW OF 10 nm THERE HOLDS ONLY THE VIS BINS BELOW THE END, WHICH BIASES THE MEDIAN HIGH
+    vis = _uniform_spectrum(700.0, 850.0, 0.05, lambda wave: np.clip(40.0 - 4.0 * (wave - 840.0), None, 40.0))
+    nir = _uniform_spectrum(780.0, 1000.0, 0.05, lambda wave: np.full(wave.size, 12.0))
+
+    # ACT
+    result = _measure(vis, nir, smoothNm=10.0)
+
+    # ASSERT
+    assert result.crossoverNm is None
+    assert np.nanmax(result.grid[np.isfinite(result.visSnr)]) <= 845.0
+
+
+def test_finds_a_crossing_that_sits_exactly_on_a_grid_point() -> None:
+    # ARRANGE: THE VIS S/N STEPS FROM 20 TO 0 AT 830 nm AND THE NIR S/N IS 10. THE WINDOW OF 1 nm AT 830 nm HOLDS HALF
+    # EACH, SO THE SMOOTHED VIS S/N IS 10 THERE: THE DIFFERENCE IS 0 AT THE GRID POINT 830.0 nm
+    vis = _uniform_spectrum(780.0, 860.0, 0.05, lambda wave: np.where(wave < 830.0, 20.0, 0.0))
+    nir = _uniform_spectrum(780.0, 900.0, 0.05, lambda wave: np.full(wave.size, 10.0))
+
+    # ACT
+    result = _measure(vis, nir, smoothNm=1.0)
+
+    # ASSERT
+    assert result.crossoverNm == pytest.approx(830.0, abs=0.01)
+    assert result.crossingsNm == pytest.approx((830.0,), abs=0.01)
+
+
+def test_does_not_count_a_difference_that_only_touches_zero_as_a_crossing() -> None:
+    # ARRANGE: THE NIR S/N DIPS TO THE VIS S/N AT ONE GRID POINT AND STAYS BELOW IT
+    grid = np.array([10.0, 10.5, 11.0, 11.5])
+    difference = np.array([-1.0, 0.0, -1.0, -2.0])
+
+    # ACT
+    crossings = crossover_tool._crossings(grid, difference)
+
+    # ASSERT
+    assert crossings == ()
+
+
+def test_puts_a_crossing_between_two_grid_points_where_the_difference_jumps_over_zero() -> None:
+    # ARRANGE
+    grid = np.array([10.0, 10.5, 11.0, 11.5])
+    difference = np.array([-1.0, -1.0, 1.0, 1.0])
+
+    # ACT
+    crossings = crossover_tool._crossings(grid, difference)
+
+    # ASSERT
+    assert crossings == pytest.approx((10.75,), abs=0.01)
+
+
+def test_raises_when_no_grid_point_has_a_full_window_in_both_arms() -> None:
+    # ARRANGE: THE OVERLAP IS 6 nm WIDE AND THE WINDOW IS 10 nm
+    vis = _spectrum(700.0, 786.0, VIS_STEP_KMS, _falling)
+    nir = _spectrum(780.0, 1000.0, NIR_STEP_KMS, _rising)
+
+    # ACT AND ASSERT
+    with pytest.raises(crossover_tool.ToolError, match="no point"):
+        _measure(vis, nir, smoothNm=10.0)
+
+
+def test_reports_no_s_n_at_a_cut_outside_the_overlap_and_the_loss_of_an_all_vis_or_all_nir_join() -> None:
+    # ARRANGE
+    vis = _spectrum(700.0, 860.0, VIS_STEP_KMS, _falling)
+    nir = _spectrum(780.0, 1000.0, NIR_STEP_KMS, _rising)
+
+    # ACT
+    below = _measure(vis, nir, smoothNm=5.0, cutNm=750.0)
+    above = _measure(vis, nir, smoothNm=5.0, cutNm=950.0)
+
+    # ASSERT
+    assert np.isnan(below.nirSnrAtCut)
+    assert np.isfinite(below.visSnrAtCut)
+    assert np.isnan(above.visSnrAtCut)
+    assert np.isfinite(above.nirSnrAtCut)
+    assert below.lossAtCut > 0.2
+    assert above.lossAtCut > 0.2
+
+
+def test_reports_no_loss_fraction_when_the_best_summed_s_n_is_not_positive() -> None:
+    # ARRANGE: BOTH ARMS HAVE A NEGATIVE S/N EVERYWHERE
+    vis = _spectrum(700.0, 860.0, VIS_STEP_KMS, lambda wave: np.full(wave.size, -5.0))
+    nir = _spectrum(780.0, 1000.0, NIR_STEP_KMS, lambda wave: np.full(wave.size, -3.0))
+
+    # ACT
+    result = _measure(vis, nir, smoothNm=5.0)
+
+    # ASSERT
+    assert np.isnan(result.lossAtCut)
+
+
+def test_scales_the_s_n_to_one_velocity_width_with_the_step_of_the_data() -> None:
+    # ARRANGE: A SPECTRUM WITH THE NIR GRID STEP AND A S/N OF 10 PER BIN
+    nir = _spectrum(780.0, 1000.0, NIR_STEP_KMS, lambda wave: np.full(wave.size, 10.0))
+    points = np.array([850.0])
+
+    # ACT
+    normalised = crossover_tool.smoothed_snr(nir, points, 10.0, normalise=True)
+
+    # ASSERT
+    assert normalised[0] == pytest.approx(10.0 * np.sqrt(crossover_tool.REFERENCE_STEP_KMS / NIR_STEP_KMS), rel=1e-3)
+
+
+def test_leaves_out_a_bin_whose_quality_is_not_a_number() -> None:
+    # ARRANGE: A FLOAT QUALITY COLUMN WITH NAN ON THE BINS BELOW 815 nm, WHICH CARRY A HUGE S/N
+    nir = _spectrum(780.0, 1000.0, NIR_STEP_KMS, lambda wave: np.where(wave < 815.0, 500.0, _rising(wave)))
+    quality = np.where(nir.wave < 815.0, np.nan, 0.0)
+    flagged = crossover_tool.Spectrum(nir.wave, nir.flux, nir.err, quality)
+    vis = _spectrum(700.0, 860.0, VIS_STEP_KMS, _falling)
+
+    # ACT
+    result = _measure(vis, flagged, smoothNm=2.0)
+
+    # ASSERT
+    assert result.crossoverNm == pytest.approx(TRUE_CROSSOVER_NM, abs=TOLERANCE_NM)
+
+
+def test_keeps_a_not_a_number_quality_as_not_a_number_when_reading_a_file(tmp_path: Path) -> None:
+    # ARRANGE
+    path = tmp_path / "float_quality_SPECTRUM.fits"
+    table = Table({"WAVE": [500.0, 501.0], "FLUX": [1.0, 2.0], "ERR": [1.0, 1.0], "QUAL": [0.0, np.nan]})
+    fits.HDUList([fits.PrimaryHDU(), fits.table_to_hdu(table)]).writeto(path)
+
+    # ACT
+    spectrum = crossover_tool.read_spectrum(path)
+
+    # ASSERT
+    assert spectrum.qual[0] == 0
+    assert np.isnan(spectrum.qual[1])
+
+
+def test_names_the_missing_wave_or_quality_column(tmp_path: Path) -> None:
+    # ARRANGE
+    path = tmp_path / "no_quality_SPECTRUM.fits"
+    table = Table({"WAVE": [500.0, 501.0], "FLUX": [1.0, 2.0], "ERR": [1.0, 1.0]})
+    fits.HDUList([fits.PrimaryHDU(), fits.table_to_hdu(table)]).writeto(path)
+
+    # ACT AND ASSERT
+    with pytest.raises(crossover_tool.ToolError, match="QUAL"):
+        crossover_tool.read_spectrum(path)
+
+
+def test_names_the_file_it_cannot_read(tmp_path: Path) -> None:
+    # ARRANGE
+    path = tmp_path / "missing_SPECTRUM.fits"
+
+    # ACT AND ASSERT
+    with pytest.raises(crossover_tool.ToolError, match="cannot read"):
+        crossover_tool.read_spectrum(path)
+
+
+def test_prints_the_s_n_at_the_cut_and_the_loss_for_both_measures(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ARRANGE
+    visPath = tmp_path / "vis_SPECTRUM.fits"
+    nirPath = tmp_path / "nir_SPECTRUM.fits"
+    _write_spectrum_file(visPath, _spectrum(700.0, 860.0, VIS_STEP_KMS, _falling))
+    _write_spectrum_file(nirPath, _spectrum(780.0, 1000.0, NIR_STEP_KMS, _rising))
+
+    # ACT
+    crossover_tool.main([str(visPath), str(nirPath), "--smooth-nm", "5"])
+
+    # ASSERT
+    header = capsys.readouterr().out.splitlines()[0]
+    for column in ("VIS S/N", "NIR S/N", "loss", "VIS S/N50", "NIR S/N50", "loss50"):
+        assert column in header
