@@ -13,6 +13,7 @@ from soxspipe.commonutils.join_products import build_products
 from soxspipe.commonutils.join_spectra import JoinError
 from soxspipe.commonutils.joined_keywords import JoinedKeywordError
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
+from soxspipe.commonutils.phase3_product import build_single_arm_product
 from tests.factories.join_spectra import NIR_STEP_KMS, VIS_STEP_KMS, shipped_join_settings
 from tests.factories.joined_keywords import merged_spectrum_file
 
@@ -168,6 +169,75 @@ def test_arms_that_cannot_be_joined_raise_the_join_error(tmp_path: Path, kw: obj
     # ACT / ASSERT
     with pytest.raises(JoinError):
         _build(arms, kw)
+
+
+def _too_strict_for_the_scale_windows():
+    return replace(shipped_join_settings(), minBins=10**6)
+
+
+def test_two_good_arms_that_cannot_be_joined_fall_back_to_one_single_arm_product_each(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")]
+
+    # ACT
+    result = build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("VIS",), ("NIR",)]
+    assert result.failed == {}
+
+
+def test_the_fallback_warning_gives_the_join_error(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")]
+
+    # ACT
+    result = build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+
+    # ASSERT
+    [warning] = result.warnings
+    assert "single-arm" in warning
+    assert "good bins in the scale windows" in warning
+    assert str(10**6) in warning
+
+
+def test_the_fallback_products_are_the_products_that_the_single_arm_path_builds(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")]
+    expected = [build_single_arm_product(arm, "STARE", kw) for arm in arms]
+
+    # ACT
+    result = build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+
+    # ASSERT
+    assert [product.name for product in result.products] == [product.name for product in expected]
+    assert [dict(product.header) for product in result.products] == [dict(product.header) for product in expected]
+
+
+def test_a_fallback_arm_that_cannot_make_a_single_arm_product_is_a_failed_arm(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS", **{"ESO INS VISE NAME": "BLANK"}), _good(tmp_path, kw, "NIR")]
+
+    # ACT
+    result = build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("NIR",)]
+    assert "slit" in result.failed["VIS"]
+
+
+def test_arms_of_two_observations_that_cannot_be_joined_still_raise_the_keyword_error(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR", **{"ESO TPL START": "2026-01-02T09:09:09"})]
+
+    # ACT / ASSERT
+    with pytest.raises(JoinedKeywordError, match="not of one observation") as raised:
+        build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+    assert raised.value.arm is None
 
 
 def test_arms_of_two_observations_raise_the_keyword_error_with_no_arm(tmp_path: Path, kw: object) -> None:

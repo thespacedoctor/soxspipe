@@ -433,8 +433,18 @@ def target_mismatches(visHeader: Header, nirHeader: Header) -> list[str]:
     return _differences(visHeader, nirHeader, TARGET_CARDS)
 
 
-def _check_same_observation(visHeader: Header, nirHeader: Header) -> None:
-    """*raise a* ``JoinedKeywordError`` *when the arms are not the arms of one observation*"""
+def check_same_observation(visHeader: Header, nirHeader: Header) -> None:
+    """*raise a* ``JoinedKeywordError`` *when the arms are not the arms of one observation*
+
+    **Key Arguments:**
+
+    - ``visHeader`` -- the header of the UV-VIS arm
+    - ``nirHeader`` -- the header of the NIR arm
+
+    **Raises:**
+
+    - ``JoinedKeywordError`` -- if ``ESO OBS ID`` or ``ESO TPL START`` differ (``arm`` is *None*)
+    """
     mismatches = identity_mismatches(visHeader, nirHeader)
     if mismatches:
         raise JoinedKeywordError(
@@ -546,7 +556,7 @@ def build_joined_keywords(
     """
     import pandas as pd
 
-    _check_same_observation(visHeader, nirHeader)
+    check_same_observation(visHeader, nirHeader)
     warnings = target_mismatches(visHeader, nirHeader)
     visApertureDeg = slit_width_deg(visHeader, kw, VIS_ARM)
     nirApertureDeg = slit_width_deg(nirHeader, kw, NIR_ARM)

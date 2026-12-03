@@ -4,7 +4,8 @@
 
 The data organiser writes one ``soxs-join`` SOF for each observation. This recipe reads the merged spectra it lists,
 decides which arms are good, and writes the Phase 3 ``_ph3`` product with its preview: a joined product for two good
-arms, a single-arm product for one, and no file (and a failed SOF) for none. The Phase 3 checker is the verdict on each
+arms, a single-arm product for one, and no file (and a failed SOF) for none. Two good arms whose data cannot support a
+join give a single-arm product each, and a warning that gives the join error. The Phase 3 checker is the verdict on each
 file. A failing product is renamed ``_FAILED`` and fails the SOF. The recipe is the only writer of Phase 3 products.
 
 Author

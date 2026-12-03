@@ -11,7 +11,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from soxspipe.commonutils.join_spectra import JoinError, arm_spectrum, join_spectra
+from soxspipe.commonutils.join_spectra import JoinDataError, JoinError, arm_spectrum, join_spectra
 from soxspipe.commonutils.log_wavelength_grid import SPEED_OF_LIGHT_KMS, grid_wavelength, snap_to_edge_index
 from soxspipe.commonutils.phase3 import FLUXCAL_UNCALIBRATED
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA
@@ -369,3 +369,33 @@ def test_the_arms_given_the_wrong_way_round_fail_the_join(joinSettings) -> None:
     # ACT / ASSERT
     with pytest.raises(JoinError, match="VIS"):
         join_spectra(nir, vis, joinSettings)
+
+
+def test_an_arm_with_no_bin_on_its_side_of_the_cut_fails_the_join_with_a_data_error(joinSettings) -> None:
+    # ARRANGE: THE CUT AT 690 NM LEAVES THE UV-VIS ARM, WHICH STARTS AT 700 NM, NO BIN BELOW IT
+    belowTheArm = replace(joinSettings, joinWavelengthNm=690.0)
+
+    # ACT / ASSERT
+    with pytest.raises(JoinDataError, match="no bin below the cut"):
+        join_spectra(_vis_arm(), _nir_arm(), belowTheArm)
+
+
+@pytest.mark.parametrize("exposure", [0.0, float("nan")])
+def test_an_exposure_time_that_is_not_positive_is_an_input_error_and_not_a_data_error(
+    joinSettings, exposure: float
+) -> None:
+    # ACT / ASSERT
+    with pytest.raises(JoinError) as raised:
+        join_spectra(_vis_arm(exposure=exposure), _nir_arm(), joinSettings)
+    assert not isinstance(raised.value, JoinDataError)
+
+
+def test_an_arm_that_lacks_a_column_is_an_input_error_and_not_a_data_error(joinSettings) -> None:
+    # ARRANGE
+    nir = _nir_arm()
+    nir = arm_spectrum(nir.spectrum.drop(columns=["FLUX"]), "NIR", NIR_STEP_KMS, NIR_EXPOSURE_S)
+
+    # ACT / ASSERT
+    with pytest.raises(JoinError) as raised:
+        join_spectra(_vis_arm(), nir, joinSettings)
+    assert not isinstance(raised.value, JoinDataError)

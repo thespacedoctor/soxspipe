@@ -45,18 +45,19 @@ When an arm fails, the recipe makes the plan again without it, so the other arm 
 Some problems fail the whole SOF and are not treated as a failed arm:
 
 - The two arms are not of one observation: their `ESO OBS ID` or `ESO TPL START` differ.
-- The two arms are good but cannot be joined. For example, an arm has fewer good bins in the scale windows than `scale-min-bins`, a median flux in the windows is not positive, an arm lacks a table column, an arm has no bin on its side of the cut, or the wavelengths of an arm do not rise.
+- The two arms are good but an arm is malformed for a join. For example, an arm lacks a table column, has no positive exposure time, or has wavelengths that do not rise.
 - The SOF name has no observing mode.
 - The product folder does not lie below a `reduced` folder of the workspace.
 - The workspace has no database, or an arm has no 2D file (see [The 2D files](#the-2d-files)).
 
-### The three outcomes
+### The outcomes
 
 | Good arms | Outcome | Files |
 |:----------|:--------|:------|
 | UV-VIS and NIR, both `ABSOLUTE` | Joined | One joined product |
 | One arm, or one `ABSOLUTE` arm next to an `UNCALIBRATED` arm | Single-arm | One product for the good arm |
 | UV-VIS and NIR, both `UNCALIBRATED` | Single-arm | One product for each arm, and no join |
+| UV-VIS and NIR, both `ABSOLUTE`, but the data cannot be joined | Single-arm | One product for each arm (see [When the join fails](#when-the-join-fails)) |
 | None | No file | None. The recipe fails the SOF |
 
 When there is no good arm, the recipe fails the SOF. The error message gives the reason for each failed arm.
@@ -73,6 +74,26 @@ Each arm keeps its own fixed log-wavelength grid, so the join resamples nothing.
 `NIR SCALE ERR` is the standard error of the factor. Each median has a standard error equal to the median-absolute-deviation standard deviation of its bins divided by the square root of the number of bins, and the two combine in quadrature in the ratio. It is a QC value only and does not enter `ERR`.
 
 The joined table has an `EXPOSURE` column. It holds the exposure time of the arm that each bin comes from. If `NIR SCALE` is outside `scale-acceptable-range`, the recipe logs a warning and applies the factor.
+
+### When the join fails
+
+Two good arms can fail to join because of their data. The recipe then falls back and does not fail the SOF. These problems cause a fallback:
+
+- An arm has fewer good bins in the scale windows than `scale-min-bins`.
+- A median flux in the scale windows is not positive.
+- An arm has no bin on its side of the cut.
+
+The recipe writes the two single-arm products, as it does when only one arm is good. Each product has the same name, preview, 2D files and database row that the single-arm product has. The recipe does not remove any single-arm product, because no joined product replaces them.
+
+The recipe logs a warning in the recipe log. The warning says that the arms cannot be joined and gives the text of the join error. The fallback adds no header card and no QC row. The SOF passes.
+
+The fallback does not hide these problems, which still fail the SOF:
+
+- The two arms are not of one observation. The recipe checks this before it falls back.
+- An arm is malformed for a join (see [Failed arms](#failed-arms)).
+- A single-arm product fails the Phase 3 checker, or an arm has no 2D file.
+
+If one of the two single-arm products cannot be made (the slit name gives no slit width, for example), the recipe treats that arm as failed, logs the reason, and writes the product of the other arm.
 
 ### Product file names
 

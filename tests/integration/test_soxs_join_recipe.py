@@ -19,6 +19,7 @@ import soxspipe.commonutils as commonutils
 import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.join_inputs import JoinInputError
 from soxspipe.commonutils.join_spectra import JoinError
+from soxspipe.commonutils.joined_keywords import JoinedKeywordError
 from soxspipe.commonutils.phase3_product_writer import Phase3CollisionError, failures_of
 from soxspipe.commonutils.phase3_rectified_files import RectifiedFilesError
 from soxspipe.recipes import base_recipe, soxs_join
@@ -121,10 +122,15 @@ def _sof(workspace: Path, arms: tuple[str, ...] = ("VIS", "NIR")) -> Path:
     return path
 
 
-def _recipe(log: Any, workspace: Path, sof: Path) -> soxs_join:
+def _recipe(log: Any, workspace: Path, sof: Path, joinSettings: dict[str, Any] | None = None) -> soxs_join:
     return soxs_join(
         log=log,
-        settings={**SHIPPED_SETTINGS, "workspace-root-dir": str(workspace), "instrument": "soxs"},
+        settings={
+            **SHIPPED_SETTINGS,
+            "soxs-join": {**SHIPPED_SETTINGS["soxs-join"], **(joinSettings or {})},
+            "workspace-root-dir": str(workspace),
+            "instrument": "soxs",
+        },
         inputFrames=str(sof),
         command="soxspipe join sof/join.sof",
         turnOffMP=True,
@@ -132,8 +138,10 @@ def _recipe(log: Any, workspace: Path, sof: Path) -> soxs_join:
     )
 
 
-def _run_all(log: Any, workspace: Path, arms: tuple[str, ...] = ("VIS", "NIR")) -> tuple[list[str], Any]:
-    return _recipe(log, workspace, _sof(workspace, arms)).produce_product()
+def _run_all(
+    log: Any, workspace: Path, arms: tuple[str, ...] = ("VIS", "NIR"), joinSettings: dict[str, Any] | None = None
+) -> tuple[list[str], Any]:
+    return _recipe(log, workspace, _sof(workspace, arms), joinSettings).produce_product()
 
 
 def _run(log: Any, workspace: Path, arms: tuple[str, ...] = ("VIS", "NIR")) -> tuple[str, Any]:
@@ -229,6 +237,131 @@ def test_arms_that_cannot_be_joined_fail_the_sof(log: Any, workspace: Path) -> N
     # ACT / ASSERT
     with pytest.raises(JoinError):
         _run(log, workspace)
+    assert _products(workspace) == []
+
+
+# A JOIN THAT NEEDS MORE BINS IN THE SCALE WINDOWS THAN THE ARMS HAVE: THE DATA CANNOT SUPPORT A JOIN
+UNJOINABLE = {"scale-min-bins": 10**6}
+
+
+def test_two_good_arms_that_cannot_be_joined_write_the_single_arm_products_and_pass_the_sof(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE
+    vis, nir = _write_arm(workspace, "VIS"), _write_arm(workspace, "NIR")
+
+    # ACT
+    paths, qc = _run_all(log, workspace, joinSettings=UNJOINABLE)
+
+    # ASSERT
+    assert [Path(path).name[:11] for path in paths] == ["SOXS_VIS_20", "SOXS_NIR_20"]
+    assert failures_of(paths[0], [vis]) == []
+    assert failures_of(paths[1], [nir]) == []
+    assert "fail" not in set(qc["qc_flag"])
+    for path in paths:
+        stem = Path(path).stem
+        assert _copies(path) == [f"{stem}_2D.fits", f"{stem}_2D_NOSKYSUB.fits"]
+        assert Path(path.replace(".fits", "_preview.png")).exists()
+
+
+def test_the_fallback_products_are_the_files_that_a_single_arm_run_writes(log: Any, workspace: Path) -> None:
+    # ARRANGE: THE SINGLE-ARM FILES OF EACH ARM, WRITTEN BY A RUN WITH ONLY THAT ARM IN THE SOF
+    _write_arm(workspace, "VIS")
+    _write_arm(workspace, "NIR")
+    expected = sorted(name for arm in ("VIS", "NIR") for name in _single_arm_files(log, workspace, arm))
+    for path in (workspace / "sessions" / SESSION / NIGHT_FOLDER / "soxs-join").glob("*"):
+        path.unlink()
+
+    # ACT
+    _run_all(log, workspace, joinSettings=UNJOINABLE)
+
+    # ASSERT
+    assert _products(workspace) == expected
+
+
+def _single_arm_files(log: Any, workspace: Path, arm: str) -> list[str]:
+    """The names of the files that a run with only one arm in the SOF writes."""
+    before = set(_products(workspace))
+    _run_all(log, workspace, arms=(arm,))
+    return sorted(set(_products(workspace)) - before)
+
+
+def test_the_fallback_logs_a_warning_that_gives_the_join_error(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS")
+    _write_arm(workspace, "NIR")
+
+    # ACT
+    _run_all(log, workspace, joinSettings=UNJOINABLE)
+
+    # ASSERT
+    warnings = [message for level, message in log.messages if level == "warning"]
+    [fallback] = [message for message in warnings if "cannot be joined" in message]
+    assert "single-arm product" in fallback
+    assert "good bins in the scale windows" in fallback
+
+
+def test_the_fallback_adds_no_header_card_and_no_qc_row(log: Any, workspace: Path) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS")
+    _write_arm(workspace, "NIR")
+
+    # ACT
+    paths, qc = _run_all(log, workspace, joinSettings=UNJOINABLE)
+
+    # ASSERT
+    assert not {"NIR SCALE", "NIR SCALE ERR"} & set(qc["qc_name"])
+    for path in paths:
+        header = fits.getheader(path, 0)
+        assert not [keyword for keyword in header if "QC" in keyword and "SCALE" in keyword]
+        assert not [keyword for keyword in header if "FALLBACK" in keyword or "JOIN" in keyword]
+
+
+def test_the_fallback_gives_each_product_a_row_in_the_database_and_keeps_the_single_arm_product_of_a_retired_sof(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE: THE VIS SINGLE-ARM PRODUCT OF A RETIRED JOIN SOF IS THE FILE THAT THE FALLBACK WRITES AGAIN
+    _write_arm(workspace, "VIS")
+    _write_arm(workspace, "NIR")
+    conn = _database(workspace)
+    visPath, _ = _run(log, workspace, arms=("VIS",))
+    _join_row(conn, "20260102T030405_VIS_JOIN_STARE_TARGET.sof", Path(visPath).name, complete=0)
+    _join_row(conn, f"{SOF_NAME}.sof", f"{SOF_NAME}.fits")
+
+    # ACT
+    paths, _ = _run_all(log, workspace, joinSettings=UNJOINABLE)
+
+    # ASSERT
+    assert Path(visPath).exists()
+    assert all(Path(path).exists() for path in paths)
+    joinRows = conn.execute("SELECT file FROM product_frames WHERE recipe = 'join' AND sof = ?", (f"{SOF_NAME}.sof",))
+    assert sorted(row[0] for row in joinRows) == sorted(Path(path).name for path in paths)
+    assert conn.execute(
+        "SELECT count(*) FROM product_frames WHERE sof = '20260102T030405_VIS_JOIN_STARE_TARGET.sof'"
+    ).fetchone() == (1,)
+
+
+def test_two_good_arms_of_two_observations_that_cannot_be_joined_fail_the_sof_and_write_no_product(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE
+    _write_arm(workspace, "VIS")
+    _write_arm(workspace, "NIR", **{"ESO TPL START": "2026-01-02T09:09:09"})
+
+    # ACT / ASSERT
+    with pytest.raises(JoinedKeywordError, match="not of one observation"):
+        _run_all(log, workspace, joinSettings=UNJOINABLE)
+    assert _products(workspace) == []
+
+
+def test_two_good_arms_that_the_fallback_cannot_write_fail_the_sof(log: Any, workspace: Path) -> None:
+    # ARRANGE: THE FALLBACK PRODUCTS NEED THE 2D FILES OF EACH ARM, AND THE NIR ONES ARE NOT ON DISK
+    _write_arm(workspace, "VIS")
+    _write_arm(workspace, "NIR", skip2d=("_2D",))
+
+    # ACT / ASSERT
+    with pytest.raises(RectifiedFilesError, match="NIR"):
+        _run_all(log, workspace, joinSettings=UNJOINABLE)
     assert _products(workspace) == []
 
 
