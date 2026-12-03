@@ -119,8 +119,8 @@ def test_real_data_gate_stare_arms_share_an_object_a_mode_and_a_start() -> None:
 def test_real_data_gate_joins_the_stare_pair_and_the_offset_with_the_join_recipe() -> None:
     """The join SOFs run through the join recipe, which does not reduce the arms of its SOF (DY-2375).
 
-    `reduce sof` of a join SOF reduces every science SOF it lists first, so it would reduce the VIS arm of the
-    offset, which the gate leaves out so that the offset gives a single-arm product.
+    The gate leaves the VIS arm of the offset out so that the offset gives a single-arm product. Since DY-2592
+    `reduce sof` of a join SOF also runs the join only, but the gate still calls the recipe directly.
     """
     # ARRANGE
     env = gate_env()

@@ -104,3 +104,5 @@ soxspipe reduce sof 20260111T080805_VIS_1X1_1_NOD_OBJ_SLIT5_0_60_0S_SOXS_CD-3256
 
 As with reducing data with the `all` sub-command, if a recipe fails to create a required calibration product, the pipeline will attempt to pivot to use the next-best available product (as long as other calibration data is available in the workspace).
 
+A join SOF is the exception. `soxspipe reduce sof` on a join SOF runs only the join (the `soxs_join` recipe) and reduces no SOF that the join SOF lists. Reduce the science SOFs first. An arm whose merged spectrum is missing counts as a failed arm of the join.
+
