@@ -173,8 +173,13 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
     }
     if BACKGROUND_COLUMN in spectrum.columns:
         columns[BACKGROUND_COLUMN] = values(BACKGROUND_COLUMN)
-    elif not isCalibrated and (background := background_counts(spectrum, qc)) is not None:
-        columns[BACKGROUND_COLUMN] = background
+    elif not isCalibrated:
+        try:
+            background = background_counts(spectrum, qc)
+        except ValueError as error:
+            raise Phase3SpectrumError(str(error)) from error
+        if background is not None:
+            columns[BACKGROUND_COLUMN] = background
     if isCalibrated:
         columns[FLUX_COUNTS_COLUMN] = values(FLUX_COUNTS_COLUMN)
         columns[ERR_COUNTS_COLUMN] = values(ERR_COUNTS_COLUMN)
@@ -327,9 +332,10 @@ def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None
 
     **Raises:**
 
-    - ``Phase3SpectrumError`` -- if the spectrum lacks a column (including the ``ERR_COUNTS`` error column), has a
-      ``WAVE`` that is not finite and strictly rising, has no bin with data, has fewer than 2 bins, has no bin with
-      ``QUAL`` 0 to measure the SNR from, or has an ``EXPOSURE`` that is not finite and above 0
+    - ``Phase3SpectrumError`` -- if the spectrum lacks a column (including the ``ERR_COUNTS`` error column), has QC rows
+      with different ``EXTRACT APERTURE WIDTH`` values, has a ``WAVE`` that is not finite and strictly rising, has no
+      bin with data, has fewer than 2 bins, has no bin with ``QUAL`` 0 to measure the SNR from, or has an ``EXPOSURE``
+      that is not finite and above 0
 
     **Usage:**
 

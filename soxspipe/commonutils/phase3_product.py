@@ -105,6 +105,7 @@ def build_single_arm_product(
 
     - ``JoinedKeywordError`` -- if the slit name gives no width (``arm`` names the arm)
     - ``Phase3SpectrumError`` -- if the spectrum cannot be projected onto the one-row table
+    - ``Phase3NameError`` -- if the ``ESO TPL START`` of the arm is not a time, so the product cannot be named
 
     **Usage:**
 
@@ -149,6 +150,7 @@ def build_joined_product(
     - ``JoinError`` -- if the arms cannot be joined
     - ``JoinedKeywordError`` -- if an arm lacks a card (``arm`` names it), or the arms are not of one observation
     - ``Phase3SpectrumError`` -- if the joined spectrum cannot be projected onto the one-row table
+    - ``Phase3NameError`` -- if the ``ESO TPL START`` of the arms is not a time, so the product cannot be named
 
     **Usage:**
 

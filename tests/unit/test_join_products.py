@@ -405,3 +405,21 @@ def test_an_uncalibrated_stare_arm_gets_its_background_in_counts_from_the_qc_tab
 
     # ASSERT
     assert result.products[0].table["BGFLUX"][0] == pytest.approx(10.0)
+
+
+def test_conflicting_aperture_widths_fail_that_arm_in_the_single_arm_build_and_the_other_arm_ships(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE
+    vis = _good(tmp_path, kw, "VIS", FLUXCAL="UNCALIBRATED")
+    withSky = vis.spectrum.spectrum.assign(SKY_COUNTS=2.0)
+    visArm = _with_spectrum(vis, withSky)
+    nirArm = _good(tmp_path, kw, "NIR", FLUXCAL="UNCALIBRATED")
+    conflicting = pd.DataFrame({"qc_name": ["EXTRACT APERTURE WIDTH"] * 2, "qc_value": ["5", "7"]})
+
+    # ACT
+    result = build_products([visArm, nirArm], shipped_join_settings(), "STARE", kw, {"VIS": conflicting})
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("NIR",)]
+    assert "2 different EXTRACT APERTURE WIDTH values" in result.failed["VIS"]
