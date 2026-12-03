@@ -581,8 +581,8 @@ def with_frame_accounting(header: Any, entries: Sequence[on_target_frame] | None
 
     - ``header`` -- the header to stamp. It is not changed
     - ``entries`` -- the on-target list. Its ``productTemplate``, the ``TPL START``, ``TPL ID`` and ``TPL EXPNO`` of the
-      earliest frame, replaces the ``ESO TPL START``, ``ESO TPL ID`` and ``ESO TPL EXPNO`` cards. The start names the
-      Phase 3 product (DY-2593)
+      earliest frame, replaces the ``ESO TPL START``, ``ESO TPL ID`` and ``ESO TPL EXPNO`` cards. A card that the
+      earliest frame lacks is removed. The start names the Phase 3 product (DY-2593)
     - ``log`` -- logger for the missing-position warning. Default *None*, which uses the module logger
 
     **Return:**
