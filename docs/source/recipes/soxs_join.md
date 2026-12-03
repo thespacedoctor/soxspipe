@@ -1,0 +1,143 @@
+# soxs_join
+
+:::{include} ./descriptions/soxs_join.inc
+:::
+
+## Usage
+
+:::{include} ./cl_usage/soxs_join.inc
+:::
+
+## Input
+
+:::{include} inputs/soxs_join.inc
+:::
+
+:::{include} static_files/soxs_join.inc
+:::
+
+## Parameters
+
+:::{include} parameters/soxs_join.inc
+:::
+
+## Method
+
+The recipe reads the merged spectrum of each arm in the join SOF, decides which arms are good, builds the product, writes it, and runs the Phase 3 checker on it. The recipe is the only writer of Phase 3 products.
+
+### Failed arms
+
+An arm is a failed arm when any of these is true:
+
+- The SOF lists no file for it, or the file is not on disk.
+- The file name ends in `_FAILED`.
+- The file, or its first table extension, cannot be read.
+- The file lacks a mandatory card (see [Input](#input)).
+- The binning or the exposure time gives no grid step or exposure.
+- The workspace database says the SOF that made the spectrum failed, or flags any of its QC metrics `fail`. This check runs only when the workspace has a database, the session is set, and the database knows the spectrum.
+- The arm is `UNCALIBRATED` (`FLUXCAL`) and the other arm is `ABSOLUTE`. The recipe treats the `UNCALIBRATED` arm as failed so that a joined file never mixes units.
+- The cards or the spectrum of the arm cannot make a product. For example, the slit name gives no slit width, or the arm lacks a card that the join needs.
+
+When an arm drops out, the recipe plans again with the arm that is left, so that arm can still give a product. The recipe logs the reason for each failed arm as a warning.
+
+Some problems fail the whole SOF and are not treated as a failed arm:
+
+- The two arms are not of one observation: their `ESO OBS ID` or `ESO TPL START` differ.
+- The two arms are good but cannot be joined. For example, an arm has fewer good bins in the scale windows than `scale-min-bins`, a median flux in the windows is not positive, an arm lacks a table column, an arm has no bin on its side of the cut, or the wavelengths of an arm do not rise.
+- The SOF name has no observing mode.
+- The product folder does not lie below a `reduced` folder of the workspace.
+- The workspace has no database, or an arm has no 2D file (see [The 2D files](#the-2d-files)).
+
+### The three outcomes
+
+| Good arms | Outcome | Files |
+|:----------|:--------|:------|
+| UV-VIS and NIR, both `ABSOLUTE` | Joined | One joined product |
+| One arm, or one `ABSOLUTE` arm next to an `UNCALIBRATED` arm | Single-arm | One product for the good arm |
+| UV-VIS and NIR, both `UNCALIBRATED` | Single-arm | One product for each arm, and no join |
+| None | No file | None. The recipe fails the SOF |
+
+The recipe fails the SOF when there is no good arm. The error message gives the reason for each failed arm.
+
+### Joining the arms
+
+Each arm keeps its own fixed log-wavelength grid, so the join resamples nothing. The recipe takes these steps:
+
+1. It measures `NIR SCALE`, the factor that scales the NIR flux to the UV-VIS flux (see {numref}`soxs_join_qc`).
+2. It moves the cut wavelength `join-wavelength-nm` to the nearest NIR bin edge.
+3. It keeps the UV-VIS bins that end at or below the cut and the NIR bins that start at or above it, so no bin takes flux from both arms.
+4. It multiplies the NIR `FLUX`, `ERR` and `BGFLUX` by `NIR SCALE`.
+
+The joined table has an `EXPOSURE` column. It holds the exposure time of the arm that each bin comes from. If `NIR SCALE` is outside `scale-acceptable-range`, the recipe logs a warning and applies the factor.
+
+### Product file names
+
+A product is named from the `ESO TPL START` of the observation and the observing mode:
+
+- A joined product is `SOXS_<stamp>_<mode>_ph3.fits`.
+- A single-arm product is `SOXS_<arm>_<stamp>_<mode>_ph3.fits`, where `<arm>` is `VIS` or `NIR`.
+
+`<stamp>` is `ESO TPL START` written as `YYYYMMDDTHHMMSS`. The recipe cuts the fraction of a second and does not round it. For example, `2026-01-02T03:04:05.678` gives `20260102T030405`. `<mode>` is `STARE`, `NOD` or `OFFSET`, from the SOF name. For example, `SOXS_20260102T030405_STARE_ph3.fits` and `SOXS_VIS_20260102T030405_STARE_ph3.fits`.
+
+The recipe writes the products into the `reduced/<night>/soxs-join` workspace directory. The part of the file name before `.fits` is the `ph3` stem. Every ancillary file takes this stem.
+
+### The preview
+
+Each product has a preview, `<ph3 stem>_preview.png`. It is a 1200 by 480 pixel image with one panel. It shows `FLUX` as a line and `ERR` as a band against `WAVE`. Bins with no data (`QUAL` bit 1) are gaps in the line. Bins with any other `QUAL` bit are marked with a dot. The title reads `<OBJECT> | <arm> | FLUXCAL <state>`, with `UV-VIS + NIR` as the arm of a joined product. The recipe draws the preview from the table that it writes, so the picture shows the values in the file.
+
+The product header links the preview with `ASSON1`, `ASSOC1` (`ANCILLARY.PREVIEW`) and `ASSOM1` (the md5 sum of the image).
+
+### The 2D files
+
+A Phase 3 product never ships without its 2D files. The recipe finds the rectified 2D spectrum of each good arm through the `product_frames` table of the workspace database. If a 2D file is missing, or is not below the `reduced` folder of the workspace, the recipe fails the SOF before it writes any file.
+
+The recipe copies each 2D file beside the product, sets its `ORIGFILE` to the new name, and names it from the `ph3` stem:
+
+| Product | Sky-subtracted | Before sky subtraction (stare only) |
+|:--------|:---------------|:------------------------------------|
+| Single-arm | `<ph3 stem>_2D.fits` | `<ph3 stem>_2D_NOSKYSUB.fits` |
+| Joined, UV-VIS | `<ph3 stem>_UVVIS_2D.fits` | `<ph3 stem>_UVVIS_2D_NOSKYSUB.fits` |
+| Joined, NIR | `<ph3 stem>_NIR_2D.fits` | `<ph3 stem>_NIR_2D_NOSKYSUB.fits` |
+
+In a joined product, the recipe multiplies the `FLUX` and `ERR` extensions of the NIR files by `NIR SCALE`, so the 1D and 2D fluxes agree.
+
+The product header links the 2D files with `ASSON` and `ASSOC` (`ANCILLARY.2DSPECTRUM`) cards. The numbers start at 2, because the preview is `ASSON1`. The order is the sky-subtracted files (UV-VIS, then NIR) and then the files before sky subtraction. The 2D files have no `ASSOM` card, because the standard asks for an md5 sum only for a file that is not FITS.
+
+### Failed products
+
+The Phase 3 checker is the verdict on each file the recipe writes. For a joined product, the checker also compares the product with its two arms. If a product fails, the recipe:
+
+1. Renames the product and its 2D files. It adds `_FAILED` after the `ph3` stem, so `X_ph3.fits` becomes `X_ph3_FAILED.fits` and the 2D files become, for example, `X_ph3_FAILED_2D.fits` and `X_ph3_FAILED_UVVIS_2D.fits`.
+2. Deletes the preview. A failed product has no preview.
+3. Marks the SOF as failed and raises an error that lists the findings of the checker.
+
+The rename is a plain file rename. The recipe opens no file and changes no header. The `ORIGFILE` card of each file keeps the name the file had before the rename, which is its name without `_FAILED`, and the checker accepts this.
+
+The recipe checks the rename before it starts. It changes no file, and reports that the product is not renamed, if a file is a symbolic link, if a new name is already taken (by the files of an earlier failure, for example), or if the product folder is not below a `reduced` folder of the workspace or has a symbolic link in its path. The product then stays on disk under its `_ph3` name although it failed, and the error message says so. Remove it, and the files of any earlier failure, then run the recipe again. If a rename fails part way, the recipe puts back the files it already renamed.
+
+A merged spectrum whose name ends in `_FAILED` is a failed arm in a later join.
+
+### Name collisions
+
+The product name comes from `ESO TPL START` and the mode, so two observations can get one name. If a file with the product name already exists, the recipe compares the `PROV1` card of that file with the `PROV1` of the new product:
+
+- When they are equal, the new product is a re-reduction of the same observation and replaces the file.
+- When they differ, the recipe stops with an error, fails the SOF, and writes nothing. The existing file stays as it is. If the existing file cannot be read, its `PROV1` counts as different.
+
+### Database and retired products
+
+When the workspace has a database, the recipe gives the `product_frames` row of the join SOF the Phase 3 file name. Two `UNCALIBRATED` arms give two products, so the row is copied for the second one.
+
+When the recipe writes a joined product for an observation that earlier got a single-arm product, the data organiser has retired the single-arm join SOF. The recipe deletes the single-arm product, its ancillary files and its database rows, and logs the file name. It does this only when the old product is a `_ph3` product and all its `PROV` frames are frames of the new product, so it never deletes the product of another observation.
+
+## Output
+
+:::{include} output/soxs_join.inc
+:::
+
+## QC Metrics
+
+:::{include} qcs/soxs_join.inc
+:::
+
+The recipe has no acceptable ranges for its QC metrics. A failure raises an error and fails the SOF instead.
