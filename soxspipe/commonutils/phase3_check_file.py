@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from soxspipe.commonutils.file_checksum import md5_of_file
+from soxspipe.commonutils.phase3_check_ancillary_2d import rectified_2d_findings
 from soxspipe.commonutils.phase3_check_framework import (
     EXTENSION,
     FITS_SUFFIX,
@@ -28,6 +29,7 @@ from soxspipe.commonutils.phase3_check_framework import (
     register_check,
     table_columns,
 )
+from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, failed_file_name
 
 if TYPE_CHECKING:
     from astropy.io.fits import Header
@@ -148,11 +150,21 @@ def _associations(header: Header) -> tuple[set[int], set[int], set[int]]:
     return found["N"], found["C"], found["M"]
 
 
+def _failed_name_or_none(name: str) -> str | None:
+    """*the name that the rename of a failed product gives the file, or None when the name cannot be renamed*"""
+    try:
+        return failed_file_name(name)
+    except ValueError:
+        return None
+
+
 def _linked_path(product: Phase3Product, index: int, name: object) -> tuple[Path | None, list[Finding]]:
     """*return the path of the file ``ASSON<index>`` names, or None and the failure when it may not be read*
 
     The value must be a bare file name. A value with a folder in it, an absolute path or a link that leads outside
-    the product's folder is refused without opening the file.
+    the product's folder is refused without opening the file. The rename of a failed product leaves its headers as they
+    were, so the ``ASSON`` of a ``_FAILED`` product names the file as it was before, and the file beside the product
+    has the ``_FAILED`` name.
     """
     if not isinstance(name, str) or not name or name in (".", "..") or Path(name).name != name:
         return None, [fail(f"ASSON{index} is {name!r}, it must be a bare file name of a file beside the product")]
@@ -160,6 +172,11 @@ def _linked_path(product: Phase3Product, index: int, name: object) -> tuple[Path
     path = (folder / name).resolve()
     if path.parent != folder:
         return None, [fail(f"ASSON{index} names {name!r}, which leads outside the folder of the product")]
+    failedName = _failed_name_or_none(name) if product.path.stem.endswith(FAILED_SUFFIX) else None
+    if not path.is_file() and failedName is not None:
+        path = (folder / failedName).resolve()
+        if path.parent != folder:
+            return None, [fail(f"ASSON{index} names {name!r}, which leads outside the folder of the product")]
     if not path.is_file():
         return None, [fail(f"ASSON{index} names {name!r}, which is not found beside the product")]
     return path, []
@@ -186,6 +203,18 @@ def _linked_fits_findings(index: int, path: Path) -> list[Finding]:
     return findings
 
 
+def _fits_md5_findings(product: Phase3Product, index: int, name: object, path: Path) -> list[Finding]:
+    """*return a failure for an md5 sum on a linked FITS file that is not the sum of the file*
+
+    The standard asks for ``ASSOM`` for a non-FITS file only (DY-2299), so a FITS link with no sum is not a finding. A
+    sum that is there must be right.
+    """
+    md5 = product.primary.get(f"ASSOM{index}")
+    if md5 is not None and md5 != md5_of_file(path):
+        return [fail(f"ASSOM{index} is not the md5 sum of {name!r}")]
+    return []
+
+
 def _linked_file_findings(product: Phase3Product, index: int, name: object) -> list[Finding]:
     """*return the findings for the file that ``ASSON<index>`` names*"""
     path, findings = _linked_path(product, index, name)
@@ -194,7 +223,12 @@ def _linked_file_findings(product: Phase3Product, index: int, name: object) -> l
     if len(name) > MAX_FILE_NAME_LENGTH:
         findings.append(fail(f"the file name {name!r} of ASSON{index} is over {MAX_FILE_NAME_LENGTH} characters"))
     if path.suffix == FITS_SUFFIX:
-        return findings + _linked_fits_findings(index, path)
+        return (
+            findings
+            + _linked_fits_findings(index, path)
+            + _fits_md5_findings(product, index, name, path)
+            + rectified_2d_findings(index, path, product)
+        )
     category = product.primary.get(f"ASSOC{index}")
     if not str(category).startswith(ANCILLARY_PREFIX):
         findings.append(

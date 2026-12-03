@@ -471,10 +471,10 @@ def test_input_frame_validation_records_consistent_vis_detector_metadata(
     assert set(imageCategories) == {"SCIENCE"}
 
 
-def test_report_output_formats_whole_number_qc_values_to_four_decimals(
+def test_report_output_prints_a_count_with_no_decimals_and_a_whole_number_measure_with_four(
     log: Any,
 ) -> None:
-    """A qc_value column of whole numbers is numpy int64, and still prints formatted."""
+    """A count prints as an integer even beside a float that equals a whole number; the float keeps four decimals."""
     # ARRANGE
     recipe = base_recipe.__new__(base_recipe)
     recipe.log = log
@@ -485,15 +485,27 @@ def test_report_output_formats_whole_number_qc_values_to_four_decimals(
     recipe.recipeName = "soxs-mbias"
     recipe.inst = "XSHOOTER"
     recipe.recipeSettings = {}
-    recipe.qc = qc_table().assign(qc_name="N ORDERS", qc_value=5)
+    recipe.qc = qc_table().assign(qc_value=2.0)
     recipe.products = product_table()
+    recipe.add_qc(
+        qcName="N ORDERS",
+        qcValue=5,
+        qcComment="Number of orders",
+        reductionDateUtc="2024-01-02T04:05:06",
+        qcUnit="",
+        toHeader=True,
+        qcOrder=None,
+    )
 
     # ACT
     recipe.report_output()
 
     # ASSERT
-    assert recipe.qc["qc_value"].dtype == "int64"
-    assert any("5.0000" in message for level, message in log.messages)
+    printed = "\n".join(message for level, message in log.messages if level == "print")
+    rows = [[cell.strip() for cell in line.strip("| ").split("|")] for line in printed.splitlines() if "|" in line]
+    values = {row[0]: row[1] for row in rows}
+    assert values["N ORDERS"] == "5"
+    assert values["RON"] == "2.0000"
 
 
 def test_report_output_deduplicates_qc_and_hides_paths_in_console_mode(

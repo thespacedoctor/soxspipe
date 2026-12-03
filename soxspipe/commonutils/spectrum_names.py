@@ -23,6 +23,8 @@ SPECTRUM_ASCII_LABEL = "SPECTRUM_ASCII"
 # THE STEM THAT MARKS A PHASE 3 PRODUCT, AND THE SUFFIX A FAILED PRODUCT AND ITS ANCILLARY FILES ARE RENAMED WITH
 PHASE3_STEM_SUFFIX = "_ph3"
 FAILED_SUFFIX = "_FAILED"
+# THE `_ph3` STEM IN A FILE NAME: IT ENDS THE STEM OF THE PRODUCT, AND THE KIND TAG OF AN ANCILLARY FILE FOLLOWS IT
+_PHASE3_STEM_PATTERN = re.compile(rf"{PHASE3_STEM_SUFFIX}(?=[_.]|$)")
 
 # THE KIND TAGS OF THE RECTIFIED 2D SPECTRUM, ADDED TO THE `_ph3` STEM OF ITS PRODUCT (DY-2366)
 RECTIFIED_2D_SUFFIX = "_2D"
@@ -229,6 +231,79 @@ def mode_from_join_sof_name(sofName: str) -> str:
             "so the Phase 3 product cannot be named."
         )
     return match.group(1)
+
+
+def _require_bare_file_name(fileName: str) -> None:
+    """*raise ``ValueError`` unless the name is a file name alone: no folder, no path separator, not ``.`` or ``..``*"""
+    if not fileName or fileName in (".", "..") or any(separator in fileName for separator in ("/", "\\", "\0")):
+        raise ValueError(f"The name {fileName!r} is not a bare file name, so it has no failed or original name.")
+
+
+def failed_file_name(fileName: str) -> str:
+    """*the name a file gets when its product fails the Phase 3 checker: ``_FAILED`` added after its ``_ph3`` stem*
+
+    Every file of a failed product shares the stem ``<ph3 stem>_FAILED`` (Dave, 2026-12-02, DY-2374), so
+    ``ancillary_file_names`` finds them under that stem.
+
+    **Key Arguments:**
+
+    - ``fileName`` -- the file name of a Phase 3 product or one of its ancillary files
+
+    **Return:**
+
+    - ``failedName`` -- the name with ``_FAILED`` after the ``_ph3`` stem: ``<ph3 stem>_FAILED.fits``,
+      ``<ph3 stem>_FAILED_2D.fits`` and ``<ph3 stem>_FAILED_UVVIS_2D.fits``
+
+    **Raises:**
+
+    - ``ValueError`` -- if the name is not a bare file name (it has a folder or a path separator), has no ``_ph3``
+      stem, or already has ``_FAILED`` after it
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import failed_file_name
+    failedName = failed_file_name("SOXS_20260102T030405_STARE_ph3_2D.fits")
+    ```
+    """
+    _require_bare_file_name(fileName)
+    match = _PHASE3_STEM_PATTERN.search(fileName)
+    if match is None or fileName[match.end() :].startswith(FAILED_SUFFIX):
+        raise ValueError(
+            f"The file name {fileName!r} has no {PHASE3_STEM_SUFFIX} stem that is not already {FAILED_SUFFIX}, "
+            "so it cannot be given a failed name."
+        )
+    return f"{fileName[: match.end()]}{FAILED_SUFFIX}{fileName[match.end() :]}"
+
+
+def original_file_name(fileName: str) -> str:
+    """*the name a file had before ``failed_file_name`` renamed it, which is its ``ORIGFILE``*
+
+    **Key Arguments:**
+
+    - ``fileName`` -- the file name, which may have ``_FAILED`` after its ``_ph3`` stem
+
+    **Return:**
+
+    - ``originalName`` -- the name without the ``_FAILED`` that follows ``_ph3``, or ``fileName`` unchanged when it has
+      none
+
+    **Raises:**
+
+    - ``ValueError`` -- if the name is not a bare file name (it has a folder or a path separator)
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import original_file_name
+    originalName = original_file_name("SOXS_20260102T030405_STARE_ph3_FAILED_2D.fits")
+    ```
+    """
+    _require_bare_file_name(fileName)
+    match = _PHASE3_STEM_PATTERN.search(fileName)
+    if match is None or not fileName[match.end() :].startswith(FAILED_SUFFIX):
+        return fileName
+    return f"{fileName[: match.end()]}{fileName[match.end() + len(FAILED_SUFFIX) :]}"
 
 
 def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:

@@ -124,13 +124,56 @@ def test_a_value_of_the_wrong_kind_is_a_failure(tmp_path: Path, log: object, key
     assert any(keyword in message and "type" in message for message in finding_messages(findings, FAILURE))
 
 
+FAILED_NAME = "SOXS_20260102T030405_STARE_ph3_FAILED.fits"
+
+
 def test_origfile_that_is_not_the_file_name_is_a_failure(tmp_path: Path, log: object) -> None:
     # ARRANGE
     written = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log)
-    renamed = written.rename(tmp_path / "SOXS_20260102T030405_STARE_ph3_FAILED.fits")
+    renamed = written.rename(tmp_path / "SOXS_20260102T030405_STARE_ph3_other.fits")
 
     # ACT
     failures = finding_messages(check_phase3(renamed), FAILURE)
+
+    # ASSERT
+    assert any("ORIGFILE" in message and "ph3_other.fits" in message for message in failures)
+
+
+def test_a_failed_file_whose_origfile_is_its_name_without_failed_has_no_origfile_failure(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    written = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log)
+    renamed = written.rename(tmp_path / FAILED_NAME)
+
+    # ACT
+    failures = finding_messages(check_phase3(renamed), FAILURE)
+
+    # ASSERT
+    assert not any("ORIGFILE" in message for message in failures)
+
+
+def test_a_failed_file_whose_origfile_is_its_own_name_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    written = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log)
+    renamed = written.rename(tmp_path / FAILED_NAME)
+    add_cards(renamed, primary={"ORIGFILE": FAILED_NAME})
+
+    # ACT
+    failures = finding_messages(check_phase3(renamed), FAILURE)
+
+    # ASSERT
+    assert any("ORIGFILE" in message and PRODUCT_NAME in message for message in failures)
+
+
+def test_a_file_that_is_not_failed_whose_origfile_has_the_failed_suffix_is_a_failure(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    product = add_cards(phase3_spectrum_file(tmp_path / PRODUCT_NAME, log), primary={"ORIGFILE": FAILED_NAME})
+
+    # ACT
+    failures = finding_messages(check_phase3(product), FAILURE)
 
     # ASSERT
     assert any("ORIGFILE" in message and PRODUCT_NAME in message for message in failures)
@@ -306,6 +349,44 @@ def test_texptime_equal_to_telapse_is_not_a_failure(tmp_path: Path, log: object)
 
     # ASSERT
     assert failures == []
+
+
+@pytest.mark.parametrize(
+    ("keyword", "wrongValue"),
+    [("TELAPSE", 700.0), ("TMID", 61000.2), ("SPEC_VAL", 601.0), ("SPEC_BW", 3.0)],
+)
+def test_an_extension_card_that_does_not_follow_from_the_primary_header_is_a_failure(
+    tmp_path: Path, log: object, keyword: str, wrongValue: float
+) -> None:
+    # ARRANGE, ACT
+    failures = failure_messages(tmp_path, log, extension={keyword: wrongValue})
+
+    # ASSERT
+    assert any(keyword in message and "primary" in message for message in failures)
+
+
+@pytest.mark.parametrize(
+    ("keyword", "newValue"),
+    [("MJD-END", 61000.2), ("MJD-OBS", 61000.0), ("WAVELMIN", 600.5), ("WAVELMAX", 602.0)],
+)
+def test_a_primary_card_that_leaves_the_extension_cards_behind_is_a_failure(
+    tmp_path: Path, log: object, keyword: str, newValue: float
+) -> None:
+    # ARRANGE, ACT
+    failures = failure_messages(tmp_path, log, primary={keyword: newValue})
+
+    # ASSERT
+    assert any("primary" in message and ("TELAPSE" in message or "SPEC_" in message) for message in failures)
+
+
+def test_an_extension_card_whose_primary_cards_are_missing_is_not_checked_against_them(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE, ACT
+    failures = failure_messages(tmp_path, log, primary={"MJD-END": None, "WAVELMAX": None})
+
+    # ASSERT
+    assert not any("TELAPSE" in message or "SPEC_" in message for message in failures if "primary" in message)
 
 
 def test_a_missing_tcomm_is_a_warning_for_each_column(tmp_path: Path, log: object) -> None:

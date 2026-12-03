@@ -17,6 +17,7 @@ from tests.factories.phase3_products import (
     phase3_spectrum_file,
     rewrite_product,
 )
+from tests.factories.rectified_2d_files import product_2d_file
 
 pytestmark = pytest.mark.unit
 
@@ -163,17 +164,27 @@ TWO_D_NAME = "SOXS_20260102T030405_STARE_ph3_2D.fits"
 PREVIEW_BYTES = b"not really a png"
 
 
+def _md5(path: Path) -> str:
+    return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+
+
 def _ancillary_files(folder: Path, *, fitsCards: dict[str, object] | None = None) -> dict[str, object]:
-    """Write a preview and a 2D spectrum beside the product, and return the primary cards that link them."""
+    """Write a preview and a 2D spectrum beside the product, and return the primary cards that link them.
+
+    The links are those of ``soxs-join``: the preview has its category and md5 sum, and the 2D file has its category and
+    md5 sum too, although the standard asks for them for a non-FITS file only.
+    """
     (folder / PREVIEW_NAME).write_bytes(PREVIEW_BYTES)
-    fits.PrimaryHDU(np.zeros((2, 2)), fits.Header({"PRODCATG": "ANCILLARY.2DSPECTRUM", **(fitsCards or {})})).writeto(
-        folder / TWO_D_NAME
-    )
+    twoD = product_2d_file(folder / TWO_D_NAME)
+    if fitsCards:
+        rewrite_product(twoD, lambda hdus: hdus[0].header.update(fitsCards))
     return {
         "ASSON1": PREVIEW_NAME,
         "ASSOC1": "ANCILLARY.PREVIEW",
         "ASSOM1": hashlib.md5(PREVIEW_BYTES, usedforsecurity=False).hexdigest(),
         "ASSON2": TWO_D_NAME,
+        "ASSOC2": "ANCILLARY.2DSPECTRUM",
+        "ASSOM2": _md5(twoD),
     }
 
 
@@ -359,3 +370,93 @@ def test_a_failed_phase3_file_name_over_68_characters_is_a_failure(tmp_path: Pat
 
     # ASSERT
     assert any("68" in message and "file name" in message for message in failures)
+
+
+def test_an_associated_fits_file_whose_md5_sum_is_wrong_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    links = {**_ancillary_files(tmp_path), "ASSOM2": "0" * 32}
+    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
+
+    # ACT
+    failures = finding_messages(check_phase3(product), FAILURE)
+
+    # ASSERT
+    assert any("ASSOM2" in message and "md5" in message for message in failures)
+
+
+def test_an_associated_fits_file_that_changed_after_its_md5_sum_was_written_is_a_failure(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    links = _ancillary_files(tmp_path)
+    rewrite_product(tmp_path / TWO_D_NAME, lambda hdus: hdus[0].header.update({"OBJECT": "CHANGED"}))
+    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
+
+    # ACT
+    failures = finding_messages(check_phase3(product), FAILURE)
+
+    # ASSERT
+    assert any("ASSOM2" in message for message in failures)
+
+
+def test_an_associated_fits_file_with_no_md5_sum_is_not_a_finding(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    links = {**_ancillary_files(tmp_path), "ASSOM2": None}
+    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
+
+    # ACT
+    findings = check_phase3(product)
+
+    # ASSERT
+    assert findings == []
+
+
+FAILED_PRODUCT_NAME = PRODUCT_NAME.replace("_ph3.fits", "_ph3_FAILED.fits")
+FAILED_TWO_D_NAME = TWO_D_NAME.replace("_ph3_2D.fits", "_ph3_FAILED_2D.fits")
+
+
+def _failed_product_with_renamed_2d_file(tmp_path: Path, log: object) -> Path:
+    """Write a product and its 2D file, and rename both as ``reject_failed_product`` does, leaving the headers."""
+    links = _ancillary_files(tmp_path)
+    (tmp_path / PREVIEW_NAME).unlink()
+    product = phase3_spectrum_file(
+        tmp_path / PRODUCT_NAME, log, primary={**links, "ASSON1": None, "ASSOC1": None, "ASSOM1": None}
+    )
+    (tmp_path / TWO_D_NAME).rename(tmp_path / FAILED_TWO_D_NAME)
+    return product.rename(tmp_path / FAILED_PRODUCT_NAME)
+
+
+def test_a_failed_product_finds_its_2d_file_under_the_failed_name(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    failedProduct = _failed_product_with_renamed_2d_file(tmp_path, log)
+
+    # ACT
+    failures = finding_messages(check_phase3(failedProduct), FAILURE)
+
+    # ASSERT
+    assert not any("ASSON2" in message for message in failures)
+
+
+def test_a_failed_product_with_no_2d_file_under_either_name_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    failedProduct = _failed_product_with_renamed_2d_file(tmp_path, log)
+    (tmp_path / FAILED_TWO_D_NAME).unlink()
+
+    # ACT
+    failures = finding_messages(check_phase3(failedProduct), FAILURE)
+
+    # ASSERT
+    assert any("ASSON2" in message and "not found" in message for message in failures)
+
+
+def test_a_product_that_is_not_failed_does_not_look_for_a_failed_2d_file(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    links = _ancillary_files(tmp_path)
+    (tmp_path / TWO_D_NAME).rename(tmp_path / FAILED_TWO_D_NAME)
+    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
+
+    # ACT
+    failures = finding_messages(check_phase3(product), FAILURE)
+
+    # ASSERT
+    assert any("ASSON2" in message and "not found" in message for message in failures)

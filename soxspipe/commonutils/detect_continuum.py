@@ -44,6 +44,7 @@ from soxspipe.commonutils.toolkit import (
     QC_RESIDUAL_ROW_HEIGHT_INCHES,
     QC_STRIP_ROW_HEIGHT_INCHES,
     append_qc,
+    concat_tables,
     cut_image_slice,
     get_calibration_lamp,
     has_sequence_suffixed_traces,
@@ -536,7 +537,7 @@ class _base_detect:
                     # THE COUNT INCLUDES A TRANSFERRED FAINT ORDER ON PURPOSE
                     c += ", a transferred faint order included"
 
-            self.qc = pd.concat(
+            self.qc = concat_tables(
                 [
                     self.qc,
                     pd.DataFrame(
@@ -1002,7 +1003,7 @@ class detect_continuum(_base_detect):
         except (AttributeError, TypeError) as e:
             self.log.debug(f"get: `nclip = len(clippedData.index)` failed, continuing: {e}")
             nclip = 0
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(
@@ -1024,7 +1025,7 @@ class detect_continuum(_base_detect):
         )
 
         pclip = nclip / foundLines if foundLines > 0 else 0
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(
@@ -2319,7 +2320,7 @@ class detect_continuum(_base_detect):
 
         utcnow = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
 
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(
@@ -2340,7 +2341,7 @@ class detect_continuum(_base_detect):
             ignore_index=True,
         )
 
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(
@@ -2362,7 +2363,7 @@ class detect_continuum(_base_detect):
         )
 
         self.psamp = percent / 100
-        self.qc = pd.concat(
+        self.qc = concat_tables(
             [
                 self.qc,
                 pd.DataFrame(

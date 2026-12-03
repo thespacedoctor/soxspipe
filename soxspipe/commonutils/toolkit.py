@@ -52,6 +52,9 @@ QC_STRIP_ROW_HEIGHT_INCHES = 2.0
 # DROP THE LEGENDS BELOW THE TICK LABELS, BESIDE THE AXIS LABEL
 QC_LEGEND_OFFSET_POINTS = 14
 
+# THE QC TABLE COLUMN THAT HOLDS COUNTS (INTEGERS) AND MEASURES (FLOATS) SIDE BY SIDE
+QC_VALUE_COLUMN = "qc_value"
+
 # THE LOGGER THAT `logging.captureWarnings` SENDS PYTHON WARNINGS TO
 WARNINGS_LOGGER_NAME = "py.warnings"
 
@@ -1179,7 +1182,7 @@ def generic_quality_checks(log, frame, settings, recipeName, qcTable, excludeMas
         qcComment = "Number of bad pixels"
         qcName = "BADPIX NUM"
 
-    qcTable = pd.concat(
+    qcTable = concat_tables(
         [
             qcTable,
             pd.DataFrame(
@@ -1210,7 +1213,7 @@ def generic_quality_checks(log, frame, settings, recipeName, qcTable, excludeMas
         qcComment = "Fraction of bad pixels"
         qcName = "BADPIX FRAC"
 
-    qcTable = pd.concat(
+    qcTable = concat_tables(
         [
             qcTable,
             pd.DataFrame(
@@ -3858,6 +3861,37 @@ def _align_all_na_columns(tables):
     return aligned
 
 
+def _keep_qc_counts_as_integers(tables: list["pd.DataFrame"]) -> list["pd.DataFrame"]:
+    """*give a ``qc_value`` column of mixed integer and float tables the ``object`` dtype, so a count stays an integer*
+
+    ``pd.concat`` turns an integer column and a float column into one float column, and a count such as a bad-pixel
+    number would then show as ``1234.0``. An ``object`` column keeps each value as the type it was recorded with. A
+    table whose ``qc_value`` column is all float, or all integer, is left alone.
+
+    **Key Arguments:**
+
+    - ``tables`` -- the non-empty tables about to be concatenated
+
+    **Return:**
+
+    - ``tables`` -- new tables with the ``qc_value`` columns cast, or the same tables when there is nothing to cast
+    """
+    import pandas as pd
+
+    qcTables = [table for table in tables if QC_VALUE_COLUMN in table.columns]
+    dtypes = [table[QC_VALUE_COLUMN].dtype for table in qcTables]
+    hasInteger = any(pd.api.types.is_integer_dtype(dtype) for dtype in dtypes)
+    hasFloat = any(pd.api.types.is_float_dtype(dtype) for dtype in dtypes)
+    if not (hasInteger and hasFloat):
+        return tables
+    castTables = []
+    for table in tables:
+        if QC_VALUE_COLUMN in table.columns:
+            table = table.assign(**{QC_VALUE_COLUMN: table[QC_VALUE_COLUMN].astype(object)})
+        castTables.append(table)
+    return castTables
+
+
 def concat_tables(tables, **concatKwargs):
     """*concatenate tables without the pandas FutureWarning for empty and all-NA entries*
 
@@ -3898,7 +3932,7 @@ def concat_tables(tables, **concatKwargs):
         return pd.concat(tables, **concatKwargs)
 
     columns = list(dict.fromkeys(column for table in tables for column in table.columns))
-    combined = pd.concat(_align_all_na_columns(nonEmpty), **concatKwargs)
+    combined = pd.concat(_align_all_na_columns(_keep_qc_counts_as_integers(nonEmpty)), **concatKwargs)
     for table in tables:
         if not table.empty:
             continue

@@ -40,7 +40,7 @@ from soxspipe.commonutils.unusable_flat_pixels import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
+from .extraction_stacking import NEAR_SLIT_EDGE_STANDARD_MESSAGE, SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
 from .nod_stare_stacking import nod_stare_stacking, reduction_inputs, response_inputs, stack_extraction
 
 if TYPE_CHECKING:
@@ -898,6 +898,9 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             scienceHeaders=self.scienceHeaders,
             slitOffsetsArcsec=self.slitIlluminationOffsets,
             readNoise=self._extraction_read_noise(skySubtractedCCDData),
+            slitEndMarginArcsec=self._slit_end_margin_arcsec(
+                bool(self.generateReponseCurve and not responseFunctionPath)
+            ),
             onTargetFrames=self.onTargetFrames,
             # A STANDARD THAT BUILDS A RESPONSE MEASURES THE ORDER LEVELS; A SPECTRUM WITH A RESPONSE APPLIES THEM
             measureOrderLevels=bool(self.generateReponseCurve and not responseFunctionPath),
@@ -933,6 +936,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             notFlatSpectrum=None,
             traceFallback=optimalExtractor.traceFallback,
             slitEdgeSpill=bool(optimalExtractor.slitEdgeOrders),
+            nearSlitEdge=bool(optimalExtractor.nearSlitEdgeOrders),
             extractionNotes=list(optimalExtractor.extractionNotes),
             rectified=rectified,
             joinRatios=tuple(optimalExtractor.joinRatios),
@@ -981,9 +985,13 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             extractionNotes.append(("ERROR", NO_TRACE_STANDARD_MESSAGE))
 
         elif self.generateReponseCurve:
-            forceFailure = self._build_response(extraction, objectFrames) or extraction.slitEdgeSpill
+            forceFailure = (
+                self._build_response(extraction, objectFrames) or extraction.slitEdgeSpill or extraction.nearSlitEdge
+            )
             if extraction.slitEdgeSpill:
                 self.log.error(SLIT_EDGE_STANDARD_MESSAGE)
+            if extraction.nearSlitEdge:
+                self.log.error(NEAR_SLIT_EDGE_STANDARD_MESSAGE)
 
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
         if extraction.extractionPath:

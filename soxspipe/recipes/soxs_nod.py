@@ -34,7 +34,7 @@ from soxspipe.commonutils.toolkit import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
+from .extraction_stacking import NEAR_SLIT_EDGE_STANDARD_MESSAGE, SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -115,6 +115,10 @@ class soxs_nod(extraction_stacking, base_recipe):
     # TRUE ONCE A FLAT-FIELDED EXTRACTION REPORTS AN ORDER WHERE THE OBJECT SPILLS OVER THE SLIT EDGE (DY-2482). A
     # STANDARD STAR THAT SPILLS MAKES A WRONG RESPONSE CURVE, SO IT FAILS THE RECIPE
     slitEdgeSpill = False
+
+    # TRUE ONCE A FLAT-FIELDED EXTRACTION OF A FLUX STANDARD REPORTS AN ORDER WHERE THE OBJECT IS WITHIN THE SLIT-END
+    # MARGIN OF A USABLE SLIT END (DY-2509). IT FAILS THE RECIPE LIKE A SPILL
+    nearSlitEdge = False
 
     # THE UVB/VIS MASTER BIAS THAT TAKES THE BIAS PEDESTAL OUT OF THE A AND B ERRORS, OR False (DY-1390)
     masterBias = False
@@ -375,6 +379,7 @@ class soxs_nod(extraction_stacking, base_recipe):
 
         # A SPILL FROM AN EARLIER RUN OF THIS INSTANCE MUST NOT FAIL THIS ONE
         self.slitEdgeSpill = False
+        self.nearSlitEdge = False
 
         arm = self.arm
         kw = self.kw
@@ -1364,9 +1369,11 @@ class soxs_nod(extraction_stacking, base_recipe):
                 orderJoinRatios=joinRatios,
             )
             self.qc, self.products, forceFailure = response.get()
-            forceFailure = forceFailure or self.slitEdgeSpill
+            forceFailure = forceFailure or self.slitEdgeSpill or self.nearSlitEdge
             if self.slitEdgeSpill:
                 self.log.error(SLIT_EDGE_STANDARD_MESSAGE)
+            if self.nearSlitEdge:
+                self.log.error(NEAR_SLIT_EDGE_STANDARD_MESSAGE)
 
         return StackedAbPair(stackedSpectrum, orderJoins, forceFailure, rectified)
 
@@ -2075,6 +2082,7 @@ class soxs_nod(extraction_stacking, base_recipe):
             # (combine_join_ratios), WHICH IS WHAT SCIENCE FRAMES APPLY
             measureOrderLevels=bool(self.generateReponseCurve and not notFlattened),
             orderLevelFactors=self.orderLevelFactors,
+            slitEndMarginArcsec=self._slit_end_margin_arcsec(bool(self.generateReponseCurve and not notFlattened)),
         )
         self.qc, theseProducts, mergedSpectrumDF, orderJoins, _ = optimalExtractor.extract()
         if not notFlattened:
@@ -2089,6 +2097,8 @@ class soxs_nod(extraction_stacking, base_recipe):
         self._collect_extraction_notes(optimalExtractor, notFlattened)
         if not notFlattened and optimalExtractor.slitEdgeOrders:
             self.slitEdgeSpill = True
+        if not notFlattened and optimalExtractor.nearSlitEdgeOrders:
+            self.nearSlitEdge = True
         return theseProducts, mergedSpectrumDF, orderJoins
 
     def _collect_extraction_notes(self, extractor, notFlattened):

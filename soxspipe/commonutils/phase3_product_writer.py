@@ -6,7 +6,8 @@ The writer refuses to replace a product of another observation: a ``_ph3`` file 
 when its ``PROV1`` is the one of the new product, which is a re-reduction of the same observation. The preview is
 drawn first, because its name and md5 sum go into the header (``ASSON1``, ``ASSOC1``, ``ASSOM1``). The per-arm 2D files
 are copied next, with the NIR ones scaled in a joined product, and linked from ``ASSON2`` on. The Phase 3 checker is the
-verdict on the file that is written, and a failing product loses its preview and takes the ``_FAILED`` name.
+verdict on the file that is written. A failing product loses its preview, and it and its other ancillary files take the
+``_FAILED`` name.
 
 Author
 : David Young
@@ -17,6 +18,8 @@ Date Created
 
 from __future__ import annotations
 
+import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,11 +34,17 @@ from soxspipe.commonutils.phase3_rectified_files import (
     discard_rectified_files,
     stage_rectified_files,
 )
-from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, preview_file_name
+from soxspipe.commonutils.spectrum_names import (
+    FAILED_SUFFIX,
+    PHASE3_STEM_SUFFIX,
+    ancillary_file_names,
+    failed_file_name,
+    preview_file_name,
+)
+from soxspipe.commonutils.workspace_paths import path_within
 
 if TYPE_CHECKING:
-    import logging
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from astropy.io.fits import Header
 
@@ -48,6 +57,10 @@ PROVENANCE_CARD = "PROV1"
 JOINED_ARM_COUNT = 2
 # THE PREVIEW IS ASSON1, SO THE COPIED 2D FILES ARE LINKED FROM ASSON2 ON
 FIRST_RECTIFIED_INDEX = 2
+
+
+class Phase3RenameError(ValueError):
+    """*the files of a failed Phase 3 product cannot be renamed: one is a symbolic link, or a new name is taken*"""
 
 
 class Phase3CollisionError(ValueError):
@@ -212,30 +225,142 @@ def failures_of(productPath: str | Path, armPaths: Sequence[str | Path]) -> list
     return [f"[{finding.check}] {finding.message}" for finding in findings if finding.severity == FAILURE]
 
 
-def reject_failed_product(productPath: str | Path) -> Path:
-    """*rename a failing product ``_FAILED`` and delete its preview*
+def _check_folder_has_no_links(folder: Path, owners: Iterable[Path]) -> None:
+    """*raise ``Phase3RenameError`` unless the folder lies below an owner folder with no symbolic link on the way*
 
-    A failed product gets no preview, and its ``ASSON1`` card is not followed.
+    The owner folders themselves may be links: the ``reduced`` folder of a workspace is a link to that of its session.
+    The folder is followed from the owner down by its own name, so a link between the owner and the product folder, or
+    the product folder itself, is found. The resolved folder must also lie below an owner (``path_within``). The folder
+    is used as it is given: it must be absolute and have no ``..`` part, because the caller works on the same path.
+
+    **Raises:**
+
+    - ``Phase3RenameError`` -- if the folder is below no owner, resolves outside the owners, or has a link below its
+      owner. Nothing has been changed
+    """
+    owners = [Path(os.path.abspath(owner)) for owner in owners]
+    owner = next((owner for owner in owners if folder.is_relative_to(owner)), None)
+    if owner is None or path_within(folder, owners) is None:
+        raise Phase3RenameError(
+            f"The folder {str(folder)!r} does not lie below a reduced folder of the workspace, so the failed product "
+            "is not renamed."
+        )
+    for parent in [folder, *folder.parents]:
+        if parent == owner:
+            break
+        if parent.is_symlink():
+            raise Phase3RenameError(
+                f"The folder {str(parent)!r} is a symbolic link, so the failed product is not renamed."
+            )
+
+
+def _rename_pairs(path: Path) -> tuple[list[tuple[Path, Path]], list[Path]]:
+    """*pair each file of a failed product with its new name, and list the preview that is to be deleted*
+
+    **Raises:**
+
+    - ``Phase3RenameError`` -- if a file is a symbolic link, or a new name is already taken. Nothing has been changed
+    """
+    stem = path.stem
+    previewName = preview_file_name(stem)
+    names = ancillary_file_names(stem, os.listdir(path.parent))
+    pairs = [(path.with_name(name), path.with_name(failed_file_name(name))) for name in names if name != previewName]
+    pairs.append((path, path.with_name(failed_file_name(path.name))))
+    previews = [path.with_name(name) for name in names if name == previewName]
+    for source in [source for source, _ in pairs] + previews:
+        if source.is_symlink():
+            raise Phase3RenameError(
+                f"The file {source.name!r} is a symbolic link, so the failed product {path.name!r} is not renamed."
+            )
+    for _, target in pairs:
+        if target.exists() or target.is_symlink():
+            raise Phase3RenameError(
+                f"The file {target.name!r} already exists, so the failed product {path.name!r} is not renamed. "
+                "Remove the files of the earlier failure first."
+            )
+    return pairs, previews
+
+
+def _rename_all(pairs: list[tuple[Path, Path]]) -> None:
+    """*rename each file, and put back the ones already renamed when a rename fails*
+
+    **Raises:**
+
+    - ``OSError`` -- the one that stopped the rename, after the files renamed before it were put back. A file that
+      cannot be put back is named in a note of the error
+    """
+    done: list[tuple[Path, Path]] = []
+    try:
+        for source, target in pairs:
+            source.rename(target)
+            done.append((source, target))
+    except OSError as error:
+        for source, target in reversed(done):
+            try:
+                target.rename(source)
+            except OSError:
+                error.add_note(f"The file {target.name!r} could not be put back as {source.name!r}.")
+        raise
+
+
+def reject_failed_product(
+    productPath: str | Path, owners: Iterable[str | Path], log: logging.Logger | None = None
+) -> Path:
+    """*rename a failing product and its ancillary files ``_FAILED``, and delete its preview*
+
+    The rename is a plain file rename. No file is opened and no header is rewritten, so a renamed file keeps its
+    ``ORIGFILE``, ``ASSON`` and ``ASSOM`` cards. The ancillary files are the ones ``ancillary_file_names`` picks from
+    the product's folder, so the 2D spectra are covered. Every file takes the stem ``<ph3 stem>_FAILED``, such as
+    ``<ph3 stem>_FAILED_2D.fits`` (see ``failed_file_name``). A failed product gets no preview: the preview is deleted
+    after the other files are renamed, and its ``ASSON1`` card is not followed.
+
+    The rename is checked before it starts: no file is changed when one of them is a symbolic link or when a new name
+    is already taken (by the files of an earlier failure, for instance). When a rename fails halfway, the files already
+    renamed are put back and the ``OSError`` is raised.
 
     **Key Arguments:**
 
     - ``productPath`` -- the path of the written ``_ph3.fits`` product
+    - ``owners`` -- the ``reduced`` folders of the workspace (see ``join_product_rows.reduced_folders``). The product
+      folder must lie below one of them with no symbolic link between
+    - ``log`` -- the logger that names a preview that cannot be deleted. Default *None*, the logger of this module
 
     **Return:**
 
-    - ``rejected`` -- the path of the ``_ph3_FAILED.fits`` file
+    - ``rejected`` -- the path of the ``_ph3_FAILED.fits`` file. A preview that cannot be deleted is a warning and does
+      not change it
+
+    **Raises:**
+
+    - ``ValueError`` -- if the file is not a ``_ph3`` product, or is one that is already ``_FAILED``. Nothing is renamed
+    - ``Phase3RenameError`` -- if the path has a ``..`` part, a file or the product folder is a symbolic link, the
+      folder is outside ``owners``, or a new name is taken. Nothing is renamed
+    - ``OSError`` -- if a rename fails. The files renamed before it are put back
 
     **Usage:**
 
     ```python
-    rejected = reject_failed_product(path)
+    rejected = reject_failed_product(path, reduced_folders(rootDir, session))
     ```
     """
     path = Path(productPath)
     stem = path.stem
     if stem.endswith(FAILED_SUFFIX) or not stem.endswith(PHASE3_STEM_SUFFIX):
         raise ValueError(f"The file {path.name!r} is not a Phase 3 product that can be renamed {FAILED_SUFFIX}.")
-    rejected = path.with_name(f"{stem}{FAILED_SUFFIX}{path.suffix}")
-    path.replace(rejected)
-    path.with_name(preview_file_name(stem)).unlink(missing_ok=True)
-    return rejected
+    if ".." in path.parts:
+        raise Phase3RenameError(
+            f"The path {str(path)!r} has a '..' part, which can lead out of the workspace behind a symbolic link, so "
+            "the failed product is not renamed."
+        )
+    path = path.absolute()
+    _check_folder_has_no_links(path.parent, [Path(owner) for owner in owners])
+    pairs, previews = _rename_pairs(path)
+    _rename_all(pairs)
+    for preview in previews:
+        try:
+            preview.unlink(missing_ok=True)
+        except OSError as error:
+            (log or logging.getLogger(__name__)).warning(
+                f"The preview {preview.name} of the failed product {path.name} could not be deleted: {error}"
+            )
+    return pairs[-1][1]
