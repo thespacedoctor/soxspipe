@@ -182,6 +182,10 @@ class _RecordingCursor:
     def execute(self, sqlQuery: str, params: tuple[Any, ...] | None = None) -> None:
         self.executedQueries.append((sqlQuery, params))
 
+    def executemany(self, sqlQuery: str, rows: list[tuple[Any, ...]]) -> None:
+        for params in rows:
+            self.execute(sqlQuery, params)
+
     def close(self) -> None:
         return None
 
@@ -255,7 +259,8 @@ def test_clean_up_binds_an_injection_shaped_sof_name_as_a_parameter(
     recipe.clean_up(forceFail=False)
 
     # ASSERT
-    assert len(conn.executedQueries) == 3
+    # THE RECOVERY ROW (CREATE, INSERT), THE PASS, THE MARKER DELETE (CREATE, DELETE)
+    assert len(conn.executedQueries) == 5
     for sqlQuery, params in conn.executedQueries:
         assert hostileSofName not in sqlQuery
         assert params is None or f"{hostileSofName}.sof" in params

@@ -1,6 +1,6 @@
 # Data Organiser
 
-The data organiser (DO) is the backbone of the pipeline. It is required to sort and prepare data within a workspace, predict which products will be produced during data reduction, write out all of the [set-of-files (SOF)](../utils/set_of_files.md) files required by each of the soxspipe recipes and keep track of all data-products generated during the reduction cascade. The DO also provides functionality to rewrite SOF files on the fly if a recipe fails to produce a product required by a future recipe (e.g. a master flat frame), switching out the failed product for the next-best product (e.g. the next master flat frame generated closest in time to the recipe data). Finally, on subsequent executions of the pipeline, the organiser prevents data from being re-reduced if the products already exist (unless the user chooses to override this feature).
+The data organiser (DO) is the backbone of the pipeline. It is required to sort and prepare data within a workspace, predict which products will be produced during data reduction, write out all of the [set-of-files (SOF)](../utils/set_of_files.md) files required by each of the soxspipe recipes and keep track of all data-products generated during the reduction cascade. The DO also provides functionality to rewrite SOF files on the fly if a recipe fails its QC and so does not produce a product required by a future recipe (e.g. a master flat frame), switching out the failed product for the next-best product (e.g. the next master flat frame generated closest in time to the recipe data). A recipe that was cut off before it recorded a QC result is not a failure of this kind: the SOFs that need it wait for it. See [Failed and interrupted calibrations](#failed-and-interrupted-calibrations). Finally, on subsequent executions of the pipeline, the organiser prevents data from being re-reduced if the products already exist (unless the user chooses to override this feature).
 
 The algorithm the DO uses to prepare a workspace is shown in {numref}`data_organiser_util`.
 
@@ -134,6 +134,25 @@ An upstream product is a candidate for a SOF only when all of these are true:
 A blank value never matches. For example, a SOF with no slit value matches no upstream product under a rule that compares slits.
 
 The DO ranks the candidates by the distance between their `mjd-obs` and the `mjd-obs` of the SOF, nearest first, and keeps the number set for the type. The `mdark` type ranks by exposure time first. If two candidates are at the same distance, the DO keeps the one with the earlier upstream `mjd-obs`. If those are equal too, it keeps the one that comes first by `filepath`. Earlier versions broke these ties in no fixed order.
+
+#### Failed and interrupted calibrations
+
+A calibration that failed its QC is left out of the ranking. The SOFs that needed it use the next nearest calibration instead.
+
+A calibration that was interrupted has no QC result yet. Its status is `fail` and the recipe run was killed or cancelled before it recorded a verdict (see `reduce all`, which rebuilds it). The DO does not use the next nearest calibration in its place. It keeps the interrupted calibration in the match with status `fail`, and every SOF that would use it stays incomplete and waits. The SOF is built from the calibration after the calibration is rebuilt and passes. A status of `fail` next to a stale interrupted marker on a passing product has no effect.
+
+Two cases of this rule are easy to miss.
+
+- An optional calibration (the NIR `mdark`) is not needed by a SOF. If it is interrupted, the SOF still waits for it, because the SOF would use it once it passes. The `reduce all` report names the optional calibration too.
+- A type that keeps the two nearest products (`mflat` and `spat_solution`) waits when either product is interrupted. This is true when the nearest product passes.
+
+The `reduce all` report names the SOF that a set waits for, for example `spatial solution (interrupted, waiting for <sof>)`.
+
+When a calibration that failed its QC passes later, for example after you change a setting and run it again, the DO builds again every SOF that was built without it and now matches it. It also builds again every SOF made from their products, deletes the old products, and prints one line for each SOF that gives the SOF name, the calibration that passes and the calibrations the SOF uses now. This happens only when a recipe goes from `fail` to `pass`. A new calibration that arrives later, and is nearer in time to a SOF that is already built, does not rebuild it.
+
+The recipe writes a row to the `recovered_pending` table of `soxspipe.db` when it passes after a failure. The DO deletes the row in the same database transaction that queues the dependents. If the process stops between the pass and the rebuild, the next SOF build finishes the rebuild. If the rebuild fails part way, the transaction is rolled back and the row stays. A dependent that failed its QC on the fallback is rebuilt. A dependent that is running now, or that was cut off, has an interrupted marker and is not reset. The DO prints a warning for it, and the row stays so that a later SOF build tries again.
+
+The DO cannot find a SOF in two cases. It does not rebuild a SOF that has no raw frames in the SOF map, and it prints a warning for it. A SOF that older versions of soxspipe dropped from the SOF map is not detected, because the map holds no record of what it used.
 
 #### Rules for each type
 

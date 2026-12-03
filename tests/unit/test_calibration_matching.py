@@ -512,3 +512,81 @@ def test_sql_like_folds_case_only_for_ascii_letters_as_sqlite_does():
 
     # ASSERT
     assert matched == [True, False, False, False]
+
+
+def _statuses(matches):
+    return matches[["file", "upstream_status"]].values.tolist()
+
+
+def test_an_interrupted_upstream_product_is_matched_as_a_failed_row_so_its_dependents_wait():
+    # ARRANGE
+    upstream = pd.DataFrame([product("bias-near", "mbias", 104.9, status="fail"), product("bias-far", "mbias", 90.0)])
+    downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
+
+    # ACT
+    matches = match_calibrations(
+        upstream, downstream, CALIBRATION_RULES["mbias"], interruptedSofs=frozenset({"bias-near.sof"})
+    )
+
+    # ASSERT
+    assert _statuses(matches) == [["bias-near", "fail"]]
+
+
+def test_an_upstream_product_that_failed_its_qc_is_still_passed_over_for_the_next_nearest():
+    # ARRANGE
+    upstream = pd.DataFrame([product("bias-near", "mbias", 104.9, status="fail"), product("bias-far", "mbias", 90.0)])
+    downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+
+    # ASSERT
+    assert _statuses(matches) == [["bias-far", "pass"]]
+
+
+def test_an_interrupted_sof_whose_status_is_not_fail_does_not_block_the_match():
+    # ARRANGE
+    upstream = pd.DataFrame([product("bias-near", "mbias", 104.9, status="pass"), product("bias-far", "mbias", 90.0)])
+    downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
+
+    # ACT
+    matches = match_calibrations(
+        upstream, downstream, CALIBRATION_RULES["mbias"], interruptedSofs=frozenset({"bias-near.sof"})
+    )
+
+    # ASSERT
+    assert _statuses(matches) == [["bias-near", "pass"]]
+
+
+def test_an_interrupted_product_beyond_the_nearest_matches_does_not_block_the_match():
+    # ARRANGE
+    upstream = pd.DataFrame([product("bias-near", "mbias", 104.9), product("bias-far", "mbias", 90.0, status="fail")])
+    downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
+
+    # ACT
+    matches = match_calibrations(
+        upstream, downstream, CALIBRATION_RULES["mbias"], interruptedSofs=frozenset({"bias-far.sof"})
+    )
+
+    # ASSERT
+    assert _statuses(matches) == [["bias-near", "pass"]]
+
+
+def test_an_interrupted_product_among_the_nearest_two_is_matched_beside_the_passing_one():
+    # ARRANGE
+    upstream = pd.DataFrame(
+        [
+            product("ssol-1", "spat_solution", 104.0, status="fail"),
+            product("ssol-2", "spat_solution", 100.0),
+            product("ssol-3", "spat_solution", 50.0),
+        ]
+    )
+    downstream = pd.DataFrame([downstream_sof("std.sof", "stare_std", 105.0)])
+
+    # ACT
+    matches = match_calibrations(
+        upstream, downstream, CALIBRATION_RULES["spat_solution"], interruptedSofs=frozenset({"ssol-1.sof"})
+    )
+
+    # ASSERT
+    assert _statuses(matches) == [["ssol-1", "fail"], ["ssol-2", "pass"]]

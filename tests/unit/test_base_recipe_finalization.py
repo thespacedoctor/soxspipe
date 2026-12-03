@@ -23,6 +23,13 @@ CLEAR_MARKER_STATEMENTS = [
     "delete from interrupted_runs where session_id = ? and sof = ?",
 ]
 
+# A RECIPE THAT PASSES AFTER A FAILURE RECORDS ITS RECOVERY BEFORE THE PASS, SO A KILL IN BETWEEN LOSES NOTHING
+RECORD_RECOVERY_STATEMENTS = [
+    "create table if not exists recovered_pending (session_id text not null, sof text not null, "
+    "primary key (session_id, sof))",
+    "insert or ignore into recovered_pending (session_id, sof) values (?, ?)",
+]
+
 
 @dataclass
 class RecordingCursor:
@@ -36,6 +43,11 @@ class RecordingCursor:
         """Record an executed database statement and its bound parameters."""
         self.statements.append(statement)
         self.params.append(params)
+
+    def executemany(self, statement: str, rows: list[tuple[Any, ...]]) -> None:
+        """Record one executed statement for each row of bound parameters."""
+        for params in rows:
+            self.execute(statement, params)
 
     def close(self) -> None:
         """Mark the cursor closed."""
@@ -76,16 +88,21 @@ def _recipe(*, log: Any, tmp_path: Path, qc: pd.DataFrame, status: str) -> base_
     return recipe
 
 
-def _patch_organiser(monkeypatch: pytest.MonkeyPatch) -> list[bool | None]:
-    """Replace the data organiser with a stub and return the list of refresh requests it receives."""
+def _patch_organiser(monkeypatch: pytest.MonkeyPatch, recovered: list[object] | None = None) -> list[bool | None]:
+    """Replace the data organiser with a stub and return the list of refresh requests it receives.
+
+    The ``recoveredSofs`` of each refresh are appended to ``recovered`` when it is given.
+    """
     refreshes: list[bool | None] = []
 
     class RecordingOrganiser:
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def session_refresh(self, *, failure: bool | None = True) -> None:
+        def session_refresh(self, *, failure: bool | None = True, recoveredSofs: object = ()) -> None:
             refreshes.append(failure)
+            if recovered is not None:
+                recovered.append(recoveredSofs)
 
         def close(self) -> None:
             pass
@@ -137,10 +154,17 @@ def test_clean_up_marks_successful_recipe_complete_and_removes_intermediates(
 
     assert result is None
     assert connection.statements == [
+        *RECORD_RECOVERY_STATEMENTS,
         "update product_frames set status_20240102 = 'pass' where sof = ?",
         *CLEAR_MARKER_STATEMENTS,
     ]
-    assert connection.params == [("synthetic.sof",), None, ("20240102", "synthetic.sof")]
+    assert connection.params == [
+        None,
+        ("20240102", "synthetic.sof"),
+        ("synthetic.sof",),
+        None,
+        ("20240102", "synthetic.sof"),
+    ]
     assert connection.cursors[0].wasClosed
     assert connection.wasClosed
     assert not Path(recipe.outDir).exists()
@@ -168,10 +192,53 @@ def test_clean_up_refreshes_session_once_when_an_unfinished_recipe_now_passes(
     recipe.clean_up()
 
     assert connection.statements == [
+        *RECORD_RECOVERY_STATEMENTS,
         "update product_frames set status_20240102 = 'pass' where sof = ?",
         *CLEAR_MARKER_STATEMENTS,
     ]
     assert refreshes == [False]
+
+
+def test_clean_up_names_its_own_sof_as_recovered_when_a_failed_recipe_now_passes(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refresh is told which SOF recovered, so the SOFs built without its products can be built again (DY-2513)."""
+    recipe = _recipe(
+        log=log,
+        tmp_path=tmp_path,
+        qc=pd.DataFrame({"qc_flag": ["pass"], "qc_name": ["RON"]}),
+        status="fail",
+    )
+    recipe.conn = RecordingConnection()
+    recovered: list[object] = []
+    _patch_organiser(monkeypatch, recovered)
+
+    recipe.clean_up()
+
+    assert recovered == [["synthetic.sof"]]
+
+
+def test_clean_up_names_no_recovered_sof_when_a_passing_recipe_fails(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A regression refresh recovers nothing."""
+    recipe = _recipe(
+        log=log,
+        tmp_path=tmp_path,
+        qc=pd.DataFrame({"qc_flag": ["fail"], "qc_name": ["TRACE RMS"]}),
+        status="pass",
+    )
+    recipe.conn = RecordingConnection()
+    recovered: list[object] = []
+    _patch_organiser(monkeypatch, recovered)
+
+    recipe.clean_up()
+
+    assert not any(recovered)
 
 
 @pytest.mark.parametrize("previousStatus", ["pass", None])
@@ -236,7 +303,7 @@ def test_clean_up_refreshes_session_when_failed_qc_reverses_passing_status(
         def __init__(self, **kwargs: object) -> None:
             organiserCalls.append(("init", kwargs))
 
-        def session_refresh(self, *, failure: bool) -> None:
+        def session_refresh(self, *, failure: bool, recoveredSofs: object = ()) -> None:
             organiserCalls.append(("session_refresh", failure))
 
         def close(self) -> None:
@@ -311,7 +378,7 @@ def test_clean_up_keeps_an_explicit_failure_reason_when_a_qc_also_fails(
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def session_refresh(self, *, failure: bool) -> None:
+        def session_refresh(self, *, failure: bool, recoveredSofs: object = ()) -> None:
             refreshes.append(failure)
 
         def close(self) -> None:

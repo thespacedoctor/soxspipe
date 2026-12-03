@@ -225,6 +225,7 @@ def test_prepare_refresh_removes_only_workspace_database_before_empty_inventory_
 def test_instrument_selection_normalises_xshooter_and_loads_sof_map(tmp_path, log) -> None:
     """Select the XSH configuration from the instrument stored in SQLite."""
     organiser = workspace_organiser(tmp_path, log=log)
+    organiser.sessionId = "base"
     organiser.conn = sqlite3.connect(":memory:")
     organiser.conn.execute("CREATE TABLE raw_frames (instrume TEXT)")
     organiser.conn.execute("INSERT INTO raw_frames VALUES ('XSHOOTER')")
@@ -241,6 +242,7 @@ def test_get_incomplete_raw_frames_set_loads_the_sof_map_lazily_like_the_reducer
     ever calling `prepare()` or `_select_instrument()` first. Before DY-266 that silently reported every
     missing calibration as `unknown`; it must now name the real one."""
     organiser = workspace_organiser(tmp_path, log=log)
+    organiser.sessionId = "base"
     organiser.conn = sqlite3.connect(":memory:")
     organiser.conn.execute("CREATE TABLE raw_frames (instrume TEXT)")
     organiser.conn.execute("INSERT INTO raw_frames VALUES ('SOXS')")
@@ -364,7 +366,7 @@ def test_session_refresh_rebuilds_the_active_session_inventory(tmp_path, log, mo
         lambda: (connection, False),
     )
     monkeypatch.setattr(organiser, "_select_instrument", lambda: calls.append("instrument"))
-    monkeypatch.setattr(organiser, "build_sof_files", lambda: calls.append("sofs"))
+    monkeypatch.setattr(organiser, "build_sof_files", lambda **kwargs: calls.append("sofs"))
 
     reset = organiser.session_refresh(silent=True, failure=failure)
 

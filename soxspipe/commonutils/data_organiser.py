@@ -17,6 +17,7 @@ import sqlite3
 import stat
 import sys
 import traceback
+from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -24,6 +25,7 @@ from typing import TYPE_CHECKING
 from fundamentals import tools
 
 from soxspipe.commonutils.calibration_matching import has_calibration_matches_table, refresh_calibration_matches
+from soxspipe.commonutils.calibration_recovery import requeue_fallback_dependents
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
 from soxspipe.commonutils.interrupted_run import (
@@ -53,9 +55,12 @@ from soxspipe.commonutils.missing_calibrations import (
     calibration_match_clause,
     describe_missing,
     find_missing_calibrations,
+    interrupted_reasons,
+    interrupted_waits,
     missing_reasons,
 )
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
+from soxspipe.commonutils.recovered_pending import prune_recovered_pending
 from soxspipe.commonutils.session_status_restore import (
     classify_session_sofs,
     format_session_summary,
@@ -731,6 +736,7 @@ class data_organiser:
         # AFTER THE RESTORE, SO A RESTORED ROW IS KEPT AND ONLY THE ROW OF A SOF THAT NO LONGER EXISTS GOES
         with closing(self.conn.cursor()) as c:
             prune_interrupted_runs(c)
+            prune_recovered_pending(c)
 
         if report:
             self._print_prepare_report(basename)
@@ -2406,8 +2412,15 @@ class data_organiser:
         self.log.debug("completed the ``_symlink_session_assets_to_workspace_root`` method")
         return
 
-    def session_refresh(self, silent=False, failure=True):
+    def session_refresh(self, silent=False, failure=True, recoveredSofs: Iterable[str] = ()):
         """*refresh a session's SOF files (needed if a recipe fails)*
+
+        **Key Arguments:**
+
+        - ``silent`` -- do not report that the workspace has no session
+        - ``failure`` -- *True* after a recipe failed, *False* after a failed recipe passed, *None* for a plain refresh
+        - ``recoveredSofs`` -- the SOF names that went from a failed run to a pass. A SOF built without one of their
+          products, because it failed when the SOF was built, is built again from it (see `calibration_recovery`)
 
         **Usage:**
 
@@ -2453,7 +2466,7 @@ class data_organiser:
 
         # SELECT INSTR
         self._select_instrument()
-        self.build_sof_files()
+        self.build_sof_files(recoveredSofs=recoveredSofs)
 
         if failure in [True, False]:
             sys.stdout.flush()
@@ -3205,6 +3218,8 @@ class data_organiser:
         missingBySof = find_missing_calibrations(self.conn, rawSets, getattr(self, "sofMapLookup", None))
 
         armIndex = self._INCOMPLETE_SET_DISPLAY_COLUMNS.index("eso seq arm")
+        missingTypes = {calibrationType for positions in missingBySof.values() for calibrationType in positions}
+        waits = interrupted_waits(self.conn, missingTypes, interrupted_sofs(self.conn, self.sessionId))
         groups = []
         for displayValues, group in rawSets.groupby(self._INCOMPLETE_SET_DISPLAY_COLUMNS, sort=False, dropna=False):
             mergedPositions = {}
@@ -3220,6 +3235,11 @@ class data_organiser:
                 if mergedPositions
                 else {}
             )
+            # A SET THAT WAITS FOR AN INTERRUPTED CALIBRATION IS NOT MISSING IT: SAY WHICH SOF IT WAITS FOR
+            reasons = {
+                **reasons,
+                **interrupted_reasons(waits, mergedPositions, group["sof"]),
+            }
             groups.append((displayValues, mergedPositions, reasons, matchContext))
 
         return groups
@@ -3556,7 +3576,7 @@ class data_organiser:
         if not has_calibration_matches_table(self.conn):
             raise OutdatedWorkspaceError()
 
-    def _calibration_completeness_select_query(self, recipe, arm, ttype, calType):
+    def _calibration_completeness_select_query(self, recipe, arm, ttype, calType, optionalCalTypes=()):
         """*build the `(sql, params)` pair that finds product SOFs whose calibration prerequisites are satisfied*
 
         `recipe`, `arm` and `ttype` come from the instrument's `sof_map.yaml`
@@ -3572,6 +3592,8 @@ class data_organiser:
         - ``arm`` -- the instrument arm to filter product SOFs by
         - ``ttype`` -- the raw `eso dpr type` this group was built from (adds an extra filter for `STD` types)
         - ``calType`` -- the list of calibration type names this recipe depends on. This is only ever called for a recipe that has at least one, so an empty list is not a supported input and produces invalid SQL (`AND ;`), matching the pre-refactor behaviour it replaces.
+        - ``optionalCalTypes`` -- the optional calibration type names of this recipe. A SOF does not need one, but it
+          waits when its match is an interrupted product (see `calibration_matching`)
 
         **Return:**
 
@@ -3580,7 +3602,8 @@ class data_organiser:
 
         **Raises:**
 
-        - ``UnsafeSqlIdentifierError`` -- if any entry in ``calType`` fails the safe-identifier grammar
+        - ``UnsafeSqlIdentifierError`` -- if any entry in ``calType`` or ``optionalCalTypes`` fails the safe-identifier
+          grammar
         """
         params = [recipe, arm]
 
@@ -3596,12 +3619,20 @@ class data_organiser:
             for calTable in calTables
         )
 
+        # THE MATCHER GIVES A SOF A `fail` ROW WHEN ITS NEAREST CALIBRATION IS INTERRUPTED, AND THE SOF WAITS FOR IT
+        optionalTables = [validate_sql_identifier(f"cal_{ct}", "calibration table name") for ct in optionalCalTypes]
+        notWaiting = "".join(
+            f" AND NOT EXISTS (SELECT 1 FROM {calTable} WHERE {calTable}.sof = p.sof "  # noqa: S608
+            f"AND {calTable}.upstream_status = 'fail')"
+            for calTable in [*calTables, *optionalTables]
+        )
+
         sqlQuery = f"""select sof from product_frames_plus as p
             WHERE complete < 1
             AND recipe = ?
             AND "eso seq arm" = ?
             {extraType}
-            AND {exists};"""  # noqa: S608
+            AND {exists}{notWaiting};"""  # noqa: S608
 
         return sqlQuery, tuple(params)
 
@@ -3661,7 +3692,35 @@ class data_organiser:
             f"where product_frames.complete = -1 and product_frames.sof={calTable}.sof;"
         )
 
-    def build_sof_files(self, rejoinLateFrames=False):  # noqa: PLR0915
+    def _requeue_recovered_dependents(self, recoveredSofs):
+        """*queue the SOFs built on a fallback for a calibration that has recovered, and pin their names*
+
+        A calibration that failed its QC made its dependents fall back to the next nearest one. Now that it passes,
+        they are built again from it. The recovered SOFs are ``recoveredSofs`` and the session's pending recoveries
+        (see `recovered_pending`).
+
+        **Key Arguments:**
+
+        - ``recoveredSofs`` -- the SOF names that went from a failed run to a pass
+
+        **Return:**
+
+        - ``(fallbackSofs, fallbackConsumers)`` -- the queued SOFs, and the SOFs built from them, each as SOF name to
+          (recipe, raw frame filepaths)
+        """
+        fallbackSofs, fallbackConsumers = requeue_fallback_dependents(
+            self.conn,
+            self.sessionId,
+            recoveredSofs,
+            self.rootDir,
+            _validate_owned_path,
+            self.log,
+        )
+        self.pinnedSofNames = {**self.pinnedSofNames, **fallbackSofs}
+        self.pinnedConsumerNames = {**self.pinnedConsumerNames, **fallbackConsumers}
+        return fallbackSofs, fallbackConsumers
+
+    def build_sof_files(self, rejoinLateFrames=False, recoveredSofs: Iterable[str] = ()):  # noqa: PLR0915
         """*scan the raw frame table to generate the listing of products that are expected to be created and then write out all of the needed SOF files*
 
         **Key Arguments:**
@@ -3671,6 +3730,8 @@ class data_organiser:
           added after its set was grouped rejoins that set, which is reset in this session to be reduced again.
           `prepare`, `session_create` and `session_switch` ask for this; `session_refresh` does not and groups only
           the frames that are in none of this session's sets
+        - ``recoveredSofs`` -- the SOF names that went from a failed run to a pass. The SOFs built on a fallback for
+          their products, and the SOFs built from those, are queued to be built again (DY-2513)
 
         **Usage:**
 
@@ -3692,12 +3753,18 @@ class data_organiser:
         c = self.conn.cursor()
         sqlQuery = f"update product_frames set status = {statusColumn};"  # noqa: S608
         c.execute(sqlQuery)
+        # THE CALIBRATIONS WHOSE LAST RUN WAS CUT OFF: THEIR DEPENDENTS WAIT FOR THEM INSTEAD OF FALLING BACK (DY-2513)
+        interruptedSofs = interrupted_sofs(self.conn, self.sessionId)
         sqlQuery = "update raw_frames set processed = 0 where processed < 0;"
         c.execute(sqlQuery)
         # A SOF IS MARKED -1 ONLY WITHIN ONE BUILD; A -1 LEFT BY AN INTERRUPTED BUILD WOULD OTHERWISE BE PROMOTED TO
         # COMPLETE WITHOUT ITS CALIBRATIONS BEING CHECKED
         sqlQuery = "update product_frames set complete = 0 where complete = -1;"
         c.execute(sqlQuery)
+
+        # THE MAP IS READ BEFORE THE LOOP BELOW DROPS THE SETS THAT USE A FAILED PRODUCT
+        sofMapTableName = validate_sql_identifier(f"sof_map_{self.sessionId}", "sof map table name")
+        fallbackSofs, fallbackConsumers = self._requeue_recovered_dependents(recoveredSofs)
 
         # CLEAN UP FAILED FILES
         # DELETE FROM
@@ -3713,7 +3780,6 @@ class data_organiser:
             sqlQuery = "update product_frames set complete = 0 where (status != 'fail' or status is null) and sof in (select distinct sof from  sof_map where filepath in (  select p.filepath from sof_map s, product_frames p where p.filepath=s.filepath and (p.status = 'fail' or p.complete < 1)));"
             c.execute(sqlQuery)
 
-        sofMapTableName = validate_sql_identifier(f"sof_map_{self.sessionId}", "sof map table name")
         sqlQueries = [
             "update raw_frames set processed = 0 where file in (select file from sof_map where sof in (select distinct sof from  sof_map where filepath in (  select p.filepath from sof_map s, product_frames p where p.filepath=s.filepath and (p.status = 'fail' or p.complete < 1))));",
             "update raw_frame_sets set complete = 0 where sof in (select distinct sof from  sof_map where filepath in (  select p.filepath from sof_map s, product_frames p where p.filepath=s.filepath and (p.status = 'fail' or p.complete < 1)));",
@@ -3781,7 +3847,9 @@ class data_organiser:
 
         # A FRAME ADDED AFTER ITS SET WAS GROUPED REJOINS THAT SET, WHICH IS THEN GROUPED AND REDUCED AGAIN
         rejoined, consumers = self._rejoin_late_frames(sofMapTableName, mapSnapshot) if rejoinLateFrames else ({}, {})
-        compromisedSofs = compromisedSofs + sorted(rejoined) + sorted(consumers)
+        compromisedSofs = (
+            compromisedSofs + sorted(rejoined) + sorted(consumers) + sorted(fallbackSofs) + sorted(fallbackConsumers)
+        )
 
         sofNamePins = {**self.pinnedSofNames, **self.pinnedConsumerNames}
         regroupedSofs = set()
@@ -3849,9 +3917,15 @@ class data_organiser:
                         for arm, calType in calibrationTypes.items():
                             optionalTypes = list(optionalCalibrationTypes.get(arm, []))
                             # MATCH THIS RECIPE'S INCOMPLETE SOFS ON THIS ARM AGAINST THE CURRENT UPSTREAM PRODUCTS
-                            refresh_calibration_matches(self.conn, [*calType, *optionalTypes], recipe=recipe, arm=arm)
+                            refresh_calibration_matches(
+                                self.conn,
+                                [*calType, *optionalTypes],
+                                recipe=recipe,
+                                arm=arm,
+                                interruptedSofs=interruptedSofs,
+                            )
                             sqlQuery, sqlParams = self._calibration_completeness_select_query(
-                                recipe, arm, ttype, calType
+                                recipe, arm, ttype, calType, optionalTypes
                             )
 
                             containerSofs = pd.read_sql(sqlQuery, con=self.conn, params=sqlParams)["sof"].tolist()
@@ -3878,7 +3952,7 @@ class data_organiser:
             c.execute(sqlQuery)
 
         # THE LOOP REFRESHED ONLY THE SOFS IT CHECKED; LEAVE THE `cal_<type>` VIEWS MATCHING THE FINAL STATE
-        refresh_calibration_matches(self.conn)
+        refresh_calibration_matches(self.conn, interruptedSofs=interruptedSofs)
 
         self.conn.commit()
         c.close()

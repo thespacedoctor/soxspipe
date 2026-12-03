@@ -23,7 +23,11 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from soxspipe.commonutils.late_frame_rejoin import MAX_BOUND_VALUES
+from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
+
 PASSING_STATUS = "pass"
+FAILED_STATUS = "fail"
 NIR_ARM = "NIR"
 
 # THE `product_frames` COLUMNS THE MATCHER READS, FOR BOTH UPSTREAM PRODUCTS AND DOWNSTREAM SOFS
@@ -54,6 +58,12 @@ class CalibrationRule:
     Every rule also requires the same arm, an upstream `recipe_order` lower than the downstream one, an upstream
     product with `complete = 1` and status `pass` or NULL, and a downstream SOF with `complete < 1`. As in SQL, a
     NULL value never matches anything.
+
+    An upstream product that is interrupted (status `fail` and its SOF is in the `interruptedSofs` the caller
+    gives, see `interrupted_run`) has no verdict yet, so it is never passed over. It takes part in the ranking
+    and is matched with its status `fail`. A downstream SOF with a `fail` match waits for it, instead of falling
+    back to the next nearest product. A product that failed its QC is left out of the ranking, so its dependents
+    fall back as before.
 
     **Key Arguments:**
 
@@ -149,6 +159,25 @@ CALIBRATION_RULES = {
     )
 }
 
+
+@dataclass(frozen=True)
+class FallbackUse:
+    """*a complete SOF that was built without a calibration it now matches*
+
+    **Key Arguments:**
+
+    - ``sof`` -- the SOF name
+    - ``calType`` -- the calibration type of the match
+    - ``recovered`` -- the file names of the recovered products the SOF did not use
+    - ``nowUses`` -- the file names of every product the SOF matches now for this type
+    """
+
+    sof: str
+    calType: str
+    recovered: tuple[str, ...]
+    nowUses: tuple[str, ...]
+
+
 MATCH_COLUMNS = [
     "sof",
     "file",
@@ -165,7 +194,7 @@ MATCH_COLUMNS = [
 ]
 
 
-def match_calibrations(upstream, downstream, rule):
+def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset()):
     """*pair each incomplete downstream SOF with its nearest upstream products under one rule*
 
     **Key Arguments:**
@@ -173,13 +202,16 @@ def match_calibrations(upstream, downstream, rule):
     - ``upstream`` -- `product_frames` rows that may serve as the calibration (not modified)
     - ``downstream`` -- one row per SOF, as `z_unique_product_sof_files` gives it (not modified)
     - ``rule`` -- the `CalibrationRule` to apply
+    - ``interruptedSofs`` -- the SOF names whose last run was cut off before it recorded a verdict (see
+      `interrupted_run.interrupted_sofs`). An upstream product of one of them with status `fail` is matched, not
+      passed over
 
     **Return:**
 
     - ``matches`` -- dataframe with `MATCH_COLUMNS`, one row per matched upstream product. Ties at equal
       distance are broken by upstream `mjd-obs`, then `filepath`
     """
-    upstream = _eligible_upstream(upstream, rule)
+    upstream = _eligible_upstream(upstream, rule, interruptedSofs)
     downstream = _eligible_downstream(downstream, rule)
     if upstream.empty or downstream.empty:
         return pd.DataFrame(columns=MATCH_COLUMNS)
@@ -201,12 +233,13 @@ def match_calibrations(upstream, downstream, rule):
     return _post_filter(matches, rule)
 
 
-def _eligible_upstream(upstream, rule):
-    """*keep the upstream products the rule can ever use*"""
+def _eligible_upstream(upstream, rule, interruptedSofs):
+    """*keep the upstream products the rule can ever use: the passing and untested ones, and the interrupted ones*"""
+    isInterrupted = (upstream["status"] == FAILED_STATUS) & upstream["sof"].isin(interruptedSofs)
     keep = (
         upstream["recipe"].isin(rule.upstreamRecipes)
         & (upstream["complete"] == 1)
-        & (upstream["status"].isna() | (upstream["status"] == PASSING_STATUS))
+        & (upstream["status"].isna() | (upstream["status"] == PASSING_STATUS) | isInterrupted)
         & upstream["mjd-obs"].notna()
     )
     if rule.upstreamArms is not None:
@@ -342,7 +375,7 @@ def sql_like(series, pattern):
     return series.map(lambda value: isinstance(value, str) and compiled.fullmatch(value) is not None).astype(bool)
 
 
-def refresh_calibration_matches(conn, calTypes=None, *, recipe=None, arm=None):
+def refresh_calibration_matches(conn, calTypes=None, *, recipe=None, arm=None, interruptedSofs=frozenset()):
     """*recompute the `calibration_matches` rows that the `cal_<type>` views read*
 
     The rows for each type are replaced in one savepoint, so a reader never sees a half-written type. On a
@@ -354,6 +387,8 @@ def refresh_calibration_matches(conn, calTypes=None, *, recipe=None, arm=None):
     - ``calTypes`` -- the calibration types to refresh, or one type name; all of `CALIBRATION_RULES` when `None`
     - ``recipe``, ``arm`` -- give both to refresh only the downstream SOFs of this recipe on this arm; rows for
       every other SOF are left as they are
+    - ``interruptedSofs`` -- the SOF names whose last run was cut off before it recorded a verdict. Their `fail`
+      products are matched, so a SOF that would use one waits for it (see `match_calibrations`)
 
     **Raises:**
 
@@ -373,7 +408,7 @@ def refresh_calibration_matches(conn, calTypes=None, *, recipe=None, arm=None):
 
     downstream = _read_downstream(conn, recipe, arm)
     matchesByType = {
-        calType: match_calibrations(_read_upstream(conn, CALIBRATION_RULES[calType]), downstream, rule)
+        calType: match_calibrations(_read_upstream(conn, rule), downstream, rule, interruptedSofs)
         for calType, rule in ((calType, CALIBRATION_RULES[calType]) for calType in calTypes)
     }
     _replace_matches(conn, matchesByType, recipe, arm)
@@ -425,6 +460,77 @@ def _replace_matches(conn, matchesByType, recipe, arm):
             conn.execute("RELEASE refresh_calibration_matches")
         raise
     conn.execute("RELEASE refresh_calibration_matches")
+
+
+def _read_recovered_recipes(conn, filepaths):
+    """*the set of recipes that made the products in ``filepaths``, read in batches the database can bind*"""
+    recipes = set()
+    for start in range(0, len(filepaths), MAX_BOUND_VALUES):
+        chunk = filepaths[start : start + MAX_BOUND_VALUES]
+        placeholders = ", ".join("?" for _ in chunk)
+        # THE PLACEHOLDERS ARE LITERAL `?` MARKS; THE VALUES ARE BOUND
+        sqlQuery = f"SELECT DISTINCT recipe FROM product_frames WHERE filepath IN ({placeholders})"  # noqa: S608
+        recipes.update(row[0] for row in conn.execute(sqlQuery, tuple(chunk)))
+    return recipes
+
+
+def _read_listed_filepaths(conn, sofMapTable, sofs):
+    """*the filepaths that each of ``sofs`` lists in the SOF map, read in batches the database can bind*"""
+    listed = {}
+    for start in range(0, len(sofs), MAX_BOUND_VALUES):
+        chunk = sofs[start : start + MAX_BOUND_VALUES]
+        placeholders = ", ".join("?" for _ in chunk)
+        # THE TABLE NAME IS VALIDATED BY THE CALLER AND THE PLACEHOLDERS ARE LITERAL `?` MARKS; THE VALUES ARE BOUND
+        sqlQuery = (
+            f"SELECT sof, filepath FROM {sofMapTable} "  # noqa: S608
+            f"WHERE filepath IS NOT NULL AND sof IN ({placeholders})"
+        )
+        for sof, filepath in conn.execute(sqlQuery, tuple(chunk)):
+            listed.setdefault(sof, set()).add(filepath)
+    return listed
+
+
+def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedSofs=frozenset()):
+    """*find the complete SOFs that were built without a calibration that has now recovered*
+
+    A SOF is built without a calibration when that calibration did not pass at the time (it failed its QC, and the
+    matcher fell back to the next nearest one). Once the calibration passes, the nearest-products match of the SOF
+    holds it again. A SOF counts when one of the recovered products is in its match now and is not in its SOF map
+    rows. The match is run for the complete SOFs of the session as it would be for incomplete ones.
+
+    **Key Arguments:**
+
+    - ``conn`` -- the open SQLite connection to a workspace `soxspipe.db`
+    - ``sofMapTable`` -- the current session's validated `sof_map_<id>` table
+    - ``recoveredFilepaths`` -- the `filepath` of every product of the SOFs that recovered
+    - ``interruptedSofs`` -- the SOFs of the session whose last run was cut off (see `match_calibrations`)
+
+    **Return:**
+
+    - ``uses`` -- one `FallbackUse` for each SOF and calibration type, sorted by SOF and type
+    """
+    sofMapTable = validate_sql_identifier(sofMapTable, "sof map table name")
+    recoveredFilepaths = set(recoveredFilepaths)
+    if not recoveredFilepaths:
+        return []
+    recoveredRecipes = _read_recovered_recipes(conn, sorted(recoveredFilepaths))
+    sqlQuery = (
+        f"SELECT {_SELECT_COLUMNS} FROM z_unique_product_sof_files "  # noqa: S608
+        f"WHERE complete = 1 AND sof IN (SELECT DISTINCT sof FROM {sofMapTable} WHERE sof IS NOT NULL)"
+    )
+    downstream = pd.read_sql(sqlQuery, con=conn).assign(complete=0)
+
+    uses = []
+    for calType, rule in CALIBRATION_RULES.items():
+        if not set(rule.upstreamRecipes) & recoveredRecipes:
+            continue
+        matches = match_calibrations(_read_upstream(conn, rule), downstream, rule, interruptedSofs)
+        listed = _read_listed_filepaths(conn, sofMapTable, sorted(matches["sof"].unique()))
+        for sof, group in matches.groupby("sof"):
+            unused = group["filepath"].isin(recoveredFilepaths) & ~group["filepath"].isin(listed.get(sof, set()))
+            if unused.any():
+                uses.append(FallbackUse(sof, calType, tuple(group.loc[unused, "file"]), tuple(group["file"])))
+    return sorted(uses, key=lambda use: (use.sof, use.calType))
 
 
 def has_calibration_matches_table(conn):

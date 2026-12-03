@@ -21,6 +21,7 @@ from soxspipe.commonutils.late_frame_rejoin import (
     partition_labels,
     pin_rejoined_sof_names,
     read_set_members,
+    reset_rejoined_sofs,
     session_map_tables,
     stale_product_paths,
 )
@@ -601,3 +602,60 @@ def test_a_rejoin_removes_the_failed_set_of_a_joined_product_and_the_next_failur
     rejected = reject_failed_product(folder / f"{PH3_STEM}.fits", [root / "reduced"])
     assert rejected.name == f"{PH3_STEM}_FAILED.fits"
     assert {path.name for path in folder.iterdir()} == FAILED_JOINED_NAMES
+
+
+def _workspace_with_two_set_rows(tmp_path: Path) -> sqlite3.Connection:
+    """Return a connection holding two complete SOFs, each with one `raw_frame_sets` row, in one session."""
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE raw_frames (filepath TEXT, processed INT)")
+    connection.execute(
+        "CREATE TABLE product_frames (sof TEXT, file TEXT, filepath TEXT, complete INT, set_first_file TEXT, "
+        "status TEXT, status_test TEXT)"
+    )
+    connection.execute("CREATE TABLE sof_map_test (sof TEXT, filepath TEXT)")
+    connection.execute("CREATE TABLE raw_frame_sets (sof TEXT, complete INT)")
+    for sof in (ROOT_SOF, UNRELATED_SOF):
+        connection.execute("INSERT INTO raw_frames VALUES (?, 1)", (f"{sof}.raw",))
+        connection.execute(
+            "INSERT INTO product_frames VALUES (?, 'p.fits', ?, 1, 'first.fits', 'pass', 'pass')",
+            (sof, f"reduced/{sof}.fits"),
+        )
+        connection.execute("INSERT INTO sof_map_test VALUES (?, ?)", (sof, f"{sof}.raw"))
+        connection.execute("INSERT INTO raw_frame_sets VALUES (?, 1)", (sof,))
+    return connection
+
+
+def test_reset_with_keep_set_rows_marks_the_set_row_incomplete_and_leaves_the_other_sets_alone(tmp_path, log) -> None:
+    # ARRANGE
+    connection = _workspace_with_two_set_rows(tmp_path)
+    members = {ROOT_SOF: ("stare_std", frozenset({f"{ROOT_SOF}.raw"}))}
+
+    # ACT
+    reset_rejoined_sofs(connection, "sof_map_test", members, tmp_path, _validate_owned_path, log, keepSetRows=True)
+
+    # ASSERT
+    assert connection.execute("SELECT sof, complete FROM raw_frame_sets ORDER BY sof").fetchall() == [
+        (ROOT_SOF, 0),
+        (UNRELATED_SOF, 1),
+    ]
+    assert connection.execute("SELECT sof FROM sof_map_test").fetchall() == [(UNRELATED_SOF,)]
+    assert connection.execute(
+        "SELECT complete, set_first_file, status, status_test FROM product_frames WHERE sof = ?", (ROOT_SOF,)
+    ).fetchall() == [(0, None, None, None)]
+    assert connection.execute(
+        "SELECT processed FROM raw_frames WHERE filepath = ?", (f"{ROOT_SOF}.raw",)
+    ).fetchall() == [(0,)]
+    connection.close()
+
+
+def test_reset_without_keep_set_rows_deletes_the_set_row(tmp_path, log) -> None:
+    # ARRANGE
+    connection = _workspace_with_two_set_rows(tmp_path)
+    members = {ROOT_SOF: ("stare_std", frozenset({f"{ROOT_SOF}.raw"}))}
+
+    # ACT
+    reset_rejoined_sofs(connection, "sof_map_test", members, tmp_path, _validate_owned_path, log)
+
+    # ASSERT
+    assert connection.execute("SELECT sof FROM raw_frame_sets").fetchall() == [(UNRELATED_SOF,)]
+    connection.close()

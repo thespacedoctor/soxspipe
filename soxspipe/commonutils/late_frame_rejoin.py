@@ -291,12 +291,15 @@ def reset_rejoined_sofs(
     workspaceRoot: str | os.PathLike,
     validateOwnedPath: Callable[[Path, Path, str], Path],
     log: logging.Logger,
+    *,
+    keepSetRows: bool = False,
 ) -> list[Path]:
     """*queue rejoined SOFs, and the SOFs built from them, to be grouped and reduced again*
 
     Marks each SOF's products incomplete with this session's status and `set_first_file` cleared, frees its raw
     frames to be grouped again, and drops its rows from the SOF map and the raw frame sets. The `product_frames`
-    rows themselves are kept. Nothing is deleted from disk: the caller commits, then passes the returned paths to
+    rows themselves are kept. With ``keepSetRows`` the raw frame set rows stay, marked incomplete, so the SOF can
+    complete in the same SOF build. Nothing is deleted from disk: the caller commits, then passes the returned paths to
     `delete_stale_files`, so a failed commit never leaves a product deleted that the database still expects.
 
     **Key Arguments:**
@@ -307,6 +310,7 @@ def reset_rejoined_sofs(
     - ``workspaceRoot`` -- the workspace root; no file outside it is deleted
     - ``validateOwnedPath`` -- `data_organiser._validate_owned_path`, passed in to avoid a circular import
     - ``log`` -- logger
+    - ``keepSetRows`` -- keep the SOFs' rows in `raw_frame_sets`, with `complete` set to 0
 
     **Return:**
 
@@ -327,9 +331,18 @@ def reset_rejoined_sofs(
         )
     for chunk in _chunks(sofs):
         # TABLE NAME CANNOT BE BOUND; CHECKED BY validate_sql_identifier ABOVE
-        for table in (sofMapTable, "raw_frame_sets"):
+        connection.execute(
+            f"DELETE FROM {sofMapTable} WHERE sof IN ({_placeholders(len(chunk))});",  # noqa: S608
+            tuple(chunk),
+        )
+        if keepSetRows:
             connection.execute(
-                f"DELETE FROM {table} WHERE sof IN ({_placeholders(len(chunk))});",  # noqa: S608
+                f"UPDATE raw_frame_sets SET complete = 0 WHERE sof IN ({_placeholders(len(chunk))});",  # noqa: S608
+                tuple(chunk),
+            )
+        else:
+            connection.execute(
+                f"DELETE FROM raw_frame_sets WHERE sof IN ({_placeholders(len(chunk))});",  # noqa: S608
                 tuple(chunk),
             )
     return stale_product_paths(connection, sofs, workspaceRoot, validateOwnedPath, log)
