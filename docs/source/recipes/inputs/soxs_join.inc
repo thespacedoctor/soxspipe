@@ -6,7 +6,7 @@
 |:----|:----|:---|
 | FITS Table | Order-merged UV-VIS spectrum of the observation, from a stare, nod or offset recipe. The spectrum is in the first extension. | `SCI_SLIT_FLUX_VIS` |
 | FITS Table | Order-merged NIR spectrum of the observation, from a stare, nod or offset recipe. The spectrum is in the first extension. | `SCI_SLIT_FLUX_NIR` |
-| FITS Image | Rectified 2D spectra of each arm. The recipe does not read them from the SOF. It finds them through the `product_frames` table of the workspace database. | - |
+| FITS Image | Rectified 2D spectra of each arm. The SOF does not list them (see [The 2D files](#the-2d-files)). | - |
 
 :::
 
