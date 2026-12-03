@@ -57,8 +57,8 @@ def test_the_cut_sits_on_a_nir_bin_edge_within_half_a_bin_of_the_setting(joinSet
     # ASSERT: AN EDGE IS AN INTEGER NUMBER OF STEPS FROM THE GRID ORIGIN, PLUS A HALF
     edgePosition = np.log(joined.cutWavelengthNm / 1000.0) / (NIR_STEP_KMS / SPEED_OF_LIGHT_KMS) + 0.5
     assert edgePosition == pytest.approx(round(edgePosition), abs=1e-9)
-    halfBinNm = 822.0 * 0.5 * NIR_STEP_KMS / SPEED_OF_LIGHT_KMS
-    assert abs(joined.cutWavelengthNm - 822.0) <= halfBinNm * (1 + 1e-9)
+    halfBinNm = joinSettings.joinWavelengthNm * 0.5 * NIR_STEP_KMS / SPEED_OF_LIGHT_KMS
+    assert abs(joined.cutWavelengthNm - joinSettings.joinWavelengthNm) <= halfBinNm * (1 + 1e-9)
 
 
 def test_a_different_join_wavelength_moves_the_cut(joinSettings) -> None:
@@ -70,6 +70,21 @@ def test_a_different_join_wavelength_moves_the_cut(joinSettings) -> None:
 
     # ASSERT
     assert abs(joined.cutWavelengthNm - 840.0) < 0.1
+
+
+def test_the_scale_is_the_same_wherever_the_cut_is_inside_a_scale_window(joinSettings) -> None:
+    # ARRANGE: THE SHIPPED UPPER WINDOW CONTAINS THE SHIPPED CUT
+    vis, nir = _vis_arm(visFlux=100.0), _nir_arm(nirFlux=80.0)
+    upperLow, upperHigh = joinSettings.scaleWindowsNm[-1]
+    assert upperLow < joinSettings.joinWavelengthNm < upperHigh
+
+    # ACT
+    atShippedCut = join_spectra(vis, nir, joinSettings)
+    belowWindow = join_spectra(vis, nir, replace(joinSettings, joinWavelengthNm=upperLow - 5.0))
+
+    # ASSERT
+    assert atShippedCut.scale.value == pytest.approx(belowWindow.scale.value, rel=0, abs=0)
+    assert atShippedCut.scale.nirBinCount == belowWindow.scale.nirBinCount
 
 
 def test_the_joined_wavelengths_are_the_vis_bins_below_the_cut_then_the_nir_bins_above_it(joinSettings) -> None:
@@ -342,7 +357,7 @@ def test_an_arm_whose_wavelength_does_not_increase_fails_the_join(joinSettings) 
 
 def test_a_cut_that_leaves_an_arm_with_no_bin_fails_the_join(joinSettings) -> None:
     # ARRANGE: THE UV-VIS ARM STARTS ABOVE THE CUT
-    vis = arm_spectrum(calibrated_arm_spectrum(830.0, 900.0, VIS_STEP_KMS), "VIS", VIS_STEP_KMS, VIS_EXPOSURE_S)
+    vis = arm_spectrum(calibrated_arm_spectrum(860.0, 900.0, VIS_STEP_KMS), "VIS", VIS_STEP_KMS, VIS_EXPOSURE_S)
 
     # ACT / ASSERT
     with pytest.raises(JoinError, match="VIS"):

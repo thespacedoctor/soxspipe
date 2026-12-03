@@ -28,8 +28,8 @@ def test_the_shipped_soxs_defaults_give_the_cut_the_windows_and_the_limits_of_th
     join = read_join_settings(settings)
 
     # ASSERT
-    assert join.joinWavelengthNm == 822.0
-    assert join.scaleWindowsNm == ((795.0, 810.0), (835.0, 850.0))
+    assert join.joinWavelengthNm == 844.78
+    assert join.scaleWindowsNm == ((806.0, 810.0), (836.0, 846.0))
     assert join.acceptableScaleRange == (0.7, 1.3)
 
 
