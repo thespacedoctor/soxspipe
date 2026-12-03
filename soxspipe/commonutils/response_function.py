@@ -496,7 +496,9 @@ class response_function:
                 "factor 1.0."
             )
             ratios = unmeasured_join_ratios(self.orderJoins, "no ratio was measured on the standard")
-        self.orderLevels = levels_from_ratios(ratios, levelSettings.referenceOrder, self.log)
+        self.orderLevels = levels_from_ratios(
+            ratios, levelSettings.referenceOrder, self.log, skipJoins=levelSettings.skipJoins
+        )
         reductionDate = utcnow_string()
         for row in order_levels_qc_rows(self.orderLevels):
             self.qc = append_qc(
