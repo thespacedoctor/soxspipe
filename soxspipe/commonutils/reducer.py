@@ -1260,11 +1260,12 @@ def _watch_every_worker(executor):
     """*make the executor's manager thread watch every worker that the submissions spawned (DY-2515)*
 
     ``submit`` wakes the manager thread before it spawns a worker. When the manager runs first, it waits on the
-    workers that exist then, and a worker spawned after that is never watched. If that worker is killed, the pool
-    does not break until another worker returns a result, or the batch deadline passes. A wake-up after the last
-    submission makes the manager read the full worker list again.
+    workers that exist then, and a worker spawned after that is not in its current wait. If that worker is killed,
+    the pool does not break until another worker returns a result, or the batch deadline passes. A wake-up after the
+    last submission makes the manager read the full worker list again.
     """
-    # THE EXECUTOR HAS NO PUBLIC WAY TO WAKE ITS MANAGER THREAD, SO THIS USES ITS PRIVATE WAKE-UP OBJECT
+    # THE EXECUTOR HAS NO PUBLIC WAY TO WAKE ITS MANAGER THREAD, SO THIS USES ITS PRIVATE WAKE-UP OBJECT. IF A PYTHON
+    # RELEASE RENAMES IT, THIS DOES NOTHING AND THE LATE-SPAWN CRASH TEST IN THE SPAWN-POOL TESTS GOES RED
     wakeup = getattr(executor, "_executor_manager_thread_wakeup", None)
     if wakeup is not None:
         with contextlib.suppress(OSError, ValueError):

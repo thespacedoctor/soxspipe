@@ -31,8 +31,8 @@ SIBLING_FIRST_ATTEMPT_SECONDS = 600
 # A SPAWNED WORKER ON A LOADED CI RUNNER CAN TAKE TENS OF SECONDS TO START, AND THE CRASH MUST COME AFTER IT
 SIGNAL_WAIT_SECONDS = 90
 LATE_SPAWN_SECONDS = 1
-# SHORTER THAN THE DEADLINE OF THE OTHER TESTS: A CRASH THE POOL NEVER SEES FAILS THIS TEST WITHOUT A LONG WAIT
-SHORT_BREAK_TIMEOUT_SECONDS = 60
+# ROOM FOR THE BROKEN ROUND AND TWO COLD-START RERUNS ON A LOADED RUNNER. A CRASH THE POOL SEES ENDS THE TEST FAR SOONER
+SHORT_BREAK_TIMEOUT_SECONDS = 120
 
 
 @pytest.fixture(autouse=True)
@@ -307,9 +307,11 @@ def test_a_worker_that_the_pool_spawned_late_and_then_crashed_still_breaks_the_p
     ]
 
     # ACT
+    startTime = time.monotonic()
     results = reducerModule._run_in_spawn_pool(crash_after_sibling_starts, inputDicts, 2, log)
 
     # ASSERT: THE CRASH IS SEEN AS A BREAK, SO THE SIBLING IS RUN AGAIN AND PASSES INSTEAD OF WAITING FOR THE DEADLINE
+    assert time.monotonic() - startTime < MAX_POOL_SECONDS
     assert [result["status"] for result in results] == ["pass", "fail"]
     assert results[0]["overwrite"] is True
     assert results[1]["error_message"] == reducerModule.WORKER_CRASH_MESSAGE
