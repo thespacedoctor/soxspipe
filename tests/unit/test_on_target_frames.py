@@ -20,6 +20,7 @@ from soxspipe.commonutils.on_target_frames import (
     programme_cards,
     read_on_target_frame,
     with_frame_accounting,
+    with_product_template_start,
     without_frames,
     without_untraced_positions,
 )
@@ -503,6 +504,153 @@ def test_a_target_card_that_does_not_decode_warns_with_the_frame_and_the_card(lo
     warnings = _warnings(log)
     assert len(warnings) == 1
     assert "frame.fits" in warnings[0] and "ESO TEL TARG ALPHA" in warnings[0]
+
+
+# THE TEMPLATE START THAT NAMES THE PRODUCT (DY-2593)
+
+LATER_TEMPLATE = "2026-01-02T05:00:00"
+EARLIER_TEMPLATE = "2026-01-02T03:00:00"
+
+
+def _two_templates(log: Any) -> tuple[Any, ...]:
+    """Return a SOF listed out of time order: the later template first, a frame of the earlier template after it."""
+    headers = [
+        raw_science_header("VIS", mjd=61000.5, arcfile="late.fits", tplStart=LATER_TEMPLATE),
+        raw_science_header("VIS", mjd=61000.1, arcfile="early.fits", tplStart=EARLIER_TEMPLATE),
+    ]
+    return build_on_target_frames(headers, ["late_raw.fits", "early_raw.fits"], _kw(log), "VIS", log)
+
+
+def test_a_frame_has_no_product_template_start_until_the_list_is_given_one(log: Any) -> None:
+    # ARRANGE / ACT
+    entry = _entry(log, "a")
+
+    # ASSERT
+    assert entry.productTplStart is None
+
+
+def test_the_product_template_start_is_that_of_the_earliest_frame_by_mjd_obs_whatever_the_list_order(log: Any) -> None:
+    # ARRANGE
+    entries = _two_templates(log)
+
+    # ASSERT: THE LIST IS BUILT IN TIME ORDER, SO THE SOF ORDER DOES NOT MATTER
+    assert [entry.productTplStart for entry in entries] == [EARLIER_TEMPLATE, EARLIER_TEMPLATE]
+    assert [entry.tplStart for entry in entries] == [EARLIER_TEMPLATE, LATER_TEMPLATE]
+
+
+def test_giving_a_list_its_product_template_start_picks_the_earliest_frame_even_when_the_list_is_not_in_time_order(
+    log: Any,
+) -> None:
+    # ARRANGE
+    late = _entry(log, "late", mjd=61000.5, tplStart=LATER_TEMPLATE)
+    early = _entry(log, "early", mjd=61000.1, tplStart=EARLIER_TEMPLATE)
+
+    # ACT
+    stamped = with_product_template_start((late, early))
+
+    # ASSERT
+    assert [entry.productTplStart for entry in stamped] == [EARLIER_TEMPLATE, EARLIER_TEMPLATE]
+    assert [entry.name for entry in stamped] == ["late.fits", "early.fits"]
+
+
+def test_a_frame_with_no_mjd_obs_is_never_the_earliest_frame(log: Any) -> None:
+    # ARRANGE
+    noTime = read_on_target_frame(
+        raw_science_header("VIS", arcfile="none.fits", tplStart=LATER_TEMPLATE, **{"MJD-OBS": None}),
+        _kw(log),
+        "none_raw.fits",
+        "VIS",
+        log,
+    )
+    timed = _entry(log, "timed", mjd=61000.1, tplStart=EARLIER_TEMPLATE)
+
+    # ACT
+    stamped = with_product_template_start((noTime, timed))
+
+    # ASSERT
+    assert {entry.productTplStart for entry in stamped} == {EARLIER_TEMPLATE}
+
+
+def test_the_product_template_start_stays_when_the_earliest_frame_leaves_the_list(log: Any) -> None:
+    # ARRANGE: THE EARLIEST FRAME IS REJECTED LATER, AS WHEN ITS NOD POSITION FINDS NO OBJECT TRACE
+    entries = _two_templates(log)
+
+    # ACT
+    kept = without_frames(entries, ["early_raw.fits"], "no object trace was found", log)
+
+    # ASSERT
+    assert [entry.name for entry in kept] == ["late.fits"]
+    assert kept[0].productTplStart == EARLIER_TEMPLATE
+    assert frames_named(entries, ["late_raw.fits"])[0].productTplStart == EARLIER_TEMPLATE
+
+
+def test_the_product_template_start_is_none_when_the_earliest_frame_has_no_template_start(log: Any) -> None:
+    # ARRANGE
+    bare = _entry(log, "bare", mjd=61000.1, tplStart=None)
+    later = _entry(log, "later", mjd=61000.5, tplStart=LATER_TEMPLATE)
+
+    # ACT
+    stamped = with_product_template_start((bare, later))
+
+    # ASSERT
+    assert [entry.productTplStart for entry in stamped] == [None, None]
+
+
+def test_an_empty_list_has_no_product_template_start() -> None:
+    # ACT / ASSERT
+    assert with_product_template_start(()) == ()
+
+
+def test_stamping_sets_the_template_start_of_the_earliest_frame_on_the_copy(log: Any) -> None:
+    # ARRANGE: THE HEADER IS THAT OF THE FIRST FRAME READ FROM THE SOF, WHICH IS THE LATER TEMPLATE
+    header = raw_science_header("VIS", arcfile="late.fits", tplStart=LATER_TEMPLATE)
+    entries = _two_templates(log)
+
+    # ACT
+    stamped = with_frame_accounting(header, entries)
+
+    # ASSERT
+    assert stamped["ESO TPL START"] == EARLIER_TEMPLATE
+    assert header["ESO TPL START"] == LATER_TEMPLATE
+
+
+def test_stamping_a_list_whose_earliest_frame_left_still_gives_its_template_start(log: Any) -> None:
+    # ARRANGE
+    header = raw_science_header("VIS", arcfile="late.fits", tplStart=LATER_TEMPLATE)
+    kept = without_frames(_two_templates(log), ["early_raw.fits"], "no object trace was found", log)
+
+    # ACT
+    stamped = with_frame_accounting(header, kept)
+
+    # ASSERT: THE PRODUCT KEEPS THE NAME OF THE REJECTED FRAME'S TEMPLATE
+    assert stamped["ESO TPL START"] == EARLIER_TEMPLATE
+    assert stamped["PROV1"] == "late"
+
+
+def test_stamping_a_header_with_no_template_start_card_adds_a_card_astropy_writes_without_a_warning(
+    log: Any, recwarn: pytest.WarningsRecorder
+) -> None:
+    # ARRANGE
+    header = raw_science_header("VIS", tplStart=None)
+
+    # ACT
+    stamped = with_frame_accounting(header, _two_templates(log))
+    written = fits.Header.fromstring(stamped.tostring())
+
+    # ASSERT
+    assert written["ESO TPL START"] == EARLIER_TEMPLATE
+    assert not [w for w in recwarn if "HIERARCH" in str(w.message)]
+
+
+def test_stamping_leaves_the_template_start_card_alone_when_the_list_has_none(log: Any) -> None:
+    # ARRANGE
+    header = raw_science_header("VIS", tplStart=LATER_TEMPLATE)
+
+    # ACT
+    stamped = with_frame_accounting(header, (_entry(log, "a", tplStart=None),))
+
+    # ASSERT
+    assert stamped["ESO TPL START"] == LATER_TEMPLATE
 
 
 # STAMPING A HEADER

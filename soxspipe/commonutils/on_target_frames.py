@@ -19,6 +19,7 @@ Date Created
 from __future__ import annotations
 
 import copy
+import dataclasses
 import logging
 import math
 import re
@@ -50,6 +51,7 @@ NCOMBINE_CARD = "NCOMBINE"
 MJD_OBS_CARD = "MJD-OBS"
 MJD_END_CARD = "MJD-END"
 PROG_ID_CARD = "PROG_ID"
+TPL_START_CARD = "ESO TPL START"
 
 # THE CARDS AN EARLIER STAMP OR A RAW FRAME MAY HAVE LEFT IN A HEADER, WHICH A NEW STAMP REPLACES
 STALE_CARD_PATTERN = re.compile(r"PROV\d+|OBID\d+|PROGID\d+")
@@ -94,6 +96,7 @@ class on_target_frame:
     tplStart: str | None
     targetRa: float | None = None
     targetDec: float | None = None
+    productTplStart: str | None = None
 
     @property
     def provenance(self) -> str:
@@ -257,7 +260,7 @@ def build_on_target_frames(
         read_on_target_frame(header, kw, sourceName, arm, log)
         for header, sourceName in zip(headers, sourceNames, strict=True)
     ]
-    return tuple(sorted(entries, key=lambda entry: (entry.mjdObs is None, entry.mjdObs or 0.0)))
+    return with_product_template_start(sorted(entries, key=_earliest_first_key))
 
 
 def frames_named(entries: Sequence[on_target_frame], sourceNames: Sequence[str]) -> tuple[on_target_frame, ...]:
@@ -355,6 +358,39 @@ def without_untraced_positions(
         if not hasTrace:
             kept = without_frames(kept, sourceNames, f"no object trace was found in the {label}", log)
     return kept
+
+
+def _earliest_first_key(entry: on_target_frame) -> tuple[bool, float]:
+    """*the sort key that puts the frame observed first first, and a frame with no* ``MJD-OBS`` *last*"""
+    return (entry.mjdObs is None, entry.mjdObs or 0.0)
+
+
+def with_product_template_start(entries: Sequence[on_target_frame]) -> tuple[on_target_frame, ...]:
+    """*give every frame of a list the template start that names the product: that of the earliest frame by* ``MJD-OBS``
+
+    The product name does not follow the order of the SOF, and it does not change when a frame is left out of the list
+    later, because a frame that is on target counts even if it is rejected afterwards (DY-2593). Narrowing the list
+    with ``frames_named`` or ``without_frames`` keeps the value. When the earliest frame has no ``TPL START``, the
+    product has none either and its header keeps the card of the frame it was copied from.
+
+    **Key Arguments:**
+
+    - ``entries`` -- the on-target list, whole: call this before any frame leaves it
+
+    **Return:**
+
+    - ``stamped`` -- new entries, in the order of ``entries``, each with ``productTplStart`` set. Empty for no entries
+
+    **Usage:**
+
+    ```python
+    self.onTargetFrames = with_product_template_start(frames_named(candidates, onFrameNames))
+    ```
+    """
+    if not entries:
+        return ()
+    templateStart = min(entries, key=_earliest_first_key).tplStart
+    return tuple(dataclasses.replace(entry, productTplStart=templateStart) for entry in entries)
 
 
 def _distinct(values: Sequence[Any]) -> list[Any]:
@@ -487,7 +523,8 @@ def with_frame_accounting(header: Any, entries: Sequence[on_target_frame] | None
     **Key Arguments:**
 
     - ``header`` -- the header to stamp. It is not changed
-    - ``entries`` -- the on-target list
+    - ``entries`` -- the on-target list. Its ``productTplStart``, the ``TPL START`` of the earliest frame, replaces the
+      ``ESO TPL START`` card, which names the Phase 3 product (DY-2593)
     - ``log`` -- logger for the missing-position warning. Default *None*, which uses the module logger
 
     **Return:**
@@ -511,4 +548,7 @@ def with_frame_accounting(header: Any, entries: Sequence[on_target_frame] | None
         stamped.pop(EXPTIME_CARD, None)
     for keyword, value, comment in cards:
         set_header_card(stamped, keyword, value, comment)
+    templateStart = next((entry.productTplStart for entry in entries if entry.productTplStart), None)
+    if templateStart is not None:
+        set_header_card(stamped, TPL_START_CARD, templateStart)
     return stamped
