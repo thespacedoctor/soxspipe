@@ -217,3 +217,21 @@ def test_residual_clip_noise_is_the_raw_flux_noise_of_the_sky_divided_by_the_sli
     # ASSERT: ONLY THE OFFSET PIXEL CAN BE FLAGGED, AND ONLY WHEN ITS RESIDUAL EXCEEDS 3 SIGMA OF THE FITTED-SPACE NOISE
     assert newlyClipped.sum() == int(isFlagged)
     assert newlyClipped[20] == isFlagged
+
+
+@pytest.mark.parametrize(("offset", "isHigh"), [(40.0, True), (-40.0, False)])
+def test_the_residual_clip_records_whether_it_clipped_a_pixel_above_or_below_the_sky(
+    log: Any, offset: float, isHigh: bool
+) -> None:
+    """The SKYSUB mask takes only the pixels clipped above the sky, so the clip records its direction (DY-2601)."""
+    # ARRANGE: THE 3 SIGMA LIMIT AT RATIO 2 IS 33.5, SO A 40 E- OFFSET EITHER WAY IS CLIPPED
+    subtractor = _bare_subtractor(log, _sky_settings(**{SETTING_KEY: True}))
+    subtractor.ron = 10.0
+    frame, tck = _clip_noise_frame(2.0, offset)
+
+    # ACT
+    newlyClipped = subtractor._flag_residual_outliers(frame, tck, 3.0)
+
+    # ASSERT
+    assert newlyClipped[20]
+    assert frame["flagged_bspline_clipped_high"].tolist() == [i == 20 and isHigh for i in range(41)]

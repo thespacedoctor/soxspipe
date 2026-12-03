@@ -60,6 +60,8 @@ os.environ["TERM"] = "vt100"
 # DARK AND FRAME EXPOSURE TIMES CLOSER THAN THIS (IN SECONDS) COUNT AS EQUAL. IT ONLY
 # ABSORBS FLOAT NOISE IN THE HEADER VALUES; ANY REAL DIFFERENCE IS A MISMATCH.
 EXPTIME_MATCH_TOLERANCE_SECONDS = 1e-3
+# THE L.A.COSMIC HIT GROWTH OF A SETTINGS FILE WITHOUT `lacosmic-grow-pixels` (FROM BEFORE DY-2601): NONE
+LACOSMIC_NO_GROWTH = 0
 
 
 # THE FORMER `imstats` CLOSURE INSIDE `qc_ron`. A MODULE-LEVEL FUNCTION RATHER
@@ -757,8 +759,9 @@ class base_recipe:
 
         - ``frame`` -- the cleaned frame, or the frame unchanged when cleaning is switched off
 
-        The pixels L.A.Cosmic newly flagged, without the pixels already in the bad-pixel mask, are appended to
-        ``self.cosmicRayMasks`` for `_write_cosmic_ray_mask_product`.
+        Each pixel L.A.Cosmic newly flags is grown into its neighbours by the arm's ``lacosmic-grow-pixels``
+        (DY-2601). A settings file without the key grows nothing. The flagged and grown pixels, without the pixels
+        already in the bad-pixel mask, are appended to ``self.cosmicRayMasks`` for `_write_cosmic_ray_mask_product`.
         """
         from soxspipe.commonutils import toolkit
 
@@ -772,6 +775,8 @@ class base_recipe:
 
             from ccdproc import cosmicray_lacosmic
 
+            from soxspipe.commonutils.cosmic_ray_mask import grow_cosmic_ray_hits
+
             frame = cosmicray_lacosmic(
                 frame,
                 sigclip=self.recipeSettings[self.arm.lower()]["lacosmic-sigma"],
@@ -783,6 +788,9 @@ class base_recipe:
                 cleantype="meanmask",
             )
             toolkit.frame_to_32(frame)
+            # A WORKSPACE SETTINGS FILE FROM BEFORE DY-2601 HAS NO GROWTH KEY UNTIL PREP ADDS IT, SO NOTHING IS GROWN
+            growPixels = self.recipeSettings[self.arm.lower()].get("lacosmic-grow-pixels", LACOSMIC_NO_GROWTH)
+            frame.mask = grow_cosmic_ray_hits(maskBefore, frame.mask, growPixels)
             self.cosmicRayMasks.append(self._cosmic_ray_entry(frame, maskBefore, filepath))
 
             from soxspipe.commonutils.toolkit import quicklook_image
