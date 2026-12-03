@@ -51,6 +51,10 @@ PRODUCT_CATEGORY = "SCIENCE.SPECTRUM"
 PREVIEW_SUFFIX = "_preview"
 
 
+class Phase3NameError(ValueError):
+    """*a product cannot be named, because the ``ESO TPL START`` of its arm is not a time*"""
+
+
 def rectified_2d_file_name(ph3Stem: str, isSkySubtracted: bool = True, arm: str | None = None) -> str:
     """*the file name of the rectified 2D spectrum that goes with a Phase 3 product*
 
@@ -184,7 +188,7 @@ def template_start_stamp(templateStart: str) -> str:
 
     **Raises:**
 
-    - ``ValueError`` -- if ``templateStart`` is not an ISO time
+    - ``Phase3NameError`` -- if ``templateStart`` is not an ISO time
 
     **Usage:**
 
@@ -197,7 +201,7 @@ def template_start_stamp(templateStart: str) -> str:
     try:
         return datetime.fromisoformat(str(templateStart)).strftime(STAMP_FORMAT)
     except ValueError as error:
-        raise ValueError(
+        raise Phase3NameError(
             f"The ESO TPL START {templateStart!r} is not a time, so the product cannot be named."
         ) from error
 
