@@ -23,9 +23,9 @@ from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offs
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, ancillary_file_names
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
-# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers, offset_frames, spectrum_names AND join_sofs (EACH
-# IMPORTS ONLY LEAF SOXSPIPE MODULES AT LOAD TIME): THE PACKAGE `__init__` IMPORT ORDER IS LOAD-BEARING, AND THIS
-# MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
+# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers, offset_frames, spectrum_names AND join_sofs (NONE OF
+# THEM IMPORTS late_frame_rejoin OR data_organiser AT LOAD TIME): THE PACKAGE `__init__` IMPORT ORDER IS
+# LOAD-BEARING, AND THIS MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
 
 # THESE TECHNIQUES ARE GROUPED ONE EXPOSURE AT A TIME, SO A LATE FRAME NEVER JOINS AN EXISTING SET. STARE FRAMES
 # ARE GROUPED BY OB SINCE DY-1611, SO A LATE STARE FRAME REJOINS ITS OB'S SET
@@ -491,6 +491,7 @@ def pin_rejoined_sof_names(rawGroups, rejoined: Mapping[str, SetClaim]):
     def pinned_name(group) -> str:
         groupFilepaths = set(group["filepaths"])
         for sof, (recipe, members) in rejoined.items():
+            # A JOIN SOF HAS NO RAW FRAMES, SO ITS EMPTY SET MATCHES ANY GROUP; NO RAW GROUP HAS THE JOIN RECIPE
             if group["recipe"] == recipe and groupFilepaths >= members:
                 return sof
         return group["sof"]
@@ -589,9 +590,7 @@ def find_consumer_sofs(
         for sof, recipe in _recipes_of(connection, memberless).items()
         if recipe == JOIN_RECIPE
     }
-    for sof in memberless:
-        if sof in joins:
-            continue
+    for sof in (sof for sof in memberless if sof not in joins):
         log.warning(
             f"late_frame_rejoin: `{sof}` uses a product that will be rebuilt, but it has no raw frame in the SOF map "
             "or no row in `product_frames`, so it was not queued again"

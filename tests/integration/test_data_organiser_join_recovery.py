@@ -62,12 +62,20 @@ def _run_join(organiser, join):
     return files
 
 
+def _join_built_on_a_fallback(organiser):
+    """Fall back, run the join on the fallback, then recover the calibration.
+
+    Return the recovered SOF, the join SOF and the Phase 3 files the join wrote.
+    """
+    nearest, _, _, _ = _fall_back_then_recover(organiser)
+    join = _join_sof(organiser)
+    return nearest, join, _run_join(organiser, join)
+
+
 def test_a_join_built_on_a_fallback_is_queued_again_when_the_calibration_recovers(k4x_workspace) -> None:  # noqa: F811
     # ARRANGE: THE STANDARD AND THE STARE FELL BACK, AND THE JOIN OF THE STANDARD'S SPECTRUM RAN ON THE FALLBACK
     organiser = k4x_workspace
-    nearest, _, _, _ = _fall_back_then_recover(organiser)
-    join = _join_sof(organiser)
-    _run_join(organiser, join)
+    nearest, join, _ = _join_built_on_a_fallback(organiser)
 
     # ACT
     _refresh(organiser, failure=False, recoveredSofs=[nearest])
@@ -81,9 +89,7 @@ def test_a_join_built_on_a_fallback_is_queued_again_when_the_calibration_recover
 def test_the_rebuild_of_a_join_writes_a_line_that_names_the_join_sof(k4x_workspace) -> None:  # noqa: F811
     # ARRANGE
     organiser = k4x_workspace
-    nearest, _, _, _ = _fall_back_then_recover(organiser)
-    join = _join_sof(organiser)
-    _run_join(organiser, join)
+    nearest, join, _ = _join_built_on_a_fallback(organiser)
 
     # ACT
     _refresh(organiser, failure=False, recoveredSofs=[nearest])
@@ -95,9 +101,7 @@ def test_the_rebuild_of_a_join_writes_a_line_that_names_the_join_sof(k4x_workspa
 def test_a_requeued_join_deletes_its_phase3_product_and_ancillary_files(k4x_workspace) -> None:  # noqa: F811
     # ARRANGE
     organiser = k4x_workspace
-    nearest, _, _, _ = _fall_back_then_recover(organiser)
-    join = _join_sof(organiser)
-    files = _run_join(organiser, join)
+    nearest, join, files = _join_built_on_a_fallback(organiser)
     assert all(path.exists() for path in files)
 
     # ACT
@@ -110,9 +114,7 @@ def test_a_requeued_join_deletes_its_phase3_product_and_ancillary_files(k4x_work
 def test_a_requeued_join_keeps_its_sof_map_lines_and_its_phase3_file_name(k4x_workspace) -> None:  # noqa: F811
     # ARRANGE
     organiser = k4x_workspace
-    nearest, _, _, _ = _fall_back_then_recover(organiser)
-    join = _join_sof(organiser)
-    _run_join(organiser, join)
+    nearest, join, _ = _join_built_on_a_fallback(organiser)
     listed = organiser.conn.execute(f"SELECT filepath FROM sof_map_{SESSION} WHERE sof = ?", (join,)).fetchall()  # noqa: S608
 
     # ACT
