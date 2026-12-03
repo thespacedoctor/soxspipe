@@ -18,7 +18,10 @@ the good cells instead, and the debug log says so.
 A NIR 2D file has about 21000 columns and the panel is about 2500 pixels wide, so the renderer would subsample the
 columns and alias a faint trace. ``usable_rectified_2d_image`` first averages the columns down to ``DISPLAY_COLUMNS`` at
 most (``bin_columns``), and the trace columns, the limits and the drawn image all use the binned image. The 2D file
-is not changed: the binning is for display only.
+is not changed: the binning is for display only. A binned cell is masked only when every cell of its block is bad.
+
+The panel shows the slit from -``SLIT_DISPLAY_LIMIT`` to +``SLIT_DISPLAY_LIMIT`` arcsec, or the edges of a shorter slit,
+so the image fills the axes. Masked cells are drawn in ``MASKED_COLOUR``, and a legend says so.
 
 Author
 : David Young
@@ -65,6 +68,11 @@ SLIT_AXIS_LABEL = "slit (arcsec)"
 WAVELENGTH_AXIS_LABEL = "wavelength (nm)"
 PANEL_CAPTION = "sky-subtracted, flux calibrated (asinh)"
 PANEL_COLOUR_MAP = "gray"
+# THE PANEL SHOWS THE SLIT FROM -SLIT_DISPLAY_LIMIT TO +SLIT_DISPLAY_LIMIT ARCSEC, OR THE EDGES OF A SHORTER SLIT, SO
+# THE IMAGE FILLS THE AXES
+SLIT_DISPLAY_LIMIT = 5.0
+MASKED_COLOUR = "red"
+MASKED_LEGEND_LABEL = "masked (no data)"
 CAPTION_FONT_SIZE = 7
 LABEL_FONT_SIZE = 10
 # THE EDGES OF A PIXEL ARE HALF A PIXEL EITHER SIDE OF ITS CENTRE
@@ -440,8 +448,10 @@ def draw_rectified_2d_panel(
 ) -> Axes:
     """*draw the 2D spectrum on a grid cell of the QC figure, on the wavelength axis of the 1D spectrum*
 
-    The image takes one asinh stretch (see ``asinh_display_limits``) and the bad cells are masked. It has no
-    colour bar, because a colour bar would narrow the axes and break the alignment of the x axis with the panels above.
+    The image takes one asinh stretch (see ``asinh_display_limits``). The bad cells are masked and drawn in
+    ``MASKED_COLOUR``, and a legend in the upper right says so. The y axis shows the slit from -``SLIT_DISPLAY_LIMIT``
+    to +``SLIT_DISPLAY_LIMIT`` arcsec, clipped to the edges of the image. It has no colour bar, because a colour bar
+    would narrow the axes and break the alignment of the x axis with the panels above.
 
     **Key Arguments:**
 
@@ -458,7 +468,9 @@ def draw_rectified_2d_panel(
 
     - ``ValueError`` -- if the image has no display limits
     """
+    import matplotlib
     from astropy.visualization import AsinhStretch, ImageNormalize
+    from matplotlib.patches import Patch
 
     from soxspipe.commonutils.toolkit import _set_wavelength_xlim
 
@@ -471,8 +483,16 @@ def draw_rectified_2d_panel(
         image.slitEdges,
         masked,
         norm=ImageNormalize(vmin=image.vmin, vmax=image.vmax, stretch=AsinhStretch()),
-        cmap=PANEL_COLOUR_MAP,
+        cmap=matplotlib.colormaps[PANEL_COLOUR_MAP].with_extremes(bad=MASKED_COLOUR),
         rasterized=True,
+    )
+    slitLow, slitHigh = float(np.min(image.slitEdges)), float(np.max(image.slitEdges))
+    panel.set_ylim(max(-SLIT_DISPLAY_LIMIT, slitLow), min(SLIT_DISPLAY_LIMIT, slitHigh))
+    panel.legend(
+        handles=[Patch(facecolor=MASKED_COLOUR, label=MASKED_LEGEND_LABEL)],
+        loc="upper right",
+        fontsize=CAPTION_FONT_SIZE,
+        framealpha=0.8,
     )
     panel.set_ylabel(SLIT_AXIS_LABEL, fontsize=LABEL_FONT_SIZE)
     panel.set_xlabel(WAVELENGTH_AXIS_LABEL, fontsize=LABEL_FONT_SIZE)

@@ -8,6 +8,7 @@ the linear flux panel, and a run with no usable 2D image removes the row instead
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import matplotlib
@@ -28,6 +29,7 @@ from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA
 from soxspipe.commonutils.rectified_2d_qc_panel import (
     DISPLAY_COLUMNS,
     LOWER_LIMIT_SIGMA,
+    SLIT_DISPLAY_LIMIT,
     UPPER_LIMIT_PERCENTILE,
     asinh_display_limits,
     bin_columns,
@@ -931,6 +933,80 @@ def test_panel_draws_one_masked_asinh_image_with_a_slit_label(tmp_path: Path, lo
     assert meshes[0].get_rasterized()
     assert panel.texts[0].get_text() == "sky-subtracted, flux calibrated (asinh)"
     assert len(fig.axes) == 1
+
+
+def _drawn_panel(image: rectified_2d_image) -> object:
+    """Draw ``image`` alone on a new figure and return its axes."""
+    fig = plt.figure()
+    return draw_rectified_2d_panel(fig, fig.add_gridspec(1, 1)[0, :], image, synthetic_merged_orders())
+
+
+def test_panel_y_limits_are_the_display_slit_range(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files"), log)
+    longSlit = replace(image, slitEdges=np.linspace(-6.0, 6.0, SLIT_ROWS + 1))
+
+    # ACT
+    panel = _drawn_panel(longSlit)
+
+    # ASSERT
+    assert panel.get_ylim() == pytest.approx((-SLIT_DISPLAY_LIMIT, SLIT_DISPLAY_LIMIT), rel=1e-12)
+
+
+def test_panel_y_limits_rise_for_a_descending_slit_axis(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files"), log)
+    descendingSlit = replace(image, slitEdges=np.linspace(6.0, -6.0, SLIT_ROWS + 1))
+
+    # ACT
+    panel = _drawn_panel(descendingSlit)
+
+    # ASSERT
+    assert panel.get_ylim() == pytest.approx((-SLIT_DISPLAY_LIMIT, SLIT_DISPLAY_LIMIT), rel=1e-12)
+
+
+def test_panel_y_limits_clip_to_a_shorter_slit(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files"), log)
+
+    # ACT
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    assert image.slitEdges[-1] < SLIT_DISPLAY_LIMIT
+    assert panel.get_ylim() == pytest.approx((image.slitEdges[0], image.slitEdges[-1]), rel=1e-12)
+
+
+def test_panel_draws_masked_cells_red_without_changing_the_shared_colour_map(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    qual = np.zeros((SLIT_ROWS, BINS), dtype=np.int32)
+    qual[4, 7] = QUAL_NO_DATA
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files", qual=qual), log)
+    sharedBad = matplotlib.colormaps["gray"].get_bad()
+
+    # ACT
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    mesh = next(artist for artist in panel.collections if isinstance(artist, QuadMesh))
+    colours = mesh.to_rgba(mesh.get_array()).reshape(SLIT_ROWS, BINS, 4)
+    assert tuple(colours[4, 7]) == pytest.approx(matplotlib.colors.to_rgba("red"))
+    assert tuple(colours[4, 6]) != pytest.approx(matplotlib.colors.to_rgba("red"))
+    assert tuple(matplotlib.colormaps["gray"].get_bad()) == tuple(sharedBad)
+
+
+def test_panel_legend_reports_masked_cells_in_red(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files"), log)
+
+    # ACT
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    legend = panel.get_legend()
+    assert legend is not None
+    assert [text.get_text() for text in legend.get_texts()] == ["masked (no data)"]
+    assert tuple(legend.legend_handles[0].get_facecolor()) == matplotlib.colors.to_rgba("red")
 
 
 def test_calibrated_plot_with_a_2d_file_has_an_image_and_no_log_flux_panel(
