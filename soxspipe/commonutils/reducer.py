@@ -243,7 +243,7 @@ class reducer:
                     self.log.print(f"Multiprocess Recipe Run Time: {runningTime}\n\n")
                     break
 
-                fail = False
+                needsRefresh = False
                 # READ ONCE FOR THE GROUP, AND ONLY WHEN A RECIPE REFUSES TO RUN OVER ITS PRODUCT. THIS ASSUMES THE
                 # REFUSED PRODUCTS EXIST BEFORE THE GROUP STARTS: A RECIPE OF THE GROUP DOES NOT MAKE ANOTHER'S
                 runState = functools.cache(self._stored_run_state)
@@ -257,19 +257,21 @@ class reducer:
                     startTime = times.get_now_sql_datetime()
                     sof = self.sessionPath + "/sof/" + sof
                     priorRows = self._stored_verdicts(row["sof"])
+                    hasReturned = False
 
                     try:
                         try:
                             if not self._run_serial_recipe(recipe, sof, row, runState):
                                 continue
                             batchCount += 1
+                            hasReturned = True
                         except Exception as error:
                             # ONE FAILURE RESET THE SOF FILES SO FUTURE RECIPES DON'T RELY ON FAILED PRODUCTS
                             self.log.error(f"\n\nRecipe failed with the following error:\n\n{traceback.format_exc()}")
                             self.log.error(
                                 f"\nRecipe Command: {row['command'].replace('-obj ', ' ').replace('-std ', ' ')}\n\n"
                             )
-                            fail = True
+                            needsRefresh = True
                             self._record_failed_sof(sof, str(error))
 
                             if self.quitOnFail:
@@ -280,11 +282,6 @@ class reducer:
 
                             if not self.daemon:
                                 print(f"{'=' * 70}\n")
-                        else:
-                            # A QC FAILURE RETURNS THROUGH `clean_up(forceFail=True)` WITHOUT RAISING. AS IN THE `-m`
-                            # PATH, A NEWLY RECORDED `fail` REFRESHES THE SOFS BEFORE THE DEPENDENTS RUN (DY-2600)
-                            if self._recorded_new_failure(row["sof"], priorRows):
-                                fail = True
 
                         ## FINISH LOGGING ##
                         endTime = times.get_now_sql_datetime()
@@ -296,10 +293,15 @@ class reducer:
                     finally:
                         # THE TRAILER IS THE RECIPE'S LAST MESSAGE, SO A LATER ERROR MUST NOT REACH ITS LOG FILES
                         toolkit.remove_recipe_logger(self.log)
+                    # A QC FAILURE RETURNS THROUGH `clean_up(forceFail=True)` WITHOUT RAISING. AS IN THE `-m` PATH, A
+                    # NEWLY RECORDED `fail` REFRESHES THE SOFS BEFORE THE DEPENDENTS RUN (DY-2600). THE CHECK COMES
+                    # AFTER THE RECIPE LOGGER IS DETACHED, SO A FAILED READ IS NOT LOGGED AS THE RECIPE'S ERROR
+                    if hasReturned and self._recorded_new_failure(row["sof"], priorRows):
+                        needsRefresh = True
                     if not self.daemon:
                         print(f"{'=' * 70}\n")
 
-                if fail:
+                if needsRefresh:
                     do = data_organiser(log=self.log, rootDir=self.workspaceDirectory)
                     reset = do.session_refresh()
                     do.close()
