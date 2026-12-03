@@ -36,6 +36,7 @@ def _fake_extractor(captured: list[dict[str, Any]]) -> type:
 
     class FakeExtractor:
         slitEdgeOrders: list = []
+        nearSlitEdgeOrders = ()
         extractionNotes: list = []
         flatPassHandoff = None
         orderPixelTable = None

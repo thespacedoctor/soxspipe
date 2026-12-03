@@ -221,7 +221,6 @@ def continuum_detector(
     *,
     recipeName: str,
     noddingSequence: str = "",
-    notFlattened: bool = False,
 ) -> detect_continuum:
     """Return a continuum detector holding the state the file-naming code reads."""
     settings = pipeline_settings(tmp_path)
@@ -232,7 +231,6 @@ def continuum_detector(
     detector.kw = keyword_lookup(log=log, settings=settings).get
     detector.recipeName = recipeName
     detector.noddingSequence = noddingSequence
-    detector.notFlattened = "_NOTFLAT" if notFlattened else ""
     detector.sofName = SOF_NAME
     detector.lampTag = False
     detector.inst = "SOXS"

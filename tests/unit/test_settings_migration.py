@@ -43,6 +43,12 @@ RAMP_SLOPE_PATHS = {
 }
 RAMP_JOINT_PATHS = {order: f"soxs-spat-solution/nir/wavelength-ramps/orders/{order}/joint-nm" for order in (13, 14)}
 NIR_SSOL_DETECTION_PATH = "soxs-spat-solution/nir/pinhole-detection-thres-sigma"
+# THE SLIT-END MARGIN OF THE FLUX STANDARDS, IN ARCSEC: VIS 1.2, NIR OFF (DY-2509)
+SLIT_END_MARGIN_DEFAULTS = {
+    f"{recipe}/{arm}/slit-end-margin-arcsec": margin
+    for recipe in ["soxs-stare-std", "soxs-nod-std"]
+    for arm, margin in [("vis", 1.2), ("nir", None)]
+}
 
 
 def _shipped_defaults(instrument: str) -> dict[str, Any]:
@@ -1117,3 +1123,58 @@ def test_a_removed_setting_is_deleted_from_the_yaml_and_logged(log: Any, tmp_pat
     assert len(logged) == len(STARTING_KNOT_PATHS[instrument])
     assert all("150" in line and "removed" in line and "DY-2505" in line for line in logged)
     assert f"{len(STARTING_KNOT_PATHS[instrument])} removed" in _print_lines(log)[0]
+
+
+def test_the_shipped_flux_standards_hold_the_slit_end_margin_of_each_arm() -> None:
+    # ARRANGE
+    settings = _shipped_defaults("soxs")
+
+    # ACT AND ASSERT
+    assert {path: _value_at(settings, path) for path in SLIT_END_MARGIN_DEFAULTS} == SLIT_END_MARGIN_DEFAULTS
+
+
+@pytest.mark.parametrize("recipe", ["soxs-stare", "soxs-nod", "soxs-offset", "soxs-offset-std"])
+def test_no_other_recipe_holds_a_slit_end_margin(recipe: str) -> None:
+    # ARRANGE
+    settings = _shipped_defaults("soxs")
+
+    # ACT AND ASSERT
+    assert [key for key in ("slit-end-margin-arcsec",) if key in settings[recipe]] == []
+    assert not any("slit-end-margin-arcsec" in settings[recipe][arm] for arm in ("vis", "nir"))
+
+
+def test_a_workspace_without_the_slit_end_margin_gets_it_from_prep_and_the_nir_one_is_null(
+    log: Any, tmp_path: Path
+) -> None:
+    # ARRANGE
+    settings = _shipped_defaults("soxs")
+    for path in SLIT_END_MARGIN_DEFAULTS:
+        _delete_at(settings, path)
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, "soxs", log)
+
+    # ASSERT
+    migrated = yaml.safe_load(yamlPath.read_text())
+    for path, margin in SLIT_END_MARGIN_DEFAULTS.items():
+        assert path.rsplit("/", 1)[1] in _value_at(migrated, path.rsplit("/", 1)[0])
+        assert _value_at(migrated, path) == margin
+
+
+def test_a_slit_end_margin_that_a_user_chose_or_switched_off_stays(log: Any, tmp_path: Path) -> None:
+    # ARRANGE
+    settings = _shipped_defaults("soxs")
+    _set_at(settings, "soxs-stare-std/vis/slit-end-margin-arcsec", 0.8)
+    _set_at(settings, "soxs-nod-std/vis/slit-end-margin-arcsec", None)
+    _set_at(settings, "soxs-nod-std/nir/slit-end-margin-arcsec", 2.0)
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, "soxs", log)
+
+    # ASSERT
+    migrated = yaml.safe_load(yamlPath.read_text())
+    assert _value_at(migrated, "soxs-stare-std/vis/slit-end-margin-arcsec") == 0.8
+    assert _value_at(migrated, "soxs-nod-std/vis/slit-end-margin-arcsec") is None
+    assert _value_at(migrated, "soxs-nod-std/nir/slit-end-margin-arcsec") == 2.0

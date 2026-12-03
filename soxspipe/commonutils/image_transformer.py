@@ -1028,6 +1028,15 @@ class image_transformer(base_util):
     def get_order_wavelength_ranges(self):
         return self.wlMinMax
 
+    def get_order_row_arcsec(self):
+        """*Return the height of a row of each order's rectified image, in arcsec (the slit scale of the order)*
+
+        **Return:**
+
+            - ``rowArcsec`` -- list of row heights, one per order in ``self.orderSlices``
+        """
+        return [float(edges[-1] - edges[0]) * self.zoomFactorSlit / (len(edges) - 1) for edges in self.orderSlitEdges]
+
     def get_order_rectified(self):
         """*Return the rectified wavelength and slit position images for each order*
 

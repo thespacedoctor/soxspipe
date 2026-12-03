@@ -55,6 +55,8 @@ def _record_extractor_construction(monkeypatch: pytest.MonkeyPatch) -> list[dict
     class RecordingExtractor:
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
+        nearSlitEdgeOrders = ()
 
         def __init__(self, **kwargs: object) -> None:
             constructed.append(kwargs)

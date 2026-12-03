@@ -1585,7 +1585,7 @@ class soxs_mflat(base_recipe):
                 self.qc,
                 recipeName=self.recipeName,
                 qcName="N LOW SENS",
-                qcValue=float(lowSensPixelCount),
+                qcValue=int(lowSensPixelCount),
                 qcComment="Number of low-sensitivity pixels found in master flat",
                 obsDateUtc=self.dateObs,
                 reductionDateUtc=utcnow,
@@ -1595,7 +1595,7 @@ class soxs_mflat(base_recipe):
                 self.qc,
                 recipeName=self.recipeName,
                 qcName="N ORDER EDGE",
-                qcValue=float(orderEdgePixelCount),
+                qcValue=int(orderEdgePixelCount),
                 qcComment="Number of partly illuminated order-edge pixels masked in master flat",
                 obsDateUtc=self.dateObs,
                 reductionDateUtc=utcnow,
@@ -1873,7 +1873,9 @@ class soxs_mflat(base_recipe):
         if len(edgeRows) == 0:
             return
         qc = self.qc.copy()
-        qc.loc[edgeRows[-1], "qc_value"] = float(count)
+        # A FLOAT COLUMN WOULD TURN THE COUNT BACK INTO A FLOAT
+        qc["qc_value"] = qc["qc_value"].astype(object)
+        qc.loc[edgeRows[-1], "qc_value"] = int(count)
         self.qc = qc
 
     def _stitch_order_edge_masks(self, dLamp, qLamp, axisAStitchCoords, axisBStitchCoords, shape):

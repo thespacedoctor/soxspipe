@@ -145,20 +145,6 @@ def test_the_flattened_pass_hands_on_that_it_found_no_trace(log: object, detecto
     assert extractor.flatPassHandoff == FlatPassHandoff(skyShiftsNm=None, objectTracePath=None)
 
 
-def test_a_not_flattened_pass_without_a_hand_off_still_detects(log: object, detector: type) -> None:
-    # ARRANGE
-    extractor = _extractor(log, notFlattened=True, flatPass=None)
-
-    # ACT
-    hasTrace = extractor._find_object_trace(locationSetIndex=False)
-
-    # ASSERT
-    assert hasTrace is True
-    assert len(detector.constructions) == 1
-    assert detector.constructions[0]["notFlattened"] is True
-    assert detector.reads == [DETECTED_TRACE_PATH]
-
-
 def test_the_not_flattened_pass_falls_back_to_the_slit_centre_like_the_flat_pass(log: object, detector: type) -> None:
     # ARRANGE
     extractor = _extractor(log, notFlattened=True, flatPass=FlatPassHandoff(skyShiftsNm=None, objectTracePath=None))

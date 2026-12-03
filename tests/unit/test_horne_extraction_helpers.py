@@ -150,6 +150,8 @@ def _configure_synthetic_orchestration(
     extractor.plot_slit_drift_qc = lambda transformer: captured.update(slitDriftTransformer=transformer)
     extractor.tune_wavelength_calibration_to_skylines = lambda orders, arm: orders
     extractor.merge_extracted_orders = lambda orders: (merged.copy(), {"10-11": 501.0})
+    # A FLAT-PASS HAND-OFF WITH NO SKY SHIFTS AND NO TRACE, AS A NOT-FLATTENED EXTRACTION NEEDS ONE
+    extractor.flatPass = FlatPassHandoff(skyShiftsNm=None, objectTracePath=None)
     return extractor, extraction, captured
 
 
@@ -663,22 +665,42 @@ def test_constructor_measures_the_attached_arc_from_the_extracted_frame_without_
     assert extractor.scienceHeaders == [extractor.skySubtractedFrame.header]
 
 
-@pytest.mark.parametrize("notFlattened", [False, True])
-def test_constructor_tells_trace_detection_whether_the_extraction_is_not_flattened(
+def test_constructor_raises_when_a_not_flattened_extraction_has_no_flat_pass_hand_off(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
-    notFlattened: bool,
 ) -> None:
+    # ACT AND ASSERT
+    with pytest.raises(ValueError, match="flat pass hand-off"):
+        _construct_extractor(
+            log,
+            monkeypatch,
+            headerOverrides={"HIERARCH ESO SEQ CUMOFF Y": 1.0},
+            recipeName="soxs-nod",
+            locationSetIndex=1,
+            notFlattened=True,
+        )
+
+
+def test_constructor_detects_no_trace_for_a_not_flattened_extraction_with_a_hand_off(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE
+    handoff = FlatPassHandoff(skyShiftsNm=None, objectTracePath="products/TRACE.fits")
+
+    # ACT
     _, captured = _construct_extractor(
         log,
         monkeypatch,
         headerOverrides={"HIERARCH ESO SEQ CUMOFF Y": 1.0},
         recipeName="soxs-nod",
         locationSetIndex=1,
-        notFlattened=notFlattened,
+        notFlattened=True,
+        constructorArguments={"flatPass": handoff},
     )
 
-    assert captured["notFlattened"] is notFlattened
+    # ASSERT
+    assert captured == {}
 
 
 @pytest.mark.parametrize("notFlattened", [False, True])
@@ -696,6 +718,7 @@ def test_constructor_extracts_from_the_sky_subtracted_frame_the_caller_passes(
         locationSetIndex=False,
         notFlattened=notFlattened,
         unflattenedLevel=5.0,
+        constructorArguments={"flatPass": FlatPassHandoff(skyShiftsNm=None, objectTracePath="products/TRACE.fits")},
     )
 
     np.testing.assert_array_equal(extractor.skySubtractedFrame.data, np.ones((3, 3)))
