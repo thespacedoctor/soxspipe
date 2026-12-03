@@ -255,7 +255,7 @@ def test_a_per_frame_stare_spectrum_of_the_second_template_keeps_that_templates_
         {"mjd": 61000.1, "tplStart": EARLY_TEMPLATE, "HIERARCH ESO TPL ID": "EARLY_ID", "HIERARCH ESO TPL EXPNO": 1},
         {"mjd": 61000.5, "tplStart": LATE_TEMPLATE, "HIERARCH ESO TPL ID": "LATE_ID", "HIERARCH ESO TPL EXPNO": 3},
     ]
-    recipe = _listed_stare(log, tmp_path, count=2, frameCards=frameCards, **{"stack_before_extraction": False})
+    recipe = _listed_stare(log, tmp_path, count=2, frameCards=frameCards, stack_before_extraction=False)
     captured = _patch_stare(recipe, monkeypatch, tmp_path)
 
     # ACT

@@ -106,7 +106,8 @@ class on_target_frame:
     - ``tplExpno`` -- the ``TPL EXPNO`` of the frame, or *None*
     - ``productTemplate`` -- the ``product_template`` of the earliest frame of the final list, which names the Phase 3
       product, or *None* (see ``with_product_template_start``). It sits on each entry so that it survives
-      ``frames_named`` and ``without_frames``, which a frame that is rejected later must not change
+      ``without_frames``, which a frame that is rejected later must not change. ``frames_named`` drops it, because a
+      selection is not the final list
     """
 
     sourceName: str
@@ -298,6 +299,10 @@ def build_on_target_frames(
 def frames_named(entries: Sequence[on_target_frame], sourceNames: Sequence[str]) -> tuple[on_target_frame, ...]:
     """*select the entries of the frames read from the given files*
 
+    A selection is the list of a spectrum that is not the final one of its SOF, such as the ``_F<n>`` spectrum of one
+    frame or a cycle on its own, so it carries no product template and its header keeps the template cards of its own
+    frame. Only a list built whole and narrowed with ``without_frames`` is the final one (DY-2593).
+
     **Key Arguments:**
 
     - ``entries`` -- the on-target list
@@ -305,7 +310,7 @@ def frames_named(entries: Sequence[on_target_frame], sourceNames: Sequence[str])
 
     **Return:**
 
-    - ``selected`` -- the entries of those frames, in the order of ``entries``
+    - ``selected`` -- the entries of those frames, in the order of ``entries``, with ``productTemplate`` *None*
 
     **Raises:**
 
@@ -317,6 +322,11 @@ def frames_named(entries: Sequence[on_target_frame], sourceNames: Sequence[str])
     positionA = frames_named(self.onTargetFrames, allFrameANames)
     ```
     """
+    return tuple(dataclasses.replace(entry, productTemplate=None) for entry in _entries_named(entries, sourceNames))
+
+
+def _entries_named(entries: Sequence[on_target_frame], sourceNames: Sequence[str]) -> tuple[on_target_frame, ...]:
+    """*the entries of the frames read from the given files, as they are, in the order of the list*"""
     wanted = set(sourceNames)
     unknown = sorted(wanted - {entry.sourceName for entry in entries})
     if unknown:
@@ -350,7 +360,7 @@ def without_frames(
     self.onTargetFrames = without_frames(self.onTargetFrames, namesB, "no object trace was found in them", self.log)
     ```
     """
-    dropped = frames_named(entries, sourceNames)
+    dropped = _entries_named(entries, sourceNames)
     if not dropped:
         return tuple(entries)
     log.warning(
@@ -392,29 +402,6 @@ def without_untraced_positions(
     return kept
 
 
-def without_product_template_start(entries: Sequence[on_target_frame]) -> tuple[on_target_frame, ...]:
-    """*take the product template start off a list, for a spectrum that is not the final one of its SOF*
-
-    A per-frame (``_F<n>``) or per-cycle spectrum is not a Phase 3 product, so its header keeps the ``ESO TPL START`` of
-    its own frame (DY-2593).
-
-    **Key Arguments:**
-
-    - ``entries`` -- the on-target list of the spectrum
-
-    **Return:**
-
-    - ``plain`` -- new entries, in the order of ``entries``, each with ``productTemplate`` *None*
-
-    **Usage:**
-
-    ```python
-    self.onTargetFrames = without_product_template_start(frames_named(onTargetFrames, [name]))
-    ```
-    """
-    return tuple(dataclasses.replace(entry, productTemplate=None) for entry in entries)
-
-
 def _earliest_first_key(entry: on_target_frame) -> tuple[bool, float]:
     """*the sort key that puts the frame observed first first, and a frame with no* ``MJD-OBS`` *last*"""
     return (entry.mjdObs is None, entry.mjdObs or 0.0)
@@ -425,10 +412,10 @@ def with_product_template_start(entries: Sequence[on_target_frame]) -> tuple[on_
 
     The template is the ``TPL START``, ``TPL ID`` and ``TPL EXPNO`` of that frame. The product name does not follow the
     order of the SOF, and it does not change when a frame is left out of the list later, because a frame that is on
-    target counts even if it is rejected afterwards (DY-2593). Narrowing the list
-    with ``frames_named`` or ``without_frames`` keeps the value. A frame with no ``TPL START`` cannot name the product,
-    so the earliest frame that has one does. When no frame has one, the product has none and its header keeps the card
-    of the frame it was copied from.
+    target counts even if it is rejected afterwards (DY-2593). Narrowing the list with ``without_frames`` keeps the
+    value, and ``frames_named`` drops it. A frame with no ``TPL START`` cannot name the product, so the earliest frame
+    that has one does. When no frame has one, the product has none and its header keeps the card of the frame it was
+    copied from.
 
     **Key Arguments:**
 
@@ -570,16 +557,13 @@ def without_pointing(header: Any) -> Any:
     return copied
 
 
-def _template_cards(template: product_template | None) -> list[tuple[str, Any, str]]:
-    """*the template cards of a product template, without the ones it has no value for*"""
-    if template is None:
-        return []
-    cards = [
+def _template_cards(template: product_template) -> list[tuple[str, Any, str]]:
+    """*the template cards of a product template: ``(keyword, value, comment)``, with a value of None for no value*"""
+    return [
         (TPL_START_CARD, template.start, "Start of the template of the earliest frame"),
         (TPL_ID_CARD, template.templateId, "Template ID of the earliest frame"),
         (TPL_EXPNO_CARD, template.exposureNumber, "Exposure number in the template of the earliest frame"),
     ]
-    return [card for card in cards if card[1] is not None]
 
 
 def with_frame_accounting(header: Any, entries: Sequence[on_target_frame] | None, log: Any = None) -> Any:
@@ -623,6 +607,12 @@ def with_frame_accounting(header: Any, entries: Sequence[on_target_frame] | None
     for keyword, value, comment in cards:
         set_header_card(stamped, keyword, value, comment)
     template = next((entry.productTemplate for entry in entries if entry.productTemplate), None)
+    if template is None:
+        return stamped
     for keyword, value, comment in _template_cards(template):
-        set_header_card(stamped, keyword, value, comment)
+        # ALL THE TEMPLATE CARDS FOLLOW ONE FRAME, SO A CARD THAT FRAME LACKS GOES, RATHER THAN KEEP ANOTHER FRAME'S
+        if value is None:
+            stamped.pop(keyword, None)
+        else:
+            set_header_card(stamped, keyword, value, comment)
     return stamped

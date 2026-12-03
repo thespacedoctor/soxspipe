@@ -24,7 +24,6 @@ from soxspipe.commonutils.offset_frames import SKY_TYPE
 from soxspipe.commonutils.on_target_frames import (
     build_on_target_frames,
     frames_named,
-    without_product_template_start,
     without_untraced_positions,
 )
 from soxspipe.commonutils.rectified_frame import combine_shifted_counts
@@ -604,12 +603,9 @@ class soxs_nod(extraction_stacking, base_recipe):
 
         sofName, filenameTemplate, extractionNotes = self.sofName, self.filenameTemplate, self.extractionNotes
         stackedTables, stackedList = (self.qc, self.products), self.onTargetFrames
-        # THE STACKED PASS MAY HAVE LEFT FRAMES OUT. THIS PASS COUNTS ITS OWN CYCLES FROM THE FULL LIST. ITS SPECTRA ARE
-        # NOT THE FINAL ONE, SO THEY DO NOT TAKE THE TEMPLATE START OF THE PRODUCT (DY-2593)
+        # THE STACKED PASS MAY HAVE LEFT FRAMES OUT. THIS PASS COUNTS ITS OWN CYCLES FROM THE FULL LIST
         if self.onTargetCandidates is not None:
-            self.onTargetFrames = without_product_template_start(
-                frames_named(self.onTargetCandidates, self._on_target_names(cycleFrames))
-            )
+            self.onTargetFrames = frames_named(self.onTargetCandidates, self._on_target_names(cycleFrames))
         templateStem, templateExtension = os.path.splitext(filenameTemplate)
         self.qc, self.products = self._empty_qc_and_product_tables(pd)
         self.extractionNotes = ()

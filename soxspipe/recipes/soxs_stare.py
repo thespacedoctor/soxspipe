@@ -22,7 +22,6 @@ from soxspipe.commonutils import detector_lookup, filenamer, subtract_sky
 from soxspipe.commonutils.on_target_frames import (
     build_on_target_frames,
     frames_named,
-    without_product_template_start,
 )
 from soxspipe.commonutils.rectified_frame import unsubtracted_frame
 from soxspipe.commonutils.slit_illumination_qc import read_rotator_angle
@@ -644,12 +643,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
                 self.filenameTemplate = f"{self.productStem}.fits"
                 self.recipeSettings, self.subtractSky = copy.deepcopy(recipeSettings), subtractSky
                 # THE SPECTRUM OF THIS FRAME COUNTS THIS FRAME ONLY
-                # IT IS NOT THE FINAL SPECTRUM, SO IT KEEPS THE TEMPLATE START OF ITS OWN FRAME (DY-2593)
-                self.onTargetFrames = (
-                    None
-                    if onTargetFrames is None
-                    else without_product_template_start(frames_named(onTargetFrames, [name]))
-                )
+                self.onTargetFrames = None if onTargetFrames is None else frames_named(onTargetFrames, [name])
                 # THE `_F<N>` SPECTRUM OF ONE FRAME IS NOT THE FINAL ONE, SO IT STAYS TOPOCENTRIC (DY-2361)
                 productPath, frameFailure = self._reduce_object_frames([frame], rawFrames=[name], isFinal=False)
                 forceFailure = self._combine_failures(forceFailure, frameFailure)

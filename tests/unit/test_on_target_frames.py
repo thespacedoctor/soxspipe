@@ -23,7 +23,6 @@ from soxspipe.commonutils.on_target_frames import (
     with_frame_accounting,
     with_product_template_start,
     without_frames,
-    without_product_template_start,
     without_untraced_positions,
 )
 from tests.factories.on_target_frames import raw_science_header
@@ -605,7 +604,6 @@ def test_the_product_template_start_stays_when_the_earliest_frame_leaves_the_lis
     # ASSERT
     assert [entry.name for entry in kept] == ["late.fits"]
     assert kept[0].productTplStart == EARLIER_TEMPLATE
-    assert frames_named(entries, ["late_raw.fits"])[0].productTplStart == EARLIER_TEMPLATE
 
 
 def test_the_product_template_start_is_that_of_the_earliest_frame_that_has_one(log: Any) -> None:
@@ -632,32 +630,19 @@ def test_the_product_template_start_is_none_when_no_frame_has_a_template_start(l
     assert [entry.productTplStart for entry in stamped] == [None, None]
 
 
-def test_a_list_for_an_intermediate_spectrum_has_no_product_template_start_and_keeps_every_other_field(
-    log: Any,
-) -> None:
+def test_selecting_frames_by_name_gives_a_list_that_is_not_the_final_one_and_has_no_product_template(log: Any) -> None:
     # ARRANGE
     entries = _two_templates(log)
 
     # ACT
-    plain = without_product_template_start(entries)
+    selected = frames_named(entries, ["late_raw.fits", "early_raw.fits"])
 
-    # ASSERT
-    assert [entry.productTplStart for entry in plain] == [None, None]
-    assert [(entry.name, entry.tplStart, entry.mjdObs) for entry in plain] == [
+    # ASSERT: ONLY A LIST BUILT WHOLE AND NARROWED BY REJECTIONS IS THE FINAL ONE
+    assert [entry.productTemplate for entry in selected] == [None, None]
+    assert [(entry.name, entry.tplStart, entry.mjdObs) for entry in selected] == [
         (entry.name, entry.tplStart, entry.mjdObs) for entry in entries
     ]
-
-
-def test_stamping_an_intermediate_list_leaves_the_template_start_of_the_frame_header(log: Any) -> None:
-    # ARRANGE: THE HEADER IS THE LATER TEMPLATE'S, AS IS THE FRAME OF A PER-FRAME SPECTRUM
-    header = raw_science_header("VIS", arcfile="late.fits", tplStart=LATER_TEMPLATE)
-    entries = without_product_template_start(_two_templates(log))
-
-    # ACT
-    stamped = with_frame_accounting(header, entries[1:])
-
-    # ASSERT
-    assert stamped["ESO TPL START"] == LATER_TEMPLATE
+    assert all(entry.productTemplate is not None for entry in entries)
 
 
 def test_the_template_start_card_that_stamping_adds_has_a_comment(log: Any) -> None:
@@ -779,7 +764,7 @@ def test_stamping_sets_the_three_template_cards_of_the_earliest_frame_and_leaves
     assert stamped["MJD-OBS"] == 61000.1
 
 
-def test_stamping_leaves_a_template_card_alone_when_the_earliest_frame_has_no_value_for_it(log: Any) -> None:
+def test_stamping_removes_a_template_card_the_earliest_frame_has_no_value_for(log: Any) -> None:
     # ARRANGE
     header = raw_science_header("VIS", tplStart=LATER_TEMPLATE, **_template_cards(LATER_ID, LATER_EXPNO))
     entry = _entry(log, "early", mjd=61000.1, tplStart=EARLIER_TEMPLATE)
@@ -788,22 +773,21 @@ def test_stamping_leaves_a_template_card_alone_when_the_earliest_frame_has_no_va
     stamped = with_frame_accounting(header, with_product_template_start((entry,)))
 
     # ASSERT
-    assert (stamped["ESO TPL START"], stamped["ESO TPL ID"], stamped["ESO TPL EXPNO"]) == (
-        EARLIER_TEMPLATE,
-        LATER_ID,
-        LATER_EXPNO,
-    )
+    assert stamped["ESO TPL START"] == EARLIER_TEMPLATE
+    assert "ESO TPL ID" not in stamped and "ESO TPL EXPNO" not in stamped
+    assert header["ESO TPL ID"] == LATER_ID
 
 
 def test_stamping_an_intermediate_list_leaves_all_three_template_cards_of_the_frame_header(log: Any) -> None:
-    # ARRANGE
+    # ARRANGE: THE HEADER IS THE LATE FRAME'S
     header = raw_science_header(
         "VIS", arcfile="late.fits", tplStart=LATER_TEMPLATE, **_template_cards(LATER_ID, LATER_EXPNO)
     )
-    entries = without_product_template_start(_two_templates(log))
+    # THE LIST OF THE LATE FRAME ON ITS OWN, AS A PER-FRAME SPECTRUM GETS IT
+    entries = frames_named(_two_templates(log), ["late_raw.fits"])
 
     # ACT
-    stamped = with_frame_accounting(header, entries[1:])
+    stamped = with_frame_accounting(header, entries)
 
     # ASSERT
     assert (stamped["ESO TPL START"], stamped["ESO TPL ID"], stamped["ESO TPL EXPNO"]) == (
