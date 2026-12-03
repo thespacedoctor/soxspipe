@@ -463,15 +463,31 @@ def _replace_matches(conn, matchesByType, recipe, arm):
 
 
 def _read_recovered_recipes(conn, filepaths):
-    """*the recipe and filepath of each product row in ``filepaths``, read in batches the database can bind*"""
-    frames = []
+    """*the set of recipes that made the products in ``filepaths``, read in batches the database can bind*"""
+    recipes = set()
     for start in range(0, len(filepaths), MAX_BOUND_VALUES):
         chunk = filepaths[start : start + MAX_BOUND_VALUES]
         placeholders = ", ".join("?" for _ in chunk)
         # THE PLACEHOLDERS ARE LITERAL `?` MARKS; THE VALUES ARE BOUND
-        sqlQuery = f"SELECT recipe, filepath FROM product_frames WHERE filepath IN ({placeholders})"  # noqa: S608
-        frames.append(pd.read_sql(sqlQuery, con=conn, params=tuple(chunk)))
-    return pd.concat(frames, ignore_index=True)
+        sqlQuery = f"SELECT DISTINCT recipe FROM product_frames WHERE filepath IN ({placeholders})"  # noqa: S608
+        recipes.update(row[0] for row in conn.execute(sqlQuery, tuple(chunk)))
+    return recipes
+
+
+def _read_listed_filepaths(conn, sofMapTable, sofs):
+    """*the filepaths that each of ``sofs`` lists in the SOF map, read in batches the database can bind*"""
+    listed = {}
+    for start in range(0, len(sofs), MAX_BOUND_VALUES):
+        chunk = sofs[start : start + MAX_BOUND_VALUES]
+        placeholders = ", ".join("?" for _ in chunk)
+        # THE TABLE NAME IS VALIDATED BY THE CALLER AND THE PLACEHOLDERS ARE LITERAL `?` MARKS; THE VALUES ARE BOUND
+        sqlQuery = (
+            f"SELECT sof, filepath FROM {sofMapTable} "  # noqa: S608
+            f"WHERE filepath IS NOT NULL AND sof IN ({placeholders})"
+        )
+        for sof, filepath in conn.execute(sqlQuery, tuple(chunk)):
+            listed.setdefault(sof, set()).add(filepath)
+    return listed
 
 
 def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedSofs=frozenset()):
@@ -497,21 +513,19 @@ def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedS
     recoveredFilepaths = set(recoveredFilepaths)
     if not recoveredFilepaths:
         return []
-    recovered = _read_recovered_recipes(conn, sorted(recoveredFilepaths))
+    recoveredRecipes = _read_recovered_recipes(conn, sorted(recoveredFilepaths))
     sqlQuery = (
         f"SELECT {_SELECT_COLUMNS} FROM z_unique_product_sof_files "  # noqa: S608
         f"WHERE complete = 1 AND sof IN (SELECT DISTINCT sof FROM {sofMapTable} WHERE sof IS NOT NULL)"
     )
     downstream = pd.read_sql(sqlQuery, con=conn).assign(complete=0)
-    listed = {}
-    for sof, filepath in conn.execute(f"SELECT sof, filepath FROM {sofMapTable} WHERE sof IS NOT NULL"):  # noqa: S608
-        listed.setdefault(sof, set()).add(filepath)
 
     uses = []
     for calType, rule in CALIBRATION_RULES.items():
-        if not set(rule.upstreamRecipes) & set(recovered["recipe"]):
+        if not set(rule.upstreamRecipes) & recoveredRecipes:
             continue
         matches = match_calibrations(_read_upstream(conn, rule), downstream, rule, interruptedSofs)
+        listed = _read_listed_filepaths(conn, sofMapTable, sorted(matches["sof"].unique()))
         for sof, group in matches.groupby("sof"):
             unused = group["filepath"].isin(recoveredFilepaths) & ~group["filepath"].isin(listed.get(sof, set()))
             if unused.any():

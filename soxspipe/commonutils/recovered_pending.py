@@ -53,11 +53,10 @@ def write_recovered_pending(cursor: sqlite3.Cursor, sessionId: str, sofNames: It
     - ``sofNames`` -- the SOF file names, with their ``.sof`` suffixes
     """
     ensure_recovered_pending_table(cursor)
-    for sofName in sofNames:
-        cursor.execute(
-            f"insert or ignore into {RECOVERED_PENDING_TABLE} (session_id, sof) values (?, ?)",  # noqa: S608
-            (sessionId, sofName),
-        )
+    cursor.executemany(
+        f"insert or ignore into {RECOVERED_PENDING_TABLE} (session_id, sof) values (?, ?)",  # noqa: S608
+        [(sessionId, sofName) for sofName in sofNames],
+    )
 
 
 def clear_recovered_pending(cursor: sqlite3.Cursor, sessionId: str, sofNames: Iterable[str]) -> None:
@@ -72,11 +71,10 @@ def clear_recovered_pending(cursor: sqlite3.Cursor, sessionId: str, sofNames: It
     - ``sofNames`` -- the SOF file names, with their ``.sof`` suffixes
     """
     ensure_recovered_pending_table(cursor)
-    for sofName in sofNames:
-        cursor.execute(
-            f"delete from {RECOVERED_PENDING_TABLE} where session_id = ? and sof = ?",  # noqa: S608
-            (sessionId, sofName),
-        )
+    cursor.executemany(
+        f"delete from {RECOVERED_PENDING_TABLE} where session_id = ? and sof = ?",  # noqa: S608
+        [(sessionId, sofName) for sofName in sofNames],
+    )
 
 
 def pending_recoveries(connection: sqlite3.Connection, sessionId: str) -> frozenset[str]:

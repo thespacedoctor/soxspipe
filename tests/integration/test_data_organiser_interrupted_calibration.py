@@ -448,3 +448,48 @@ def test_the_incomplete_sets_report_says_which_interrupted_calibration_a_stare_w
     reasons = [reasonsByType for _, _, reasonsByType, _ in groups if "spat_solution" in reasonsByType]
     assert reasons
     assert all(reason["spat_solution"] == f"interrupted, waiting for {nearest}" for reason in reasons)
+
+
+def test_a_dependent_that_failed_its_qc_on_the_fallback_is_rebuilt_from_the_recovered_calibration(
+    k4x_workspace,
+) -> None:
+    # ARRANGE: THE STANDARD FAILED ITS QC (NO MARKER), SO IT IS NOT RUNNING
+    organiser = k4x_workspace
+    nearest, standard, _, _ = _fall_back_then_recover(organiser)
+    fallback = _calibrations(organiser, standard, "spat_solution")
+    _fail_qc(organiser, standard)
+    _record_recovery(organiser, nearest)
+
+    # ACT
+    _refresh(organiser, failure=False)
+
+    # ASSERT
+    assert _calibrations(organiser, standard, "spat_solution").isdisjoint(fallback)
+    assert any(standard in line for line in _rebuilding_lines(organiser))
+    assert pending_recoveries(organiser.conn, SESSION) == frozenset()
+
+
+def test_a_requeue_that_fails_part_way_changes_nothing_and_keeps_the_recovery_pending(
+    k4x_workspace, monkeypatch
+) -> None:
+    # ARRANGE: THE LAST WRITE OF THE REQUEUE RAISES AFTER THE SOFS WERE RESET
+    organiser = k4x_workspace
+    nearest, standard, stare, stale = _fall_back_then_recover(organiser)
+    fallback = _calibrations(organiser, standard, "spat_solution")
+    _record_recovery(organiser, nearest)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr("soxspipe.commonutils.calibration_recovery.clear_recovered_pending", fail)
+
+    # ACT
+    with pytest.raises(RuntimeError, match="disk full"):
+        _refresh(organiser, failure=False)
+
+    # ASSERT: THE RESET WAS ROLLED BACK AND NO PRODUCT WAS DELETED
+    assert not organiser.conn.in_transaction
+    assert _calibrations(organiser, standard, "spat_solution") == fallback
+    assert [_status_row(organiser, sof) for sof in (standard, stare)] == [{("pass", "pass", None, 1)}] * 2
+    assert pending_recoveries(organiser.conn, SESSION) == frozenset({nearest})
+    assert all(path.exists() for path in stale)

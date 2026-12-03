@@ -17,6 +17,7 @@ import sqlite3
 import stat
 import sys
 import traceback
+from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -55,6 +56,7 @@ from soxspipe.commonutils.missing_calibrations import (
     describe_missing,
     find_missing_calibrations,
     interrupted_reasons,
+    interrupted_waits,
     missing_reasons,
 )
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
@@ -2410,7 +2412,7 @@ class data_organiser:
         self.log.debug("completed the ``_symlink_session_assets_to_workspace_root`` method")
         return
 
-    def session_refresh(self, silent=False, failure=True, recoveredSofs=()):
+    def session_refresh(self, silent=False, failure=True, recoveredSofs: Iterable[str] = ()):
         """*refresh a session's SOF files (needed if a recipe fails)*
 
         **Key Arguments:**
@@ -3216,7 +3218,8 @@ class data_organiser:
         missingBySof = find_missing_calibrations(self.conn, rawSets, getattr(self, "sofMapLookup", None))
 
         armIndex = self._INCOMPLETE_SET_DISPLAY_COLUMNS.index("eso seq arm")
-        interrupted = interrupted_sofs(self.conn, self.sessionId)
+        missingTypes = {calibrationType for positions in missingBySof.values() for calibrationType in positions}
+        waits = interrupted_waits(self.conn, missingTypes, interrupted_sofs(self.conn, self.sessionId))
         groups = []
         for displayValues, group in rawSets.groupby(self._INCOMPLETE_SET_DISPLAY_COLUMNS, sort=False, dropna=False):
             mergedPositions = {}
@@ -3235,7 +3238,7 @@ class data_organiser:
             # A SET THAT WAITS FOR AN INTERRUPTED CALIBRATION IS NOT MISSING IT: SAY WHICH SOF IT WAITS FOR
             reasons = {
                 **reasons,
-                **interrupted_reasons(self.conn, mergedPositions, group["sof"], interrupted),
+                **interrupted_reasons(waits, mergedPositions, group["sof"]),
             }
             groups.append((displayValues, mergedPositions, reasons, matchContext))
 
@@ -3689,7 +3692,7 @@ class data_organiser:
             f"where product_frames.complete = -1 and product_frames.sof={calTable}.sof;"
         )
 
-    def _requeue_recovered_dependents(self, sofMapTableName, recoveredSofs, interruptedSofs):
+    def _requeue_recovered_dependents(self, recoveredSofs):
         """*queue the SOFs built on a fallback for a calibration that has recovered, and pin their names*
 
         A calibration that failed its QC made its dependents fall back to the next nearest one. Now that it passes,
@@ -3698,9 +3701,7 @@ class data_organiser:
 
         **Key Arguments:**
 
-        - ``sofMapTableName`` -- the current session's validated `sof_map_<id>` table
         - ``recoveredSofs`` -- the SOF names that went from a failed run to a pass
-        - ``interruptedSofs`` -- the SOFs of the session whose last run was cut off
 
         **Return:**
 
@@ -3709,10 +3710,8 @@ class data_organiser:
         """
         fallbackSofs, fallbackConsumers = requeue_fallback_dependents(
             self.conn,
-            sofMapTableName,
             self.sessionId,
             recoveredSofs,
-            interruptedSofs,
             self.rootDir,
             _validate_owned_path,
             self.log,
@@ -3721,7 +3720,7 @@ class data_organiser:
         self.pinnedConsumerNames = {**self.pinnedConsumerNames, **fallbackConsumers}
         return fallbackSofs, fallbackConsumers
 
-    def build_sof_files(self, rejoinLateFrames=False, recoveredSofs=()):  # noqa: PLR0915
+    def build_sof_files(self, rejoinLateFrames=False, recoveredSofs: Iterable[str] = ()):  # noqa: PLR0915
         """*scan the raw frame table to generate the listing of products that are expected to be created and then write out all of the needed SOF files*
 
         **Key Arguments:**
@@ -3765,9 +3764,7 @@ class data_organiser:
 
         # THE MAP IS READ BEFORE THE LOOP BELOW DROPS THE SETS THAT USE A FAILED PRODUCT
         sofMapTableName = validate_sql_identifier(f"sof_map_{self.sessionId}", "sof map table name")
-        fallbackSofs, fallbackConsumers = self._requeue_recovered_dependents(
-            sofMapTableName, recoveredSofs, interruptedSofs
-        )
+        fallbackSofs, fallbackConsumers = self._requeue_recovered_dependents(recoveredSofs)
 
         # CLEAN UP FAILED FILES
         # DELETE FROM

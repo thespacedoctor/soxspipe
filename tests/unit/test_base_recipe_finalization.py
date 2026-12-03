@@ -44,6 +44,11 @@ class RecordingCursor:
         self.statements.append(statement)
         self.params.append(params)
 
+    def executemany(self, statement: str, rows: list[tuple[Any, ...]]) -> None:
+        """Record one executed statement for each row of bound parameters."""
+        for params in rows:
+            self.execute(statement, params)
+
     def close(self) -> None:
         """Mark the cursor closed."""
         self.wasClosed = True
@@ -233,7 +238,7 @@ def test_clean_up_names_no_recovered_sof_when_a_passing_recipe_fails(
 
     recipe.clean_up()
 
-    assert recovered == [()]
+    assert not any(recovered)
 
 
 @pytest.mark.parametrize("previousStatus", ["pass", None])
@@ -298,7 +303,7 @@ def test_clean_up_refreshes_session_when_failed_qc_reverses_passing_status(
         def __init__(self, **kwargs: object) -> None:
             organiserCalls.append(("init", kwargs))
 
-        def session_refresh(self, *, failure: bool) -> None:
+        def session_refresh(self, *, failure: bool, recoveredSofs: object = ()) -> None:
             organiserCalls.append(("session_refresh", failure))
 
         def close(self) -> None:
@@ -373,7 +378,7 @@ def test_clean_up_keeps_an_explicit_failure_reason_when_a_qc_also_fails(
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def session_refresh(self, *, failure: bool) -> None:
+        def session_refresh(self, *, failure: bool, recoveredSofs: object = ()) -> None:
             refreshes.append(failure)
 
         def close(self) -> None:

@@ -1697,8 +1697,8 @@ class base_recipe:
                 do = data_organiser(log=self.log, rootDir=self.workspaceRootPath)
                 # A RECOVERED RECIPE ALSO TELLS THE REFRESH WHICH SOF PASSES NOW, SO THE SOFS BUILT WITHOUT ITS
                 # PRODUCTS (ON A FALLBACK) ARE BUILT AGAIN (DY-2513)
-                recovered = {"recoveredSofs": [f"{self.sofName}.sof"]} if isRecovery else {}
-                do.session_refresh(failure=isRegression, **recovered)
+                recovered = [f"{self.sofName}.sof"] if isRecovery else []
+                do.session_refresh(failure=isRegression, recoveredSofs=recovered)
                 do.close()
 
             self.conn.close()

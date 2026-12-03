@@ -308,7 +308,7 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
         # A REFUSED RUN OVER A PRODUCT THAT NEVER HAD A VERDICT SAYS NOTHING ABOUT IT, SO IT STAYS UNRUN
         ("previous-pass.sof", None, None),
     ]
-    assert ("refresh", {"failure": True}) in organiserCalls
+    assert ("refresh", {"failure": True, "recoveredSofs": []}) in organiserCalls
     sqliteWrites = [call for call in organiserCalls if call[0] == "sqlite"]
     assert len(sqliteWrites) == 1
     writtenQc, tableName, replace = sqliteWrites[0][1]

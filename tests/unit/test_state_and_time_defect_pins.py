@@ -348,6 +348,9 @@ class _RecordingCursor:
     def execute(self, *_: object) -> None:
         return None
 
+    def executemany(self, *_: object) -> None:
+        return None
+
     def close(self) -> None:
         return None
 

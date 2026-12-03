@@ -182,6 +182,10 @@ class _RecordingCursor:
     def execute(self, sqlQuery: str, params: tuple[Any, ...] | None = None) -> None:
         self.executedQueries.append((sqlQuery, params))
 
+    def executemany(self, sqlQuery: str, rows: list[tuple[Any, ...]]) -> None:
+        for params in rows:
+            self.execute(sqlQuery, params)
+
     def close(self) -> None:
         return None
 
