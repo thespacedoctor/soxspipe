@@ -18,13 +18,14 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 
+from soxspipe.commonutils.join_sofs import JOIN_RECIPE
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, ancillary_file_names
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
-# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers, offset_frames AND spectrum_names (EACH IMPORTS NO
-# SOXSPIPE MODULE AT LOAD TIME): THE PACKAGE `__init__` IMPORT ORDER IS LOAD-BEARING, AND THIS MODULE MUST STAY SAFE
-# TO IMPORT FROM ANYWHERE.
+# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers, offset_frames, spectrum_names AND join_sofs (NONE OF
+# THEM IMPORTS late_frame_rejoin OR data_organiser AT LOAD TIME): THE PACKAGE `__init__` IMPORT ORDER IS
+# LOAD-BEARING, AND THIS MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
 
 # THESE TECHNIQUES ARE GROUPED ONE EXPOSURE AT A TIME, SO A LATE FRAME NEVER JOINS AN EXISTING SET. STARE FRAMES
 # ARE GROUPED BY OB SINCE DY-1611, SO A LATE STARE FRAME REJOINS ITS OB'S SET
@@ -490,6 +491,7 @@ def pin_rejoined_sof_names(rawGroups, rejoined: Mapping[str, SetClaim]):
     def pinned_name(group) -> str:
         groupFilepaths = set(group["filepaths"])
         for sof, (recipe, members) in rejoined.items():
+            # A JOIN SOF HAS NO RAW FRAMES, SO ITS EMPTY SET MATCHES ANY GROUP; NO RAW GROUP HAS THE JOIN RECIPE
             if group["recipe"] == recipe and groupFilepaths >= members:
                 return sof
         return group["sof"]
@@ -551,8 +553,10 @@ def find_consumer_sofs(
 
     A consumer lists the product of the SOF it takes in its own rows of the session's SOF map. The search repeats for
     the products of each consumer found, until no new consumer turns up. Only the session that owns ``sofMapTable``
-    is searched. A consumer with no raw frame in the map, or with no row in `product_frames` to name its recipe, is
-    left out and logged as a warning, because it cannot be grouped again.
+    is searched. A join SOF lists only products, never a raw frame, so it is returned with an empty set of raw
+    frames: the next SOF build writes it again from the science products. Any other consumer with no raw frame in the
+    map, or with no row in `product_frames` to name its recipe, is left out and logged as a warning, because it cannot
+    be grouped again.
 
     **Key Arguments:**
 
@@ -579,12 +583,20 @@ def find_consumer_sofs(
         return {}
 
     members = read_set_members(connection, sofMapTable)
-    for sof in sorted(found - members.keys()):
+    memberless = sorted(found - members.keys())
+    # A JOIN SOF LISTS ONLY PRODUCTS; `build_join_sofs` WRITES ITS SOF MAP LINES AND ITS ROWS AGAIN AT EVERY BUILD
+    joins = {
+        sof: (recipe, frozenset())
+        for sof, recipe in _recipes_of(connection, memberless).items()
+        if recipe == JOIN_RECIPE
+    }
+    for sof in (sof for sof in memberless if sof not in joins):
         log.warning(
             f"late_frame_rejoin: `{sof}` uses a product that will be rebuilt, but it has no raw frame in the SOF map "
             "or no row in `product_frames`, so it was not queued again"
         )
-    return {sof: members[sof] for sof in sorted(found) if sof in members}
+    claims = {**members, **joins}
+    return {sof: claims[sof] for sof in sorted(found) if sof in claims}
 
 
 def format_requeue_summary(sofs: Iterable[str]) -> str:

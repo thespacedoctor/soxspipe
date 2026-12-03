@@ -99,7 +99,7 @@ Each set that is queued again because of step 5 gets the same treatment as the r
 
 For example, a late flat frame queues the spatial-solution set and the standard-star sets that used the master flat.
 
-The DO finds these sets even when an earlier failure has already removed them from the session's `sof_map`. A set that has no raw frame in the `sof_map`, or no row in `product_frames`, is not queued again. The DO logs a warning that names it.
+The DO finds these sets even when an earlier failure has already removed them from the session's `sof_map`. A join SOF lists only merged spectra and no raw frame, so it is queued again with its status reset to NULL, and its stale Phase 3 product, preview, 2D and `_FAILED` files are deleted. The next SOF build writes it again from the science products. Any other set that has no raw frame in the `sof_map`, or no row in `product_frames`, is not queued again. The DO logs a warning that names it.
 
 A frame from a different template run has a different `eso tpl start` value. It does not join the set and forms a new SOF. Stare frames are the exception: they are grouped by OB, so a late stare frame joins its OB's SOF whatever its `eso tpl start` value.
 
@@ -152,7 +152,7 @@ When a calibration that failed its QC passes later, for example after you change
 
 The recipe writes a row to the `recovered_pending` table of `soxspipe.db` when it passes after a failure. The DO deletes the row in the same database transaction that queues the dependents. If the process stops between the pass and the rebuild, the next SOF build finishes the rebuild. If the rebuild fails part way, the transaction is rolled back and the row stays. A dependent that failed its QC on the fallback is rebuilt. A dependent that is running now, or that was cut off, has an interrupted marker and is not reset. The DO prints a warning for it, and the row stays so that a later SOF build tries again.
 
-The DO cannot find a SOF in two cases. It does not rebuild a SOF that has no raw frames in the SOF map, and it prints a warning for it. A SOF that older versions of soxspipe dropped from the SOF map is not detected, because the map holds no record of what it used.
+A join SOF that uses the spectrum of a rebuilt SOF is rebuilt too, and the DO prints a line that names it. The DO cannot find a SOF in two cases. It does not rebuild a SOF, other than a join SOF, that has no raw frames in the SOF map, and it prints a warning for it. A SOF that older versions of soxspipe dropped from the SOF map is not detected, because the map holds no record of what it used.
 
 #### Rules for each type
 
