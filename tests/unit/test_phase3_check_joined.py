@@ -408,6 +408,17 @@ def test_a_joined_programme_list_that_is_not_the_programmes_of_both_arms_fails_t
     assert _mentioning(messages, "PROGID")
 
 
+def test_a_joined_texptime_above_the_telapse_of_the_product_fails(joinedPath: Path) -> None:
+    # ARRANGE
+    add_cards(joinedPath, primary={"TEXPTIME": 1e6, "EXPTIME": 1e6})
+
+    # ACT
+    failures = [finding for finding in check_phase3(joinedPath) if finding.severity == FAILURE]
+
+    # ASSERT
+    assert any(finding.check == "check_exposure_within_elapsed_time" for finding in failures)
+
+
 @pytest.mark.parametrize(("card", "wrongValue"), [("TELAPSE", 5.0), ("TMID", 61000.0)])
 def test_a_telapse_or_tmid_that_does_not_follow_from_the_times_fails_the_cross_check(
     tmp_path: Path, log: object, card: str, wrongValue: float

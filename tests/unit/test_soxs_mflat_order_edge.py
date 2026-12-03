@@ -282,7 +282,8 @@ def test_edge_only_mask_is_stored_and_counted_as_n_order_edge_qc(
     # ASSERT
     np.testing.assert_array_equal(recipe.orderEdgeOnlyMask, _expected_dimmed_mask(axis))
     row = _qc_row(recipe, "N ORDER EDGE")
-    assert row["qc_value"] == float(_expected_dimmed_mask(axis).sum())
+    assert row["qc_value"] == _expected_dimmed_mask(axis).sum()
+    assert isinstance(row["qc_value"], (int, np.integer))
     assert row["qc_unit"] == "pixels"
     assert row["qc_comment"] == "Number of partly illuminated order-edge pixels masked in master flat"
     assert row["obs_date_utc"] == recipe.dateObs

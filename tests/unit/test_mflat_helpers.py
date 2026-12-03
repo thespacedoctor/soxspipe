@@ -452,7 +452,8 @@ def test_stitch_uv_mflats_stitches_the_lamp_edge_masks_and_keeps_the_final_edge_
     np.testing.assert_array_equal(recipe.orderEdgeOnlyMask, expected)
     edgeRows = recipe.qc.loc[recipe.qc["qc_name"] == "N ORDER EDGE"]
     assert len(edgeRows) == 1
-    assert edgeRows["qc_value"].iloc[0] == float(expected.sum())
+    assert edgeRows["qc_value"].iloc[0] == expected.sum()
+    assert isinstance(edgeRows["qc_value"].iloc[0], int)
 
 
 @pytest.mark.parametrize(

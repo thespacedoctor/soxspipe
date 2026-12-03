@@ -80,6 +80,8 @@ def _recipe(
         slitEdgeOrders: list = []
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
+        nearSlitEdgeOrders = ()
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
 
@@ -265,6 +267,33 @@ def test_a_slit_edge_spill_in_either_position_is_reported_for_the_combined_spect
     assert spilled == [True]
 
 
+def test_a_slit_end_margin_failure_in_either_position_is_reported_for_the_combined_spectrum(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, _ = _recipe(log, tmp_path, monkeypatch)
+    near: list[bool] = []
+    monkeypatch.setattr(recipe, "stack_extractions", lambda *_, **__: (Table({"WAVE": [500.0]}), "combined.fits"))
+    monkeypatch.setattr(
+        recipe, "_finish_extraction", lambda extraction, *_, **__: near.append(extraction.nearSlitEdge) or False
+    )
+    realExtract = recipe._extract_position
+
+    def extract_position(
+        stack: position_stack, inputs: Any, rawFrames: Any, isRectified: bool = False
+    ) -> stack_extraction:
+        extraction = realExtract(stack, inputs, rawFrames, isRectified)
+        return extraction._replace(nearSlitEdge=stack.position == "B")
+
+    monkeypatch.setattr(recipe, "_extract_position", extract_position)
+
+    # ACT
+    recipe._reduce_nod_positions(_stacks(), [], False, _tail_inputs())
+
+    # ASSERT
+    assert near == [True]
+
+
 def _standard(recipe: soxs_stare) -> None:
     recipe.generateReponseCurve = True
 
@@ -389,6 +418,32 @@ def test_a_standard_that_spills_over_the_slit_edge_in_one_position_fails_the_rec
         stack: position_stack, inputs: Any, rawFrames: Any, isRectified: bool = False
     ) -> stack_extraction:
         return realExtract(stack, inputs, rawFrames, isRectified)._replace(slitEdgeSpill=stack.position == "A")
+
+    monkeypatch.setattr(recipe, "_extract_position", extract_position)
+
+    # ACT
+    _, failure = recipe._reduce_nod_positions(_stacks(), [], False, _tail_inputs())
+
+    # ASSERT
+    assert failure is True
+
+
+def test_a_standard_within_the_slit_end_margin_in_one_position_fails_the_recipe(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, _ = _recipe(log, tmp_path, monkeypatch)
+    _standard(recipe)
+    monkeypatch.setattr(recipe, "stack_extractions", lambda *_, **__: (Table({"WAVE": [500.0]}), "combined.fits"))
+    monkeypatch.setattr(recipe, "_compute_response", lambda *args, **_: False)
+    monkeypatch.setattr(recipe, "_write_ascii_spectrum", lambda *args: None)
+    monkeypatch.setattr(recipe, "_plot_merged_spectrum_qcs", lambda *args: None)
+    realExtract = recipe._extract_position
+
+    def extract_position(
+        stack: position_stack, inputs: Any, rawFrames: Any, isRectified: bool = False
+    ) -> stack_extraction:
+        return realExtract(stack, inputs, rawFrames, isRectified)._replace(nearSlitEdge=stack.position == "A")
 
     monkeypatch.setattr(recipe, "_extract_position", extract_position)
 

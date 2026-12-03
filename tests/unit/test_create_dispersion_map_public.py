@@ -1003,6 +1003,7 @@ def test_get_bootstraps_a_spatial_map_then_writes_its_image_product(log: object)
     assert mapper.minpin == 9
     assert mapper.qc["qc_name"].tolist() == ["PINHOLE COUNT MIN"]
     assert mapper.qc["qc_value"].tolist() == [9]
+    assert isinstance(mapper.qc["qc_value"].iloc[0], (int, np.integer))
 
 
 def test_map_to_image_writes_wavelength_slit_and_order_extensions(
