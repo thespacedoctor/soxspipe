@@ -9,8 +9,11 @@ recovered calibration, and says which product is rebuilt and which calibration i
 
 A recipe that passes after a failure writes a ``recovered_pending`` row (see ``recovered_pending``) with its ``pass``.
 The row is deleted in the same transaction that queues the dependents, so a process killed between the pass and the
-rebuild loses nothing, and a failed rebuild changes nothing. A dependent that is running (it has an interrupted
-marker) is left alone and the row stays, so a later SOF build handles it. A dependent that failed its QC is rebuilt.
+rebuild loses nothing, and a failed rebuild changes nothing. The same transaction records the stale product files of
+the queued SOFs (see ``stale_files_pending``), which are deleted after the commit. A process killed before the delete,
+or a file that cannot be deleted, leaves its row, and the next SOF build deletes the file (DY-2597). A dependent that
+is running (it has an interrupted marker) is left alone and the row stays, so a later SOF build handles it. A
+dependent that failed its QC is rebuilt.
 
 Author
 : David Young
@@ -42,6 +45,13 @@ from soxspipe.commonutils.late_frame_rejoin import (
 from soxspipe.commonutils.recovered_pending import clear_recovered_pending, pending_recoveries
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from soxspipe.commonutils.sqlite_dataframe_writer import write_transaction
+from soxspipe.commonutils.stale_files_pending import (
+    StaleFile,
+    clear_stale_files_pending,
+    is_same_file,
+    pending_stale_files,
+    write_stale_files_pending,
+)
 
 
 class PrintingLogger(Protocol):
@@ -141,7 +151,9 @@ def requeue_fallback_dependents(
     The recovered SOFs are ``recoveredSofs`` and the session's ``recovered_pending`` rows. Each queued SOF has its
     status cleared and its rows dropped from the SOF map, so the next SOF build matches it again. Those writes, and
     the delete of the pending rows of the SOFs that passed, are one transaction: a failure rolls all of them back.
-    The product and `_ERROR.log` of each queued SOF are deleted after the commit. A dependent that is running (it has
+    The product and `_ERROR.log` of each queued SOF are recorded in the same transaction and deleted after the commit;
+    a file that a killed run or a failed delete left behind is deleted by the next call (`delete_pending_stale_files`).
+    A dependent that is running (it has
     an interrupted marker) is skipped with a warning, and then every row stays pending so a later build tries again.
     A dependent with no raw frames in the SOF map is warned about and not queued: it cannot be grouped again. The log
     says which SOF is rebuilt and which calibration it uses now.
@@ -165,8 +177,11 @@ def requeue_fallback_dependents(
     **Raises:**
 
     - ``SqliteTransactionOpenError`` -- if the connection is inside a transaction when there is something to queue
+      or a stale file to delete
     """
     sofMapTable = validate_sql_identifier(f"sof_map_{sessionId}", "sof map table name")
+    # A RUN KILLED BEFORE IT DELETED ITS STALE FILES, OR A DELETE THAT FAILED, LEFT THEM RECORDED
+    delete_pending_stale_files(connection, sessionId, workspaceRoot, validateOwnedPath, log)
     recovered = sorted(set(recoveredSofs) | pending_recoveries(connection, sessionId))
     if not recovered:
         return {}, {}
@@ -196,14 +211,93 @@ def requeue_fallback_dependents(
             log,
             keepSetRows=True,
         )
+        with closing(connection.cursor()) as cursor:
+            write_stale_files_pending(cursor, sessionId, stalePaths)
         # A BLOCKED DEPENDENT KEEPS EVERY ROW PENDING; A RECOVERED SOF THAT HAS NOT PASSED YET KEEPS ITS OWN
         if not blocked:
             with closing(connection.cursor()) as cursor:
                 clear_recovered_pending(cursor, sessionId, sorted(products))
-    # DELETE ONLY AFTER THE COMMIT, SO A FAILED COMMIT NEVER LEAVES A PRODUCT THE DATABASE STILL EXPECTS DELETED
-    delete_stale_files(stalePaths, log)
+    # DELETE ONLY AFTER THE COMMIT, SO A FAILED COMMIT NEVER LEAVES A PRODUCT THE DATABASE STILL EXPECTS DELETED;
+    # THE RECORDED ROWS LET THE NEXT CALL FINISH THE DELETE IF THIS PROCESS DIES OR A FILE CANNOT BE DELETED
+    delete_pending_stale_files(connection, sessionId, workspaceRoot, validateOwnedPath, log)
     _report(log, queued, consumers, blocked, memberless)
     return fallbackSofs, consumers
+
+
+def _settle_stale_file(
+    staleFile: StaleFile, reducedPath: Path, validateOwnedPath: Callable[[Path, Path, str], Path], log: PrintingLogger
+) -> tuple[Path | None, bool]:
+    """*decide what to do with one recorded stale file*
+
+    **Return:**
+
+    - ``(path, isSettled)`` -- the validated path to delete, or *None*; and whether the row can be dropped now. An
+      unsafe path, a missing file, and a file written after the reset (another inode or modification time) are
+      settled without a delete. A file that cannot be read keeps its row, so a later call tries again
+    """
+    path = Path(staleFile.filepath)
+    try:
+        if path.is_symlink():
+            raise ValueError("it is a symlink")
+        validated = validateOwnedPath(path, reducedPath, "stale product path")
+    except (OSError, ValueError) as error:
+        log.warning(f"calibration_recovery: `{path}` is not a safe path and was not removed: {error}")
+        return None, True
+    try:
+        isStale = is_same_file(validated, staleFile)
+    except OSError as error:
+        log.warning(f"calibration_recovery: stale file `{path}` could not be read, so it was not removed: {error}")
+        return None, False
+    return (validated, False) if isStale else (None, True)
+
+
+def delete_pending_stale_files(
+    connection: sqlite3.Connection,
+    sessionId: str,
+    workspaceRoot: str | os.PathLike,
+    validateOwnedPath: Callable[[Path, Path, str], Path],
+    log: PrintingLogger,
+) -> list[Path]:
+    """*delete the stale product files a requeue recorded, and drop the rows of the files that are gone*
+
+    A file written after its row (a rebuild) is not stale and is kept. A file that cannot be deleted keeps its row and
+    is warned about, so the next SOF build tries again. Does nothing when no file is recorded.
+
+    **Key Arguments:**
+
+    - ``connection`` -- open connection to the workspace database, not inside a transaction
+    - ``sessionId`` -- the current session
+    - ``workspaceRoot`` -- the workspace root; no file outside its `reduced` directory is deleted
+    - ``validateOwnedPath`` -- `data_organiser._validate_owned_path`
+    - ``log`` -- logger
+
+    **Return:**
+
+    - ``undeleted`` -- the stale files that are still on disk
+    """
+    staleFiles = pending_stale_files(connection, sessionId)
+    if not staleFiles:
+        return []
+    reducedPath = Path(workspaceRoot) / "reduced"
+    settled: list[str] = []
+    toDelete: dict[Path, str] = {}
+    for staleFile in staleFiles:
+        path, isSettled = _settle_stale_file(staleFile, reducedPath, validateOwnedPath, log)
+        if isSettled:
+            settled.append(staleFile.filepath)
+        elif path is not None:
+            toDelete[path] = staleFile.filepath
+    undeleted = delete_stale_files(list(toDelete), log)
+    settled.extend(filepath for path, filepath in toDelete.items() if path not in undeleted)
+    if settled:
+        with write_transaction(connection), closing(connection.cursor()) as cursor:
+            clear_stale_files_pending(cursor, sessionId, settled)
+    if undeleted:
+        log.warning(
+            f"{len(undeleted)} stale product file(s) could not be deleted, so the SOFs that made them cannot be "
+            f"rebuilt yet. The next SOF build tries again: {', '.join(f'`{path.name}`' for path in undeleted)}."
+        )
+    return undeleted
 
 
 def _report(

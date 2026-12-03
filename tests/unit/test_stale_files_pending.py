@@ -1,0 +1,173 @@
+"""Unit tests for the record of the stale product files that a requeue must still delete (DY-2597)."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from soxspipe.commonutils.calibration_recovery import delete_pending_stale_files
+from soxspipe.commonutils.data_organiser import _validate_owned_path
+from soxspipe.commonutils.stale_files_pending import (
+    StaleFile,
+    clear_stale_files_pending,
+    ensure_stale_files_pending_table,
+    is_same_file,
+    pending_stale_files,
+    write_stale_files_pending,
+)
+
+pytestmark = pytest.mark.unit
+
+SESSION = "base"
+
+
+@pytest.fixture
+def connection():
+    conn = sqlite3.connect(":memory:", autocommit=True)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def reduced(tmp_path) -> Path:
+    """A workspace `reduced` directory: a symlink to the session directory, as `prepare` makes it."""
+    sessionDirectory = tmp_path / "sessions" / SESSION
+    sessionDirectory.mkdir(parents=True)
+    (tmp_path / "reduced").symlink_to(sessionDirectory)
+    return (tmp_path / "reduced").resolve()
+
+
+def _stale(directory: Path, name: str) -> Path:
+    path = directory / name
+    path.write_text("stale")
+    return path
+
+
+def _recorded(connection) -> list[str]:
+    return [Path(staleFile.filepath).name for staleFile in pending_stale_files(connection, SESSION)]
+
+
+def test_a_database_with_no_table_has_no_stale_file(connection) -> None:
+    assert pending_stale_files(connection, SESSION) == []
+
+
+def test_only_files_on_disk_are_recorded_and_only_in_their_own_session(connection, tmp_path) -> None:
+    # ARRANGE
+    present = _stale(tmp_path, "product.fits")
+    missing = tmp_path / "product_ERROR.log"
+
+    # ACT
+    write_stale_files_pending(connection.cursor(), SESSION, [present, missing])
+    write_stale_files_pending(connection.cursor(), SESSION, [present])
+
+    # ASSERT
+    stat = present.lstat()
+    assert pending_stale_files(connection, SESSION) == [StaleFile(str(present), stat.st_ino, stat.st_mtime_ns)]
+    assert pending_stale_files(connection, "other") == []
+
+
+def test_a_cleared_file_is_no_longer_recorded(connection, tmp_path) -> None:
+    # ARRANGE
+    first, second = _stale(tmp_path, "a.fits"), _stale(tmp_path, "b.fits")
+    write_stale_files_pending(connection.cursor(), SESSION, [first, second])
+
+    # ACT
+    clear_stale_files_pending(connection.cursor(), SESSION, [str(first)])
+
+    # ASSERT
+    assert _recorded(connection) == ["b.fits"]
+
+
+def test_ensure_can_run_twice(connection) -> None:
+    ensure_stale_files_pending_table(connection.cursor())
+    ensure_stale_files_pending_table(connection.cursor())
+    assert connection.execute("select count(*) from stale_files_pending").fetchone() == (0,)
+
+
+def test_a_file_rewritten_after_it_was_recorded_is_not_the_same_file(tmp_path) -> None:
+    # ARRANGE
+    path = _stale(tmp_path, "product.fits")
+    stat = path.lstat()
+    staleFile = StaleFile(str(path), stat.st_ino, stat.st_mtime_ns)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    # ACT / ASSERT
+    assert not is_same_file(path, staleFile)
+    assert not is_same_file(tmp_path / "gone.fits", staleFile)
+
+
+def test_recorded_stale_files_are_deleted_and_their_rows_dropped(connection, reduced, tmp_path, log) -> None:
+    # ARRANGE
+    stale = _stale(reduced, "product.fits")
+    write_stale_files_pending(connection.cursor(), SESSION, [stale])
+
+    # ACT
+    undeleted = delete_pending_stale_files(connection, SESSION, tmp_path, _validate_owned_path, log)
+
+    # ASSERT
+    assert undeleted == []
+    assert not stale.exists()
+    assert _recorded(connection) == []
+
+
+def test_a_file_that_cannot_be_deleted_keeps_its_row_and_is_reported(connection, reduced, tmp_path, log) -> None:
+    # ARRANGE: A DIRECTORY CANNOT BE UNLINKED, SO IT STANDS IN FOR A FILE ON A READ-ONLY DISK
+    stuck = reduced / "product.fits"
+    stuck.mkdir()
+    write_stale_files_pending(connection.cursor(), SESSION, [stuck])
+
+    # ACT
+    undeleted = delete_pending_stale_files(connection, SESSION, tmp_path, _validate_owned_path, log)
+
+    # ASSERT
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert undeleted == [stuck]
+    assert _recorded(connection) == ["product.fits"]
+    assert any("could not be deleted" in message and "product.fits" in message for message in warnings)
+
+
+def test_a_product_rebuilt_after_it_was_recorded_is_kept(connection, reduced, tmp_path, log) -> None:
+    # ARRANGE
+    product = _stale(reduced, "product.fits")
+    write_stale_files_pending(connection.cursor(), SESSION, [product])
+    product.unlink()
+    product.write_text("rebuilt")
+    stat = product.lstat()
+    os.utime(product, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+    # ACT
+    delete_pending_stale_files(connection, SESSION, tmp_path, _validate_owned_path, log)
+
+    # ASSERT
+    assert product.read_text() == "rebuilt"
+    assert _recorded(connection) == []
+
+
+def test_a_recorded_path_outside_the_reduced_directory_is_never_deleted(connection, reduced, tmp_path, log) -> None:
+    # ARRANGE
+    outside = _stale(tmp_path, "notes.txt")
+    write_stale_files_pending(connection.cursor(), SESSION, [outside])
+
+    # ACT
+    delete_pending_stale_files(connection, SESSION, tmp_path, _validate_owned_path, log)
+
+    # ASSERT
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert outside.exists()
+    assert _recorded(connection) == []
+    assert any("notes.txt" in message and "not a safe path" in message for message in warnings)
+
+
+def test_nothing_is_written_when_no_stale_file_is_recorded(connection, tmp_path, log) -> None:
+    # ARRANGE
+    connection.execute("BEGIN")
+
+    # ACT: A CONNECTION INSIDE A TRANSACTION IS FINE WHEN THERE IS NOTHING TO DELETE
+    undeleted = delete_pending_stale_files(connection, SESSION, tmp_path, _validate_owned_path, log)
+
+    # ASSERT
+    connection.execute("ROLLBACK")
+    assert undeleted == []
