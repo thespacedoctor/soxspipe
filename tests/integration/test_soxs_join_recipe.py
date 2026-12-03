@@ -123,7 +123,9 @@ def _sof(workspace: Path, arms: tuple[str, ...] = ("VIS", "NIR")) -> Path:
     return path
 
 
-def _recipe(log: Any, workspace: Path, sof: Path, joinSettings: dict[str, Any] | None = None) -> soxs_join:
+def _recipe(
+    log: Any, workspace: Path, sof: Path, joinSettings: dict[str, Any] | None = None, turnOffMP: bool = True
+) -> soxs_join:
     return soxs_join(
         log=log,
         settings={
@@ -134,7 +136,7 @@ def _recipe(log: Any, workspace: Path, sof: Path, joinSettings: dict[str, Any] |
         },
         inputFrames=str(sof),
         command="soxspipe join sof/join.sof",
-        turnOffMP=True,
+        turnOffMP=turnOffMP,
         overwrite=True,
     )
 
@@ -489,7 +491,7 @@ def _database(workspace: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(workspace / "soxspipe.db")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS product_frames (uuid INTEGER PRIMARY KEY AUTOINCREMENT, sof TEXT, recipe TEXT, "
-        "file TEXT, filepath TEXT, complete INTEGER, `eso pro catg` TEXT, status_base TEXT)"
+        "file TEXT, filepath TEXT, complete INTEGER, `eso pro catg` TEXT, status_base TEXT, error_message TEXT)"
     )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS quality_control "
@@ -731,3 +733,79 @@ def test_a_product_folder_that_leads_outside_the_reduced_folder_fails_the_sof_an
     with pytest.raises(RectifiedFilesError, match="reduced folder"):
         _run(log, workspace, arms=("VIS",))
     assert list(outside.iterdir()) == []
+
+
+def _sof_state(conn: sqlite3.Connection) -> tuple[str | None, str | None] | None:
+    """The status of the session and the error message that the database holds for the join SOF."""
+    return conn.execute(
+        "SELECT status_base, error_message FROM product_frames WHERE sof = ? AND recipe = 'join'",
+        (f"{SOF_NAME}.sof",),
+    ).fetchone()
+
+
+@pytest.mark.parametrize(
+    "failsOn",
+    [
+        pytest.param("_ph3_FAILED.fits", id="the-product-last-after-the-2d-files-were-renamed"),
+        pytest.param("_FAILED", id="the-first-file-nothing-renamed-yet"),
+    ],
+)
+def test_a_rename_that_fails_fails_the_sof_logs_the_error_and_keeps_every_file_name(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, failsOn: str
+) -> None:
+    # ARRANGE: A GOOD RUN WITH 2D FILES BESIDE IT, THEN THE SAME OBSERVATION FAILING THE CHECKER WITH A RENAME TO A
+    # _FAILED NAME REFUSED, EITHER FOR THE PRODUCT ITSELF (THE LAST FILE) OR FOR EVERY FILE (THE FIRST ONE FAILS)
+    _write_arm(workspace, "VIS")
+    conn = _database(workspace)
+    _join_row(conn, f"{SOF_NAME}.sof", f"{SOF_NAME}.fits")
+    productPath, _ = _run(log, workspace, arms=("VIS",))
+    for suffix in ("_2D.fits", "_2D_NOSKYSUB.fits"):
+        (Path(productPath).parent / f"{Path(productPath).stem}{suffix}").write_bytes(b"a 2d spectrum")
+    before = _products(workspace)
+    _write_arm(workspace, "VIS", TEXPTIME=99999.0)
+    realRename = Path.rename
+
+    def failing_rename(source: Path, target: Path) -> Path:
+        if failsOn in target.name:
+            raise OSError("disk full")
+        return realRename(source, target)
+
+    monkeypatch.setattr(Path, "rename", failing_rename)
+
+    # ACT: THE SESSION DATABASE IS OPENED BY base_recipe ONLY WHEN MULTIPROCESSING IS ON, SO THE RUN KEEPS IT ON
+    with pytest.raises(JoinFailedError) as error:
+        _recipe(log, workspace, _sof(workspace, ("VIS",)), turnOffMP=False).produce_product()
+
+    # ASSERT
+    assert "TEXPTIME" in str(error.value)
+    assert "_FAILED rename failed with disk full" in str(error.value)
+    assert "except those named here: none" in str(error.value)
+    assert "is still on disk although it failed" in str(error.value)
+    assert _products(workspace) == before
+    assert any(level == "error" and "rename of" in text and "disk full" in text for level, text in log.messages)
+    state = _sof_state(conn)
+    assert state is not None
+    status, message = state
+    assert status == "fail"
+    assert "disk full" in message
+
+
+def test_a_name_collision_on_the_second_of_two_uncalibrated_products_writes_no_file(log: Any, workspace: Path) -> None:
+    # ARRANGE: THE NIR PRODUCT OF ANOTHER OBSERVATION HOLDS THE NAME OF THE SECOND PRODUCT
+    _write_arm(workspace, "NIR", FLUXCAL="UNCALIBRATED")
+    conn = _database(workspace)
+    _join_row(conn, f"{SOF_NAME}.sof", f"{SOF_NAME}.fits")
+    nirPath, _ = _run(log, workspace, arms=("NIR",))
+    before = {name: (Path(nirPath).parent / name).read_bytes() for name in _products(workspace)}
+    _write_arm(workspace, "VIS", FLUXCAL="UNCALIBRATED")
+    _write_arm(workspace, "NIR", FLUXCAL="UNCALIBRATED", PROV1="SOXS.2026-01-02T09:09:09.999")
+
+    # ACT
+    with pytest.raises(Phase3CollisionError, match="already exists"):
+        _run_all(log, workspace)
+
+    # ASSERT
+    assert {name: (Path(nirPath).parent / name).read_bytes() for name in _products(workspace)} == before
+    assert [row[0] for row in conn.execute("SELECT file FROM product_frames WHERE recipe = 'join'")] == [
+        Path(nirPath).name
+    ]

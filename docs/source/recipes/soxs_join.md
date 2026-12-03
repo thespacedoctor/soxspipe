@@ -140,7 +140,7 @@ The rename is a plain file rename. The recipe opens no file and changes no heade
 
 The recipe checks the rename before it starts. It changes no file if a file is a symbolic link, if a new name is already taken (by the files of an earlier failure, for example), or if the product folder is not below a `reduced` folder of the workspace or has a symbolic link in its path. In these cases the product stays on disk under its `_ph3` name although it failed, and the error message says so. Remove it, and the files of any earlier failure, then run the recipe again.
 
-If a rename fails part way, the recipe puts back the files it already renamed and raises the error of the failed rename. A merged spectrum whose name ends in `_FAILED` is a failed arm in a later join.
+If a rename fails, for example part way, the recipe puts back the files it already renamed, and the product stays on disk under its `_ph3` name. The recipe marks the SOF as failed, as it does for any failed product. It logs the error of the failed rename, and the error message of the SOF gives the findings of the checker and that error. If a file cannot be put back, the message names it. Remove the product, then run the recipe again. A merged spectrum whose name ends in `_FAILED` is a failed arm in a later join.
 
 ### Name collisions
 
@@ -149,7 +149,7 @@ The product name comes from `ESO TPL START` and the mode, so two observations ca
 - When they are equal, the new product is a re-reduction of the same observation and replaces the file.
 - When they differ, the recipe stops with an error and fails the SOF. The existing file stays as it is. If the existing file cannot be read, its `PROV1` counts as different.
 
-The check runs for each product just before the recipe writes it. With two `UNCALIBRATED` arms, the recipe writes the first product (UV-VIS) before it checks the name of the second. If the second name is taken by another observation, the recipe fails the SOF, but the first product and its ancillary files stay on disk. The recipe does not update the database row in that case.
+The recipe checks the names of all products before it writes any of them. With two `UNCALIBRATED` arms, a name of the second product that is taken by another observation fails the SOF before the recipe writes the first product. The recipe writes no file and does not update the database row in that case.
 
 ### Database and retired products
 
