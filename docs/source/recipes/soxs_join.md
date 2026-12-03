@@ -123,7 +123,7 @@ The rename is a plain file rename. The recipe opens no file and changes no heade
 
 The recipe checks the rename before it starts. It changes no file if a file is a symbolic link, if a new name is already taken (by the files of an earlier failure, for example), or if the product folder is not below a `reduced` folder of the workspace or has a symbolic link in its path. In these cases the product stays on disk under its `_ph3` name although it failed, and the error message says so. Remove it, and the files of any earlier failure, then run the recipe again.
 
-If a rename fails part way, the recipe puts back the files it already renamed, and the product stays on disk under its `_ph3` name. The recipe marks the SOF as failed, as it does for any failed product, and the error message gives the findings of the checker and the error of the failed rename. If a file cannot be put back, the message names it. Remove the product, then run the recipe again. A merged spectrum whose name ends in `_FAILED` is a failed arm in a later join.
+If a rename fails, for example part way, the recipe puts back the files it already renamed, and the product stays on disk under its `_ph3` name. The recipe marks the SOF as failed, as it does for any failed product. It logs the error of the failed rename, and the error message of the SOF gives the findings of the checker and that error. If a file cannot be put back, the message names it. Remove the product, then run the recipe again. A merged spectrum whose name ends in `_FAILED` is a failed arm in a later join.
 
 ### Name collisions
 

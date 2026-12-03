@@ -583,7 +583,7 @@ def test_a_product_folder_that_leads_outside_the_reduced_folder_fails_the_sof_an
     assert list(outside.iterdir()) == []
 
 
-def _sof_state(conn: sqlite3.Connection) -> tuple[str | None, str | None]:
+def _sof_state(conn: sqlite3.Connection) -> tuple[str | None, str | None] | None:
     """The status of the session and the error message that the database holds for the join SOF."""
     return conn.execute(
         "SELECT status_base, error_message FROM product_frames WHERE sof = ? AND recipe = 'join'",
@@ -591,11 +591,18 @@ def _sof_state(conn: sqlite3.Connection) -> tuple[str | None, str | None]:
     ).fetchone()
 
 
-def test_a_rename_that_fails_part_way_fails_the_sof_and_puts_every_file_back(
-    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "failsOn",
+    [
+        pytest.param("_ph3_FAILED.fits", id="the-product-last-after-the-2d-files-were-renamed"),
+        pytest.param("_FAILED", id="the-first-file-nothing-renamed-yet"),
+    ],
+)
+def test_a_rename_that_fails_fails_the_sof_logs_the_error_and_keeps_every_file_name(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, failsOn: str
 ) -> None:
-    # ARRANGE: A GOOD RUN WITH 2D FILES BESIDE IT, THEN THE SAME OBSERVATION FAILING THE CHECKER WITH THE RENAME OF
-    # THE PRODUCT ITSELF (THE LAST FILE) REFUSED AFTER THE 2D FILES WERE RENAMED
+    # ARRANGE: A GOOD RUN WITH 2D FILES BESIDE IT, THEN THE SAME OBSERVATION FAILING THE CHECKER WITH A RENAME TO A
+    # _FAILED NAME REFUSED, EITHER FOR THE PRODUCT ITSELF (THE LAST FILE) OR FOR EVERY FILE (THE FIRST ONE FAILS)
     _write_arm(workspace, "VIS")
     conn = _database(workspace)
     _join_row(conn, f"{SOF_NAME}.sof", f"{SOF_NAME}.fits")
@@ -607,22 +614,26 @@ def test_a_rename_that_fails_part_way_fails_the_sof_and_puts_every_file_back(
     realRename = Path.rename
 
     def failing_rename(source: Path, target: Path) -> Path:
-        if target.name.endswith("_ph3_FAILED.fits"):
+        if failsOn in target.name:
             raise OSError("disk full")
         return realRename(source, target)
 
     monkeypatch.setattr(Path, "rename", failing_rename)
 
-    # ACT
+    # ACT: THE SESSION DATABASE IS OPENED BY base_recipe ONLY WHEN MULTIPROCESSING IS ON, SO THE RUN KEEPS IT ON
     with pytest.raises(JoinFailedError) as error:
         _recipe(log, workspace, _sof(workspace, ("VIS",)), turnOffMP=False).produce_product()
 
     # ASSERT
     assert "TEXPTIME" in str(error.value)
-    assert "disk full" in str(error.value)
-    assert "put back" in str(error.value)
+    assert "_FAILED rename failed with disk full" in str(error.value)
+    assert "except those named here: none" in str(error.value)
+    assert "is still on disk although it failed" in str(error.value)
     assert _products(workspace) == before
-    status, message = _sof_state(conn)
+    assert any(level == "error" and "rename of" in text and "disk full" in text for level, text in log.messages)
+    state = _sof_state(conn)
+    assert state is not None
+    status, message = state
     assert status == "fail"
     assert "disk full" in message
 

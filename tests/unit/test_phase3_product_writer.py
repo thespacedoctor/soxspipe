@@ -52,7 +52,7 @@ def _kw(log: object):
 
 
 @pytest.fixture(name="arms")
-def _arms(tmp_path: Path, kw: object):
+def _arms(tmp_path: Path, kw: object) -> dict[str, loaded_arm]:
     loaded = {}
     for arm in ("VIS", "NIR"):
         path = merged_spectrum_file(tmp_path / f"{arm}_SPECTRUM.fits", arm)
@@ -197,10 +197,14 @@ def test_products_with_free_names_or_the_same_first_frame_do_not_collide(
     # ARRANGE: THE VIS PRODUCT IS ON DISK FROM AN EARLIER RUN OF THE SAME OBSERVATION, THE NIR NAME IS FREE
     vis = build_single_arm_product(arms["VIS"], "STARE", kw)
     nir = build_single_arm_product(arms["NIR"], "STARE", kw)
-    _write(vis, tmp_path, log)
+    existing = _write(vis, tmp_path, log)
+    files = sorted(os.listdir(existing.parent))
 
-    # ACT / ASSERT
-    check_products_do_not_collide([vis, nir], tmp_path / "out")
+    # ACT
+    check_products_do_not_collide([vis, nir], existing.parent)
+
+    # ASSERT
+    assert sorted(os.listdir(existing.parent)) == files
 
 
 def test_a_failing_product_is_renamed_failed_and_loses_its_preview(
