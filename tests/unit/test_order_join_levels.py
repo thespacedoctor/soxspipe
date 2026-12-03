@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 
 import numpy as np
 import pandas as pd
@@ -24,6 +25,7 @@ from soxspipe.commonutils.order_join_levels import (
     chain_order_factors,
     combine_join_ratios,
     join_ratio,
+    join_reason_kind,
     levels_from_ratios,
     measure_join_ratios,
     order_level_settings,
@@ -204,6 +206,107 @@ def test_a_join_never_measured_keeps_its_reason_when_combined() -> None:
     assert combined.reason == "noisy"
 
 
+def _orders_for_reason(reason: str) -> pd.DataFrame:
+    """TWO ORDERS WHOSE JOIN (4-1) CANNOT BE MEASURED FOR THE NAMED REASON"""
+    if reason == "no good pixels":
+        red = _order(4, 668.0, 690.0, 900.0)
+        red["extractedFluxOptimal"] = np.nan
+        return pd.concat([red, _order(1, 600.0, 672.0, 1000.0)], ignore_index=True)
+    if reason == "no overlap":
+        return pd.concat([_order(4, 680.0, 690.0, 900.0), _order(1, 600.0, 670.0, 1000.0)], ignore_index=True)
+    if reason == "too few bins":
+        red = _order(4, 668.0, 690.0, 900.0)
+        red.loc[(red["wavelengthMean"] > 668.5) & (red["wavelengthMean"] < 671.5), "extractedFluxOptimal"] = np.nan
+        return pd.concat([red, _order(1, 600.0, 672.0, 1000.0)], ignore_index=True)
+    if reason != "error above limit":
+        raise ValueError(f"unknown reason {reason!r}")
+    return pd.concat(
+        [_order(4, 668.0, 690.0, 10.0, noise=10.0, seed=5), _order(1, 600.0, 672.0, 10.0, noise=10.0, seed=6)],
+        ignore_index=True,
+    )
+
+
+REASON_LEVELS = [
+    ("no good pixels", join_reason_kind.NO_DATA, logging.WARNING),
+    ("no overlap", join_reason_kind.NO_DATA, logging.WARNING),
+    ("too few bins", join_reason_kind.NO_DATA, logging.WARNING),
+    ("error above limit", join_reason_kind.TOO_UNCERTAIN, logging.INFO),
+]
+
+
+@pytest.mark.parametrize(("reason", "kind", "level"), REASON_LEVELS)
+def test_each_reason_a_join_is_unmeasured_has_its_kind(reason: str, kind: join_reason_kind, level: int) -> None:
+    # ARRANGE
+    orders = _orders_for_reason(reason)
+
+    # ACT
+    (ratio,) = measure_join_ratios(orders, [4, 1], SETTINGS)
+
+    # ASSERT
+    assert not ratio.is_measured
+    assert ratio.reasonKind is kind
+
+
+@pytest.mark.parametrize(("reason", "kind", "level"), REASON_LEVELS)
+def test_each_reason_a_join_is_unmeasured_is_logged_at_its_level(
+    reason: str, kind: join_reason_kind, level: int, caplog
+) -> None:
+    # ARRANGE
+    log = logging.getLogger("test_order_join_levels")
+    ratios = measure_join_ratios(_orders_for_reason(reason), [4, 1], SETTINGS)
+
+    # ACT
+    with caplog.at_level(logging.INFO, logger=log.name):
+        levels_from_ratios(ratios, referenceOrder=1, log=log)
+
+    # ASSERT
+    joinRecords = [record for record in caplog.records if "order join 4-1" in record.getMessage()]
+    assert [record.levelno for record in joinRecords] == [level]
+
+
+def test_a_join_with_too_large_an_error_logs_its_ratio_error_and_limit_at_info(caplog) -> None:
+    # ARRANGE
+    log = logging.getLogger("test_order_join_levels")
+    (ratio,) = measure_join_ratios(_orders_for_reason("error above limit"), [4, 1], SETTINGS)
+
+    # ACT
+    with caplog.at_level(logging.INFO, logger=log.name):
+        levels_from_ratios([ratio], referenceOrder=1, log=log)
+
+    # ASSERT
+    (record,) = [record for record in caplog.records if "order join 4-1" in record.getMessage()]
+    assert record.levelno == logging.INFO
+    assert re.search(r"ratio \d+\.\d{3} has error \d+\.\d{3}, above the limit 0\.05\b", record.getMessage())
+    assert "takes the ratio 1.0" in record.getMessage()
+
+
+@pytest.mark.parametrize("uncertainFirst", [True, False])
+def test_a_join_never_measured_is_too_uncertain_when_any_position_measured_a_ratio(uncertainFirst: bool) -> None:
+    # ARRANGE
+    uncertain = join_ratio(4, 1, 1.0, math.nan, "noisy", join_reason_kind.TOO_UNCERTAIN)
+    noData = join_ratio(4, 1, 1.0, math.nan, "no overlap", join_reason_kind.NO_DATA)
+    measurements = [uncertain, noData] if uncertainFirst else [noData, uncertain]
+
+    # ACT
+    (combined,) = combine_join_ratios(measurements)
+
+    # ASSERT
+    assert combined.reasonKind is join_reason_kind.TOO_UNCERTAIN
+    assert combined.reason == "noisy"
+
+
+def test_a_join_with_no_data_at_any_position_keeps_the_first_reason_when_combined() -> None:
+    # ARRANGE
+    first = join_ratio(4, 1, 1.0, math.nan, "no overlap", join_reason_kind.NO_DATA)
+    second = join_ratio(4, 1, 1.0, math.nan, "no good pixels", join_reason_kind.NO_DATA)
+
+    # ACT
+    (combined,) = combine_join_ratios([first, second])
+
+    # ASSERT
+    assert combined is first
+
+
 def test_applying_the_factors_removes_the_level_step_and_leaves_the_input_table_and_the_sky_alone() -> None:
     # ARRANGE
     orders = _vis_like_orders(redLevel=900.0)
@@ -242,7 +345,10 @@ def test_an_order_without_a_factor_keeps_its_counts() -> None:
 def test_an_unmeasured_join_logs_a_warning_that_names_it_and_falls_back_to_one(caplog) -> None:
     # ARRANGE
     log = logging.getLogger("test_order_join_levels")
-    ratios = [join_ratio(4, 1, 1.0, math.nan, "the orders do not overlap"), join_ratio(1, 3, 1.1, 0.01)]
+    ratios = [
+        join_ratio(4, 1, 1.0, math.nan, "the orders do not overlap", join_reason_kind.NO_DATA),
+        join_ratio(1, 3, 1.1, 0.01),
+    ]
 
     # ACT
     with caplog.at_level(logging.WARNING, logger=log.name):
