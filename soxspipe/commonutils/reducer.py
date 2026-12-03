@@ -34,6 +34,10 @@ from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_s
 os.environ["TERM"] = "vt100"
 
 
+# THE NUMBER OF TIMES `reduce sof` WIDENS ITS SELECTION BY THE SOFS THAT MAKE THE PRODUCTS OF THE SOFS FOUND SO FAR
+DEPENDENCY_DEPTH = 4
+
+
 def _sql_in_placeholders(values):
     """*build a bound `?` placeholder clause and its parameter list for a SQL `in (...)` test*
 
@@ -424,8 +428,31 @@ class reducer:
             f"and not exists ({rowsOfThisSof} and p.{statusColumn} is not 'pass')) "  # noqa: S608
         )
 
+    @staticmethod
+    def _is_join_sof(conn: sqlite3.Connection, sofName: str) -> bool:
+        """*return whether the named SOF is a ``join`` SOF*
+
+        **Key Arguments:**
+
+        - ``conn`` -- the open connection to the workspace database
+        - ``sofName`` -- the SOF file name
+
+        **Return:**
+
+        - ``isJoin`` -- *True* when ``raw_frame_sets`` holds the SOF with the ``join`` recipe
+        """
+        return (
+            conn.execute(
+                "select 1 from raw_frame_sets where sof = :sofName and recipe = 'join'", {"sofName": sofName}
+            ).fetchone()
+            is not None
+        )
+
     def select_sof_files_to_process(self, recipe=False, reductionTarget=False, batch=False, arm=False):
         """*select all of the SOF files still requiring processing*
+
+        A target that is a ``join`` SOF selects only that SOF, never the arm SOFs it lists. Any other target SOF also
+        selects every SOF it depends on, up to ``DEPENDENCY_DEPTH`` (4) levels up.
 
         With the target ``all``, a SOF whose ``status_<session>`` is ``pass`` is left out unless the reducer was
         given ``overwrite``. A SOF that failed or has not run is selected again. A named SOF is always selected.
@@ -505,7 +532,12 @@ class reducer:
             # REPEAT WITHIN ONE STATEMENT.
             sqlQuery = "select sof from product_frames where sof = :reductionTarget and complete = 1"
 
-            for _ in range(4):  # Recursively query up to 5 times
+            # A JOIN SOF RUNS THE JOIN ONLY. THE JOIN READS THE MERGED SPECTRA THAT EXIST AND COUNTS A MISSING ONE AS
+            # A FAILED ARM, SO NO ARM SOF IS REDUCED FIRST (DY-2592)
+            dependencyDepth = 0 if self._is_join_sof(conn, reductionTarget) else DEPENDENCY_DEPTH
+
+            # EACH PASS ADDS THE SOFS THAT MAKE THE PRODUCTS OF THE SOFS FOUND SO FAR
+            for _ in range(dependencyDepth):
                 sqlQuery = f"SELECT distinct sof FROM product_frames WHERE file IN (SELECT file FROM sof_map_base WHERE sof in ({sqlQuery})) or sof in ({sqlQuery})"  # noqa: S608
 
             sqlQuery = (

@@ -401,6 +401,54 @@ def test_the_reducer_selects_a_join_sof_until_it_passes(organiser, log) -> None:
     assert after.empty
 
 
+JOIN_SOF_VISNIR = "20240102T030500_VISNIR_JOIN_STARE_SN2024ABC.sof"
+
+
+@pytest.mark.parametrize(
+    ("visStatus", "nirStatus"),
+    [("fail", "pass"), ("pass", "fail"), ("fail", "fail"), (None, "pass")],
+    ids=["vis-failed", "nir-failed", "both-failed", "vis-never-reduced"],
+)
+def test_reduce_sof_selects_a_join_sof_whose_arm_failed_or_is_missing_and_no_arm_sof(
+    organiser, log, visStatus, nirStatus
+) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)], status=visStatus)
+    _seed_science_sof(organiser, arm="NIR", runs=[(101, TPL_A)], first="03:05:11", status=nirStatus)
+    organiser.build_sof_files()
+    organiser.build_sof_files()
+    collection = _reducer(organiser, log)
+
+    # ACT
+    selected = collection.select_sof_files_to_process(reductionTarget=JOIN_SOF_VISNIR)
+
+    # ASSERT
+    assert selected["sof"].tolist() == [JOIN_SOF_VISNIR]
+    assert selected["recipe"].tolist() == ["join"]
+
+
+@pytest.mark.parametrize(
+    ("visStatus", "nirStatus"),
+    [("fail", "pass"), ("pass", "fail"), ("fail", "fail")],
+    ids=["vis-failed", "nir-failed", "both-failed"],
+)
+def test_reduce_all_selects_a_join_sof_whose_arm_failed_so_the_join_runs_after_the_arms(
+    organiser, log, visStatus, nirStatus
+) -> None:
+    # ARRANGE
+    _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)], status=visStatus)
+    _seed_science_sof(organiser, arm="NIR", runs=[(101, TPL_A)], first="03:05:11", status=nirStatus)
+    organiser.build_sof_files()
+    organiser.build_sof_files()
+    collection = _reducer(organiser, log)
+
+    # ACT
+    selected = collection.select_sof_files_to_process(recipe="join", reductionTarget="all")
+
+    # ASSERT
+    assert selected["sof"].tolist() == [JOIN_SOF_VISNIR]
+
+
 def test_a_2d_spectrum_product_row_is_not_taken_for_a_merged_spectrum(organiser) -> None:
     # ARRANGE
     for catg in ("SCI_SLIT_FLUX_2D_VIS", "SCI_SLIT_FLUX_2D_NOSKYSUB_VIS"):
