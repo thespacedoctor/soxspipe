@@ -256,6 +256,7 @@ class reducer:
                     sof = row["sof"]
                     startTime = times.get_now_sql_datetime()
                     sof = self.sessionPath + "/sof/" + sof
+                    priorRows = self._stored_verdicts(row["sof"])
 
                     try:
                         try:
@@ -279,6 +280,11 @@ class reducer:
 
                             if not self.daemon:
                                 print(f"{'=' * 70}\n")
+                        else:
+                            # A QC FAILURE RETURNS THROUGH `clean_up(forceFail=True)` WITHOUT RAISING. AS IN THE `-m`
+                            # PATH, A NEWLY RECORDED `fail` REFRESHES THE SOFS BEFORE THE DEPENDENTS RUN (DY-2600)
+                            if self._recorded_new_failure(row["sof"], priorRows):
+                                fail = True
 
                         ## FINISH LOGGING ##
                         endTime = times.get_now_sql_datetime()
@@ -336,6 +342,60 @@ class reducer:
             return interrupted_sofs(conn, self.sessionId), passed_sofs(conn, self.sessionId)
         finally:
             conn.close()
+
+    def _stored_verdicts(self, sofName):
+        """*read the verdicts stored for the product rows of one SOF in this session*
+
+        A ``fail`` left by a run that was cut off before it recorded a verdict (see ``interrupted_run``) reads as no
+        verdict, so the rebuild of an interrupted calibration that then fails its QC counts as a new failure (DY-2513).
+
+        **Key Arguments:**
+
+        - ``sofName`` -- the SOF file name
+
+        **Return:**
+
+        - ``storedRows`` -- a dictionary of the SOF file name to a list of ``(rowid, status)`` tuples, in the shape
+          ``_mark_batch_dispatched`` returns. Empty when the SOF has no product row. *None* when the database cannot
+          be read: the error is logged and not raised, as for ``_record_failed_sof``, so the loop goes on
+        """
+        from soxspipe.commonutils.data_organiser import _UnsafePathError, _validate_owned_path
+        from soxspipe.commonutils.sql_identifiers import UnsafeSqlIdentifierError, validate_sql_identifier
+        from soxspipe.commonutils.workspace_database import connect_workspace_database
+
+        try:
+            databasePath = _validate_owned_path(self.sessionDB, self.workspaceDirectory, "database path")
+            statusColumn = validate_sql_identifier(f"status_{self.sessionId}", "status column")
+            conn = connect_workspace_database(databasePath)
+            try:
+                storedRows = _stored_statuses(conn, statusColumn, [sofName])
+                if sofName in interrupted_sofs(conn, self.sessionId):
+                    storedRows = {sofName: [(rowId, None) for rowId, _ in storedRows.get(sofName, [])]}
+                return storedRows
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError, _UnsafePathError, UnsafeSqlIdentifierError) as error:
+            self.log.error(f"Could not read the stored status of `{sofName}` from the workspace database: {error}")
+            return None
+
+    def _recorded_new_failure(self, sofName, priorRows):
+        """*say whether the run of a SOF has just recorded* ``fail`` *over a verdict that was not* ``fail``
+
+        **Key Arguments:**
+
+        - ``sofName`` -- the SOF file name
+        - ``priorRows`` -- the ``_stored_verdicts`` of the SOF, read before its recipe ran
+
+        **Return:**
+
+        - ``hasRegressed`` -- *True* when the SOFs must be refreshed, so the dependents move to a fallback. *False*
+          when either read failed, as nothing then says the verdict changed
+        """
+        storedRows = self._stored_verdicts(sofName)
+        if priorRows is None or storedRows is None:
+            return False
+        hasFailed = any(status == "fail" for _, status in storedRows.get(sofName, []))
+        return _batch_regressed(priorRows, [sofName] if hasFailed else [])
 
     def _run_serial_recipe(self, recipe, sof, row, runState):
         """*run one recipe in this process, rebuilding it over its product when its last run was cut off*
@@ -1404,6 +1464,28 @@ def _sofs_with_a_product(conn, workspaceDirectory, sofNames):
     return sofsWithProduct
 
 
+def _stored_statuses(conn, statusColumn, sofNames):
+    """*read the session status of every product row of the named SOFs*
+
+    **Key Arguments:**
+
+    - ``conn`` -- a connection to the workspace database
+    - ``statusColumn`` -- the validated ``status_<session>`` column of ``product_frames``
+    - ``sofNames`` -- the SOF file names, with their ``.sof`` suffixes
+
+    **Return:**
+
+    - ``storedRows`` -- a dictionary of SOF file name to a list of ``(rowid, status)`` tuples, one per product row. A
+      SOF with no product row is left out
+    """
+    storedRows = {}
+    clause, params = _sql_in_placeholders(sofNames)
+    sqlQuery = f"select rowid, sof, {statusColumn} from product_frames where sof in ({clause})"  # noqa: S608
+    for rowId, sofName, status in conn.execute(sqlQuery, params):
+        storedRows.setdefault(sofName, []).append((rowId, status))
+    return storedRows
+
+
 def _mark_batch_dispatched(conn, statusColumn, sessionId, sofNames):
     """*store* ``fail`` *and the interrupted marker for every SOF of a bulk batch, and return the statuses it replaced*
 
@@ -1427,14 +1509,10 @@ def _mark_batch_dispatched(conn, statusColumn, sessionId, sofNames):
     """
     if not sofNames:
         return {}
-    priorRows = {}
-    clause, params = _sql_in_placeholders(sofNames)
     with _immediate_transaction(conn):
+        priorRows = _stored_statuses(conn, statusColumn, sofNames)
         cursor = conn.cursor()
         try:
-            cursor.execute(f"select rowid, sof, {statusColumn} from product_frames where sof in ({clause})", params)  # noqa: S608
-            for rowId, sofName, status in cursor.fetchall():
-                priorRows.setdefault(sofName, []).append((rowId, status))
             for sofName in sofNames:
                 write_interrupted_marker(cursor, sessionId, sofName)
                 cursor.execute(f"update product_frames set {statusColumn} = 'fail' where sof = ?", (sofName,))  # noqa: S608
@@ -1474,9 +1552,20 @@ def _batch_changed_status(priorRows, passing, failing):
     - ``passing`` -- the SOF file names that ended as ``pass``
     - ``failing`` -- the SOF file names that ended as ``fail``
     """
-    hasRecovered = bool(_recovered_sofs(priorRows, passing))
-    hasRegressed = any(status != "fail" for sofName in failing for _, status in priorRows.get(sofName, []))
-    return hasRecovered or hasRegressed
+    return bool(_recovered_sofs(priorRows, passing)) or _batch_regressed(priorRows, failing)
+
+
+def _batch_regressed(priorRows, failing):
+    """*say whether a failing SOF was stored as anything but* ``fail`` *before it ran*
+
+    A SOF with no product row before the run changed nothing.
+
+    **Key Arguments:**
+
+    - ``priorRows`` -- the dictionary ``_mark_batch_dispatched`` or ``reducer._stored_verdicts`` returned
+    - ``failing`` -- the SOF file names that ended as ``fail``
+    """
+    return any(status != "fail" for sofName in failing for _, status in priorRows.get(sofName, []))
 
 
 def _recovered_sofs(priorRows, passing):
