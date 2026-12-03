@@ -4,8 +4,10 @@
 
 The data organiser writes one ``soxs-join`` SOF for each observation. This recipe reads the merged spectra it lists,
 decides which arms are good, and writes the Phase 3 ``_ph3`` product with its preview: a joined product for two good
-arms, a single-arm product for one, and no file (and a failed SOF) for none. The Phase 3 checker is the verdict on each
-file. A failing product is renamed ``_FAILED`` and fails the SOF. The recipe is the only writer of Phase 3 products.
+arms, a single-arm product for one, and no file (and a failed SOF) for none. Two good arms that fail to join give a
+single-arm product each, and a warning that gives the join error (see ``build_products``). The Phase 3 checker is the
+verdict on each file. A failing product is renamed ``_FAILED`` and fails the SOF. The recipe is the only writer of
+Phase 3 products.
 
 Author
 : David Young
@@ -127,9 +129,13 @@ class soxs_join(base_recipe):
 
         **Raises:**
 
-        - ``JoinInputError``, ``JoinError``, ``JoinedKeywordError``, ``Phase3CollisionError``,
-          ``RectifiedFilesError`` or ``JoinFailedError`` -- the SOF failed. The recipe has marked it failed in the
-          database. It wrote no product, or renamed the product that failed the checker ``_FAILED``
+        - ``ValueError`` -- the SOF failed. This covers ``JoinInputError``, ``JoinedKeywordError`` (the arms are not of
+          one observation), ``Phase3CollisionError``, ``RectifiedFilesError``, a header value that the writer refuses,
+          and any other ``ValueError`` that the build raises, such as an astropy unit error
+        - ``JoinFailedError`` -- the SOF failed: no arm is good, or the Phase 3 checker failed a product
+
+          The recipe has marked the SOF failed in the database. It wrote no product, or renamed the product that
+          failed the checker ``_FAILED``
 
         **Usage:**
 
