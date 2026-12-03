@@ -52,11 +52,19 @@ jobs:
       CACHE_ROOT: ${{ github.workspace }}/.real-data-cache
       WORKSPACE: ${{ github.workspace }}/.real-data-workspace
       # THE OFFSET SOF IS THE ORIGINAL REPRESENTATIVE REDUCTION. THE TWO STARE SOFS ARE THE
-      # ONLY REDUCTIONS THAT RUN THE B-SPLINE SKY MODEL IN subtract_sky (DY-696)
+      # ONLY REDUCTIONS THAT RUN THE B-SPLINE SKY MODEL IN subtract_sky (DY-696). THEY ARE THE
+      # UV-VIS AND NIR ARMS OF ONE TEMPLATE RUN (ONE `(OBS ID, TPL START)` SET), SO THEIR JOIN
+      # SOF MAKES ONE JOINED PRODUCT. ONLY THE NIR ARM OF THE OFFSET IS REDUCED, SO ITS JOIN SOF
+      # MAKES A SINGLE-ARM PRODUCT (DY-2375)
       SOF_NAMES: >-
         20250514T040311_NIR_3_OFFSET_OBJ_SLIT1_0_300_0S_SOXS_CD-4412736.sof
-        20251013T043511_VIS_1X1_1_STARE_OBJ_SLIT5_0_300_0S_SOXS_Feige110.sof
-        20260111T080347_NIR_3_STARE_OBJ_SLIT5_0_30_0S_SOXS_CD-325613.sof
+        20260124T080811_VIS_1X1_1_STARE_OBJ_SLIT5_0_300_0S_SOXS_CD-325613.sof
+        20260124T080809_NIR_3_STARE_OBJ_SLIT5_0_150_0S_SOXS_CD-325613.sof
+      # THESE RUN THROUGH THE JOIN RECIPE ITSELF. `reduce sof` OF A JOIN SOF FIRST REDUCES EVERY
+      # SCIENCE SOF IT LISTS, SO IT WOULD REDUCE THE VIS ARM OF THE OFFSET AS WELL
+      JOIN_SOF_NAMES: >-
+        20260124T080809_VISNIR_JOIN_STARE_CD_32_5613.sof
+        20250514T040238_VISNIR_JOIN_OFFSET_CD_44_12736.sof
       REDUCTION_LOG: ${{ github.workspace }}/reduction-log/reduction.log
       # GITHUB HANDS OUT RUNNERS ON DIFFERENT CPUs. numpy PICKS ITS SIMD KERNELS FROM
       # WHAT THE CPU OFFERS, SO AN AVX512 RUNNER REDUCES THE SAME RAW FRAMES DOWN A
@@ -112,7 +120,7 @@ jobs:
             --cache-root "$CACHE_ROOT" \
             --workspace "$WORKSPACE"
 
-      - name: Prepare the representative offset and stare reductions
+      - name: Prepare the representative offset, stare and join reductions
         run: |
           # EVERY COMMAND HERE IS PIPED INTO tee, SO WITHOUT THIS A FAILING PIPELINE
           # WOULD REPORT tee'S EXIT STATUS AND THE STEP WOULD PASS
@@ -130,6 +138,13 @@ jobs:
             # THE REDUCTION PRINTS PER-RECIPE RUN TIMES, SO ITS OUTPUT IS KEPT AS AN
             # ARTIFACT FOR A COARSE PERFORMANCE TREND THE RUN LOG WOULD OTHERWISE LOSE
             python -m soxspipe.cl_utils -q reduce sof "$sof_name" 2>&1 | tee -a "$REDUCTION_LOG"
+          done
+          # THE JOIN RECIPE WRITES THE PHASE 3 PRODUCT AND RUNS THE CHECKER ON IT. A PRODUCT THAT
+          # FAILS THE CHECKER IS RENAMED `_FAILED` AND FAILS ITS SOF, AND THE ACCEPTANCE TESTS
+          # CHECK EVERY PRODUCT AGAIN
+          for join_sof_name in $JOIN_SOF_NAMES; do
+            test -f "sof/$join_sof_name"
+            python -m soxspipe.cl_utils join "sof/$join_sof_name" -s ./soxspipe.yaml 2>&1 | tee -a "$REDUCTION_LOG"
           done
 
       - name: Run real-data acceptance tests

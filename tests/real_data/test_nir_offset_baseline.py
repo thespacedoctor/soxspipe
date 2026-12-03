@@ -76,6 +76,7 @@ def test_nir_offset_reduction_matches_approved_baseline(reduced_workspace: Path)
         f"{_PRODUCT_STEM}_SPECTRUM.log",
         f"{_PRODUCT_STEM}_SPECTRUM.fits",
         f"{_PRODUCT_STEM}_SPECTRUM.txt",
+        f"{_PRODUCT_STEM}_2D.fits",
         f"{_PRODUCT_STEM}_OBJTRACE_STACK.fits",
         f"{_PRODUCT_STEM}_ONOFF_STACK.fits",
     }
@@ -91,7 +92,7 @@ def test_nir_offset_reduction_matches_approved_baseline(reduced_workspace: Path)
         assert spectrum_hdus[0].header["ESO PRO CATG"] == "SCI_SLIT_FLUX_NIR"
         dateObs = spectrum_hdus[0].header["DATE-OBS"]
         spectrum_table = spectrum_hdus[1].data
-        assert spectrum_table.names == ["WAVE", "FLUX", "ERR", "FLUX_COUNTS", "ERR_COUNTS", "SNR"]
+        assert spectrum_table.names == ["WAVE", "FLUX", "ERR", "FLUX_COUNTS", "ERR_COUNTS", "SNR", "QUAL"]
         mergedRows = len(spectrum_table)
         mergedWave = np.asarray(spectrum_table["WAVE"], dtype=float)
         snrMedian = float(np.nanmedian(spectrum_table["SNR"]))
