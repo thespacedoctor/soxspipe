@@ -21,6 +21,7 @@ import pytest
 from astropy import units as u
 from astropy.stats import sigma_clip, sigma_clipped_stats
 from astropy.table import Column, MaskedColumn, Table
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 
 from soxspipe.commonutils import toolkit
 from soxspipe.commonutils.merged_spectrum_qc_overlays import (
@@ -603,8 +604,10 @@ def test_plot_merged_spectrum_qc_legend_sits_below_the_sky_panel_in_one_row(
     ]
     assert all(panel.get_legend() is None for panel in (top, middle, bottom))
     legend = sky.get_legend()
-    figures[-1].draw_without_rendering()
-    renderer = figures[-1].canvas.get_renderer()
+    # A CLOSED FIGURE HAS A PLAIN FigureCanvasBase IN MATPLOTLIB 3.11, SO ATTACH AN AGG CANVAS FOR THE RENDERER
+    canvas = FigureCanvasAgg(figures[-1])
+    canvas.draw()
+    renderer = canvas.get_renderer()
     assert legend.get_window_extent(renderer).y1 <= sky.get_window_extent(renderer).y0
     assert legend.get_window_extent(renderer).y1 <= sky.xaxis.label.get_window_extent(renderer).y0
     rowPositions = {round(text.get_window_extent(renderer).y0) for text in legend.get_texts()}
