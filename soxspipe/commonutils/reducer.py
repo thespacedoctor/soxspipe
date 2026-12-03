@@ -1476,9 +1476,9 @@ class _batch_outcome:
     ``passing`` and ``failing`` are the SOFs to write ``pass`` and ``fail`` for. ``crashed`` SOFs have no verdict
     (their worker crashed, or never started before the batch deadline), so they stay ``fail`` and interrupted.
     ``refused`` SOFs did not run, as their product or error log was already in place, and get their earlier status
-    back. ``recorded`` SOFs are
-    the ones whose interrupted marker ends: every SOF that is not ``crashed``. ``skipMessages`` says why a refused
-    SOF was skipped, and ``errorMessages`` holds the failure message of a failing SOF.
+    back. ``recorded`` SOFs are the ones whose interrupted marker ends: every SOF that is not ``crashed``.
+    ``skipMessages`` says why a refused SOF was skipped, and ``errorMessages`` holds the failure message of a failing
+    SOF.
     """
 
     passing: list[str]
