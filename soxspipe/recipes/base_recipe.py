@@ -2689,7 +2689,10 @@ class base_recipe:
 
     @staticmethod
     def _format_qc_for_display(qcRows):
-        """*render the numeric values of a QC table to four decimal places*
+        """*render the numeric values of a QC table: counts with no decimals, other numbers to four decimal places*
+
+        A count is a value of an integer type (Python or numpy). The type decides, never the value, so a float QC that
+        equals ``2.0`` keeps its four decimals.
 
         **Key Arguments:**
 
@@ -2705,17 +2708,20 @@ class base_recipe:
         qc_display = self._format_qc_for_display(self.qc.loc[mask][columns])
         ```
         """
-        # Format float values to 3 decimal places
+        import numpy as np
+
+        def render(x: object) -> object:
+            if isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_)):
+                return str(int(x))
+            if isinstance(x, (int, float)) or (
+                isinstance(x, str) and x.replace(".", "", 1).replace("-", "", 1).isdigit()
+            ):
+                return f"{float(x):.4f}"
+            return x
+
         qc_display = qcRows.copy()
         for col in qc_display.columns:
-            qc_display[col] = qc_display[col].apply(
-                lambda x: (
-                    f"{float(x):.4f}"
-                    if isinstance(x, (int, float))
-                    or (isinstance(x, str) and x.replace(".", "", 1).replace("-", "", 1).isdigit())
-                    else x
-                )
-            )
+            qc_display[col] = qc_display[col].apply(render)
         return qc_display
 
     def report_output(self, rformat="stdout"):

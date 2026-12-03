@@ -186,10 +186,9 @@ def test_generic_quality_checks_pins_full_row_contract_under_frozen_clock(
     assert result["qc_value"].iloc[0] == pytest.approx(1.0, rel=1e-12)
     # THE FRACTION IS ROUNDED TO SIX DECIMALS BY `float(f"{percent:.6f}")`
     assert result["qc_value"].iloc[1] == pytest.approx(0.142857, rel=1e-12)
-    # BUG-LIKE: THE CODE DOES `int(badCount)`, BUT CONCATENATING THAT ROW WITH
-    # THE FLOAT FRACTION ROW UPCASTS THE WHOLE `qc_value` COLUMN TO float64, SO
-    # THE COUNT IS NOT ACTUALLY STORED AS A PYTHON `int` -- PINNED AS-IS
-    assert isinstance(result["qc_value"].iloc[0], float)
+    # THE COUNT STAYS A PYTHON `int` BESIDE THE FLOAT FRACTION ROW (DY-2112)
+    assert isinstance(result["qc_value"].iloc[0], int)
+    assert isinstance(result["qc_value"].iloc[1], float)
     assert result["qc_comment"].tolist() == [
         "Number of bad pixels",
         "Fraction of bad pixels",
