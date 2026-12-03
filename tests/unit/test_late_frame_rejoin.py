@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.data_organiser import _validate_owned_path
+from soxspipe.commonutils.join_sofs import JOIN_RECIPE
 from soxspipe.commonutils.late_frame_rejoin import (
     PLACEHOLDER_PRODUCT_FILE,
     collect_sof_name_pins,
@@ -389,6 +390,41 @@ def test_find_consumer_sofs_warns_about_a_consumer_it_cannot_queue_again(log) ->
     warnings = [message for level, message in log.messages if level == "warning"]
     assert LEVEL_TWO_SOF not in consumers
     assert len(warnings) == 1 and LEVEL_TWO_SOF in warnings[0]
+
+
+def test_find_consumer_sofs_returns_a_join_sof_that_lists_only_products_without_a_warning(log) -> None:
+    # ARRANGE: A JOIN SOF LISTS THE PRODUCT OF LEVEL ONE AND NO RAW FRAME (DY-2599)
+    connection = _chain_of_consumers()
+    joinSof = "JOIN.sof"
+    connection.execute("INSERT INTO sof_map_test (sof, filepath) VALUES (?, ?)", (joinSof, f"{LEVEL_ONE_SOF}.product"))
+    connection.execute("INSERT INTO product_frames VALUES (?, ?, 'ph3.fits', 'JOIN.product')", (joinSof, JOIN_RECIPE))
+
+    # ACT
+    consumers = find_consumer_sofs(connection, "sof_map_test", [ROOT_SOF], log)
+
+    # ASSERT
+    connection.close()
+    assert consumers[joinSof] == (JOIN_RECIPE, frozenset())
+    assert [message for level, message in log.messages if level == "warning"] == []
+
+
+def test_find_consumer_sofs_still_warns_about_a_memberless_consumer_that_is_not_a_join(log) -> None:
+    # ARRANGE: A SOF OF ANOTHER RECIPE THAT LISTS ONLY A PRODUCT CANNOT BE GROUPED AGAIN
+    connection = _chain_of_consumers()
+    orphanSof = "ORPHAN.sof"
+    connection.execute(
+        "INSERT INTO sof_map_test (sof, filepath) VALUES (?, ?)", (orphanSof, f"{LEVEL_ONE_SOF}.product")
+    )
+    connection.execute("INSERT INTO product_frames VALUES (?, 'stare_obj', 'o.fits', 'ORPHAN.product')", (orphanSof,))
+
+    # ACT
+    consumers = find_consumer_sofs(connection, "sof_map_test", [ROOT_SOF], log)
+
+    # ASSERT
+    connection.close()
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert orphanSof not in consumers
+    assert len(warnings) == 1 and orphanSof in warnings[0]
 
 
 def test_find_consumer_sofs_does_not_warn_when_every_consumer_can_be_queued_again(log) -> None:
