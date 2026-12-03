@@ -262,10 +262,10 @@ class horne_extraction(base_util):
     - ``scienceHeaders`` -- the headers of the raw science frames of the observation block. The attached-arc test
       measures the arc from the first frame's start and the last frame's end (DY-1666). Default *False* uses the
       header of ``skySubtractedFrame``
-    - ``flatPass`` -- the ``FlatPassHandoff`` of the flattened extraction of the same frame, read only when
-      ``notFlattened`` is set. The not-flattened extraction applies its sky shifts and runs no skyline peak matching
-      (DY-1680), and it reuses its object trace instead of detecting the trace again (DY-1650). Default *None* leaves
-      the not-flattened wavelengths untuned and detects the trace again
+    - ``flatPass`` -- the ``FlatPassHandoff`` of the flattened extraction of the same frame. It is required when
+      ``notFlattened`` is set, and a ``ValueError`` is raised without it. The not-flattened extraction applies its sky
+      shifts and runs no skyline peak matching (DY-1680), and it reuses its object trace instead of detecting the trace
+      again (DY-1650). Ignored by a flattened extraction. Default *None*
     - ``readNoise`` -- the read noise (e-) of one integration that the recipe resolved for the frame (the
       ``ESO DET NDSAMPLES`` table for SOXS NIR), for the signal-to-noise of the sky lines. Default *None* uses the
       detector default of the extractor's own detector lookup (DY-2323)
@@ -427,10 +427,12 @@ class horne_extraction(base_util):
         self.slitEndMarginArcsec = slitEndMarginArcsec
         self.nearSlitEdgeOrders = []
 
-        if notFlattened:
-            self.notFlattened = "_NOTFLAT"
-        else:
-            self.notFlattened = ""
+        if notFlattened and flatPass is None:
+            raise ValueError(
+                "A not-flattened extraction reads the object trace and the sky shifts of the flattened extraction of "
+                "the same frame, so it needs the flat pass hand-off (`flatPass`)."
+            )
+        self.notFlattened = "_NOTFLAT" if notFlattened else ""
 
         # DETECTING SEQUENCE AUTOMATICALLY
         self.noddingSequence = nodding_sequence_suffix(
@@ -526,8 +528,9 @@ class horne_extraction(base_util):
 
         Sets ``orderPixelTable`` and ``objectTracePath``. A flattened extraction also starts its ``flatPassHandoff``
         with the trace, so the not-flattened extraction of the same frame can reuse it even when this extraction finds
-        no trace and stops early. A not-flattened extraction with a ``flatPass`` runs no continuum detection and adds
-        no trace files, products or QCs.
+        no trace and stops early. A not-flattened extraction runs no continuum detection and adds no trace files,
+        products or QCs. When the flat pass found no trace its hand-off holds no trace path, and the not-flattened
+        extraction finds no trace either (a nod position can lack a trace while the other has one).
 
         **Key Arguments:**
 
@@ -541,7 +544,7 @@ class horne_extraction(base_util):
         from soxspipe.commonutils import detect_continuum
         from soxspipe.commonutils.toolkit import unpack_order_table
 
-        if self.notFlattened and self.flatPass is not None:
+        if self.notFlattened:
             # BOTH PASSES TRACE THE SAME UNFLATTENED FRAME, SO THE FLATTENED PASS'S TRACE IS READ, NOT FOUND AGAIN
             productPath = self.flatPass.objectTracePath
             self.orderPixelTable = None
@@ -559,7 +562,6 @@ class horne_extraction(base_util):
                 locationSetIndex=locationSetIndex,
                 startNightDate=self.startNightDate,
                 debug=self.debug,
-                notFlattened=bool(self.notFlattened),
                 slitOffsetsArcsec=self.slitOffsetsArcsec,
             )
             productPath, self.qc, self.products, _, self.orderPixelTable, _ = detector.get()
@@ -1337,8 +1339,8 @@ class horne_extraction(base_util):
     def _apply_flat_pass_shifts(self, extractedOrdersDF, arm):
         """*shift each order by the sky shift the flattened extraction of the same frame applied (DY-1680)*
 
-        Orders the flattened pass did not shift are left as they are. With no hand-off, or a flattened pass that
-        skipped tuning, the spectrum is returned unchanged.
+        Orders the flattened pass did not shift are left as they are. A flattened pass that skipped tuning leaves the
+        spectrum unchanged.
 
         **Key Arguments:**
 
@@ -1349,12 +1351,6 @@ class horne_extraction(base_util):
 
         - ``extractedOrdersDF`` -- the shifted data-frame
         """
-        if self.flatPass is None:
-            self.log.warning(
-                "No sky shifts were handed on from the flattened extraction, so the not-flattened extraction is "
-                "left untuned"
-            )
-            return extractedOrdersDF
         if self.flatPass.skyShiftsNm is None:
             self.log.print("\tSkyline tuning was skipped in the flattened extraction, so it is skipped here too")
             return extractedOrdersDF
