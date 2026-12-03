@@ -54,4 +54,10 @@ soxs_nod
 soxs_offset
 :::
 
+## Phase 3 Products
 
+:::{toctree}
+:maxdepth: 1
+
+soxs_join
+:::

@@ -10,7 +10,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from soxspipe.recipes.base_recipe import RecipeProductExistsError
+from soxspipe.recipes.base_recipe import RecipePreviouslyFailedError, RecipeProductExistsError
 from tests.factories import logging_settings
 
 pytestmark = pytest.mark.unit
@@ -41,9 +41,14 @@ class RecordingCursor:
 class RecordingConnection:
     """Provide the subset of the SQLite connection contract used by the reducer."""
 
+    in_transaction = False
+
     def __init__(self, changedRows: int = 0) -> None:
         self.recordingCursor = RecordingCursor(changedRows=changedRows)
         self.isClosed = False
+
+    def execute(self, query: str) -> None:
+        self.recordingCursor.execute(query)
 
     def cursor(self) -> RecordingCursor:
         return self.recordingCursor
@@ -230,7 +235,7 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
                 ]
             )
         if sofName == "previous-fail.sof":
-            raise RecipeProductExistsError("this recipe previously failed")
+            raise RecipePreviouslyFailedError("an error log exists")
         if sofName == "previous-pass.sof":
             raise RecipeProductExistsError("the product of this recipe exists")
         if sofName == "other-exists.sof":
@@ -259,7 +264,8 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
     monkeypatch.setattr(reducerModule, "run_recipe", fake_run_recipe)
     monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", fake_pool)
     monkeypatch.setattr(commonutilsModule, "data_organiser", RecordingOrganiser)
-    connection = RecordingConnection(changedRows=1)
+    connection = sqlite3.connect(str(tmp_path / "reducer.db"), autocommit=True)
+    connection.execute("create table product_frames (sof text, status_night1 text, error_message text)")
     sofNames = [
         "good.sof",
         "bad-qc.sof",
@@ -268,6 +274,7 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
         "other-exists.sof",
         "exception.sof",
     ]
+    connection.executemany("insert into product_frames values (?, null, null)", [(sofName,) for sofName in sofNames])
     sofPaths = [str(workspacePath / "sof" / sofName) for sofName in sofNames]
 
     result = reducerModule.run_recipe_bulk(
@@ -284,22 +291,19 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
 
     assert result is None
     assert all(call["turnOffMP"] is True for call in workerCalls)
-    assert connection.isClosed is True
-    assert connection.recordingCursor.isClosed is True
-    assert any("status_night1 = 'pass'" in query for query, _ in connection.recordingCursor.executed)
-    assert any("status_night1 = 'fail'" in query for query, _ in connection.recordingCursor.executed)
-    assert connection.recordingCursor.executedMany == [
-        (
-            "update product_frames set error_message = ? where sof = ?",
-            [
-                (
-                    "The following QC values are outside of acceptable limits: signal, noise.",
-                    "bad-qc.sof",
-                ),
-                ("unclassified existing output", "other-exists.sof"),
-                ("worker exploded", "exception.sof"),
-            ],
-        )
+    with pytest.raises(sqlite3.ProgrammingError):
+        connection.execute("select 1")
+    storedRows = sqlite3.connect(str(tmp_path / "reducer.db")).execute(
+        "select sof, status_night1, error_message from product_frames order by sof"
+    )
+    assert storedRows.fetchall() == [
+        ("bad-qc.sof", "fail", "The following QC values are outside of acceptable limits: signal, noise."),
+        ("exception.sof", "fail", "worker exploded"),
+        ("good.sof", "pass", None),
+        ("other-exists.sof", "fail", "unclassified existing output"),
+        ("previous-fail.sof", "fail", None),
+        # A REFUSED RUN OVER A PRODUCT THAT NEVER HAD A VERDICT SAYS NOTHING ABOUT IT, SO IT STAYS UNRUN
+        ("previous-pass.sof", None, None),
     ]
     assert ("refresh", {"failure": True}) in organiserCalls
     sqliteWrites = [call for call in organiserCalls if call[0] == "sqlite"]
@@ -307,17 +311,14 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
     writtenQc, tableName, replace = sqliteWrites[0][1]
     assert tableName == "quality_control"
     assert replace is False
-    assert writtenQc["qc_name"].tolist() == [
-        "signal",
-        "signal",
-        "signal",
-        "noise",
-    ]
+    # EACH QC ROW OF A PASSING SOF IS WRITTEN ONCE
+    assert writtenQc["qc_name"].tolist() == ["signal", "signal", "noise"]
     assert not temporaryPath.exists()
     assert temporaryPath.parent.is_dir()
     output = capsys.readouterr().out
     printed = [message for level, message in log.messages if level == "print"]
     assert any("pool size of 3" in message for message in printed)
+    assert any("Skipped the mflat recipe for `previous-pass.sof`" in message for message in printed)
     assert "Number of successful mflat reductions: 1" in output
     assert "Number of failed mflat reductions: 3" in output
     assert "Number of pre-existing mflat reductions: 2" in output
@@ -519,3 +520,208 @@ def test_run_recipe_bulk_does_not_refresh_the_session_when_no_sof_changed_status
     refreshes = _bulk_batch_refreshes(monkeypatch, tmp_path, log, storedStatus=storedStatus, workerStatus=workerStatus)
 
     assert refreshes == []
+
+
+@pytest.mark.parametrize(
+    ("error", "expectedStatus"),
+    [
+        (RecipePreviouslyFailedError("any text at all"), "previous-fail"),
+        (RecipeProductExistsError("this recipe previously failed"), "previous-pass"),
+        (RecipeProductExistsError("any text at all"), "previous-pass"),
+    ],
+)
+def test_bulk_worker_classifies_a_refused_run_by_the_type_of_the_refusal_and_not_by_its_text(
+    monkeypatch: pytest.MonkeyPatch, log: Any, error: Exception, expectedStatus: str
+) -> None:
+    """The wording of a refusal must not decide whether the earlier run counts as a pass or a failure."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    def refuse(**kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(reducerModule, "run_recipe", refuse)
+
+    result = reducerModule._bulk_worker(
+        {"sof": "A.sof", "command": "soxspipe mflat A.sof"},
+        log,
+        "mflat",
+        {},
+        False,
+        "/workspace",
+        None,
+    )
+
+    assert result["status"] == expectedStatus
+    assert result["error_message"] == str(error)
+
+
+@pytest.mark.parametrize(
+    ("storedStatuses", "isPass"),
+    [
+        (["pass"], True),
+        (["pass", "pass"], True),
+        (["fail"], False),
+        ([None], False),
+        (["pass", "fail"], False),
+        ([], False),
+    ],
+)
+def test_a_refused_run_counts_as_a_pass_only_when_every_stored_row_already_says_pass(
+    storedStatuses: list[str | None], isPass: bool
+) -> None:
+    """A product that exists says nothing about its verdict, so only a stored `pass` makes it a pass."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    priorRows = {"A.sof": list(enumerate(storedStatuses))}
+    result = {"status": "previous-pass", "sof": "A.sof", "qcTable": None, "error_message": "exists"}
+
+    outcome = reducerModule._sort_results([result], priorRows)
+
+    assert (outcome.passing == ["A.sof"]) is isPass
+    assert outcome.refused == ["A.sof"]
+    assert ("A.sof" in outcome.skipMessages) is (not isPass)
+
+
+def test_a_failed_dispatch_write_marks_no_sof_and_starts_no_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
+) -> None:
+    """The dispatch is all or nothing: a SOF is never left marked by a batch that did not start."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    realWrite = reducerModule.write_interrupted_marker
+    markedSofs: list[str] = []
+
+    def fail_on_the_second_sof(cursor: sqlite3.Cursor, sessionId: str, sofName: str) -> None:
+        if markedSofs:
+            raise sqlite3.OperationalError("database is locked")
+        realWrite(cursor, sessionId, sofName)
+        markedSofs.append(sofName)
+
+    def pool_must_not_start(**kwargs: object) -> list:
+        raise AssertionError("the pool started")
+
+    monkeypatch.setattr(reducerModule, "write_interrupted_marker", fail_on_the_second_sof)
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", pool_must_not_start)
+    connection = sqlite3.connect(str(tmp_path / "reducer.db"), autocommit=True)
+    connection.execute("create table product_frames (sof text, status_night1 text, error_message text)")
+    connection.executemany("insert into product_frames values (?, 'pass', null)", [("A.sof",), ("B.sof",)])
+
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        reducerModule.run_recipe_bulk(
+            log=log,
+            recipe="mbias",
+            sofList=[str(tmp_path / "A.sof"), str(tmp_path / "B.sof")],
+            commandList=["soxspipe mbias A.sof", "soxspipe mbias B.sof"],
+            settings=logging_settings(tmp_path / "bulk.log"),
+            overwrite=True,
+            workspaceDirectory=str(tmp_path),
+            conn=connection,
+            sessionId="night1",
+        )
+
+    assert connection.execute("select sof, status_night1 from product_frames order by sof").fetchall() == [
+        ("A.sof", "pass"),
+        ("B.sof", "pass"),
+    ]
+    # THE TABLE THAT HELD THE FIRST MARKER WAS CREATED IN THE SAME TRANSACTION, SO IT IS GONE TOO
+    assert connection.execute("select count(*) from sqlite_master where name = 'interrupted_runs'").fetchone() == (0,)
+
+
+def test_a_manager_that_cannot_start_marks_no_sof(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any) -> None:
+    """The dispatch write comes after the log manager is up, so a batch that cannot start leaves every SOF as it was."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    def manager_cannot_start() -> None:
+        raise OSError("the manager process could not start")
+
+    monkeypatch.setattr(reducerModule, "_start_log_manager", manager_cannot_start)
+    connection = sqlite3.connect(str(tmp_path / "reducer.db"), autocommit=True)
+    connection.execute("create table product_frames (sof text, status_night1 text, error_message text)")
+    connection.execute("insert into product_frames values ('A.sof', 'pass', null)")
+
+    with pytest.raises(OSError, match="could not start"):
+        reducerModule.run_recipe_bulk(
+            log=log,
+            recipe="mbias",
+            sofList=[str(tmp_path / "A.sof")],
+            commandList=["soxspipe mbias A.sof"],
+            settings=logging_settings(tmp_path / "bulk.log"),
+            overwrite=True,
+            workspaceDirectory=str(tmp_path),
+            conn=connection,
+            sessionId="night1",
+        )
+
+    assert connection.execute("select sof, status_night1 from product_frames").fetchall() == [("A.sof", "pass")]
+    assert connection.execute("select count(*) from sqlite_master where name = 'interrupted_runs'").fetchone() == (0,)
+
+
+def _batch_inputs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any, productPaths: dict | None) -> list:
+    """Run a bulk batch of the SOFs `A.sof` and `B.sof` over a real table, and return the inputs the pool was given.
+
+    `productPaths` maps a SOF to its stored `filepath`. *None* leaves the table without a `filepath` column.
+    """
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    seenInputs: list[dict] = []
+
+    def capture_pool(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
+        seenInputs.extend(inputDicts)
+        return []
+
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", capture_pool)
+    (tmp_path / "reduced").mkdir()
+    (tmp_path / "reduced" / "A.fits").touch()
+    connection = sqlite3.connect(str(tmp_path / "reducer.db"), autocommit=True)
+    pathColumn = "" if productPaths is None else ", filepath text"
+    connection.execute(f"create table product_frames (sof text, status_night1 text, error_message text{pathColumn})")
+    for sofName in ("A.sof", "B.sof"):
+        if productPaths is None:
+            connection.execute("insert into product_frames values (?, null, null)", (sofName,))
+        else:
+            connection.execute("insert into product_frames values (?, null, null, ?)", (sofName, productPaths[sofName]))
+    reducerModule.run_recipe_bulk(
+        log=log,
+        recipe="mbias",
+        sofList=[str(tmp_path / "A.sof"), str(tmp_path / "B.sof")],
+        commandList=["soxspipe mbias A.sof", "soxspipe mbias B.sof"],
+        settings=logging_settings(tmp_path / "bulk.log"),
+        overwrite=False,
+        workspaceDirectory=str(tmp_path),
+        conn=connection,
+        sessionId="night1",
+    )
+    return seenInputs
+
+
+def test_each_input_of_a_batch_says_whether_its_product_existed_before_the_dispatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
+) -> None:
+    """The isolated rerun after a pool break needs this, to tell its own product from one that was already there."""
+    inputs = _batch_inputs(monkeypatch, tmp_path, log, {"A.sof": "./reduced/A.fits", "B.sof": "./reduced/B.fits"})
+
+    assert [(inputDict["sof"].split("/")[-1], inputDict["productExisted"]) for inputDict in inputs] == [
+        ("A.sof", True),
+        ("B.sof", False),
+    ]
+
+
+def test_a_batch_over_a_database_with_no_product_paths_assumes_every_product_existed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
+) -> None:
+    """With no path to look at, the safe reading is that a product is there, so no rerun builds over it."""
+    inputs = _batch_inputs(monkeypatch, tmp_path, log, None)
+
+    assert [inputDict["productExisted"] for inputDict in inputs] == [True, True]
+
+
+def test_a_failed_rollback_does_not_hide_the_error_that_caused_it() -> None:
+    """The caller must see the original error, not the error of the rollback."""
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    class Connection:
+        in_transaction = True
+
+        def execute(self, statement: str) -> None:
+            if statement == "ROLLBACK":
+                raise sqlite3.OperationalError("cannot rollback - no transaction is active")
+
+    with pytest.raises(ValueError, match="the original error"), reducerModule._immediate_transaction(Connection()):
+        raise ValueError("the original error")

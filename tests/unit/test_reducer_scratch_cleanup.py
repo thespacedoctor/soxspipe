@@ -769,7 +769,8 @@ def test_run_recipe_bulk_clears_the_scratch_when_the_pool_raises(
         raise RuntimeError("pool failed")
 
     monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", failing_pool)
-    connection = sqlite3.connect(":memory:")
+    connection = sqlite3.connect(":memory:", autocommit=True)
+    connection.execute("create table product_frames (sof text, status_night1 text, error_message text)")
 
     # ACT
     with pytest.raises(RuntimeError, match="pool failed"):
