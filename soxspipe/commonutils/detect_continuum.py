@@ -36,7 +36,6 @@ from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
 from soxspipe.commonutils.polynomials import (
     chebyshev_order_xy_polynomials,
-    chebyshev_xy_polynomial,
     solve_linear_poly_coefficients,
 )
 from soxspipe.commonutils.toolkit import (
@@ -134,108 +133,8 @@ def _order_colours(orders):
 
 
 class _base_detect:
-    def fit_order_polynomial(self, pixelList, order, axisBDeg, axisACol, axisBCol, exponentsIncluded=False):
-        """*iteratively fit the dispersion map polynomials to the data, clipping residuals with each iteration*
-
-        **Key Arguments:**
-
-        - ``pixelList`` -- data-frame group containing x,y pixel array
-        - ``order`` -- the order to fit
-        - ``axisBDeg`` -- degree for polynomial to fit
-        - ``axisACol`` -- name of columns containing axis to be fitted
-        - ``axisBCol`` -- name of columns containing free axis (values known)
-        - ``exponentsIncluded`` -- the exponents have already been calculated in the dataframe so no need to regenerate. Default *False*
-
-        **Return:**
-
-        - ``coeffs`` -- the coefficients of the polynomial fit
-        - ``pixelList`` -- the pixel list but now with fits and residuals included
-        """
-        self.log.debug("starting the ``fit_order_polynomial`` method")
-
-        import numpy as np
-        from astropy.stats import sigma_clip
-        from scipy.optimize import curve_fit
-
-        arm = self.arm
-        self.axisBDeg = axisBDeg
-
-        clippedCount = 1
-
-        poly = chebyshev_xy_polynomial(
-            log=self.log,
-            axisBCol=axisBCol,
-            axisBDeg=self.axisBDeg,
-            exponentsIncluded=exponentsIncluded,
-        ).poly
-
-        clippingSigma = self.recipeSettings["poly-fitting-residual-clipping-sigma"]
-        clippingIterationLimit = self.recipeSettings["poly-clipping-iteration-limit"]
-
-        iteration = 0
-        mask = pixelList["order"] == order
-        pixelListFiltered = pixelList.loc[mask]
-
-        coeff = np.ones(self.axisBDeg + 1)
-        while clippedCount > 0 and iteration < clippingIterationLimit:
-            pixelListFiltered = pixelList.loc[mask]
-
-            startCount = len(pixelListFiltered.index)
-            iteration += 1
-            # USE LEAST-SQUARED CURVE FIT TO FIT CHEBY POLY
-            # NOTE X AND Y COLUMN ARE CORRECLY IN xdata AND ydata - WANT TO
-            # FIND X (UNKNOWN) WRT Y (KNOWNN)
-            try:
-                coeff, pcov_x = curve_fit(
-                    poly,
-                    xdata=pixelListFiltered,
-                    ydata=pixelListFiltered[axisACol].values,
-                    p0=coeff,
-                    maxfev=30000,
-                )
-            except TypeError:
-                # REMOVE THIS ORDER FROM PIXEL LIST
-                pixelList = pixelList.loc[~mask]
-                coeff = None
-                return coeff, pixelList
-            except Exception as e:
-                raise e
-
-            res, res_mean, res_std, res_median, xfit, poly = self.calculate_residuals(
-                orderPixelTable=pixelListFiltered,
-                coeff=coeff,
-                axisACol=axisACol,
-                axisBCol=axisBCol,
-            )
-
-            pixelList.loc[mask, "x_fit_res"] = res
-            pixelList.loc[mask, "x_fit"] = xfit
-
-            # SIGMA-CLIP THE DATA
-            masked_residuals = sigma_clip(
-                res,
-                sigma_lower=clippingSigma,
-                sigma_upper=clippingSigma,
-                maxiters=1,
-                cenfunc="median",
-                stdfunc="mad_std",
-            )
-            pixelList.loc[mask, "mask"] = masked_residuals.mask
-
-            # REMOVE FILTERED ROWS FROM DATA FRAME
-            removeMask = pixelList["mask"] == True
-            pixelList = pixelList.loc[~removeMask]
-            pixelListFiltered = pixelList.loc[mask]
-            clippedCount = startCount - len(pixelListFiltered.index)
-
-            sys.stdout.write("\x1b[1A\x1b[2K")
-            sys.stdout.flush()
-            self.log.print(
-                f"\t\tORDER {order:0.0f}: {clippedCount} pixel positions where clipped in iteration {iteration} of fitting the polynomial"
-            )
-
-        self.log.debug("completed the ``fit_order_polynomial`` method")
-        return coeff, pixelList
+    # FILE-NAME SUFFIX OF THE NOT-FLATTENED REPEAT OF A TRACE. ONLY DETECT_CONTINUUM SETS IT
+    notFlattened = ""
 
     def fit_global_polynomial(
         self,
