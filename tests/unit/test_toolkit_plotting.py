@@ -373,7 +373,7 @@ def _first_note_top_and_lowest_tight_bottom(fig: plt.Figure) -> tuple[float, flo
 
 def _merged_style_figure() -> plt.Figure:
     fig = plt.figure(figsize=(14, 10), constrained_layout=True, dpi=180)
-    gs = fig.add_gridspec(5, 1, height_ratios=[3, 1, 1, 1, 0])
+    gs = fig.add_gridspec(4, 1, height_ratios=[3, 1, 1, 1])
     for row in range(4):
         ax = fig.add_subplot(gs[row, :])
         ax.plot([0, 1], [0, 1])
@@ -405,4 +405,51 @@ def test_add_notes_below_figure_works_on_a_figure_with_a_non_agg_canvas() -> Non
     assert len(fig.texts) == 1
     noteTop, lowestAxes = _first_note_top_and_lowest_tight_bottom(fig)
     assert noteTop <= lowestAxes + 0.5
+    plt.close(fig)
+
+
+def test_legend_below_axis_draws_the_given_handles_in_the_given_number_of_columns() -> None:
+    from matplotlib.lines import Line2D
+
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1], label="edge")
+    handles = [Line2D([], [], color="red", label="one"), Line2D([], [], color="blue", label="two")]
+
+    legend = toolkit.legend_below_axis(ax, fig, handles=handles, ncol=2)
+
+    renderer = fig.canvas.get_renderer()
+    fig.draw(renderer)
+    assert [text.get_text() for text in legend.get_texts()] == ["one", "two"]
+    rows = {round(text.get_window_extent(renderer).y0) for text in legend.get_texts()}
+    assert len(rows) == 1
+    plt.close(fig)
+
+
+def test_legend_below_axis_without_handles_lists_the_labelled_artists_in_one_column() -> None:
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1], label="edge")
+    ax.plot([0, 1], [1, 0], label="other")
+
+    legend = toolkit.legend_below_axis(ax, fig)
+
+    renderer = fig.canvas.get_renderer()
+    fig.draw(renderer)
+    assert [text.get_text() for text in legend.get_texts()] == ["edge", "other"]
+    rows = {round(text.get_window_extent(renderer).y0) for text in legend.get_texts()}
+    assert len(rows) == 2
+    plt.close(fig)
+
+
+def test_legend_below_axis_moves_down_with_a_larger_offset() -> None:
+    fig, ax = plt.subplots()
+    ax.plot([0, 1], [0, 1], label="edge")
+    legend = toolkit.legend_below_axis(ax, fig)
+    renderer = fig.canvas.get_renderer()
+    fig.draw(renderer)
+    defaultTop = legend.get_window_extent(renderer).y1
+
+    legend = toolkit.legend_below_axis(ax, fig, offsetPoints=toolkit.QC_LEGEND_OFFSET_POINTS + 20)
+    fig.draw(renderer)
+
+    assert legend.get_window_extent(renderer).y1 < defaultTop
     plt.close(fig)

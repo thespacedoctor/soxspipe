@@ -51,6 +51,12 @@ QC_RESIDUAL_ROW_HEIGHT_INCHES = 2.5
 QC_STRIP_ROW_HEIGHT_INCHES = 2.0
 # DROP THE LEGENDS BELOW THE TICK LABELS, BESIDE THE AXIS LABEL
 QC_LEGEND_OFFSET_POINTS = 14
+# THE FONT SIZE OF THE ONE-ROW LEGEND UNDER THE MERGED-SPECTRUM QC PLOT
+MERGED_LEGEND_FONT_SIZE = 6
+# THE ONE-ROW LEGEND IS WIDE, SO IT SITS BELOW THE X-AXIS LABEL AND NOT BESIDE IT
+MERGED_LEGEND_OFFSET_POINTS = 32
+# THE Y LIMITS OF THE SNR PANEL WHEN NO SNR VALUE IS FINITE
+EMPTY_SNR_YLIM = (0.0, 1.0)
 
 # THE QC TABLE COLUMN THAT HOLDS COUNTS (INTEGERS) AND MEASURES (FLOATS) SIDE BY SIDE
 QC_VALUE_COLUMN = "qc_value"
@@ -2529,7 +2535,7 @@ def qc_table_heights(qc, settings):
     return qcHeight, settingsHeight
 
 
-def legend_below_axis(ax, fig, fontsize=4):
+def legend_below_axis(ax, fig, fontsize=4, handles=None, ncol=1, offsetPoints=QC_LEGEND_OFFSET_POINTS):
     """*place the legend of an axis below its tick labels, beside the x-axis label*
 
     **Key Arguments:**
@@ -2537,6 +2543,10 @@ def legend_below_axis(ax, fig, fontsize=4):
     - ``ax`` -- the axis to add the legend to
     - ``fig`` -- the figure the axis belongs to
     - ``fontsize`` -- legend font size. Default *4*
+    - ``handles`` -- the artists to list, in place of the labelled artists of the axis. Default *None*
+    - ``ncol`` -- the number of legend columns. Default *1*
+    - ``offsetPoints`` -- the distance in points from the axis to the top of the legend. Default
+      *QC_LEGEND_OFFSET_POINTS*, which puts the legend beside the x-axis label
 
     **Return:**
 
@@ -2554,8 +2564,10 @@ def legend_below_axis(ax, fig, fontsize=4):
     return ax.legend(
         loc="upper right",
         bbox_to_anchor=(1.0, 0.0),
-        bbox_transform=offset_copy(ax.transAxes, fig=fig, y=-QC_LEGEND_OFFSET_POINTS, units="points"),
+        bbox_transform=offset_copy(ax.transAxes, fig=fig, y=-offsetPoints, units="points"),
         fontsize=fontsize,
+        handles=handles,
+        ncol=ncol,
     )
 
 
@@ -2911,7 +2923,7 @@ def plot_merged_spectrum_qc(
 
     A flux-calibrated plot shows the sky-subtracted 2D spectrum (``rectified2dPath``) in the second row, in place of
     the log-scale flux panel of an uncalibrated plot. With no usable 2D image the second row does not exist: the grid
-    has four rows (flux, SNR, sky and an empty one) and the log panel is not drawn.
+    has three rows (flux, SNR and sky) and the log panel is not drawn.
 
     **Key Arguments:**
 
@@ -2970,7 +2982,17 @@ def plot_merged_spectrum_qc(
     import matplotlib.pyplot as plt
     import pandas as pd
 
-    from soxspipe.commonutils.rectified_2d_qc_panel import draw_rectified_2d_panel, usable_rectified_2d_image
+    from soxspipe.commonutils.merged_spectrum_qc_overlays import (
+        SPECTRUM_COLOUR_CALIBRATED,
+        SPECTRUM_COLOUR_UNCALIBRATED,
+        merged_qc_legend_handles,
+        shade_telluric_bands,
+    )
+    from soxspipe.commonutils.rectified_2d_qc_panel import (
+        draw_rectified_2d_panel,
+        has_masked_cells,
+        usable_rectified_2d_image,
+    )
 
     if not noddingSequence:
         noddingSequence = ""
@@ -2982,11 +3004,12 @@ def plot_merged_spectrum_qc(
     hasRow1 = not fluxCalibrated or image is not None
 
     fig = plt.figure(figsize=(14, 10), constrained_layout=True, dpi=180)
-    # ADJUSTED HEIGHT RATIOS: THE LAST ROW IS EMPTY
-    ratios = [3, 1, 1, 1, 0] if hasRow1 else [3, 1, 1, 0]
+    # NO EMPTY LAST ROW: A ROW OF ZERO HEIGHT STOPS CONSTRAINED LAYOUT FROM APPLYING
+    ratios = [3, 1, 1, 1] if hasRow1 else [3, 1, 1]
     gs = fig.add_gridspec(len(ratios), 1, height_ratios=ratios)
     snrRow, skyRow = (2, 3) if hasRow1 else (1, 2)
 
+    spectrumColour = SPECTRUM_COLOUR_CALIBRATED if fluxCalibrated else SPECTRUM_COLOUR_UNCALIBRATED
     top_panel, log_panel = _draw_merged_flux_panels(
         fig=fig,
         gs=gs,
@@ -2997,7 +3020,9 @@ def plot_merged_spectrum_qc(
         boxcarExtraction=boxcarExtraction,
         drawLogPanel=not fluxCalibrated,
     )
-    image_panel = None if image is None else draw_rectified_2d_panel(fig, gs[1, :], image, merged_orders)
+    if image is not None:
+        draw_rectified_2d_panel(fig, gs[1, :], image, merged_orders)
+    hasSmoothed = _draw_smoothed_flux(top_panel, merged_orders)
 
     bottom_panel = _draw_merged_snr_panel(
         fig=fig,
@@ -3011,11 +3036,33 @@ def plot_merged_spectrum_qc(
     # SKY PANEL WITH SKY FLUX
     sky_panel = _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated, row=skyRow)
 
+    # TELLURIC BANDS AND ORDER JOINS GO ON THE TOP PANEL ONLY
+    hasTellurics = shade_telluric_bands(top_panel, *top_panel.get_xlim())
     if orderJoins:
-        _mark_order_joins(orderJoins, _drawn([top_panel, log_panel, image_panel, bottom_panel]))
+        _mark_order_joins(orderJoins, [top_panel])
 
     # PLOT SKY LINES AS VERTICAL LINES ON SKY PANEL, BUT NOT ON THE 2D IMAGE
-    _mark_skylines(skylinesDF, _drawn([top_panel, log_panel, bottom_panel, sky_panel]), top_panel)
+    hasCalibrationSkylines, hasOtherSkylines = _mark_skylines(
+        skylinesDF, _drawn([top_panel, log_panel, bottom_panel, sky_panel])
+    )
+
+    handles = merged_qc_legend_handles(
+        hasSmoothed=hasSmoothed,
+        hasTellurics=hasTellurics,
+        hasJoins=bool(orderJoins),
+        hasCalibrationSkylines=hasCalibrationSkylines,
+        hasOtherSkylines=hasOtherSkylines,
+        hasMasked=image is not None and has_masked_cells(image),
+        spectrumColour=spectrumColour,
+    )
+    legend_below_axis(
+        sky_panel,
+        fig,
+        fontsize=MERGED_LEGEND_FONT_SIZE,
+        handles=handles,
+        ncol=len(handles),
+        offsetPoints=MERGED_LEGEND_OFFSET_POINTS,
+    )
 
     if fluxCalibrated:
         filename = filenameTemplate.replace(".fits", f"_EXTRACTED_MERGED_FLUXCALIBRATED_QC_PLOT{noddingSequence}.pdf")
@@ -3088,6 +3135,11 @@ def _draw_merged_flux_panels(
     """
     from astropy.stats import sigma_clip, sigma_clipped_stats
 
+    from soxspipe.commonutils.merged_spectrum_qc_overlays import (
+        SPECTRUM_COLOUR_CALIBRATED,
+        SPECTRUM_COLOUR_UNCALIBRATED,
+    )
+
     # TOP PANEL WITH LINEAR SCALE
     top_panel = fig.add_subplot(gs[0, :])
     if fluxCalibrated:
@@ -3106,7 +3158,7 @@ def _draw_merged_flux_panels(
         merged_orders["WAVE"],
         merged_orders["FLUX_COUNTS"],
         linewidth=0.3,
-        color="#dc322f" if not fluxCalibrated else "#2aa198",
+        color=SPECTRUM_COLOUR_CALIBRATED if fluxCalibrated else SPECTRUM_COLOUR_UNCALIBRATED,
         zorder=1,
     )
 
@@ -3138,6 +3190,28 @@ def _draw_merged_flux_panels(
     return top_panel, _draw_log_flux_panel(fig, gs, merged_orders, fluxCalibrated, arrayMask)
 
 
+def _draw_smoothed_flux(top_panel, merged_orders):
+    """*overplot the Savitzky-Golay smoothed flux on the raw flux of the top panel*
+
+    **Key Arguments:**
+
+    - ``top_panel`` -- the linear-scale flux panel
+    - ``merged_orders`` -- the order-merged spectrum, with ``WAVE`` in nm and ascending
+
+    **Return:**
+
+    - ``hasSmoothed`` -- *True* if the smoothed flux has at least one finite value. A spectrum with no run of finite
+      bins as long as the smoothing window has none
+    """
+    import numpy as np
+
+    from soxspipe.commonutils.merged_spectrum_qc_overlays import SMOOTHED_COLOUR, SMOOTHED_LINEWIDTH, savgol_smooth
+
+    smoothed = savgol_smooth(merged_orders["FLUX_COUNTS"])
+    top_panel.plot(merged_orders["WAVE"], smoothed, linewidth=SMOOTHED_LINEWIDTH, color=SMOOTHED_COLOUR, zorder=2)
+    return bool(np.isfinite(smoothed).any())
+
+
 def _draw_log_flux_panel(fig, gs, merged_orders, fluxCalibrated, arrayMask):
     """*draw the log-scale flux panel of the merged-spectrum QC plot in row 1*
 
@@ -3153,6 +3227,11 @@ def _draw_log_flux_panel(fig, gs, merged_orders, fluxCalibrated, arrayMask):
 
     - ``middle_panel`` -- the log-scale flux panel
     """
+    from soxspipe.commonutils.merged_spectrum_qc_overlays import (
+        SPECTRUM_COLOUR_CALIBRATED,
+        SPECTRUM_COLOUR_UNCALIBRATED,
+    )
+
     middle_panel = fig.add_subplot(gs[1, :])
     if not fluxCalibrated:
         middle_panel.set_ylabel("flux ($e^{-}$)", fontsize=10)
@@ -3165,7 +3244,7 @@ def _draw_log_flux_panel(fig, gs, merged_orders, fluxCalibrated, arrayMask):
         merged_orders["WAVE"],
         merged_orders["FLUX_COUNTS"],
         linewidth=0.3,
-        color="#dc322f" if not fluxCalibrated else "#2aa198",
+        color=SPECTRUM_COLOUR_CALIBRATED if fluxCalibrated else SPECTRUM_COLOUR_UNCALIBRATED,
         zorder=1,
     )
 
@@ -3195,7 +3274,10 @@ def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm, row=2):
 
     - ``bottom_panel`` -- the SNR panel
     """
+    import numpy as np
     from astropy.stats import sigma_clipped_stats
+
+    from soxspipe.commonutils.merged_spectrum_qc_overlays import savgol_smooth, to_float_array
 
     # BOTTOM PANEL WITH LINEAR SCALE FOR SNR
     bottom_panel = fig.add_subplot(gs[row, :])
@@ -3205,18 +3287,25 @@ def _draw_merged_snr_panel(fig, gs, merged_orders, qcTable, arm, row=2):
     if not isinstance(qcTable, bool):
         orderValue, snrValue = _snr_orders_and_values(qcTable)
 
+    # THE SMOOTHED SNR REPLACES THE RAW LINE, AND SETS THE Y LIMIT. A SPECTRUM TOO SHORT TO SMOOTH KEEPS ITS RAW SNR
+    snr = savgol_smooth(merged_orders["SNR"])
+    if not np.isfinite(snr).any():
+        snr = to_float_array(merged_orders["SNR"])
     bottom_panel.plot(
         merged_orders["WAVE"],
-        merged_orders["SNR"],
+        snr,
         linewidth=0.4,
         color="black",
         zorder=1,
     )
     _set_wavelength_xlim(bottom_panel, merged_orders)
 
-    mean, median, std = sigma_clipped_stats(merged_orders["SNR"], sigma=5.0, stdfunc="std", cenfunc="mean", maxiters=3)
-
-    bottom_panel.set_ylim(0, mean + 4 * std)
+    # WITH NO FINITE SNR THE CLIPPED STATISTICS ARE NAN, WHICH set_ylim REFUSES
+    if np.isfinite(snr).any():
+        mean, median, std = sigma_clipped_stats(snr, sigma=5.0, stdfunc="std", cenfunc="mean", maxiters=3)
+        bottom_panel.set_ylim(0, mean + 4 * std)
+    else:
+        bottom_panel.set_ylim(*EMPTY_SNR_YLIM)
 
     # ADD SNR VALUES TO BOTTOM PANEL
     if not isinstance(qcTable, bool) and len(orderValue):
@@ -3365,16 +3454,30 @@ def _mark_order_joins(orderJoins, panels):
             )
 
 
-def _mark_skylines(skylinesDF, panels, labelPanel):
+def _mark_skylines(skylinesDF, panels):
     """*mark the sky lines as faint vertical lines on the merged-spectrum QC panels*
+
+    The lines carry no label: the figure legend names them with proxy handles.
 
     **Key Arguments:**
 
     - ``skylinesDF`` -- the sky-line table, with ``WAVELENGTH`` and ``ISOLATED`` columns
     - ``panels`` -- the panels to mark
-    - ``labelPanel`` -- the one panel whose lines carry a legend label
+
+    **Return:**
+
+    - ``hasCalibrationSkylines`` -- was any calibration (isolated) skyline marked?
+    - ``hasOtherSkylines`` -- was any other skyline marked?
     """
     import pandas as pd
+
+    from soxspipe.commonutils.merged_spectrum_qc_overlays import (
+        CALIBRATION_SKYLINE_ALPHA,
+        CALIBRATION_SKYLINE_COLOUR,
+        OTHER_SKYLINE_COLOUR,
+        SKYLINE_ALPHA,
+        SKYLINE_LINEWIDTH,
+    )
 
     # `== True` IS KEPT: A BARE TRUTH MASK WOULD TREAT A NON-BOOLEAN ISOLATED COLUMN DIFFERENTLY
     mask = skylinesDF["ISOLATED"] == True  # noqa: E712
@@ -3385,24 +3488,23 @@ def _mark_skylines(skylinesDF, panels, labelPanel):
         for panel in panels:
             panel.axvline(
                 ww,
-                color="blue",
+                color=CALIBRATION_SKYLINE_COLOUR,
                 linestyle="-",
-                linewidth=0.2,
-                alpha=0.08,
+                linewidth=SKYLINE_LINEWIDTH,
+                alpha=CALIBRATION_SKYLINE_ALPHA,
                 zorder=0,
-                label="calibration skyline" if panel == labelPanel else "",
             )
     for ww in otherSkylines:
         for panel in panels:
             panel.axvline(
                 ww,
-                color="grey",
+                color=OTHER_SKYLINE_COLOUR,
                 linestyle="-",
-                linewidth=0.2,
-                alpha=0.08,
+                linewidth=SKYLINE_LINEWIDTH,
+                alpha=SKYLINE_ALPHA,
                 zorder=0,
-                label="skyline" if panel == labelPanel else "",
             )
+    return len(calibrationSkylines) > 0, len(otherSkylines) > 0
 
 
 def calculate_rolling_snr(dataframe, flux_column, window_size):
