@@ -136,8 +136,10 @@ def test_reduce_sof_of_a_join_sof_runs_the_join_recipe_and_no_arm_recipe(
     assert runCalls == [("join", joinName)]
 
 
-def test_select_join_sof_target_returns_nothing_when_the_join_sof_is_incomplete(tmp_path: Path, log: Any) -> None:
-    # ARRANGE
+def test_select_join_sof_target_returns_nothing_when_the_data_organiser_retired_the_join_sof(
+    tmp_path: Path, log: Any
+) -> None:
+    # ARRANGE (A RETIRED JOIN SOF, REPLACED BY A JOIN SOF OF A NEW PAIRING, IS SET INCOMPLETE; A FAILED ARM IS NOT)
     databasePath, joinName = _workspace_database(tmp_path, "NIR")
     with sqlite3.connect(databasePath) as connection:
         connection.execute("UPDATE product_frames SET complete = 0 WHERE sof = ?", (joinName,))

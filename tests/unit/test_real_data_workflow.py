@@ -120,7 +120,7 @@ def test_real_data_gate_joins_the_stare_pair_and_the_offset_with_the_join_recipe
     """The join SOFs run through the join recipe, which does not reduce the arms of its SOF (DY-2375).
 
     The gate leaves the VIS arm of the offset out so that the offset gives a single-arm product. Since DY-2592
-    `reduce sof` of a join SOF also runs the join only, but the gate still calls the recipe directly.
+    `reduce sof` of a join SOF runs the join only, so the gate calls `reduce sof` for the join SOFs too.
     """
     # ARRANGE
     env = gate_env()
@@ -156,11 +156,24 @@ def test_real_data_gate_runs_the_join_recipe_after_every_science_reduction() -> 
 
     # ACT
     reduceAt = script.index("reduce sof")
-    joinAt = script.index("cl_utils join")
+    joinAt = script.index("for join_sof_name")
 
     # ASSERT
     assert reduceAt < joinAt
     assert "$JOIN_SOF_NAMES" in script
+
+
+def test_real_data_gate_reduces_each_join_sof_with_reduce_sof_and_calls_no_recipe_directly() -> None:
+    """Each join SOF goes through `reduce sof`, which runs the join only (DY-2592)."""
+    # ARRANGE
+    script = join_step_script()
+
+    # ACT
+    joinLoop = script[script.index("for join_sof_name") :]
+
+    # ASSERT
+    assert 'reduce sof "$join_sof_name"' in joinLoop
+    assert "cl_utils join" not in script
 
 
 def test_real_data_gate_fails_the_step_when_a_piped_join_fails() -> None:
@@ -170,8 +183,10 @@ def test_real_data_gate_fails_the_step_when_a_piped_join_fails() -> None:
 
     # ACT
     pipefailAt = script.index("set -o pipefail")
-    joinAt = script.index("cl_utils join")
+    joinAt = script.index("for join_sof_name")
+    joinCommand = next(line for line in script[joinAt:].splitlines() if "reduce sof" in line)
 
     # ASSERT
     assert pipefailAt < joinAt
-    assert "| tee" in script[joinAt:].splitlines()[0]
+    assert "| tee" in joinCommand
+    assert " -q " in joinCommand

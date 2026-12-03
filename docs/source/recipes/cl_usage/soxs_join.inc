@@ -4,7 +4,7 @@ The `soxs_join` recipe can be run with the following convention:
 soxspipe [-Vxd] join <inputFrames> [-o <outputDirectory> -s <pathToSettingsFile>]
 ```
 
-Select `join` to write the Phase 3 product of one observation. `<inputFrames>` is a join SOF file. The data organiser writes one join SOF for each observation, and `soxspipe reduce all` runs the join SOFs. `soxspipe reduce sof <join SOF name>` runs the join in the same way: it runs only the join and reduces no arm SOF. Reduce the arm SOFs first. An arm whose merged spectrum is missing counts as a failed arm (see [Failed arms](#failed-arms)).
+Select `join` to write the Phase 3 product of one observation. `<inputFrames>` is a join SOF file. The data organiser writes one join SOF for each observation, and `soxspipe reduce all` runs the join SOFs. `soxspipe reduce sof <join SOF name>` runs the join in the same way: it runs only the join and reduces no arm SOFs. Reduce the arm SOFs first. An arm whose merged spectrum is missing counts as a failed arm (see [Failed arms](#failed-arms)).
 
 Without the `-x` flag, the recipe stops if its product, or the error log of an earlier failed run, already exists. Use `-x` to run the recipe again. For example, from the root of your workspace, you would run a command like:
 
