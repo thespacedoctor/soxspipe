@@ -6,7 +6,7 @@
 | Parameter | Description | Type | Default | Entry Point |
 |:----------|:------------|:-----|:--------|:------------|
 | `join-wavelength-nm` | Wavelength of the cut between the UV-VIS bins (below) and the NIR bins (above) of the joined spectrum, in nm. The recipe moves it to the nearest NIR bin edge | float | `844.78` | settings file |
-| `scale-windows-nm` | Wavelength windows `[lower, upper]` in nm in which the NIR scale factor is measured | list of pairs | `[[795, 810], [835, 850]]` | settings file |
+| `scale-windows-nm` | Wavelength windows `[lower, upper]` in nm in which the NIR scale factor is measured. Both arms need a signal-to-noise ratio above 2 there. The upper window contains the cut, which does not change the scale | list of pairs | `[[806, 810], [836, 846]]` | settings file |
 | `telluric-regions-nm` | Telluric regions `[lower, upper]` in nm. The bins in them are left out of the scale factor in both arms | list of pairs | `[[758, 772], [810, 835]]` | settings file |
 | `scale-clip-sigma` | Sigma-clip limit for the flux in the windows, in robust standard deviations (1.4826 times the median absolute deviation) | float | `3` | settings file |
 | `scale-clip-iterations` | Largest number of clipping passes. `0` switches the clip off | int | `5` | settings file |

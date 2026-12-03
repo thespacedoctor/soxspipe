@@ -72,6 +72,21 @@ def test_a_different_join_wavelength_moves_the_cut(joinSettings) -> None:
     assert abs(joined.cutWavelengthNm - 840.0) < 0.1
 
 
+def test_the_scale_is_the_same_wherever_the_cut_is_inside_a_scale_window(joinSettings) -> None:
+    # ARRANGE: THE SHIPPED UPPER WINDOW CONTAINS THE SHIPPED CUT
+    vis, nir = _vis_arm(visFlux=100.0), _nir_arm(nirFlux=80.0)
+    upperLow, upperHigh = joinSettings.scaleWindowsNm[-1]
+    assert upperLow < joinSettings.joinWavelengthNm < upperHigh
+
+    # ACT
+    atShippedCut = join_spectra(vis, nir, joinSettings)
+    belowWindow = join_spectra(vis, nir, replace(joinSettings, joinWavelengthNm=upperLow - 5.0))
+
+    # ASSERT
+    assert atShippedCut.scale.value == pytest.approx(belowWindow.scale.value, rel=0, abs=0)
+    assert atShippedCut.scale.nirBinCount == belowWindow.scale.nirBinCount
+
+
 def test_the_joined_wavelengths_are_the_vis_bins_below_the_cut_then_the_nir_bins_above_it(joinSettings) -> None:
     # ARRANGE
     vis, nir = _vis_arm(), _nir_arm()
