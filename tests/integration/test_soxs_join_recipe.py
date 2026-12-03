@@ -18,7 +18,6 @@ from astropy.io import fits
 import soxspipe.commonutils as commonutils
 import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.join_inputs import JoinInputError
-from soxspipe.commonutils.join_spectra import JoinError
 from soxspipe.commonutils.joined_keywords import JoinedKeywordError
 from soxspipe.commonutils.phase3_product_writer import Phase3CollisionError, failures_of
 from soxspipe.commonutils.phase3_rectified_files import RectifiedFilesError
@@ -38,6 +37,8 @@ NIGHT_FOLDER = "reduced/2026-01-01"
 VIS_FILE = "20260102T030405_VIS_STARE_OBJ_TARGET_SPECTRUM.fits"
 NIR_FILE = "20260102T030405_NIR_STARE_OBJ_TARGET_SPECTRUM.fits"
 TWO_D_TAGS = ("_UVVIS_2D", "_NIR_2D", "_UVVIS_2D_NOSKYSUB", "_NIR_2D_NOSKYSUB")
+# A JOIN THAT NEEDS MORE BINS IN THE SCALE WINDOWS THAN THE ARMS HAVE
+UNJOINABLE = {"scale-min-bins": 10**6}
 
 
 class IsolatedOrganiser:
@@ -229,19 +230,19 @@ def test_an_unreadable_sof_fails(log: Any, workspace: Path) -> None:
         _recipe(log, workspace, sof).produce_product()
 
 
-def test_arms_that_cannot_be_joined_fail_the_sof(log: Any, workspace: Path) -> None:
+def test_a_bad_exposure_time_on_one_arm_falls_back_and_the_checker_decides_its_single_arm_product(
+    log: Any, workspace: Path
+) -> None:
     # ARRANGE
     _write_arm(workspace, "VIS")
     _write_arm(workspace, "NIR", EXPTIME=0.0)
 
     # ACT / ASSERT
-    with pytest.raises(JoinError):
-        _run(log, workspace)
-    assert _products(workspace) == []
-
-
-# A JOIN THAT NEEDS MORE BINS IN THE SCALE WINDOWS THAN THE ARMS HAVE: THE DATA CANNOT SUPPORT A JOIN
-UNJOINABLE = {"scale-min-bins": 10**6}
+    with pytest.raises(JoinFailedError, match="EXPTIME is 0.0"):
+        _run_all(log, workspace)
+    names = _products(workspace)
+    assert "SOXS_NIR_20260102T030405_STARE_ph3_FAILED.fits" in names
+    assert "SOXS_VIS_20260102T030405_STARE_ph3.fits" in names
 
 
 def test_two_good_arms_that_cannot_be_joined_write_the_single_arm_products_and_pass_the_sof(
@@ -339,6 +340,22 @@ def test_the_fallback_gives_each_product_a_row_in_the_database_and_keeps_the_sin
     assert conn.execute(
         "SELECT count(*) FROM product_frames WHERE sof = '20260102T030405_VIS_JOIN_STARE_TARGET.sof'"
     ).fetchone() == (1,)
+
+
+def test_arms_in_different_wavelength_frames_fall_back_and_the_checker_decides_each_single_arm_product(
+    log: Any, workspace: Path
+) -> None:
+    # ARRANGE: THE PHASE 3 CHECKER ACCEPTS ONLY A BARYCENTRIC SPECTRUM, SO THE TOPOCENTRIC VIS PRODUCT FAILS
+    _write_arm(workspace, "VIS", SPECSYS="TOPOCENT")
+    _write_arm(workspace, "NIR", SPECSYS="BARYCENT")
+
+    # ACT / ASSERT
+    with pytest.raises(JoinFailedError, match="SPECSYS is 'TOPOCENT'"):
+        _run_all(log, workspace)
+    names = _products(workspace)
+    assert "SOXS_VIS_20260102T030405_STARE_ph3_FAILED.fits" in names
+    assert "SOXS_NIR_20260102T030405_STARE_ph3.fits" in names
+    assert [message for level, message in log.messages if level == "warning" and "wavelength frames" in message]
 
 
 def test_two_good_arms_of_two_observations_that_cannot_be_joined_fail_the_sof_and_write_no_product(

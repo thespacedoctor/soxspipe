@@ -6,11 +6,12 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from soxspipe.commonutils.join_inputs import load_arm, loaded_arm, sof_entry
 from soxspipe.commonutils.join_products import build_products
-from soxspipe.commonutils.join_spectra import JoinError
+from soxspipe.commonutils.join_settings import join_settings
 from soxspipe.commonutils.joined_keywords import JoinedKeywordError
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.commonutils.phase3_product import build_single_arm_product
@@ -18,6 +19,9 @@ from tests.factories.join_spectra import NIR_STEP_KMS, VIS_STEP_KMS, shipped_joi
 from tests.factories.joined_keywords import merged_spectrum_file
 
 pytestmark = pytest.mark.unit
+
+# A JOIN THAT NEEDS MORE BINS IN THE SCALE WINDOWS THAN THE ARMS HAVE
+TOO_STRICT_FOR_THE_SCALE_WINDOWS: join_settings = replace(shipped_join_settings(), minBins=10**6)
 
 DETECTORS = {
     "VIS": {"log-wavelength-step-kms": VIS_STEP_KMS},
@@ -162,17 +166,8 @@ def test_an_arm_with_no_bin_that_holds_data_is_a_failed_arm(tmp_path: Path, kw: 
     assert "VIS" in result.failed
 
 
-def test_arms_that_cannot_be_joined_raise_the_join_error(tmp_path: Path, kw: object) -> None:
-    # ARRANGE
-    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR", EXPTIME=0.0)]
-
-    # ACT / ASSERT
-    with pytest.raises(JoinError):
-        _build(arms, kw)
-
-
-def _too_strict_for_the_scale_windows():
-    return replace(shipped_join_settings(), minBins=10**6)
+def _with_spectrum(arm: loaded_arm, spectrum: pd.DataFrame) -> loaded_arm:
+    return replace(arm, spectrum=replace(arm.spectrum, spectrum=spectrum))
 
 
 def test_two_good_arms_that_cannot_be_joined_fall_back_to_one_single_arm_product_each(
@@ -182,7 +177,7 @@ def test_two_good_arms_that_cannot_be_joined_fall_back_to_one_single_arm_product
     arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")]
 
     # ACT
-    result = build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+    result = build_products(arms, TOO_STRICT_FOR_THE_SCALE_WINDOWS, "STARE", kw)
 
     # ASSERT
     assert [product.arms for product in result.products] == [("VIS",), ("NIR",)]
@@ -194,7 +189,7 @@ def test_the_fallback_warning_gives_the_join_error(tmp_path: Path, kw: object) -
     arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")]
 
     # ACT
-    result = build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+    result = build_products(arms, TOO_STRICT_FOR_THE_SCALE_WINDOWS, "STARE", kw)
 
     # ASSERT
     [warning] = result.warnings
@@ -209,7 +204,7 @@ def test_the_fallback_products_are_the_products_that_the_single_arm_path_builds(
     expected = [build_single_arm_product(arm, "STARE", kw) for arm in arms]
 
     # ACT
-    result = build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+    result = build_products(arms, TOO_STRICT_FOR_THE_SCALE_WINDOWS, "STARE", kw)
 
     # ASSERT
     assert [product.name for product in result.products] == [product.name for product in expected]
@@ -221,22 +216,99 @@ def test_a_fallback_arm_that_cannot_make_a_single_arm_product_is_a_failed_arm(tm
     arms = [_good(tmp_path, kw, "VIS", **{"ESO INS VISE NAME": "BLANK"}), _good(tmp_path, kw, "NIR")]
 
     # ACT
-    result = build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+    result = build_products(arms, shipped_join_settings(), "STARE", kw)
 
     # ASSERT
     assert [product.arms for product in result.products] == [("NIR",)]
     assert "slit" in result.failed["VIS"]
+    assert any("cannot be joined" in warning for warning in result.warnings)
 
 
-def test_arms_of_two_observations_that_cannot_be_joined_still_raise_the_keyword_error(
+def test_arms_in_different_wavelength_frames_fall_back_to_single_arm_products(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS", SPECSYS="TOPOCENT"), _good(tmp_path, kw, "NIR", SPECSYS="BARYCENT")]
+
+    # ACT
+    result = build_products(arms, shipped_join_settings(), "STARE", kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("VIS",), ("NIR",)]
+    assert any("wavelength frames" in warning for warning in result.warnings)
+
+
+def test_a_bad_exposure_time_on_one_arm_falls_back_and_the_single_arm_build_decides_that_arm(
     tmp_path: Path, kw: object
 ) -> None:
     # ARRANGE
-    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR", **{"ESO TPL START": "2026-01-02T09:09:09"})]
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR", EXPTIME=0.0)]
+
+    # ACT
+    result = build_products(arms, shipped_join_settings(), "STARE", kw)
+
+    # ASSERT
+    assert any("exposure time" in warning for warning in result.warnings)
+    assert [product.arms for product in result.products] == [("VIS",), ("NIR",)]
+
+
+def test_an_arm_that_lacks_a_column_falls_back_and_the_single_arm_build_fails_that_arm(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE
+    nir = _good(tmp_path, kw, "NIR")
+    arms = [_good(tmp_path, kw, "VIS"), _with_spectrum(nir, nir.spectrum.spectrum.drop(columns=["FLUX_COUNTS"]))]
+
+    # ACT
+    result = build_products(arms, shipped_join_settings(), "STARE", kw)
+
+    # ASSERT
+    assert any("lacks the column" in warning for warning in result.warnings)
+    assert [product.arms for product in result.products] == [("VIS",)]
+    assert "NIR" in result.failed
+
+
+def test_an_arm_whose_wavelength_does_not_rise_falls_back_and_the_single_arm_build_decides_that_arm(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE
+    nir = _good(tmp_path, kw, "NIR")
+    arms = [_good(tmp_path, kw, "VIS"), _with_spectrum(nir, nir.spectrum.spectrum.iloc[::-1].reset_index(drop=True))]
+
+    # ACT
+    result = build_products(arms, shipped_join_settings(), "STARE", kw)
+
+    # ASSERT
+    assert any("strictly rising" in warning for warning in result.warnings)
+    assert [product.arms for product in result.products] == [("VIS",)]
+    assert "strictly rising" in result.failed["NIR"]
+
+
+def test_arms_with_no_good_bin_for_snr_fall_back_and_the_single_arm_build_fails_both(
+    tmp_path: Path, kw: object
+) -> None:
+    # ARRANGE: NO BIN OF EITHER ARM HAS ERR ABOVE 0, SO THE JOINED SNR HAS NO VALUE
+    vis, nir = _good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")
+    arms = [_with_spectrum(arm, arm.spectrum.spectrum.assign(ERR=0.0)) for arm in (vis, nir)]
+
+    # ACT
+    result = build_products(arms, shipped_join_settings(), "STARE", kw)
+
+    # ASSERT
+    assert any("SNR" in warning for warning in result.warnings)
+    assert result.products == ()
+    assert set(result.failed) == {"VIS", "NIR"}
+
+
+@pytest.mark.parametrize("otherProblem", [{"EXPTIME": 0.0}, {"SPECSYS": "BARYCENT"}])
+def test_arms_of_two_observations_fail_whatever_else_is_wrong_with_the_join(
+    tmp_path: Path, kw: object, otherProblem: dict[str, object]
+) -> None:
+    # ARRANGE
+    nirCards = {"ESO TPL START": "2026-01-02T09:09:09", **otherProblem}
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR", **nirCards)]
 
     # ACT / ASSERT
     with pytest.raises(JoinedKeywordError, match="not of one observation") as raised:
-        build_products(arms, _too_strict_for_the_scale_windows(), "STARE", kw)
+        build_products(arms, TOO_STRICT_FOR_THE_SCALE_WINDOWS, "STARE", kw)
     assert raised.value.arm is None
 
 

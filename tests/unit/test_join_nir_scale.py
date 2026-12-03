@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.join_settings import join_settings
-from soxspipe.commonutils.join_spectra import JoinDataError, JoinError, arm_spectrum, measure_nir_scale, nir_scale
+from soxspipe.commonutils.join_spectra import JoinError, arm_spectrum, measure_nir_scale, nir_scale
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE
 from tests.factories.join_spectra import (
     NIR_STEP_KMS,
@@ -210,7 +210,7 @@ def test_an_arm_with_too_few_bins_in_the_windows_fails_the_join(joinSettings) ->
     strict = replace(joinSettings, minBins=50)
 
     # ACT / ASSERT
-    with pytest.raises(JoinDataError, match="NIR"):
+    with pytest.raises(JoinError, match="NIR"):
         _scale(vis, nir, strict)
 
 
@@ -219,7 +219,7 @@ def test_a_median_flux_that_is_not_positive_fails_the_join(joinSettings) -> None
     nir = _nir(-5.0)
 
     # ACT / ASSERT
-    with pytest.raises(JoinDataError, match="positive"):
+    with pytest.raises(JoinError, match="positive"):
         _scale(_vis(), nir, joinSettings)
 
 

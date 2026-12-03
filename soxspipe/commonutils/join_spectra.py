@@ -56,15 +56,6 @@ class JoinError(ValueError):
     """*the arms cannot be joined: the recipe fails the join and writes no joined spectrum*"""
 
 
-class JoinDataError(JoinError):
-    """*the data of two good arms cannot support a join: the recipe falls back to one single-arm product for each arm*
-
-    The scale windows hold too few good bins, a median flux in them is not positive, or an arm has no bin on its side of
-    the cut. A malformed arm (a wrong arm name, a missing column, a bad exposure time or wavelength) raises a plain
-    ``JoinError`` and fails the SOF.
-    """
-
-
 @dataclass(frozen=True)
 class nir_scale:
     """*the factor that scales the NIR flux to the UV-VIS flux*
@@ -164,7 +155,7 @@ def _window_flux(arm: arm_spectrum, settings: join_settings) -> np.ndarray:
 
     **Raises:**
 
-    - ``JoinDataError`` -- if the arm has fewer bins than ``minBins`` in the windows
+    - ``JoinError`` -- if the arm has fewer bins than ``minBins`` in the windows
     """
     import numpy as np
     from astropy.stats import mad_std, sigma_clip
@@ -175,7 +166,7 @@ def _window_flux(arm: arm_spectrum, settings: join_settings) -> np.ndarray:
     isGood = _in_ranges(wave, settings.scaleWindowsNm) & ~_in_ranges(wave, settings.telluricRegionsNm)
     isGood &= (qual == 0) & np.isfinite(flux)
     if isGood.sum() < settings.minBins:
-        raise JoinDataError(
+        raise JoinError(
             f"The {arm.arm} arm has {int(isGood.sum())} good bins in the scale windows, and the join needs "
             f"{settings.minBins}, so the NIR scale factor cannot be measured."
         )
@@ -207,16 +198,14 @@ def _median_with_error(values: np.ndarray, armName: str) -> tuple[float, float]:
 
     **Raises:**
 
-    - ``JoinDataError`` -- if the median is not positive
+    - ``JoinError`` -- if the median is not positive
     """
     import numpy as np
     from astropy.stats import mad_std
 
     median = float(np.median(values))
     if not median > 0:
-        raise JoinDataError(
-            f"The {armName} median flux in the scale windows is {median:0.4g}. It needs to be positive."
-        )
+        raise JoinError(f"The {armName} median flux in the scale windows is {median:0.4g}. It needs to be positive.")
     return median, float(mad_std(values)) / np.sqrt(values.size)
 
 
@@ -238,8 +227,8 @@ def measure_nir_scale(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join
 
     **Raises:**
 
-    - ``JoinError`` -- if the arms are not a ``VIS`` arm then a ``NIR`` arm
-    - ``JoinDataError`` -- if an arm has too few good bins in the windows, or a median flux is not positive
+    - ``JoinError`` -- if the arms are not a ``VIS`` arm then a ``NIR`` arm, an arm has too few good bins in the
+      windows, or a median flux is not positive
 
     **Usage:**
 
@@ -327,7 +316,7 @@ def _bin_range(arm: arm_spectrum, cutNm: float) -> np.ndarray:
 
     **Raises:**
 
-    - ``JoinDataError`` -- if no bin is on the arm's side of the cut
+    - ``JoinError`` -- if no bin is on the arm's side of the cut
     """
     import numpy as np
 
@@ -341,7 +330,7 @@ def _bin_range(arm: arm_spectrum, cutNm: float) -> np.ndarray:
         _, lastIndex = covered_bin_range(min(cutNm, wave.min()), cutNm, arm.stepKms)
         isKept = index <= lastIndex
     if not isKept.any():
-        raise JoinDataError(
+        raise JoinError(
             f"The {arm.arm} spectrum has no bin {'above' if isNir else 'below'} the cut at {cutNm:0.2f} nm."
         )
     return isKept
@@ -424,10 +413,9 @@ def join_spectra(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join_sett
 
     **Raises:**
 
-    - ``JoinError`` -- if the arms are not a ``VIS`` arm then a ``NIR`` arm, or an arm is not ``ABSOLUTE``, lacks a
-      column or an exposure time, or has a wavelength that does not rise
-    - ``JoinDataError`` (a ``JoinError``) -- if an arm has no bin on its side of the cut, or the scale factor cannot be
-      measured
+    - ``JoinError`` -- if the arms are not a ``VIS`` arm then a ``NIR`` arm, an arm is not ``ABSOLUTE``, lacks a column
+      or an exposure time, has a wavelength that does not rise, or has no bin on its side of the cut, or if the scale
+      factor cannot be measured
 
     **Usage:**
 

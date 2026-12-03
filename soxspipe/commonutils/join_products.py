@@ -3,10 +3,9 @@
 *Decide which Phase 3 products the arms of one join SOF give, and build them*
 
 Two good arms give a joined product, one good arm a single-arm product, and no good arm no product. Two good arms
-whose data cannot support a join (``JoinDataError``) fall back to a single-arm product each. An arm drops out
-when it failed to load, when it is ``UNCALIBRATED`` next to an ``ABSOLUTE`` arm, or when its keywords or spectrum
-cannot make a product. The plan is made again without the arm that dropped out, so the arm that is left still gives a
-product.
+that fail to join give a single-arm product each (see ``build_products``). An arm drops out when it failed to load,
+when it is ``UNCALIBRATED`` next to an ``ABSOLUTE`` arm, or when its keywords or spectrum cannot make a product. The
+plan is made again without the arm that dropped out, so the arm that is left still gives a product.
 
 Author
 : David Young
@@ -20,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from soxspipe.commonutils.join_spectra import JOINED, NIR_ARM, NO_PRODUCT, VIS_ARM, JoinDataError, plan_join
+from soxspipe.commonutils.join_spectra import JOINED, NIR_ARM, NO_PRODUCT, VIS_ARM, plan_join
 from soxspipe.commonutils.joined_keywords import JoinedKeywordError, check_same_observation
 from soxspipe.commonutils.phase3_product import build_joined_product, build_single_arm_product, phase3_product
 
@@ -67,9 +66,18 @@ def _single_arm_products(
     return products, failed
 
 
-def _fallback_warning(error: JoinDataError) -> str:
-    """*the warning that says why two good arms give single-arm products and no joined product*"""
-    return f"The {VIS_ARM} and {NIR_ARM} arms cannot be joined, so each arm gives a single-arm product. {error}"
+def _single_arm_set(
+    names: Sequence[str],
+    good: Mapping[str, loaded_arm],
+    mode: str,
+    kw: Callable[[str], str],
+    qcByArm: Mapping[str, DataFrame | None],
+    failed: Mapping[str, str],
+    warnings: Sequence[str],
+) -> product_set:
+    """*the* ``product_set`` *of the single-arm products of the named arms, and the arms that cannot make one*"""
+    products, singleFailures = _single_arm_products(names, good, mode, kw, qcByArm)
+    return product_set(tuple(products), {**failed, **singleFailures}, tuple(warnings))
 
 
 def build_products(
@@ -80,6 +88,13 @@ def build_products(
     qcByArm: Mapping[str, DataFrame | None] | None = None,
 ) -> product_set:
     """*build the Phase 3 products that the arms of one join SOF give*
+
+    Two good arms that are of one observation are joined. If the join step raises any ``ValueError`` (the scale
+    windows hold too few bins, an exposure time or a wavelength is bad, a column is missing, the arms differ in
+    ``SPECSYS``, the joined spectrum has no good bin for ``SNR``, and so on), the arms fall back to a single-arm
+    product each, and a warning gives the join error. Each arm then goes through the single-arm build, which fails an
+    arm on its own if the arm is not valid. Arms that differ in ``ESO OBS ID`` or ``ESO TPL START`` never fall back.
+    Only the join step is caught, so the writer and the 2D files keep their errors.
 
     **Key Arguments:**
 
@@ -96,9 +111,6 @@ def build_products(
 
     **Raises:**
 
-    - ``JoinError`` -- if two good arms are malformed for a join (a missing column, a bad exposure time or wavelength).
-      Two good arms whose data cannot support a join (``JoinDataError``) give a single-arm product each, and a warning
-      that gives the error
     - ``JoinedKeywordError`` -- if two good arms are not of one observation (``arm`` is *None*)
 
     **Usage:**
@@ -110,27 +122,18 @@ def build_products(
     qcByArm = qcByArm or {}
     failed = {arm.arm: arm.reason for arm in arms if arm.spectrum is None}
     good = {arm.arm: arm for arm in arms if arm.spectrum is not None}
-    while True:
-        plan = plan_join(*(good[name].spectrum if name in good else None for name in (VIS_ARM, NIR_ARM)))
-        for name in [name for name in good if name not in plan.arms]:
-            failed[name] = plan.warnings[0]
-            del good[name]
-        if plan.kind == NO_PRODUCT:
-            return product_set((), failed, plan.warnings)
-        if plan.kind != JOINED:
-            products, singleFailures = _single_arm_products(plan.arms, good, mode, kw, qcByArm)
-            return product_set(tuple(products), {**failed, **singleFailures}, plan.warnings)
-        try:
-            joined = build_joined_product(good[VIS_ARM], good[NIR_ARM], settings, mode, kw)
-        except JoinedKeywordError as error:
-            if error.arm not in good:
-                raise
-            failed[error.arm] = str(error)
-            del good[error.arm]
-            continue
-        except JoinDataError as error:
-            check_same_observation(good[VIS_ARM].header, good[NIR_ARM].header)
-            products, singleFailures = _single_arm_products(plan.arms, good, mode, kw, qcByArm)
-            warnings = (*plan.warnings, _fallback_warning(error))
-            return product_set(tuple(products), {**failed, **singleFailures}, warnings)
-        return product_set((joined,), failed, plan.warnings + joined.warnings)
+    plan = plan_join(*(good[name].spectrum if name in good else None for name in (VIS_ARM, NIR_ARM)))
+    for name in [name for name in good if name not in plan.arms]:
+        failed[name] = plan.warnings[0]
+        del good[name]
+    if plan.kind == NO_PRODUCT:
+        return product_set((), failed, plan.warnings)
+    if plan.kind != JOINED:
+        return _single_arm_set(plan.arms, good, mode, kw, qcByArm, failed, plan.warnings)
+    check_same_observation(good[VIS_ARM].header, good[NIR_ARM].header)
+    try:
+        joined = build_joined_product(good[VIS_ARM], good[NIR_ARM], settings, mode, kw)
+    except ValueError as error:
+        warning = f"The {VIS_ARM} and {NIR_ARM} arms cannot be joined, so each arm gives a single-arm product. {error}"
+        return _single_arm_set(plan.arms, good, mode, kw, qcByArm, failed, (*plan.warnings, warning))
+    return product_set((joined,), failed, plan.warnings + joined.warnings)

@@ -444,6 +444,12 @@ def check_same_observation(visHeader: Header, nirHeader: Header) -> None:
     **Raises:**
 
     - ``JoinedKeywordError`` -- if ``ESO OBS ID`` or ``ESO TPL START`` differ (``arm`` is *None*)
+
+    **Usage:**
+
+    ```python
+    check_same_observation(visArm.header, nirArm.header)
+    ```
     """
     mismatches = identity_mismatches(visHeader, nirHeader)
     if mismatches:
