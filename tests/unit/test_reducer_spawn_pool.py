@@ -20,15 +20,19 @@ pytestmark = pytest.mark.unit
 # A CRASHED WORKER USED TO LEAVE THE PARENT WAITING FOR TEN HOURS, SO ANY TEST THAT RETURNS IS FAST
 MAX_POOL_SECONDS = 60
 # THE POOL'S OWN DEADLINE IS THE BOUND ON EVERY TEST HERE: A REGRESSION FAILS AFTER THIS LONG INSTEAD OF HANGING CI
-TEST_POOL_TIMEOUT_SECONDS = 90
+TEST_POOL_TIMEOUT_SECONDS = 150
 # LONG ENOUGH FOR A SPAWNED WORKER TO START AND WRITE ITS PID FILE ON A LOADED CI RUNNER
 SHORT_POOL_TIMEOUT_SECONDS = 15
 PROCESS_EXIT_SECONDS = 10
 CRASH_COMMAND = "crash"
 SIBLING_COMMAND = "sibling"
-# LONGER THAN ANY CRASHED WORKER TAKES TO DIE. ONLY A POOL THAT NEVER BREAKS WAITS IT OUT, AND THEN THE TEST FAILS
-SIBLING_FIRST_ATTEMPT_SECONDS = 60
-SIGNAL_WAIT_SECONDS = 30
+# LONGER THAN THE POOL DEADLINE: THE FIRST ATTEMPT OF THE SIBLING NEVER RETURNS, SO ONLY A RERUN CAN PASS IT
+SIBLING_FIRST_ATTEMPT_SECONDS = 600
+# A SPAWNED WORKER ON A LOADED CI RUNNER CAN TAKE TENS OF SECONDS TO START, AND THE CRASH MUST COME AFTER IT
+SIGNAL_WAIT_SECONDS = 90
+LATE_SPAWN_SECONDS = 1
+# SHORTER THAN THE DEADLINE OF THE OTHER TESTS: A CRASH THE POOL NEVER SEES FAILS THIS TEST WITHOUT A LONG WAIT
+SHORT_BREAK_TIMEOUT_SECONDS = 60
 
 
 @pytest.fixture(autouse=True)
@@ -74,8 +78,8 @@ def crash_after_sibling_starts(inputDict: dict[str, Any], log: Any, **kwargs: An
         isRerun = signalPath.exists()
         signalPath.write_text("started")
         if not isRerun:
-            # THE FIRST ATTEMPT MUST OUTLIVE THE CRASH: THE CRASHED WORKER CAN TAKE SECONDS TO DIE (A CORE DUMP ON
-            # LINUX, A LATE START ON A BUSY MACHINE). THE BROKEN POOL KILLS THIS WORKER LONG BEFORE THE SLEEP ENDS
+            # THE FIRST ATTEMPT MUST NEVER RETURN: HOWEVER LONG THE CRASHED WORKER TAKES TO DIE, THE BROKEN POOL KILLS
+            # THIS WORKER. A POOL THAT NEVER BREAKS HITS ITS DEADLINE AND THE TEST FAILS
             time.sleep(SIBLING_FIRST_ATTEMPT_SECONDS)
         return {
             "status": "pass",
@@ -277,6 +281,38 @@ def test_a_started_input_is_run_again_over_its_own_product_when_the_pool_breaks(
     assert results[1]["status"] == "pass"
     assert results[1]["overwrite"] is True
     assert "overwrite" not in inputDicts[1]
+
+
+def test_a_worker_that_the_pool_spawned_late_and_then_crashed_still_breaks_the_pool(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any
+) -> None:
+    # ARRANGE: THE EXECUTOR WAKES ITS MANAGER THREAD BEFORE IT SPAWNS THE SECOND WORKER. WHEN THE MANAGER RUNS FIRST,
+    # IT WAITS ON THE FIRST WORKER ONLY. DELAYING THE SPAWN MAKES THAT ORDER CERTAIN, AND THE CRASHER IS THE LATE WORKER
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    from concurrent.futures import ProcessPoolExecutor
+
+    spawn = ProcessPoolExecutor._spawn_process
+
+    def spawn_second_worker_late(executor: ProcessPoolExecutor) -> None:
+        if executor._processes:
+            time.sleep(LATE_SPAWN_SECONDS)
+        spawn(executor)
+
+    monkeypatch.setattr(ProcessPoolExecutor, "_spawn_process", spawn_second_worker_late)
+    monkeypatch.setattr(reducerModule, "POOL_TIMEOUT_SECONDS", SHORT_BREAK_TIMEOUT_SECONDS)
+    signalPath = str(tmp_path / "sibling-started")
+    inputDicts = [
+        {"sof": "/workspace/sof/sibling.sof", "command": SIBLING_COMMAND, "signalPath": signalPath},
+        {"sof": "/workspace/sof/crasher.sof", "command": CRASH_COMMAND, "signalPath": signalPath},
+    ]
+
+    # ACT
+    results = reducerModule._run_in_spawn_pool(crash_after_sibling_starts, inputDicts, 2, log)
+
+    # ASSERT: THE CRASH IS SEEN AS A BREAK, SO THE SIBLING IS RUN AGAIN AND PASSES INSTEAD OF WAITING FOR THE DEADLINE
+    assert [result["status"] for result in results] == ["pass", "fail"]
+    assert results[0]["overwrite"] is True
+    assert results[1]["error_message"] == reducerModule.WORKER_CRASH_MESSAGE
 
 
 @pytest.mark.parametrize(
