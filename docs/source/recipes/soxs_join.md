@@ -36,11 +36,11 @@ An arm is a failed arm when any of these is true:
 - The binning or the exposure time gives no grid step or exposure.
 - The workspace database says the SOF that made the spectrum failed, or flags any of its QC metrics `fail`. This check runs only when the workspace has a database, the session is set, and the database knows the spectrum.
 - The arm is `UNCALIBRATED` (`FLUXCAL`) and the other arm is `ABSOLUTE`. The recipe treats the `UNCALIBRATED` arm as failed so that a joined file never mixes units.
-- The cards or the spectrum of the arm cannot make a product. For example, the slit name gives no slit width, or the arm lacks a card that the join needs.
+- The cards or the spectrum of the arm cannot make a single-arm product. For example, the slit name gives no slit width, the arm lacks a table column, the wavelengths of the arm do not rise, or no bin has a measurable `SNR`.
 
 An arm that the SOF does not list is a missing arm, not a failed arm. It has no reason to log. The recipe plans with the arm that the SOF lists.
 
-When an arm fails, the recipe makes the plan again without it, so the other arm can still give a product. The recipe logs the reason for each failed arm as a warning.
+When an arm fails, the other arm can still give a product. The recipe logs the reason for each failed arm as a warning. When both arms were good before the single-arm build and one then fails (for example, the slit name gives no slit width), the recipe also logs the "cannot be joined" warning of the fallback (see [When the join fails](#when-the-join-fails)), because the join of the two arms failed first.
 
 Some problems fail the whole SOF and are not treated as a failed arm:
 
@@ -75,7 +75,7 @@ The joined table has an `EXPOSURE` column. It holds the exposure time of the arm
 
 ### When the join fails
 
-Two good `ABSOLUTE` arms can fail to join. The recipe then falls back to the single-arm products and does not fail the SOF. Any error in the join step causes the fallback. For example:
+Two good `ABSOLUTE` arms can fail to join. The recipe then falls back to the single-arm products and does not fail the SOF for the join error alone. Any error of the join step causes the fallback: an error of the join itself, of the keywords of the joined product, or of the one-row table of the joined spectrum. For example:
 
 - An arm has fewer good bins in the scale windows than `scale-min-bins`, or a median flux in the windows is not positive.
 - An arm has no bin on its side of the cut.
@@ -86,6 +86,8 @@ Two good `ABSOLUTE` arms can fail to join. The recipe then falls back to the sin
 The recipe checks first that the two arms are of one observation. If their `ESO OBS ID` or `ESO TPL START` differ, the recipe fails the SOF and does not fall back, whatever else is wrong.
 
 After a fallback, each arm goes through the single-arm build, as when only one arm is good. Each product has the same name, preview, 2D files, and database row that a single-arm product has. If the build fails for an arm (for example, the slit name gives no slit width, or the spectrum has no bin with a measurable `SNR`), the recipe treats the arm as failed, logs the reason, and writes the product of the other arm. If neither arm builds, the recipe fails the SOF. The Phase 3 checker then judges each product, so a product that fails the checker still fails the SOF. For example, a product with `EXPTIME` 0 or a `SPECSYS` that is not `BARYCENT` fails the checker.
+
+The SOF passes only when every product that the recipe writes passes the Phase 3 checker. A fallback does not excuse a product from the checker.
 
 The recipe logs a warning in the recipe log. The warning says that the arms cannot be joined and gives the text of the join error. The fallback adds no header card and no QC row. The recipe removes no single-arm product, because no joined product replaces them.
 

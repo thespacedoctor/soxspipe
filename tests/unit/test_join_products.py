@@ -8,13 +8,16 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from astropy.units import UnitConversionError
 
+from soxspipe.commonutils import join_products
 from soxspipe.commonutils.join_inputs import load_arm, loaded_arm, sof_entry
 from soxspipe.commonutils.join_products import build_products
 from soxspipe.commonutils.join_settings import join_settings
 from soxspipe.commonutils.joined_keywords import JoinedKeywordError
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.commonutils.phase3_product import build_single_arm_product
+from soxspipe.commonutils.phase3_spectrum import Phase3SpectrumError
 from tests.factories.join_spectra import NIR_STEP_KMS, VIS_STEP_KMS, shipped_join_settings
 from tests.factories.joined_keywords import merged_spectrum_file
 
@@ -296,6 +299,39 @@ def test_arms_with_no_good_bin_for_snr_fall_back_and_the_single_arm_build_fails_
     assert any("SNR" in warning for warning in result.warnings)
     assert result.products == ()
     assert set(result.failed) == {"VIS", "NIR"}
+
+
+def test_an_error_that_is_not_of_the_join_step_is_not_turned_into_a_fallback(
+    tmp_path: Path, kw: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: A UNIT CONVERSION ERROR IS A VALUE ERROR OF ASTROPY, NOT AN ERROR OF THE JOIN
+    def broken(*_: object, **__: object) -> None:
+        raise UnitConversionError("'erg' and 'm' are not convertible")
+
+    monkeypatch.setattr(join_products, "build_joined_product", broken)
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")]
+
+    # ACT / ASSERT
+    with pytest.raises(UnitConversionError):
+        build_products(arms, shipped_join_settings(), "STARE", kw)
+
+
+def test_a_projection_error_of_the_joined_spectrum_falls_back_to_single_arm_products(
+    tmp_path: Path, kw: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    def refused(*_: object, **__: object) -> None:
+        raise Phase3SpectrumError("The spectrum has no bin with data, so there is no spectrum to write.")
+
+    monkeypatch.setattr(join_products, "build_joined_product", refused)
+    arms = [_good(tmp_path, kw, "VIS"), _good(tmp_path, kw, "NIR")]
+
+    # ACT
+    result = build_products(arms, shipped_join_settings(), "STARE", kw)
+
+    # ASSERT
+    assert [product.arms for product in result.products] == [("VIS",), ("NIR",)]
+    assert any("no bin with data" in warning for warning in result.warnings)
 
 
 @pytest.mark.parametrize("otherProblem", [{"EXPTIME": 0.0}, {"SPECSYS": "BARYCENT"}])

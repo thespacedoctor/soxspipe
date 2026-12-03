@@ -128,7 +128,7 @@ class soxs_join(base_recipe):
 
         **Raises:**
 
-        - ``JoinInputError``, ``JoinError``, ``JoinedKeywordError``, ``Phase3CollisionError``,
+        - ``JoinInputError``, ``JoinedKeywordError`` (the arms are not of one observation), ``Phase3CollisionError``,
           ``RectifiedFilesError`` or ``JoinFailedError`` -- the SOF failed. The recipe has marked it failed in the
           database. It wrote no product, or renamed the product that failed the checker ``_FAILED``
 
