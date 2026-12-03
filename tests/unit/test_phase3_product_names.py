@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from soxspipe.commonutils.spectrum_names import (
+    Phase3NameError,
     ancillary_file_names,
     mode_from_join_sof_name,
     phase3_product_file_name,
@@ -48,9 +49,9 @@ def test_the_template_start_stamp_cuts_the_fraction_of_a_second_without_rounding
     assert stamp == "20260102T030405"
 
 
-def test_a_template_start_that_is_not_a_time_stamp_raises_a_value_error() -> None:
+def test_a_template_start_that_is_not_a_time_stamp_raises_a_name_error() -> None:
     # ACT / ASSERT
-    with pytest.raises(ValueError, match="ESO TPL START"):
+    with pytest.raises(Phase3NameError, match="ESO TPL START"):
         template_start_stamp("not a time")
 
 

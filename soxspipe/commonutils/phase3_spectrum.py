@@ -52,6 +52,10 @@ SINGLE_PRECISION = "float32"
 MAIN_VALUE_COLUMNS = (FLUX_COLUMN, ERR_COLUMN, FLUX_COUNTS_COLUMN, ERR_COUNTS_COLUMN)
 
 
+class Phase3SpectrumError(ValueError):
+    """*the spectrum cannot be projected onto the one-row Phase 3 table, because of its data*"""
+
+
 @dataclass(frozen=True)
 class phase3_spectrum:
     """*a merged spectrum as the one-row ``SPECTRUM v2.0`` table, with the primary header cards that go with it*
@@ -145,11 +149,14 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
 
     from soxspipe.commonutils.background_flux import background_counts
 
-    require_error_column(spectrum.columns, isSoxs=True)
+    try:
+        require_error_column(spectrum.columns, isSoxs=True)
+    except ValueError as error:
+        raise Phase3SpectrumError(str(error)) from error
     needed = [WAVE_COLUMN, FLUX_COUNTS_COLUMN] + ([FLUX_COLUMN, ERR_COLUMN] if isCalibrated else [])
     missing = [name for name in needed if name not in spectrum.columns]
     if missing:
-        raise ValueError(f"The spectrum lacks the column(s) {', '.join(missing)}, so it cannot be written.")
+        raise Phase3SpectrumError(f"The spectrum lacks the column(s) {', '.join(missing)}, so it cannot be written.")
 
     def values(name: str) -> Any:
         return np.asarray(spectrum[name], dtype=np.float64)
@@ -166,8 +173,13 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
     }
     if BACKGROUND_COLUMN in spectrum.columns:
         columns[BACKGROUND_COLUMN] = values(BACKGROUND_COLUMN)
-    elif not isCalibrated and (background := background_counts(spectrum, qc)) is not None:
-        columns[BACKGROUND_COLUMN] = background
+    elif not isCalibrated:
+        try:
+            background = background_counts(spectrum, qc)
+        except ValueError as error:
+            raise Phase3SpectrumError(str(error)) from error
+        if background is not None:
+            columns[BACKGROUND_COLUMN] = background
     if isCalibrated:
         columns[FLUX_COUNTS_COLUMN] = values(FLUX_COUNTS_COLUMN)
         columns[ERR_COUNTS_COLUMN] = values(ERR_COUNTS_COLUMN)
@@ -191,7 +203,7 @@ def _clean_columns(columns: dict[str, Any], isNoData: Any) -> dict[str, Any]:
         if name in columns:
             isUsable &= np.isfinite(columns[name])
     if not isUsable.any():
-        raise ValueError("The spectrum has no bin with data, so there is no spectrum to write.")
+        raise Phase3SpectrumError("The spectrum has no bin with data, so there is no spectrum to write.")
     usable = np.flatnonzero(isUsable)
     kept = slice(usable[0], usable[-1] + 1)
     isBad = ~isUsable[kept]
@@ -209,10 +221,10 @@ def _check_axes(columns: dict[str, Any]) -> None:
 
     wave = columns[WAVE_COLUMN]
     if not (np.isfinite(wave).all() and (np.diff(wave) > 0).all()):
-        raise ValueError("The wavelength of the spectrum needs to be finite and strictly rising.")
+        raise Phase3SpectrumError("The wavelength of the spectrum needs to be finite and strictly rising.")
     exposure = columns.get(EXPOSURE_COLUMN)
     if exposure is not None and not (np.isfinite(exposure).all() and (exposure > 0).all()):
-        raise ValueError("The exposure time of every bin needs to be finite and above 0 s.")
+        raise Phase3SpectrumError("The exposure time of every bin needs to be finite and above 0 s.")
 
 
 def _spectrum_table(columns: dict[str, Any], isCalibrated: bool) -> Table:
@@ -254,7 +266,7 @@ def median_snr(flux: Any, err: Any, qual: Any) -> float:
 
     **Raises:**
 
-    - ``ValueError`` -- if no bin is good, so the SNR cannot be measured
+    - ``Phase3SpectrumError`` -- if no bin is good, so the SNR cannot be measured
 
     **Usage:**
 
@@ -268,7 +280,9 @@ def median_snr(flux: Any, err: Any, qual: Any) -> float:
     err = np.asarray(err, dtype=np.float64)
     isGood = (np.asarray(qual) == 0) & np.isfinite(flux) & np.isfinite(err) & (err > 0)
     if not isGood.any():
-        raise ValueError("Every bin of the spectrum has a quality flag or no error, so its SNR cannot be measured.")
+        raise Phase3SpectrumError(
+            "Every bin of the spectrum has a quality flag or no error, so its SNR cannot be measured."
+        )
     return max(float(np.median(flux[isGood] / err[isGood])), 0.0)
 
 
@@ -282,7 +296,7 @@ def _range_cards(table: Table) -> list[tuple[str, Any, str]]:
 
     wave = np.asarray(table[WAVE_COLUMN][0], dtype=np.float64)
     if wave.size < 2:
-        raise ValueError("The spectrum needs at least 2 bins to give a wavelength range and a bin size.")
+        raise Phase3SpectrumError("The spectrum needs at least 2 bins to give a wavelength range and a bin size.")
     snr = median_snr(table[FLUX_COLUMN][0], table[ERR_COLUMN][0], table[QUAL_COLUMN][0])
     return [
         ("WAVELMIN", float(wave[0]), "[nm] Minimum wavelength, air"),
@@ -318,9 +332,10 @@ def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None
 
     **Raises:**
 
-    - ``ValueError`` -- if the spectrum lacks a column, holds the pre-DY-2350 ``VARIANCE`` column, has a ``WAVE`` that
-      is not finite and strictly rising, has no bin with data, has fewer than 2 bins, has no bin with ``QUAL`` 0 to
-      measure the SNR from, or has an ``EXPOSURE`` that is not finite and above 0
+    - ``Phase3SpectrumError`` -- if the spectrum lacks a column (including the ``ERR_COUNTS`` error column), has QC rows
+      with different ``EXTRACT APERTURE WIDTH`` values, has a ``WAVE`` that is not finite and strictly rising, has no
+      bin with data, has fewer than 2 bins, has no bin with ``QUAL`` 0 to measure the SNR from, or has an ``EXPOSURE``
+      that is not finite and above 0
 
     **Usage:**
 
