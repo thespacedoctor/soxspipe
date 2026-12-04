@@ -378,9 +378,10 @@ def asinh_display_limits(
     flux: npt.NDArray[Any],
     qual: npt.NDArray[Any],
     columns: npt.NDArray[np.bool_] | None = None,
+    *,
     includeExcluded: bool = False,
 ) -> tuple[float, float] | None:
-    """*the display limits of one asinh stretch for the whole image, from its good cells that are not excluded*
+    """*the display limits of one asinh stretch for the image, from its good cells, by default not the excluded ones*
 
     A good cell is one ``_good_cells`` keeps. An excluded cell (see ``_excluded_cells``) is left out, unless
     ``includeExcluded`` is set, because the cosmic-ray residuals in those cells would raise the upper limit. This
