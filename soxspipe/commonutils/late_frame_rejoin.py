@@ -453,7 +453,7 @@ def stale_product_paths(
     return stalePaths
 
 
-def delete_stale_files(paths: Iterable[Path], log: logging.Logger) -> None:
+def delete_stale_files(paths: Iterable[Path], log: logging.Logger) -> list[Path]:
     """*delete the stale product files found by `reset_rejoined_sofs`*
 
     Never raises: a file that is already gone is fine, and any other failure is logged as a warning.
@@ -462,12 +462,19 @@ def delete_stale_files(paths: Iterable[Path], log: logging.Logger) -> None:
 
     - ``paths`` -- the validated paths to delete
     - ``log`` -- logger
+
+    **Return:**
+
+    - ``undeleted`` -- the paths that could not be deleted
     """
+    undeleted = []
     for path in paths:
         try:
             path.unlink(missing_ok=True)
         except OSError as error:
             log.warning(f"late_frame_rejoin: stale file `{path}` could not be removed: {error}")
+            undeleted.append(path)
+    return undeleted
 
 
 def pin_rejoined_sof_names(rawGroups, rejoined: Mapping[str, SetClaim]):
