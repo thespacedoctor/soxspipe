@@ -21,7 +21,7 @@ pytestmark = pytest.mark.unit
 def no_reducer_gc_collect(monkeypatch: pytest.MonkeyPatch) -> None:
     """Skip the full ``gc.collect()`` that ``run_recipe`` makes after every recipe; it costs ~0.4 s on a large heap.
 
-    These tests check dispatch and scratch clean-up, not memory. ``test_resource_leak_pins.py`` pins that call.
+    These tests check recipe dispatch, not memory. ``test_resource_leak_pins.py`` pins that call.
     """
     monkeypatch.setattr(import_module("soxspipe.commonutils.reducer"), "gc", SimpleNamespace(collect=lambda: 0))
 

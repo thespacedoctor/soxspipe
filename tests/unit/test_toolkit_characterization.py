@@ -564,7 +564,7 @@ def test_plot_merged_spectrum_qc_saves_pdf_with_pinned_savefig_arguments_and_pin
     fluxCalibrated: bool,
     expectedLabel: str,
 ) -> None:
-    """Merged spectra generate a real QC PDF with sky lines, joins, and SNR labels, and one product row."""
+    """Merged spectra write one real QC PDF with the pinned ``savefig`` arguments, and one product row."""
     _stub_skylines(monkeypatch)
     recorder = _record_calls(monkeypatch, ["savefig"])
 
