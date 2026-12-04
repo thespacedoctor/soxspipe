@@ -11,6 +11,7 @@ from dataclasses import replace
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.stats
 
 from soxspipe.commonutils.join_settings import join_settings
 from soxspipe.commonutils.join_spectra import JoinError, arm_spectrum, measure_nir_scale, nir_scale
@@ -25,6 +26,8 @@ from tests.factories.join_spectra import (
 pytestmark = pytest.mark.unit
 
 STACK_REJECTED = 8
+# 1 / PHI^-1(3/4), THE MAD-TO-SIGMA FACTOR OF A NORMAL DISTRIBUTION, AS ASTROPY'S mad_std USES IT
+MAD_TO_SIGMA = 1.0 / scipy.stats.norm.ppf(0.75)
 
 
 @pytest.fixture(name="joinSettings")
@@ -46,9 +49,12 @@ def _nir(flux=50.0):
     return calibrated_arm_spectrum(780.0, 1000.0, NIR_STEP_KMS, flux)
 
 
-def _in_windows(spectrum, windows):
-    wave = spectrum["WAVE"].to_numpy()
+def _wave_in(wave, windows):
     return np.any([(wave >= lower) & (wave <= upper) for lower, upper in windows], axis=0)
+
+
+def _in_windows(spectrum, windows):
+    return _wave_in(spectrum["WAVE"].to_numpy(), windows)
 
 
 def test_the_scale_is_the_vis_median_over_the_nir_median_when_the_arms_are_flat(joinSettings) -> None:
@@ -87,6 +93,24 @@ def test_one_window_measures_the_scale_over_that_window_only(joinSettings) -> No
     assert scale.value == pytest.approx(2.0)
     assert scale.visBinCount == int(_in_windows(vis, oneWindow.scaleWindowsNm).sum())
     assert scale.nirBinCount == int(_in_windows(nir, oneWindow.scaleWindowsNm).sum())
+
+
+def test_two_windows_measure_the_scale_over_the_bins_of_both(joinSettings) -> None:
+    # ARRANGE: THE RATIO IS 2 IN BOTH WINDOWS AND 4 ELSEWHERE IN THE OVERLAP
+    windows = ((806.0, 810.0), (836.0, 846.0))
+    twoWindows = replace(joinSettings, scaleWindowsNm=windows)
+    vis = _vis(100.0)
+    nir = _nir(lambda wave: np.where(_wave_in(wave, windows), 50.0, 25.0))
+
+    # ACT
+    scale = _scale(vis, nir, twoWindows)
+
+    # ASSERT
+    assert scale.value == pytest.approx(2.0)
+    for spectrum, count in ((vis, scale.visBinCount), (nir, scale.nirBinCount)):
+        perWindow = [int(_in_windows(spectrum, (window,)).sum()) for window in windows]
+        assert min(perWindow) > 0
+        assert count == sum(perWindow)
 
 
 @pytest.mark.parametrize("bit", [QUAL_NO_DATA, QUAL_MASKED_PIXEL, QUAL_SLIT_EDGE, STACK_REJECTED])
@@ -196,8 +220,7 @@ def test_the_scale_error_propagates_the_mad_standard_error_of_each_median(joinSe
     vis.loc[inWindows, "FLUX"] = 100.0 + np.where(np.arange(inWindows.size) % 2 == 0, -1.0, 1.0)
     values = vis["FLUX"].to_numpy()[inWindows]
     median = np.median(values)
-    # 1 / PHI^-1(3/4), THE MAD-TO-SIGMA FACTOR OF A NORMAL DISTRIBUTION TO DOUBLE PRECISION
-    standardError = 1.482602218505602 * np.median(np.abs(values - median)) / np.sqrt(values.size)
+    standardError = MAD_TO_SIGMA * np.median(np.abs(values - median)) / np.sqrt(values.size)
 
     # ACT
     scale = _scale(vis, nir, joinSettings)

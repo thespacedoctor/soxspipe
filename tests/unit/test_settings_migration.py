@@ -26,6 +26,7 @@ pytestmark = pytest.mark.unit
 
 PACKAGE_DIR = Path(soxspipe.__file__).parent
 SPECTRAL_DEG_PATH = "soxs-spat-solution/nir/order-deg"
+JOIN_SCALE_WINDOWS_PATH = "soxs-join/scale-windows-nm"
 OWN_CORRECTION_PATHS = [
     f"{recipe}/nir/sky-tuning/own-correction-orders"
     for recipe in ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
@@ -1178,9 +1179,6 @@ def test_a_slit_end_margin_that_a_user_chose_or_switched_off_stays(log: Any, tmp
     assert _value_at(migrated, "soxs-stare-std/vis/slit-end-margin-arcsec") == 0.8
     assert _value_at(migrated, "soxs-nod-std/vis/slit-end-margin-arcsec") is None
     assert _value_at(migrated, "soxs-nod-std/nir/slit-end-margin-arcsec") == 2.0
-
-
-JOIN_SCALE_WINDOWS_PATH = "soxs-join/scale-windows-nm"
 
 
 @pytest.mark.parametrize(

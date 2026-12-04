@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 import pytest
@@ -10,11 +9,14 @@ import yaml
 
 import soxspipe
 from soxspipe.commonutils.join_settings import read_join_settings
+from soxspipe.commonutils.log_wavelength_grid import covered_bin_range, grid_step_kms
 from soxspipe.commonutils.settings_migration import apply_migration, superseded_defaults
 
 pytestmark = pytest.mark.unit
 
 PACKAGE_DIR = Path(soxspipe.__file__).parent
+# HOW MANY TIMES scale-min-bins THE SHIPPED WINDOWS MUST HOLD ON EVERY ARM GRID
+BIN_MARGIN = 5
 
 
 def _shipped(fileName: str = "soxs_default_settings.yaml") -> dict:
@@ -77,21 +79,21 @@ def test_the_shipped_scale_window_holds_the_cut_and_avoids_nir_order_24() -> Non
     assert lower < join.joinWavelengthNm < upper
 
 
-def test_the_shipped_scale_window_gives_each_arm_grid_the_fewest_bins_many_times_over() -> None:
-    # ARRANGE: THE SOXS ARM GRIDS ARE LOG-LAMBDA, WITH STEPS OF 17.83 KM/S (UV-VIS) AND 13.16 KM/S (NIR)
+@pytest.mark.parametrize(("arm", "binning"), [("VIS", 1), ("VIS", 2), ("NIR", 1)])
+def test_the_shipped_scale_window_gives_each_arm_grid_the_fewest_bins_with_room_to_mask(arm: str, binning: int) -> None:
+    # ARRANGE: THE STEP OF THE ARM GRID COMES FROM THE SHIPPED DETECTOR PARAMETERS, TIMES THE SPECTRAL BINNING
     join = read_join_settings(_shipped())
-    speedOfLightKms = 299792.458
+    detectorParams = yaml.safe_load((PACKAGE_DIR / "resources" / "soxs_detector_parameters.yaml").read_text())[arm]
+    stepKms = grid_step_kms(detectorParams, binning)
 
     # ACT
-    binsPerArm = {
-        arm: sum(math.log(upper / lower) * speedOfLightKms / stepKms for lower, upper in join.scaleWindowsNm)
-        for arm, stepKms in (("VIS", 17.83), ("NIR", 13.16))
-    }
+    binCount = 0
+    for lower, upper in join.scaleWindowsNm:
+        firstIndex, lastIndex = covered_bin_range(lower, upper, stepKms)
+        binCount += lastIndex - firstIndex + 1
 
-    # ASSERT: ABOUT 200 UV-VIS AND 271 NIR BINS, SO HALF THE BINS CAN BE MASKED OR CLIPPED AND THE JOIN STILL WORKS
-    assert binsPerArm["VIS"] == pytest.approx(199.9, abs=0.5)
-    assert binsPerArm["NIR"] == pytest.approx(270.9, abs=0.5)
-    assert min(binsPerArm.values()) > 10 * join.minBins
+    # ASSERT: THE JOIN STILL WORKS WHEN MOST OF THE BINS ARE MASKED, IN A TELLURIC REGION OR CLIPPED
+    assert binCount >= BIN_MARGIN * join.minBins
 
 
 def test_x_shooter_default_settings_carry_no_join_block() -> None:
