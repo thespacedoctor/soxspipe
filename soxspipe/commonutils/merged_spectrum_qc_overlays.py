@@ -188,13 +188,14 @@ def merged_qc_legend_handles(
     hasCalibrationSkylines: bool,
     hasOtherSkylines: bool,
     hasMasked: bool,
+    hasExcluded: bool = False,
     spectrumColour: str,
 ) -> list[Artist]:
     """*the proxy handles for the one legend of the merged-spectrum QC plot, in a fixed order*
 
     The order is the spectrum, the smoothed spectrum, the telluric bands, the order joins, the calibration skylines,
-    the other skylines and the masked cells of the 2D image. All but the first (the spectrum) are present only when
-    the plot shows them.
+    the other skylines, the masked cells of the 2D image and its excluded cells. All but the first (the spectrum) are
+    present only when the plot shows them.
 
     **Key Arguments:**
 
@@ -203,6 +204,7 @@ def merged_qc_legend_handles(
     - ``hasCalibrationSkylines`` -- did the plot mark any calibration skyline?
     - ``hasOtherSkylines`` -- did the plot mark any other skyline?
     - ``hasMasked`` -- does the plot have a 2D image with masked cells?
+    - ``hasExcluded`` -- does the plot have a 2D image with cells that the extraction leaves out? Default *False*
     - ``hasSmoothed`` -- did the plot draw a smoothed spectrum?
     - ``spectrumColour`` -- the colour of the raw flux line
 
@@ -228,7 +230,12 @@ def merged_qc_legend_handles(
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
 
-    from soxspipe.commonutils.rectified_2d_qc_panel import MASKED_COLOUR, MASKED_LEGEND_LABEL
+    from soxspipe.commonutils.rectified_2d_qc_panel import (
+        EXCLUDED_COLOUR,
+        EXCLUDED_LEGEND_LABEL,
+        MASKED_COLOUR,
+        MASKED_LEGEND_LABEL,
+    )
 
     handles = [Line2D([], [], color=spectrumColour, linewidth=1.0, label=SPECTRUM_LEGEND_LABEL)]
     if hasSmoothed:
@@ -273,4 +280,6 @@ def merged_qc_legend_handles(
         )
     if hasMasked:
         handles.append(Patch(facecolor=MASKED_COLOUR, label=MASKED_LEGEND_LABEL))
+    if hasExcluded:
+        handles.append(Patch(facecolor=EXCLUDED_COLOUR, label=EXCLUDED_LEGEND_LABEL))
     return handles

@@ -12,18 +12,26 @@ The stretch comes from the columns where the object is, not from the whole image
 NIR arm, the telluric bands and the sky-residual stripes of a nodding frame are much larger than the trace, and would
 set the limits. The 1D spectrum says where the object is: ``trace_columns`` takes the columns where its SNR, put on the
 wavelengths of the image, is above its median. ``asinh_display_limits`` takes its statistics from the good cells of
-those columns. A 1D table with no usable SNR, or columns with no good cell or no range of flux, give the limits of all
-the good cells instead, and the debug log says so.
+those columns, leaving out the excluded cells (see below). When a level of cells has none or no range of flux, the next
+level is used: the good cells of the trace columns that are not excluded, then all the good cells that are not
+excluded, then all the good cells. The debug log names the level used.
 
 A NIR 2D file has about 21000 columns and the panel is about 2500 pixels wide, so the renderer would subsample the
 columns and alias a faint trace. ``usable_rectified_2d_image`` first averages the columns down to ``DISPLAY_COLUMNS`` at
 most (``bin_columns``), and the trace columns, the limits and the drawn image all use the binned image. The 2D file
-is not changed: the binning is for display only. A binned cell is masked only when every cell of its block is bad.
+is not changed: the binning is for display only. A binned cell has no data only when every cell of its block is bad,
+and it is excluded when more than ``EXCLUDED_BLOCK_FRACTION`` of the good cells of its block are.
 
 The panel shows the slit from -``SLIT_DISPLAY_LIMIT`` to +``SLIT_DISPLAY_LIMIT`` arcsec, or the edges of a shorter slit,
 so the image fills the axes. Cells with no data are masked: flux that is not finite, the ``QUAL_NO_DATA`` bit, or the
-``QUAL_MASKED_PIXEL`` bit with flux exactly 0. Masked cells are drawn in ``MASKED_COLOUR``. The panel has no legend:
-the legend of the whole QC figure names the masked cells with ``MASKED_LEGEND_LABEL``.
+``QUAL_MASKED_PIXEL`` bit with flux exactly 0. Masked cells are drawn in ``MASKED_COLOUR``.
+
+The extraction (Horne) gives a zero weight to the detector-masked pixels, the bad pixels and the cosmic rays. A good
+cell with the ``QUAL_MASKED_PIXEL`` bit and some flux is an excluded cell: the extraction left it out. Excluded cells
+are drawn in a solid ``EXCLUDED_COLOUR`` over the image and are left out of the display stretch. The
+``QUAL_STACK_REJECTED`` bit is not shown, because the extraction still uses a stacked pixel. The panel has no legend:
+the legend of the whole QC figure names the masked cells with ``MASKED_LEGEND_LABEL`` and the excluded cells with
+``EXCLUDED_LEGEND_LABEL``.
 
 Author
 : David Young
@@ -75,6 +83,12 @@ PANEL_COLOUR_MAP = "gray"
 SLIT_DISPLAY_LIMIT = 5.0
 MASKED_COLOUR = "red"
 MASKED_LEGEND_LABEL = "masked (no data)"
+EXCLUDED_COLOUR = "orange"
+EXCLUDED_LEGEND_LABEL = "masked pixel (not extracted)"
+# A BINNED CELL IS EXCLUDED WHEN MORE THAN THIS FRACTION OF THE GOOD CELLS OF ITS BLOCK ARE
+EXCLUDED_BLOCK_FRACTION = 0.5
+# THE 2D PANEL IS THIS FRACTION OF THE HEIGHT OF A PLAIN PANEL ROW
+PANEL_HEIGHT_RATIO = 0.7
 CAPTION_FONT_SIZE = 7
 LABEL_FONT_SIZE = 10
 # THE EDGES OF A PIXEL ARE HALF A PIXEL EITHER SIDE OF ITS CENTRE
@@ -227,8 +241,11 @@ def bin_columns(image: rectified_2d_image, factor: int) -> rectified_2d_image:
     """*average each block of ``factor`` wavelength columns into one, for display*
 
     Each binned cell is the mean of the good cells (see ``_good_cells``) of its block in the same slit
-    row. A binned cell with no good cell has flux 0 and ``QUAL_NO_DATA``. No other ``QUAL`` bit is kept, because only
-    ``QUAL_NO_DATA`` matters for display. The last block holds the remaining columns when ``factor`` does not divide
+    row. A binned cell with no good cell has flux 0 and ``QUAL_NO_DATA``. A binned cell keeps ``QUAL_MASKED_PIXEL`` when
+    more than ``EXCLUDED_BLOCK_FRACTION`` of the good cells of its block are excluded cells (see ``_excluded_cells``),
+    so the panel marks a column that the extraction mostly leaves out. A block with half or fewer excluded cells
+    averages them in as ordinary data. No other ``QUAL`` bit is kept, because only
+    those two matter for display. The last block holds the remaining columns when ``factor`` does not divide
     their number. The wavelength edges are those of the first column of each block and the final edge of the image,
     so the last block keeps its true right edge. The slit edges and ``isCalibrated`` are kept.
 
@@ -253,16 +270,20 @@ def bin_columns(image: rectified_2d_image, factor: int) -> rectified_2d_image:
     blocks = -(-columns // factor)
     padding = blocks * factor - columns
     isGood = np.pad(_good_cells(image.flux, image.qual), ((0, 0), (0, padding)), constant_values=False)
+    isExcluded = np.pad(_excluded_cells(image.flux, image.qual), ((0, 0), (0, padding)), constant_values=False)
     flux = np.pad(np.where(isGood[:, :columns], image.flux, 0.0), ((0, 0), (0, padding)), constant_values=0.0)
     counts = isGood.reshape(rows, blocks, factor).sum(axis=2)
+    excludedCounts = isExcluded.reshape(rows, blocks, factor).sum(axis=2)
     sums = flux.reshape(rows, blocks, factor).sum(axis=2)
     isEmpty = counts == 0
+    isMostlyExcluded = excludedCounts > EXCLUDED_BLOCK_FRACTION * counts
+    qual = np.where(isEmpty, QUAL_NO_DATA, np.where(isMostlyExcluded, QUAL_MASKED_PIXEL, 0))
     edgeIndex = np.append(np.arange(0, columns, factor), columns)
     return rectified_2d_image(
         waveEdges=_read_only(image.waveEdges[edgeIndex]),
         slitEdges=_read_only(image.slitEdges.copy()),
         flux=_read_only(np.where(isEmpty, 0.0, sums / np.maximum(counts, 1))),
-        qual=_read_only(np.where(isEmpty, QUAL_NO_DATA, 0).astype(np.int64)),
+        qual=_read_only(qual.astype(np.int64)),
         isCalibrated=image.isCalibrated,
     )
 
@@ -281,6 +302,16 @@ def _good_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[n
     qualBits = np.asarray(qual, dtype=np.int64)
     isZeroMasked = (flux == 0) & ((qualBits & QUAL_MASKED_PIXEL) != 0)
     return np.isfinite(flux) & ((qualBits & QUAL_NO_DATA) == 0) & ~isZeroMasked
+
+
+def _excluded_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[np.bool_]:
+    """*the good cells with the ``QUAL_MASKED_PIXEL`` bit: the cells the extraction leaves out but that still have flux*
+
+    A masked-pixel cell at zero flux is not good (see ``_good_cells``), so it is no data and never excluded. The
+    ``QUAL_STACK_REJECTED`` bit does not count, because the extraction still uses a stacked pixel.
+    """
+    qualBits = np.asarray(qual, dtype=np.int64)
+    return _good_cells(flux, qualBits) & ((qualBits & QUAL_MASKED_PIXEL) != 0)
 
 
 def _column_values(column: Any) -> npt.NDArray[np.float64]:
@@ -344,12 +375,19 @@ def trace_columns(waveEdges: npt.NDArray[Any], merged_orders: Any) -> npt.NDArra
 
 
 def asinh_display_limits(
-    flux: npt.NDArray[Any], qual: npt.NDArray[Any], columns: npt.NDArray[np.bool_] | None = None
+    flux: npt.NDArray[Any],
+    qual: npt.NDArray[Any],
+    columns: npt.NDArray[np.bool_] | None = None,
+    *,
+    includeExcluded: bool = False,
 ) -> tuple[float, float] | None:
-    """*the display limits of one asinh stretch for the whole image, from its good cells*
+    """*the display limits of one asinh stretch for the image, from its good cells, by default not the excluded ones*
 
-    A good cell is one ``_good_cells`` keeps. The lower limit is the sigma-clipped median of the
-    good cells less ``LOWER_LIMIT_SIGMA`` sigma, and the upper limit is their ``UPPER_LIMIT_PERCENTILE`` percentile.
+    A good cell is one ``_good_cells`` keeps. An excluded cell (see ``_excluded_cells``) is left out, unless
+    ``includeExcluded`` is set, because the cosmic-ray residuals in those cells would raise the upper limit. This
+    function uses one level of cells and does not fall back to another: ``_stretch_limits`` chooses the level. The lower
+    limit is the sigma-clipped median of the cells less ``LOWER_LIMIT_SIGMA`` sigma, and the upper limit is their
+    ``UPPER_LIMIT_PERCENTILE`` percentile.
 
     **Key Arguments:**
 
@@ -357,19 +395,22 @@ def asinh_display_limits(
     - ``qual`` -- the quality image, the shape of ``flux``
     - ``columns`` -- a boolean for each column: only the good cells of the columns that are *True* count (see
       ``trace_columns``). Default *None*, for every column
+    - ``includeExcluded`` -- count the excluded cells too. Default *False*
 
     **Return:**
 
-    - ``limits`` -- ``(vmin, vmax)``, or *None* when there is no good cell or the limits do not span a range. A flat
+    - ``limits`` -- ``(vmin, vmax)``, or *None* when there is no cell to use or the limits do not span a range. A flat
       image, whose limits are equal (to ``FLAT_RANGE_FRACTION``), has none on purpose: a stretch with no range shows
       nothing, so the plot leaves the panel out
     """
     from astropy.stats import sigma_clipped_stats
 
-    isGood = _good_cells(flux, qual)
+    isKept = _good_cells(flux, qual)
     if columns is not None:
-        isGood = isGood & np.asarray(columns, dtype=bool)[np.newaxis, :]
-    values = np.asarray(flux, dtype=float)[isGood]
+        isKept = isKept & np.asarray(columns, dtype=bool)[np.newaxis, :]
+    if not includeExcluded:
+        isKept = isKept & ~_excluded_cells(flux, qual)
+    values = np.asarray(flux, dtype=float)[isKept]
     if values.size == 0:
         return None
     _, median, std = sigma_clipped_stats(values)
@@ -381,9 +422,12 @@ def asinh_display_limits(
 
 
 def _stretch_limits(image: rectified_2d_image, merged_orders: Any, log: logging.Logger) -> tuple[float, float] | None:
-    """*the limits from the trace columns, or from all the good cells when there is no trace to use*
+    """*the limits from the first level of cells that gives a range of flux, with a debug line for a fall back*
 
-    With a ``merged_orders`` table, a fall back to all the good cells is logged at debug level, with its reason.
+    The levels are (a) the good cells of the trace columns that are not excluded, (b) all the good cells that are not
+    excluded, and (c) all the good cells. A level fails when it has no cell or its flux has no range, and the next
+    level is tried (see ``asinh_display_limits``). A fall back to (b) is logged only with a ``merged_orders`` table, and
+    a fall back to (c) is logged whenever it gives limits, each with its own reason.
     """
     columns = None if merged_orders is None else trace_columns(image.waveEdges, merged_orders)
     if columns is None:
@@ -394,10 +438,21 @@ def _stretch_limits(image: rectified_2d_image, merged_orders: Any, log: logging.
         limits = asinh_display_limits(image.flux, image.qual, columns)
         if limits is not None:
             return limits
-        reason = "the selected columns hold no good cell or no range of flux"
-    if merged_orders is not None:
-        log.debug(f"The 2D spectrum panel takes its limits from all good cells: {reason}.")
-    return asinh_display_limits(image.flux, image.qual)
+        reason = "the selected columns hold no good cell that is not excluded, or no range of flux"
+    limits = asinh_display_limits(image.flux, image.qual)
+    if limits is not None:
+        if merged_orders is not None:
+            log.debug(
+                f"The 2D spectrum panel takes its limits from all the good cells that are not excluded: {reason}."
+            )
+        return limits
+    limits = asinh_display_limits(image.flux, image.qual, includeExcluded=True)
+    if limits is not None:
+        log.debug(
+            "The 2D spectrum panel takes its limits from all the good cells, excluded cells included: "
+            "the good cells that are not excluded hold no cell or no range of flux."
+        )
+    return limits
 
 
 def _read_or_explain(
@@ -465,16 +520,31 @@ def has_masked_cells(image: rectified_2d_image) -> bool:
     return not bool(np.all(_good_cells(image.flux, image.qual)))
 
 
+def has_excluded_cells(image: rectified_2d_image) -> bool:
+    """*does the image have a cell the extraction leaves out, which the panel draws in ``EXCLUDED_COLOUR``?*
+
+    **Key Arguments:**
+
+    - ``image`` -- the image, from ``usable_rectified_2d_image``
+
+    **Return:**
+
+    - ``hasExcluded`` -- *True* if at least one good cell carries the ``QUAL_MASKED_PIXEL`` bit
+    """
+    return bool(np.any(_excluded_cells(image.flux, image.qual)))
+
+
 def draw_rectified_2d_panel(
     fig: Figure, gridCell: SubplotSpec, image: rectified_2d_image, merged_orders: DataFrame
 ) -> Axes:
     """*draw the 2D spectrum on a grid cell of the QC figure, on the wavelength axis of the 1D spectrum*
 
-    The image takes one asinh stretch (see ``asinh_display_limits``). The bad cells are masked and drawn in
-    ``MASKED_COLOUR``. ``PANEL_CAPTION`` is the title of the panel, above the image, and the panel has no legend. The
-    y axis shows the slit from -``SLIT_DISPLAY_LIMIT`` to +``SLIT_DISPLAY_LIMIT`` arcsec, clipped to the edges of the
-    image. It has no colour bar, because a colour bar would narrow the axes and break the alignment of the x axis with
-    the panels above.
+    The image takes one asinh stretch (see ``asinh_display_limits``). The cells with no data are masked and drawn in
+    ``MASKED_COLOUR``. A second mesh draws the excluded cells (see ``_excluded_cells``) in a solid ``EXCLUDED_COLOUR``
+    over the image, and is left out when there are none. ``PANEL_CAPTION`` is the title of the panel, above the image,
+    and the panel has no legend. The y axis shows the slit from -``SLIT_DISPLAY_LIMIT`` to +``SLIT_DISPLAY_LIMIT``
+    arcsec, clipped to the edges of the image. It has no colour bar, because a colour bar would narrow the axes and
+    break the alignment of the x axis with the panels above.
 
     **Key Arguments:**
 
@@ -493,6 +563,7 @@ def draw_rectified_2d_panel(
     """
     import matplotlib
     from astropy.visualization import AsinhStretch, ImageNormalize
+    from matplotlib.colors import ListedColormap
 
     from soxspipe.commonutils.toolkit import _set_wavelength_xlim
 
@@ -508,6 +579,15 @@ def draw_rectified_2d_panel(
         cmap=matplotlib.colormaps[PANEL_COLOUR_MAP].with_extremes(bad=MASKED_COLOUR),
         rasterized=True,
     )
+    isExcluded = _excluded_cells(image.flux, image.qual)
+    if isExcluded.any():
+        panel.pcolormesh(
+            image.waveEdges,
+            image.slitEdges,
+            np.ma.masked_where(~isExcluded, image.flux),
+            cmap=ListedColormap([EXCLUDED_COLOUR]),
+            rasterized=True,
+        )
     slitLow, slitHigh = float(np.min(image.slitEdges)), float(np.max(image.slitEdges))
     panel.set_ylim(max(-SLIT_DISPLAY_LIMIT, slitLow), min(SLIT_DISPLAY_LIMIT, slitHigh))
     panel.set_ylabel(SLIT_AXIS_LABEL, fontsize=LABEL_FONT_SIZE)

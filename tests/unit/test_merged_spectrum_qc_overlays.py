@@ -257,6 +257,40 @@ def test_the_legend_handles_come_in_a_fixed_order_with_everything_present() -> N
     ]
 
 
+def test_the_legend_lists_the_excluded_cells_in_orange_after_the_masked_cells() -> None:
+    # ACT
+    handles = merged_qc_legend_handles(
+        hasSmoothed=False,
+        hasTellurics=False,
+        hasJoins=False,
+        hasCalibrationSkylines=False,
+        hasOtherSkylines=False,
+        hasMasked=True,
+        hasExcluded=True,
+        spectrumColour="black",
+    )
+
+    # ASSERT
+    assert _labels(handles) == ["spectrum", "masked (no data)", "masked pixel (not extracted)"]
+    assert tuple(handles[-1].get_facecolor()) == matplotlib.colors.to_rgba("orange")
+
+
+def test_the_legend_has_no_excluded_entry_unless_asked_for() -> None:
+    # ACT
+    handles = merged_qc_legend_handles(
+        hasSmoothed=False,
+        hasTellurics=False,
+        hasJoins=False,
+        hasCalibrationSkylines=False,
+        hasOtherSkylines=False,
+        hasMasked=True,
+        spectrumColour="black",
+    )
+
+    # ASSERT
+    assert "masked pixel (not extracted)" not in _labels(handles)
+
+
 def test_the_legend_has_only_the_spectrum_and_the_smoothed_line_when_nothing_else_is_drawn() -> None:
     # ACT
     handles = merged_qc_legend_handles(
