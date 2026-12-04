@@ -80,6 +80,13 @@ file, where the change exceeds 1e-3:
 - Against the true sky, in units of the input error (mean and rms of model minus truth): VIS order 12 goes from
   +0.015/0.111 to +0.013/0.107 and order 13 from -0.021/0.119 to -0.011/0.103.
 
+DY-2601 re-recorded both mask arrays only, because the sky-subtracted frame now masks the pixels the b-spline residual
+clip flagged above the sky model. The masks had no pixel set. They now have 23 (NIR) and 24 (VIS) pixels set, and every
+one is a synthetic cosmic ray. No pixel left the masks. The model, sky-subtracted and ``ERRS`` arrays of both arms are
+the stored arrays, and re-running the frame gives them to within 6.1e-05 e-, which is float32 rounding. The other
+cosmic rays (about 160 per arm off the star) stay unmasked, because the pre-fit clip already excludes them from the fit,
+so the b-spline clip never tests them.
+
 The file pins the default sky subtraction. To re-record it, run ``record_golden(path, log, workDir)`` with ``soxspipe``
 imported from a checkout of the commit that is the new reference and this module imported from its file path. ``log`` is
 the ``log`` fixture of ``tests/conftest.py`` or any object with ``print``, ``debug`` and ``warning``. Recording from

@@ -241,6 +241,63 @@ def test_cosmic_ray_cleaning_runs_when_the_recipe_settings_ask_for_it(
     assert calls[0]["cleantype"] == "meanmask"
 
 
+def _bad_pixel_at_6_6(calibrationPath: Path) -> None:
+    calibrationPath.mkdir(parents=True)
+    badPixels = np.zeros((8, 8), dtype=np.int16)
+    badPixels[6, 6] = 1
+    CCDData(badPixels, unit=u.dimensionless_unscaled).write(str(calibrationPath / "bpm.fits"))
+
+
+def _flag_pixel_2_3(frame: CCDData, **kwargs: Any) -> CCDData:
+    flagged = frame.copy()
+    flagged.mask = np.asarray(frame.mask, dtype=bool).copy()
+    flagged.mask[2, 3] = True
+    return flagged
+
+
+@pytest.mark.parametrize(
+    ("armSettings", "expectedHitRows", "expectedHitColumns"),
+    [
+        pytest.param({"lacosmic-grow-pixels": 1}, slice(1, 4), slice(2, 5), id="grown-by-one"),
+        pytest.param({"lacosmic-grow-pixels": 0}, slice(2, 3), slice(3, 4), id="growth-off"),
+        pytest.param({}, slice(2, 3), slice(3, 4), id="key-missing-means-off"),
+    ],
+)
+def test_each_cosmic_ray_lacosmic_flags_is_grown_by_the_arm_setting_but_bad_pixels_are_not(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    armSettings: dict[str, Any],
+    expectedHitRows: slice,
+    expectedHitColumns: slice,
+) -> None:
+    """A hit is masked with its neighbours out to `lacosmic-grow-pixels`; a bad pixel is never grown (DY-2601)."""
+    # ARRANGE
+    import ccdproc
+
+    _bad_pixel_at_6_6(tmp_path / "calibrations")
+    recipe = _recipe(
+        log,
+        tmp_path,
+        recipeSettings={"use_lacosmic": True, "vis": {"lacosmic-sigma": 25, **armSettings}},
+    )
+    rawPath = _raw_frame(tmp_path, dprType="OBJECT")
+    monkeypatch.setattr(ccdproc, "cosmicray_lacosmic", _flag_pixel_2_3)
+
+    # ACT
+    preparedPath = recipe._prepare_single_frame(rawPath)
+
+    # ASSERT
+    expectedCosmicRay = np.zeros((8, 8), dtype=bool)
+    expectedCosmicRay[expectedHitRows, expectedHitColumns] = True
+    expectedBadPixel = np.zeros((8, 8), dtype=bool)
+    expectedBadPixel[6, 6] = True
+    prepared = CCDData.read(preparedPath, hdu=0, unit=u.electron, hdu_uncertainty="ERRS", hdu_mask="QUAL")
+    assert np.array_equal(prepared.mask, expectedCosmicRay | expectedBadPixel)
+    assert len(recipe.cosmicRayMasks) == 1
+    assert np.array_equal(recipe.cosmicRayMasks[0]["mask"].astype(bool), expectedCosmicRay)
+
+
 def test_a_standard_star_frame_switches_on_the_response_curve(
     log: Any,
     tmp_path: Path,

@@ -18,6 +18,41 @@ import numpy as np
 from astropy.io import fits
 
 
+def grow_cosmic_ray_hits(maskBefore, maskAfter, growPixels):
+    """*grow the pixels cosmic-ray cleaning newly flagged into their neighbours, and return the frame mask*
+
+    Only the new hits are grown, by ``growPixels`` in every direction (diagonals included). The pixels in the mask
+    before cleaning, such as the bad pixels, are kept but not grown. At the skyline-safe L.A.Cosmic limit only the
+    core of a track is flagged, so growing it masks the wings of the track too (DY-2601).
+
+    **Key Arguments:**
+
+    - ``maskBefore`` -- the frame mask before cleaning (the default bad-pixel mask)
+    - ``maskAfter`` -- the frame mask after cleaning
+    - ``growPixels`` -- the number of pixels to grow each hit by, a whole number of 0 or more. 0 grows nothing
+
+    **Return:**
+
+    - ``grownMask`` -- boolean image: ``maskAfter`` with the grown hits added
+
+    **Usage:**
+
+    ```python
+    cleanedFrame.mask = grow_cosmic_ray_hits(maskBefore=frame.mask.copy(), maskAfter=cleanedFrame.mask, growPixels=1)
+    ```
+    """
+    from scipy.ndimage import binary_dilation
+
+    if isinstance(growPixels, bool) or not isinstance(growPixels, (int, np.integer)) or growPixels < 0:
+        raise ValueError(f"lacosmic-grow-pixels must be a whole number of 0 or more, not {growPixels!r}")
+    maskAfter = np.asarray(maskAfter, dtype=bool)
+    hits = new_cosmic_ray_mask(maskBefore, maskAfter).astype(bool)
+    if growPixels == 0 or not hits.any():
+        return maskAfter.copy()
+    square = np.ones((2 * growPixels + 1, 2 * growPixels + 1), dtype=bool)
+    return maskAfter | binary_dilation(hits, structure=square)
+
+
 def new_cosmic_ray_mask(maskBefore, maskAfter):
     """*return the pixels cosmic-ray cleaning newly flagged, with the earlier mask removed*
 

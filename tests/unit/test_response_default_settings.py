@@ -19,6 +19,7 @@ REQUIRED_KEYS = {
     "smoothing_penalty",
     "clip_sigma_low",
     "clip_sigma_high",
+    "arm_end_min_run_bins",
     "max_iteration",
     "min_bin_samples",
     "telluric_regions",
