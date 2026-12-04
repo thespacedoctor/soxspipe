@@ -143,3 +143,24 @@ def test_a_science_frame_with_an_all_unmeasured_response_does_not_call_it_old(tm
     # ASSERT
     assert factors == {4: 1.0, 1: 1.0}
     assert not [message for level, message in log.messages if level == "warning"]
+
+
+def test_the_response_of_a_standard_does_not_apply_a_skipped_join_but_stores_its_ratio(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE: THE g/u JOIN (3-2) IS IN skip-joins (DY-2585)
+    settings = {"order-join-levels": {"vis": {**LEVEL_SETTINGS["order-join-levels"]["vis"], "skip-joins": ["3-2"]}}}
+    response = _response(tmp_path, log, settings)
+
+    # ACT
+    response._record_order_levels()
+    filePath = _write(response)
+
+    # ASSERT
+    assert read_order_level_factors(filePath) == pytest.approx({3: 1.0, 2: 1.0, 1: 1.0, 4: 1 / 0.9})
+    with fits.open(filePath) as hdul:
+        joins = hdul["ORDER_JOINS"].data
+        assert list(joins["APPLIED"]) == [True, True, False]
+        assert joins["RATIO"][2] == pytest.approx(1.05)
+    infos = [message for level, message in log.messages if level == "info"]
+    assert any("order join 3-2" in message and "1.0500" in message for message in infos)

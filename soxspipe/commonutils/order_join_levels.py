@@ -11,7 +11,8 @@ the factors of the standard's response product to their orders before the merge.
 
 A join whose ratio cannot be measured (no overlap, too few good pixels, or a ratio whose error is above the limit)
 takes the ratio 1.0, which is what the merge used before this correction. A join with no data is logged at WARNING; a
-join whose measured ratio is too uncertain is logged at INFO.
+join whose measured ratio is too uncertain is logged at INFO. A join listed in the arm's ``skip-joins`` setting is
+measured and recorded, but takes the ratio 1.0 in the chain, logged at INFO with its ratio (DY-2585).
 
 The module holds no recipe state: every function takes and returns numbers, arrays and tables.
 
@@ -24,6 +25,7 @@ The module holds no recipe state: every function takes and returns numbers, arra
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -38,6 +40,7 @@ SETTINGS_BLOCK = "order-join-levels"
 REFERENCE_ORDER_KEY = "reference-order"
 OVERLAP_BINS_KEY = "overlap-bins"
 MAX_RATIO_ERROR_KEY = "max-ratio-error"
+SKIP_JOINS_KEY = "skip-joins"
 
 # THE FEWEST GOOD PIXELS EACH ORDER NEEDS IN ONE OVERLAP BIN FOR THE BIN TO GIVE A RATIO
 MIN_PIXELS_PER_BIN = 3
@@ -48,6 +51,8 @@ MEDIAN_ERROR_FACTOR = 1.2533
 JOINS_EXTNAME = "ORDER_JOINS"
 FACTORS_EXTNAME = "ORDER_LEVELS"
 REFERENCE_ORDER_CARD = "REFORDER"
+# THE ORDER_JOINS COLUMN THAT SAYS WHETHER A JOIN'S RATIO WAS CHAINED. A RESPONSE WITHOUT IT WAS MADE BEFORE DY-2585
+APPLIED_COLUMN = "APPLIED"
 
 # THE COLUMNS OF THE EXTRACTION TABLE THAT HOLD THE OBJECT COUNTS, WHICH THE FACTORS SCALE, AND THEIR VARIANCE
 FLUX_COLUMNS = ("extractedFluxOptimal", "extractedFluxBoxcar", "extractedFluxBoxcarRobust")
@@ -83,11 +88,14 @@ class order_level_settings:
     - ``referenceOrder`` -- the order that keeps factor 1.0
     - ``overlapBins`` -- the number of wavelength bins each overlap is split into
     - ``maxRatioError`` -- the largest error of a measured ratio. A ratio with a larger error is not used
+    - ``skipJoins`` -- the keys (``"<red order>-<blue order>"``) of the joins whose ratio is measured but not applied.
+      Default: none
     """
 
     referenceOrder: int
     overlapBins: int
     maxRatioError: float
+    skipJoins: tuple[str, ...] = ()
 
 
 def read_order_level_settings(settings: Mapping[str, Any], arm: str) -> order_level_settings | None:
@@ -105,7 +113,8 @@ def read_order_level_settings(settings: Mapping[str, Any], arm: str) -> order_le
 
     **Raises:**
 
-    - ``ValueError`` -- if the number of bins is below 1 or the error limit is not above 0
+    - ``ValueError`` -- if the number of bins is below 1, the error limit is not above 0, or a skipped join is not a
+      ``"<red order>-<blue order>"`` key
     """
     block = (settings.get(SETTINGS_BLOCK) or {}).get(arm.lower())
     if not block or block.get(REFERENCE_ORDER_KEY) is None:
@@ -114,12 +123,36 @@ def read_order_level_settings(settings: Mapping[str, Any], arm: str) -> order_le
         referenceOrder=int(block[REFERENCE_ORDER_KEY]),
         overlapBins=int(block[OVERLAP_BINS_KEY]),
         maxRatioError=float(block[MAX_RATIO_ERROR_KEY]),
+        skipJoins=_read_skip_joins(block.get(SKIP_JOINS_KEY), arm),
     )
     if levelSettings.overlapBins < 1:
         raise ValueError(f"`{SETTINGS_BLOCK}: {arm.lower()}: {OVERLAP_BINS_KEY}` must be 1 or more.")
     if not levelSettings.maxRatioError > 0:
         raise ValueError(f"`{SETTINGS_BLOCK}: {arm.lower()}: {MAX_RATIO_ERROR_KEY}` must be above 0.")
     return levelSettings
+
+
+def _read_skip_joins(value: Any, arm: str) -> tuple[str, ...]:
+    """*the join keys of the ``skip-joins`` setting, checked*
+
+    **Raises:**
+
+    - ``ValueError`` -- if the setting is not a list, or a key is not ``"<red order>-<blue order>"``
+    """
+    from soxspipe.commonutils.toolkit import order_join_key, parse_order_join_key
+
+    settingName = f"`{SETTINGS_BLOCK}: {arm.lower()}: {SKIP_JOINS_KEY}`"
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError(f"{settingName} must be a list of `<red order>-<blue order>` join keys, not `{value}`.")
+    keys = []
+    for key in value:
+        try:
+            keys.append(order_join_key(*parse_order_join_key(key)))
+        except ValueError as error:
+            raise ValueError(f"{settingName} lists `{key}`, which is not a join key: {error}") from error
+    return tuple(keys)
 
 
 class join_reason_kind(Enum):
@@ -146,6 +179,7 @@ class join_ratio:
     - ``reason`` -- why the ratio was not measured, or *None* when it was
     - ``reasonKind`` -- the ``join_reason_kind`` of the reason, or *None* when the ratio was measured or no kind was
       given. A join without a kind is logged as one with no data
+    - ``isApplied`` -- *False* when the join is in ``skip-joins``: its ratio is kept but chains as 1.0. Default *True*
     """
 
     redOrder: int
@@ -154,6 +188,7 @@ class join_ratio:
     error: float
     reason: str | None = None
     reasonKind: join_reason_kind | None = None
+    isApplied: bool = True
 
     @property
     def is_measured(self) -> bool:
@@ -166,6 +201,31 @@ class join_ratio:
         from soxspipe.commonutils.toolkit import order_join_key
 
         return order_join_key(self.redOrder, self.blueOrder)
+
+    @property
+    def chained_ratio(self) -> float:
+        """*the ratio the chain uses: 1.0 for a skipped join, else the ratio (1.0 when unmeasured)*"""
+        return self.ratio if self.isApplied else 1.0
+
+    @property
+    def chained_relative_variance(self) -> float:
+        """*the relative variance the join adds to the chain: 0 for a skipped or unmeasured join*"""
+        return (self.error / self.ratio) ** 2 if self.isApplied and self.is_measured else 0.0
+
+
+def mark_skipped_joins(ratios: Sequence[join_ratio], skipJoins: Sequence[str]) -> tuple[join_ratio, ...]:
+    """*mark the joins listed in* ``skip-joins`` *as not applied, keeping their ratios*
+
+    **Key Arguments:**
+
+    - ``ratios`` -- the ``join_ratio`` of each join
+    - ``skipJoins`` -- the keys of the joins to skip
+
+    **Return:**
+
+    - ``marked`` -- new ``join_ratio`` objects, in the same order. The input is not changed
+    """
+    return tuple(dataclasses.replace(one, isApplied=False) if one.key in skipJoins else one for one in ratios)
 
 
 def _unmeasured(redOrder: int, blueOrder: int, reason: str, reasonKind: join_reason_kind) -> join_ratio:
@@ -385,9 +445,9 @@ def chain_order_factors(ratios: Sequence[join_ratio], referenceOrder: int) -> di
     """*the factor of each order, chained join by join from the reference order, which keeps 1.0*
 
     The corrected counts of an order are its counts times its factor. Across a join with ratio ``q`` (red over blue),
-    the blue order's factor is the red order's factor times ``q``. An unmeasured join has ``q`` = 1.0 and adds no
-    error. The error of a factor adds the relative errors of the joins between its order and the reference in
-    quadrature.
+    the blue order's factor is the red order's factor times ``q``. An unmeasured join, and a join that is not applied
+    (``isApplied`` *False*), chains ``q`` = 1.0 and adds no error. The error of a factor adds the relative errors of
+    the joins between its order and the reference in quadrature.
 
     **Key Arguments:**
 
@@ -414,14 +474,14 @@ def chain_order_factors(ratios: Sequence[join_ratio], referenceOrder: int) -> di
     relativeVariance = 0.0
     # BLUEWARD OF THE REFERENCE: THE BLUE ORDER'S FACTOR IS THE RED ORDER'S FACTOR TIMES THE RATIO
     for one in ratios[start:]:
-        relativeVariance += (one.error / one.ratio) ** 2 if one.is_measured else 0.0
-        factor = factors[one.redOrder].factor * one.ratio
+        relativeVariance += one.chained_relative_variance
+        factor = factors[one.redOrder].factor * one.chained_ratio
         factors[one.blueOrder] = order_factor(factor, factor * math.sqrt(relativeVariance))
     relativeVariance = 0.0
     # REDWARD OF THE REFERENCE: THE RED ORDER'S FACTOR IS THE BLUE ORDER'S FACTOR OVER THE RATIO
     for one in reversed(ratios[:start]):
-        relativeVariance += (one.error / one.ratio) ** 2 if one.is_measured else 0.0
-        factor = factors[one.blueOrder].factor / one.ratio
+        relativeVariance += one.chained_relative_variance
+        factor = factors[one.blueOrder].factor / one.chained_ratio
         factors[one.redOrder] = order_factor(factor, factor * math.sqrt(relativeVariance))
     return factors
 
@@ -475,13 +535,16 @@ def correct_order_levels(
     **Return:**
 
     - ``corrected`` -- the corrected table, or the input table itself when there is nothing to apply
-    - ``ratios`` -- the ``join_ratio`` of each join measured here, empty when none was measured
+    - ``ratios`` -- the ``join_ratio`` of each join measured here, empty when none was measured. The joins in
+      ``skip-joins`` are not marked here: the response marks them after it combines the measurements
     """
     ratios: tuple[join_ratio, ...] = ()
     if levelSettings is not None:
         ratios = measure_join_ratios(extractedOrdersDF, orderSequence, levelSettings)
         try:
-            chained = chain_order_factors(ratios, levelSettings.referenceOrder)
+            chained = chain_order_factors(
+                mark_skipped_joins(ratios, levelSettings.skipJoins), levelSettings.referenceOrder
+            )
         except ValueError as error:
             # THE REFERENCE ORDER WAS NOT MERGED, OR THE JOINS DO NOT CHAIN: THE STANDARD'S ORDERS KEEP THEIR LEVELS
             log.warning(f"The {arm} orders of the flux standard keep their levels before the merge: {error}")
@@ -520,27 +583,36 @@ class order_levels:
         return {order: one.factor for order, one in self.factors.items()}
 
 
-def levels_from_ratios(ratios: Sequence[join_ratio], referenceOrder: int, log: Any) -> order_levels:
+def levels_from_ratios(
+    ratios: Sequence[join_ratio], referenceOrder: int, log: Any, skipJoins: Sequence[str] = ()
+) -> order_levels:
     """*combine the measured join ratios of a standard and chain the order factors from the reference order*
 
     A join that has no data to measure a ratio (``NO_DATA``) logs a WARNING that names it. A join whose ratio was
     measured with an error above the limit (``TOO_UNCERTAIN``) logs the same message at INFO, since most NIR overlaps
-    drift and would otherwise warn on every run. Either way the join takes the ratio 1.0. When the reference order is
-    not one of the merged orders, every factor is 1.0 and a WARNING says so.
+    drift and would otherwise warn on every run. Either way the join takes the ratio 1.0. A measured join in
+    ``skipJoins`` keeps its ratio in the joins but chains 1.0, logged at INFO with its ratio. When the reference order
+    is not one of the merged orders, every factor is 1.0 and a WARNING says so.
 
     **Key Arguments:**
 
     - ``ratios`` -- every ``join_ratio`` measured on the standard, in any number per join
     - ``referenceOrder`` -- the order that keeps factor 1.0
     - ``log`` -- logger
+    - ``skipJoins`` -- the keys of the joins whose ratio is not applied. Default: none
 
     **Return:**
 
     - ``levels`` -- the ``order_levels``
     """
-    joins = combine_join_ratios(ratios)
+    joins = mark_skipped_joins(combine_join_ratios(ratios), skipJoins)
     for one in joins:
         if one.is_measured:
+            if not one.isApplied:
+                log.info(
+                    f"The level ratio {one.ratio:.4f} of order join {one.key} is not applied ({SETTINGS_BLOCK} "
+                    f"{SKIP_JOINS_KEY}), so the join takes the ratio 1.0."
+                )
             continue
         message = (
             f"The level ratio of order join {one.key} could not be measured on the flux standard ({one.reason}), "
@@ -563,8 +635,9 @@ def order_levels_hdus(levels: order_levels) -> list[Any]:
     """*the two table extensions of the response product that store the order levels*
 
     ``ORDER_JOINS`` has one row per join: ``RED_ORDER``, ``BLUE_ORDER``, ``RATIO`` (red over blue), ``RATIO_ERR`` (NaN
-    when not measured) and ``MEASURED``. ``ORDER_LEVELS`` has one row per order: ``ORDER``, ``FACTOR`` and
-    ``FACTOR_ERR``, and its header card ``REFORDER`` names the reference order.
+    when not measured), ``MEASURED`` and ``APPLIED`` (*False* for a join in ``skip-joins``, whose ratio chains as
+    1.0). ``ORDER_LEVELS`` has one row per order: ``ORDER``, ``FACTOR`` and ``FACTOR_ERR``, and its header card
+    ``REFORDER`` names the reference order.
 
     **Key Arguments:**
 
@@ -586,6 +659,7 @@ def order_levels_hdus(levels: order_levels) -> list[Any]:
             "RATIO": np.array([one.ratio for one in levels.joins], dtype=float),
             "RATIO_ERR": np.array([one.error for one in levels.joins], dtype=float),
             "MEASURED": np.array([one.is_measured for one in levels.joins], dtype=bool),
+            APPLIED_COLUMN: np.array([one.isApplied for one in levels.joins], dtype=bool),
         }
     )
     orders = sorted(levels.factors)
@@ -604,17 +678,50 @@ def order_levels_hdus(levels: order_levels) -> list[Any]:
     return [joinsHDU, factorsHDU]
 
 
-def read_order_level_factors(responsePath: str) -> dict[int, float] | None:
+def _stored_joins(data: Any) -> tuple[join_ratio, ...]:
+    """*the joins of an* ``ORDER_JOINS`` *table, as* ``join_ratio`` *objects*"""
+    hasApplied = APPLIED_COLUMN in data.columns.names
+    joins = []
+    for row in data:
+        isMeasured = bool(row["MEASURED"])
+        joins.append(
+            join_ratio(
+                redOrder=int(row["RED_ORDER"]),
+                blueOrder=int(row["BLUE_ORDER"]),
+                ratio=float(row["RATIO"]) if isMeasured else 1.0,
+                error=float(row["RATIO_ERR"]) if isMeasured else math.nan,
+                reason=None if isMeasured else "not measured on the standard",
+                isApplied=bool(row[APPLIED_COLUMN]) if hasApplied else True,
+            )
+        )
+    return tuple(joins)
+
+
+def read_order_level_factors(
+    responsePath: str, skipJoins: Sequence[str] = (), log: Any = None
+) -> dict[int, float] | None:
     """*read the factor of each order from a response product*
+
+    A response made with this release has an ``APPLIED`` column in ``ORDER_JOINS``, and its ``ORDER_LEVELS`` factors
+    are returned as stored. A response made before DY-2585 has no such column, so its ``ORDER_LEVELS`` may hold the
+    factor of a join that is now skipped. Its factors are chained again from its stored ``ORDER_JOINS`` ratios and
+    ``REFORDER``, with the joins in ``skipJoins`` taken at 1.0. With no join to skip, this gives the stored factors.
 
     **Key Arguments:**
 
     - ``responsePath`` -- the path of the ``_RESP.fits`` product
+    - ``skipJoins`` -- the keys of the joins whose ratio is not applied, used only for a response made before
+      DY-2585. Default: none
+    - ``log`` -- logger, for the INFO line of each skipped join of an old response. Default: none
 
     **Return:**
 
     - ``factors`` -- the factor of each order, or *None* when the product has no ``ORDER_LEVELS`` extension (a
       product made before DY-2485, or with the correction switched off)
+
+    **Raises:**
+
+    - ``ValueError`` -- if a response made before DY-2585 has a join to skip but no ``REFORDER`` card
     """
     from astropy.io import fits
 
@@ -622,7 +729,32 @@ def read_order_level_factors(responsePath: str) -> dict[int, float] | None:
         if FACTORS_EXTNAME not in hdul:
             return None
         data = hdul[FACTORS_EXTNAME].data
-        return {int(order): float(factor) for order, factor in zip(data["ORDER"], data["FACTOR"], strict=True)}
+        factors = {int(order): float(factor) for order, factor in zip(data["ORDER"], data["FACTOR"], strict=True)}
+        if JOINS_EXTNAME not in hdul or APPLIED_COLUMN in hdul[JOINS_EXTNAME].columns.names:
+            return factors
+        joins = mark_skipped_joins(_stored_joins(hdul[JOINS_EXTNAME].data), skipJoins)
+        referenceOrder = hdul[FACTORS_EXTNAME].header.get(REFERENCE_ORDER_CARD)
+    skipped = [one for one in joins if not one.isApplied and one.is_measured]
+    if not skipped:
+        return factors
+    if referenceOrder is None:
+        # EVERY RESPONSE WITH ORDER_LEVELS WRITES REFORDER; WITHOUT IT THE FACTORS CANNOT BE CHAINED AGAIN
+        raise ValueError(
+            f"The response `{responsePath}` has no {REFERENCE_ORDER_CARD} card in {FACTORS_EXTNAME}, so its order "
+            f"factors cannot be chained again without the skipped joins. Reduce its flux standard again."
+        )
+    if log is not None:
+        for one in skipped:
+            log.info(
+                f"The response `{responsePath}` was made before {SKIP_JOINS_KEY}: the level ratio {one.ratio:.4f} of "
+                f"its order join {one.key} is not applied, and its order factors are chained again."
+            )
+    try:
+        chained = chain_order_factors(joins, int(referenceOrder))
+    except ValueError:
+        # THE REFERENCE ORDER WAS NOT MERGED ON THE STANDARD, SO EVERY STORED FACTOR IS ALREADY 1.0
+        return factors
+    return {order: one.factor for order, one in chained.items()}
 
 
 def response_order_level_factors(
@@ -640,11 +772,13 @@ def response_order_level_factors(
     **Return:**
 
     - ``factors`` -- the factor of each order, or *None* when there is no response, the arm's correction is switched
-      off, or the response has no factors. The last logs a WARNING: every order then keeps factor 1.0
+      off, or the response has no factors. The last logs a WARNING: every order then keeps factor 1.0. A response made
+      before DY-2585 has its factors chained again without the arm's ``skip-joins`` (see ``read_order_level_factors``)
     """
-    if not responsePath or read_order_level_settings(settings, arm) is None:
+    levelSettings = read_order_level_settings(settings, arm) if responsePath else None
+    if levelSettings is None:
         return None
-    factors = read_order_level_factors(responsePath)
+    factors = read_order_level_factors(responsePath, levelSettings.skipJoins, log)
     if factors is None:
         log.warning(
             f"The response `{responsePath}` has no order level factors (it was made before DY-2485), so every order "
@@ -673,7 +807,10 @@ def order_levels_qc_rows(levels: order_levels) -> list[dict[str, Any]]:
         if not one.is_measured:
             rows.append({"name": name, "value": NOT_MEASURED, "comment": "Order level ratio not measured, 1.0 used"})
             continue
-        rows.append({"name": name, "value": round(one.ratio, 4), "comment": "Red over blue order level in overlap"})
+        comment = "Red over blue order level in overlap"
+        if not one.isApplied:
+            comment = f"{comment}, not applied"
+        rows.append({"name": name, "value": round(one.ratio, 4), "comment": comment})
         rows.append({"name": f"{name} ERR", "value": round(one.error, 4), "comment": "Error of the order level ratio"})
     unmeasured = sum(not one.is_measured for one in levels.joins)
     rows.append({"name": UNMEASURED_COUNT_QC, "value": unmeasured, "comment": "Order joins whose level ratio is 1.0"})

@@ -12,6 +12,7 @@ import pytest
 
 from soxspipe.commonutils.interrupted_run import write_interrupted_marker
 from soxspipe.commonutils.recovered_pending import pending_recoveries, write_recovered_pending
+from soxspipe.commonutils.stale_files_pending import pending_stale_files
 from tests.factories import (
     flux_standard_stare,
     pinhole_frame,
@@ -493,3 +494,69 @@ def test_a_requeue_that_fails_part_way_changes_nothing_and_keeps_the_recovery_pe
     assert [_status_row(organiser, sof) for sof in (standard, stare)] == [{("pass", "pass", None, 1)}] * 2
     assert pending_recoveries(organiser.conn, SESSION) == frozenset({nearest})
     assert all(path.exists() for path in stale)
+
+
+class _Killed(BaseException):
+    """Stands in for the signal that kills the process; a `BaseException`, so no `except Exception` catches it."""
+
+
+def _kill_before_the_stale_files_are_deleted(monkeypatch):
+    """Make the requeue die after its transaction commits and before any stale file is deleted (DY-2597)."""
+
+    def die(*args, **kwargs):
+        raise _Killed
+
+    monkeypatch.setattr("soxspipe.commonutils.calibration_recovery.delete_stale_files", die)
+
+
+def test_a_kill_between_the_requeue_commit_and_the_file_delete_still_rebuilds_the_dependents(
+    k4x_workspace, monkeypatch
+) -> None:
+    # ARRANGE: THE REQUEUE COMMITS, THEN THE PROCESS IS KILLED BEFORE THE STALE PRODUCTS ARE DELETED
+    organiser = k4x_workspace
+    nearest, standard, stare, stale = _fall_back_then_recover(organiser)
+    fallback = _calibrations(organiser, standard, "spat_solution")
+    _record_recovery(organiser, nearest)
+    with monkeypatch.context() as patch:
+        _kill_before_the_stale_files_are_deleted(patch)
+        with pytest.raises(_Killed):
+            _refresh(organiser, failure=False)
+    assert all(path.exists() for path in stale)
+    recorded = {Path(staleFile.filepath).name for staleFile in pending_stale_files(organiser.conn, SESSION)}
+    assert {path.name for path in stale} <= recorded
+
+    # ACT: THE NEXT RUN IS TOLD NOTHING
+    _refresh(organiser, failure=False)
+
+    # ASSERT: NO STALE PRODUCT IS LEFT TO MAKE THE RECIPE REFUSE, AND BOTH SOFS ARE QUEUED ON THE RECOVERED CALIBRATION
+    assert not any(path.exists() for path in stale)
+    assert [_status_row(organiser, sof) for sof in (standard, stare)] == [{(None, None, None, 1)}] * 2
+    rebuilt = _calibrations(organiser, standard, "spat_solution")
+    assert rebuilt and rebuilt.isdisjoint(fallback)
+
+
+def test_a_stale_file_that_cannot_be_deleted_is_warned_about_and_deleted_by_the_next_refresh(
+    k4x_workspace, monkeypatch
+) -> None:
+    # ARRANGE: THE FIRST DELETE OF ONE STALE PRODUCT FAILS
+    organiser = k4x_workspace
+    nearest, _, _, stale = _fall_back_then_recover(organiser)
+    stuck = stale[0].resolve()
+    realUnlink = Path.unlink
+
+    def refuse(path, *args, **kwargs):
+        if path == stuck:
+            raise PermissionError("read-only file system")
+        return realUnlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", refuse)
+        _refresh(organiser, failure=False, recoveredSofs=[nearest])
+    assert stuck.exists()
+    assert any(stuck.name in message for message in _warnings(organiser))
+
+    # ACT
+    _refresh(organiser, failure=False)
+
+    # ASSERT
+    assert not any(path.exists() for path in stale)

@@ -19,6 +19,7 @@ import yaml
 
 import soxspipe
 from soxspipe.commonutils import data_organiser as data_organiser_module
+from soxspipe.commonutils.data_organiser import print_incomplete_sets_report
 from soxspipe.commonutils.interrupted_run import INTERRUPTED_MESSAGE, write_interrupted_marker
 from soxspipe.commonutils.missing_calibrations import CALIBRATION_DESCRIPTIONS
 
@@ -84,6 +85,7 @@ def _add_set(
     binning: str | None = None,
     rospeed: str | None = None,
     gain: float | None = None,
+    dprType: str = "OBJECT",
 ) -> None:
     connection.execute(
         "INSERT INTO raw_frame_sets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -91,7 +93,7 @@ def _add_set(
             arm,
             mjd,
             "ECHELLE,SLIT,NODDING",
-            "OBJECT",
+            dprType,
             slit,
             "target",
             obsId,
@@ -592,3 +594,73 @@ def test_mdark_gates_on_rospeed_like_its_cal_view() -> None:
     connection.close()
 
     assert result["missing calibrations"].tolist() == ["master dark (not observed)"]
+
+
+# DY-2517: A BLOCKED FLUX-STANDARD SET IS LISTED TOO, MARKED AS A FLUX STANDARD
+
+
+@pytest.mark.parametrize("recipe", ["nod_std", "stare_std"])
+def test_lists_a_blocked_flux_standard_set_marked_as_a_flux_standard(recipe: str) -> None:
+    """A blocked `nod_std` or `stare_std` flux-standard set gets a row, its type marked as a flux standard."""
+    connection = _connection()
+    _add_set(connection, "STD_A.sof", recipe=recipe, dprType="STD,FLUX")
+
+    result = _organiser(connection, _real_sof_map()).get_incomplete_raw_frames_set()
+    connection.close()
+
+    assert result["eso dpr type"].tolist() == ["STD,FLUX (flux standard)"]
+    assert result["missing calibrations"].tolist() == [
+        "master bias (not observed), master flat (not observed), spatial solution (not observed)"
+    ]
+
+
+def test_prints_the_report_when_only_a_flux_standard_set_is_blocked(capsys: pytest.CaptureFixture[str]) -> None:
+    """A run whose only blocked set is a flux standard still prints the cannot-be-reduced report."""
+    connection = _connection()
+    _add_set(connection, "STD_A.sof", recipe="stare_std", dprType="STD")
+    _add_failure(connection, "MFLAT_FAIL.sof", "mflat")
+
+    incompleteSets, blockingSets = _organiser(connection, _real_sof_map()).get_incomplete_sets_report()
+    connection.close()
+    print_incomplete_sets_report(incompleteSets, blockingSets)
+
+    printed = capsys.readouterr().out
+    assert "THEY CANNOT BE REDUCED" in printed
+    assert "STD (flux standard)" in printed
+    assert "MFLAT_FAIL.sof" in printed
+
+
+def test_lists_a_blocked_flux_standard_beside_an_unchanged_object_set() -> None:
+    """With an object set and a flux standard both blocked, only the standard's row is marked."""
+    connection = _connection()
+    _add_set(connection, "NOD_A.sof", obsId=1)
+    _add_set(connection, "STD_A.sof", recipe="nod_std", dprType="STD", obsId=2)
+
+    result = _organiser(connection, _real_sof_map()).get_incomplete_raw_frames_set()
+    connection.close()
+
+    byObsId = dict(zip(result["eso obs id"], result["eso dpr type"], strict=True))
+    assert byObsId == {1: "OBJECT", 2: "STD (flux standard)"}
+    objectRow = result[result["eso obs id"] == 1].iloc[0]
+    assert objectRow[["eso seq arm", "eso dpr tech", "slit", "eso obs name"]].tolist() == [
+        "VIS",
+        "ECHELLE,SLIT,NODDING",
+        "SLIT1.0",
+        "target",
+    ]
+    # THE INCOMPLETE nod_std SET IS THE PRODUCER OF THE OBJECT SET'S FLUX STANDARD, AS IT WAS BEFORE DY-2517
+    assert objectRow["missing calibrations"] == (
+        "master bias (not observed), master flat (not observed), "
+        "spatial solution (not observed), flux standard (not yet reduced)"
+    )
+
+
+def test_does_not_list_a_blocked_telluric_standard_set() -> None:
+    """Only flux standards join the report: a telluric standard reduced by `stare_std` is left out."""
+    connection = _connection()
+    _add_set(connection, "TELL_A.sof", recipe="stare_std", dprType="STD,TELLURIC")
+
+    result = _organiser(connection, _real_sof_map()).get_incomplete_raw_frames_set()
+    connection.close()
+
+    assert result.empty
