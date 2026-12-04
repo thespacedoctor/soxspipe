@@ -403,6 +403,11 @@ def test_usable_image_is_returned_for_a_calibrated_file_with_good_cells(tmp_path
     assert image.isCalibrated
 
 
+NOT_EXCLUDED_FALLBACK_PREFIX = "The 2D spectrum panel takes its limits from all the good cells that are not excluded: "
+ALL_GOOD_CELLS_FALLBACK = (
+    "The 2D spectrum panel takes its limits from all the good cells, excluded cells included: "
+    "the good cells that are not excluded hold no cell or no range of flux."
+)
 QUIET = slice(BINS // 2, None)
 NOISY = slice(None, BINS // 2)
 
@@ -512,8 +517,13 @@ def test_limits_fall_back_to_all_good_cells_when_the_selected_columns_hold_none(
 
     # ASSERT
     assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, NOISY].ravel()), rel=1e-12, abs=0)
-    assert [level for level, _ in log.messages] == ["debug"]
-    assert "all good cells" in log.messages[0][1]
+    assert log.messages == [
+        (
+            "debug",
+            NOT_EXCLUDED_FALLBACK_PREFIX
+            + "the selected columns hold no good cell that is not excluded, or no range of flux.",
+        )
+    ]
 
 
 def test_limits_fall_back_to_the_cells_that_are_not_excluded_when_the_selected_columns_are_all_excluded(
@@ -530,7 +540,13 @@ def test_limits_fall_back_to_the_cells_that_are_not_excluded_when_the_selected_c
 
     # ASSERT: THE LIMITS ARE THOSE OF THE UNEXCLUDED CELLS OF THE WHOLE IMAGE, NOT OF THE EXCLUDED TRACE CELLS
     assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, NOISY].ravel()), rel=1e-12, abs=0)
-    assert "all good cells" in log.messages[0][1]
+    assert log.messages == [
+        (
+            "debug",
+            NOT_EXCLUDED_FALLBACK_PREFIX
+            + "the selected columns hold no good cell that is not excluded, or no range of flux.",
+        )
+    ]
 
 
 def test_columns_that_hold_only_excluded_cells_give_no_limits() -> None:
@@ -1406,16 +1422,72 @@ def test_limits_ignore_a_large_excluded_value() -> None:
     assert limits == pytest.approx(_expected_limits(flux[isOther]), rel=1e-12, abs=0)
 
 
-def test_limits_fall_back_to_all_the_good_cells_when_every_good_cell_is_excluded() -> None:
+def test_limits_use_the_excluded_cells_only_when_asked_to() -> None:
     # ARRANGE
     flux = _flux_image()
     qual = np.full(flux.shape, QUAL_MASKED_PIXEL, dtype=np.int32)
 
     # ACT
-    limits = asinh_display_limits(flux, qual)
+    strict = asinh_display_limits(flux, qual)
+    withExcluded = asinh_display_limits(flux, qual, includeExcluded=True)
 
     # ASSERT
-    assert limits == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
+    assert strict is None
+    assert withExcluded == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
+
+
+def test_limits_come_from_all_good_cells_when_the_cells_that_are_not_excluded_are_flat(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE: THE CELLS THAT ARE NOT EXCLUDED ARE FLAT, SO THEY GIVE NO RANGE. THE EXCLUDED CELLS VARY
+    flux = np.full((SLIT_ROWS, BINS), 3.0e-16)
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    flux[:, 5] = _flux_image()[:, 5]
+    qual[:, 5] = QUAL_MASKED_PIXEL
+    path = _write_2d(tmp_path / "files", flux=flux, qual=qual)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log)
+
+    # ASSERT
+    assert image is not None
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
+    assert log.messages == [("debug", ALL_GOOD_CELLS_FALLBACK)]
+
+
+def test_limits_come_from_all_good_cells_when_a_trace_is_present_and_every_good_cell_is_excluded(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    flux = _trace_image()
+    qual = np.full(flux.shape, QUAL_MASKED_PIXEL, dtype=np.int32)
+    path = _write_2d(tmp_path / "files", flux=flux, qual=qual)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, _merged_with_snr(_snr_high_on_the_quiet_columns()))
+
+    # ASSERT
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
+    assert log.messages == [("debug", ALL_GOOD_CELLS_FALLBACK)]
+
+
+def test_limits_come_from_the_trace_columns_without_their_excluded_cells(tmp_path: Path, log: object) -> None:
+    # ARRANGE: THE TRACE COLUMNS HOLD EXCLUDED CELLS, ONE OF THEM VERY BRIGHT, AND CELLS THAT ARE NOT EXCLUDED
+    flux = _trace_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    flux[2, 25], qual[2, 25] = 1.0e-13, QUAL_MASKED_PIXEL
+    flux[6, 30], qual[6, 30] = 2.0e-13, QUAL_MASKED_PIXEL
+    isKept = np.zeros(flux.shape, dtype=bool)
+    isKept[:, QUIET] = True
+    isKept[2, 25] = isKept[6, 30] = False
+    path = _write_2d(tmp_path / "files", flux=flux, qual=qual)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, _merged_with_snr(_snr_high_on_the_quiet_columns()))
+
+    # ASSERT
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[isKept]), rel=1e-12, abs=0)
+    assert log.messages == []
 
 
 def _image_with_excluded_cells(tmp_path: Path, log: object) -> rectified_2d_image:
