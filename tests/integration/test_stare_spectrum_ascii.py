@@ -12,18 +12,21 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 from astropy.io import fits
 from astropy.table import Table
 
+from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL, SPECTRUM_TABLE_LABEL
 from soxspipe.recipes import soxs_nod, soxs_offset
 from soxspipe.recipes.nod_stare_stacking import stack_extraction
-from tests.factories import product_table, qc_table, synthetic_ccd
+from tests.factories import pipeline_settings, product_table, qc_table, synthetic_ccd
 from tests.factories.flux_calibration import EXPOSURE_TIME, KEYWORDS, bare_flux_calibration, write_response
 from tests.factories.nod_stare_positions import tail_recipe
 from tests.integration.test_barycentric_final_spectrum import NOD_NAMES, NOD_ON_NAMES, _science_recipe, _spectrum
+from tests.integration.test_merged_spectrum_header import _with_target_list
 from tests.unit.test_horne_extraction_helpers import _configure_synthetic_orchestration, _construct_extractor
 
 pytestmark = pytest.mark.integration
@@ -150,6 +153,28 @@ def test_a_single_nod_frame_reduced_as_stare_reports_its_calibrated_spectrum_and
     _assert_every_spectrum_has_an_ascii_file(tmp_path)
 
 
+def test_the_ascii_file_is_written_after_the_barycentric_shift_of_the_calibrated_spectrum(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: A SCIENCE SPECTRUM WITH A TARGET POSITION, SO THE REAL SHIFT MOVES THE WAVELENGTHS
+    extractor = _stare_extractor_of_a_nod_frame(log, tmp_path, monkeypatch, "soxs-stare")
+    _, products, merged, joins, extractionPath = extractor.extract()
+    recipe = _finishing_recipe(log, tmp_path, monkeypatch, products)
+    recipe.settings = pipeline_settings(tmp_path)
+    recipe.kw = keyword_lookup(log=log, settings=recipe.settings).get
+    _with_target_list(recipe, log, NOD_ON_NAMES)
+    topocentric = np.array(merged["WAVE"], dtype=float)
+
+    # ACT
+    recipe._finish_extraction(_extraction_of(extractionPath, merged, joins), [], recipe.responsePath)
+
+    # ASSERT: THE FITS WAVELENGTHS MOVED, AND THE ASCII WAVELENGTHS ARE THE SHIFTED ONES IN ANGSTROM
+    shifted = np.array(Table.read(f"{tmp_path}/{STEM}_SPECTRUM.fits", hdu="SPECTRUM")["WAVE"], dtype=float)
+    asciiWave = np.array(Table.read(f"{tmp_path}/{STEM}_SPECTRUM.txt", format="ascii")["WAVE"], dtype=float)
+    assert np.abs(shifted - topocentric).min() > 1e-3
+    np.testing.assert_allclose(asciiWave, shifted * 10, atol=0.006)
+
+
 def test_the_barycentre_and_the_ascii_file_follow_the_calibrated_spectrum_when_it_is_another_file(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -219,27 +244,3 @@ def test_every_spectrum_a_nod_or_offset_recipe_stacks_has_an_ascii_file(
 
     # ASSERT
     _assert_every_spectrum_has_an_ascii_file(Path(recipe.productDir))
-
-
-def test_every_spectrum_the_nod_positions_of_a_stare_mode_reduction_write_has_an_ascii_file(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # ARRANGE
-    extractor = _stare_extractor_of_a_nod_frame(log, tmp_path, monkeypatch, "soxs-stare")
-    extractor.filenameTemplate = f"{STEM}_A.fits"
-    _, products, _, _, _ = extractor.extract()
-    recipe = tail_recipe(log)
-    recipe.recipeName = "soxs-stare"
-    recipe.dateObs = "2024-01-02T03:04:05"
-    recipe.products = products
-    firstNewRow = 0
-
-    # ACT: THE POSITION IS EXTRACTED AND ITS MERGED-TABLE ROW RELABELLED, AS `_extract_position` DOES
-    recipe._relabel_merged_table_rows_from(firstNewRow, "A")
-    recipe._write_ascii_of_merged_table_rows_from(firstNewRow, "A")
-
-    # ASSERT
-    assert (tmp_path / f"{STEM}_A_SPECTRUM.fits").is_file()
-    assert (tmp_path / f"{STEM}_A_SPECTRUM.txt").is_file()
-    assert f"{SPECTRUM_ASCII_LABEL}_A" in recipe.products["product_label"].tolist()
-    _assert_every_spectrum_has_an_ascii_file(tmp_path)

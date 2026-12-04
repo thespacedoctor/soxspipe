@@ -124,6 +124,19 @@ def test_ascii_records_one_product_row_with_the_spectrum_ascii_label(tmp_path):
     assert newRow["file_path"] == str(tmp_path / "STEM_SPECTRUM.txt")
 
 
+def test_ascii_row_takes_the_product_label_it_is_given(tmp_path):
+    # ARRANGE
+    merged = _write_merged_fits(tmp_path)
+
+    # ACT
+    products = write_ascii_spectrum_product(
+        str(merged), False, product_table().iloc[0:0], "soxs-stare", "2024", productLabel="SPECTRUM_ASCII_A"
+    )
+
+    # ASSERT
+    assert products["product_label"].tolist() == ["SPECTRUM_ASCII_A"]
+
+
 def test_ascii_leaves_the_source_fits_table_unchanged(tmp_path):
     # ARRANGE
     merged = _write_merged_fits(tmp_path)

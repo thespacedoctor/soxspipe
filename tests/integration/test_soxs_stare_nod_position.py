@@ -23,6 +23,13 @@ from tests.integration.test_soxs_stare_nod_mode import MARKER, SOF_NAME, _sky_re
 pytestmark = pytest.mark.integration
 
 MERGED_LABEL = "SPECTRUM_TABLE"
+# THE OTHER ROWS THE EXTRACTION OF A POSITION REGISTERS, WHICH THE POSITION OF A NODDING SOF MUST NOT SHARE
+OTHER_POSITION_LABELS = (
+    "EXTRACTED_ORDERS_TABLE",
+    "EXTRACTED_ORDERS_QC_PLOT",
+    "SLIT_DRIFT_QC_PLOT",
+    "TELLURIC_SHIFT_QC_PLOT",
+)
 
 
 def _stack(position: str, seed: int = 3) -> position_stack:
@@ -175,11 +182,14 @@ def _recipe_with_merged_row(
             fileName = f"{captured['extractor'][-1]['sofName']}_SPECTRUM.fits"
             filePath = tmp_path / fileName
             Table({"WAVE": [500.0, 501.0], "FLUX_COUNTS": [1.0, 2.0]}).write(filePath)
-            row = dict.fromkeys(recipe.products.columns, "x")
-            row["product_label"] = MERGED_LABEL
-            row["file_name"] = fileName
-            row["file_path"] = str(filePath)
-            products = pd.concat([recipe.products, pd.DataFrame([row])], ignore_index=True)
+            rows = []
+            for label in (MERGED_LABEL, *OTHER_POSITION_LABELS):
+                row = dict.fromkeys(recipe.products.columns, "x")
+                row["product_label"] = label
+                row["file_name"] = fileName
+                row["file_path"] = str(filePath)
+                rows.append(row)
+            products = pd.concat([recipe.products, pd.DataFrame(rows)], ignore_index=True)
             return recipe.qc, products, pd.DataFrame({"WAVE": [500.0]}), {"10-11": 11}, str(filePath)
 
     monkeypatch.setattr(import_module("soxspipe.commonutils"), "horne_extraction", Extractor)
@@ -200,6 +210,25 @@ def test_the_merged_table_row_of_each_position_is_labelled_with_the_position(
     merged = recipe.products[recipe.products["product_label"].str.startswith(MERGED_LABEL)]
     assert merged["product_label"].tolist() == [f"{MERGED_LABEL}_A", f"{MERGED_LABEL}_B"]
     assert MERGED_LABEL not in set(recipe.products["product_label"])
+
+
+def test_every_row_a_position_adds_is_labelled_with_the_position(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, _ = _recipe_with_merged_row(log, tmp_path, monkeypatch)
+    baseLabels = (MERGED_LABEL, *OTHER_POSITION_LABELS, "SPECTRUM_ASCII")
+
+    # ACT
+    recipe._extract_position(_stack("A"), _tail_inputs(), False)
+    recipe._extract_position(_stack("B"), _tail_inputs(), False)
+
+    # ASSERT: A AND B SHARE NO LABEL, FOR ANY ROW THEY ADD, AND NO ROW KEEPS THE BARE LABEL
+    labels = recipe.products["product_label"].tolist()
+    assert {f"{label}_{position}" for label in baseLabels for position in ("A", "B")} <= set(labels)
+    assert not set(labels) & set(baseLabels)
+    assert len(set(labels)) == len(labels)
+    assert recipe.products.index.equals(pd.RangeIndex(len(recipe.products)))
 
 
 def test_a_product_row_of_an_earlier_step_keeps_its_label(
@@ -234,9 +263,9 @@ def test_each_position_spectrum_gets_an_ascii_file_and_an_ascii_row_labelled_wit
     assert sorted(path.name for path in tmp_path.glob("*_SPECTRUM.*")) == sorted(
         f"{stem}.{extension}" for stem in stems for extension in ("fits", "txt")
     )
-    ascii_rows = recipe.products[recipe.products["product_label"].str.startswith("SPECTRUM_ASCII")]
-    assert ascii_rows["product_label"].tolist() == ["SPECTRUM_ASCII_A", "SPECTRUM_ASCII_B"]
-    assert ascii_rows["file_name"].tolist() == [f"{stem}.txt" for stem in stems]
+    asciiRows = recipe.products[recipe.products["product_label"].str.startswith("SPECTRUM_ASCII")]
+    assert asciiRows["product_label"].tolist() == ["SPECTRUM_ASCII_A", "SPECTRUM_ASCII_B"]
+    assert asciiRows["file_name"].tolist() == [f"{stem}.txt" for stem in stems]
     assert "SPECTRUM_ASCII" not in set(recipe.products["product_label"])
 
 

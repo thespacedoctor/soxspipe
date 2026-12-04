@@ -34,7 +34,7 @@ from tests.factories.disp_tab import disp_tab_with_qcs
 from tests.factories.flux_calibration import calibrate_spectrum
 from tests.unit._plot_spies import probe_on_savefig
 
-horne_module = importlib.import_module("soxspipe.commonutils.horne_extraction")
+horneModule = importlib.import_module("soxspipe.commonutils.horne_extraction")
 
 pytestmark = pytest.mark.unit
 
@@ -1280,7 +1280,7 @@ def test_extract_gives_the_not_flattened_spectrum_no_resolution_or_accuracy_card
     extractor.skySubtractedFrame.header["SLIT_VIS"] = "SLIT1.0"
     calls: list[dict[str, object]] = []
     monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
-    monkeypatch.setattr(horne_module, "write_ascii_spectrum", lambda *_: None)
+    monkeypatch.setattr(horneModule, "write_ascii_spectrum", lambda *_: None)
 
     # ACT
     extractor.extract()
@@ -1339,7 +1339,7 @@ def test_extract_gives_the_not_flattened_spectrum_no_spec_sye(
     extractor.scienceHeaders = []
     calls: list[dict[str, object]] = []
     monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
-    monkeypatch.setattr(horne_module, "write_ascii_spectrum", lambda *_: None)
+    monkeypatch.setattr(horneModule, "write_ascii_spectrum", lambda *_: None)
 
     # ACT
     extractor.extract()
@@ -1444,7 +1444,7 @@ def test_extract_writes_the_ascii_spectrum_of_a_not_flattened_pass_and_leaves_th
     notFlattened: str,
     expectedAscii: list[str],
 ) -> None:
-    """The flattened spectrum gets its ASCII file after flux calibration; the not-flattened one never does (DY-2627)."""
+    """The not-flattened pass writes its ASCII file at once; the flattened pass leaves it to the recipe (DY-2627)."""
     # ARRANGE
     extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
     extractor.filenameTemplate = "SYNTHETIC.fits"
