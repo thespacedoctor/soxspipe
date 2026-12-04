@@ -3781,6 +3781,8 @@ class horne_extraction(base_util):
         ```
 
         """
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
         self.log.debug("starting the ``plot_extracted_spectrum_qc`` method")
 
         from datetime import datetime
@@ -3983,8 +3985,6 @@ class horne_extraction(base_util):
 
         # matplotlib.use("MacOSX")
         # plt.show()
-        from soxspipe.commonutils.toolkit import save_qc_plot
-
         save_qc_plot(filePath)
         plt.close(fig)
         plt.close("all")

@@ -21,6 +21,8 @@ pytestmark = pytest.mark.unit
 def _subtractor(log: object) -> subtract_sky:
     subtractor = object.__new__(subtract_sky)
     subtractor.log = log
+    # THE CONSTRUCTOR SETS `debug`
+    subtractor.debug = False
     subtractor.arm = "VIS"
     # THE NOISE UNITS OF THE LONG RESIDUAL MEDIAN NEED THE READ NOISE (DY-1517)
     subtractor.ron = 3.3

@@ -4421,7 +4421,9 @@ def quiet_constrained_layout() -> Iterator[None]:
         yield
 
 
-def save_qc_plot(filePath, dpi=120, bboxInches="tight", figure=None):
+def save_qc_plot(
+    filePath: str, dpi: int | None = 120, bboxInches: str | None = "tight", figure: "Figure | None" = None
+) -> str:
     """*save a matplotlib figure as a QC PDF plot, and show it when `--showplots` is in use*
 
     Every recorded QC plot is saved through this function, so it is the one place that decides whether a QC plot

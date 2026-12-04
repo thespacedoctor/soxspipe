@@ -40,7 +40,7 @@
    soxspipe join <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
  [--showplots]
    soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]
-   soxspipe docs [<command>...]...
+   soxspipe docs [<command>...]
    soxspipe completion <shell>
 
 

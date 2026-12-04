@@ -576,6 +576,8 @@ class detect_order_edges(_base_detect):
 
         - ``filePath`` -- path to the plot pdf
         """
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
         self.log.debug("starting the ``plot_results`` method")
 
         import matplotlib.pyplot as plt
@@ -932,8 +934,6 @@ class detect_order_edges(_base_detect):
         filePath = f"{self.qcDir}/{filename}"
         # plt.tight_layout()
         # plt.show()
-        from soxspipe.commonutils.toolkit import save_qc_plot
-
         save_qc_plot(filePath)
         plt.close(fig)
         plt.close("all")

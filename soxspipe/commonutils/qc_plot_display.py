@@ -11,12 +11,16 @@ watch runs refuse the flag (see `cl_parser`).
 """
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 # THE INTERACTIVE BACKENDS TRIED IN TURN; matplotlib REFUSES ONE THAT CANNOT RUN HERE (FOR EXAMPLE WITH NO DISPLAY)
 INTERACTIVE_BACKENDS = ("macosx", "qtagg", "gtk4agg", "gtk3agg", "tkagg", "wxagg")
 
 # THE BACKEND THE DISPLAY USES, OR None WHEN `--showplots` IS NOT IN USE
-_enabledBackend = None
+_ENABLED_BACKEND = None
 
 
 class QcPlotDisplayError(RuntimeError):
@@ -45,7 +49,7 @@ def enable_qc_plot_display(backends: Sequence[str] = INTERACTIVE_BACKENDS) -> st
     qc_plot_display.enable_qc_plot_display()
     ```
     """
-    global _enabledBackend
+    global _ENABLED_BACKEND
     import matplotlib.pyplot as plt
 
     for backend in backends:
@@ -53,7 +57,7 @@ def enable_qc_plot_display(backends: Sequence[str] = INTERACTIVE_BACKENDS) -> st
             plt.switch_backend(backend)
         except (ImportError, RuntimeError, ValueError):
             continue
-        _enabledBackend = backend
+        _ENABLED_BACKEND = backend
         return backend
     raise QcPlotDisplayError(
         "--showplots needs a display and an interactive matplotlib backend, and none is available "
@@ -62,16 +66,34 @@ def enable_qc_plot_display(backends: Sequence[str] = INTERACTIVE_BACKENDS) -> st
 
 
 def is_qc_plot_display_enabled() -> bool:
-    """*return True when `--showplots` turned the QC plot display on*"""
-    return _enabledBackend is not None
+    """*return True when `--showplots` turned the QC plot display on*
+
+    **Return:**
+
+    - ``isEnabled`` -- True when saved QC plots are shown
+
+    **Usage:**
+
+    ```python
+    if is_qc_plot_display_enabled():
+        ...
+    ```
+    """
+    return _ENABLED_BACKEND is not None
 
 
-def show_qc_plot(figure: object) -> None:
+def show_qc_plot(figure: "Figure") -> None:
     """*show ``figure`` in a window and wait until it is closed, if the QC plot display is on*
 
     **Key Arguments:**
 
     - ``figure`` -- the matplotlib figure that was saved as a QC plot
+
+    **Usage:**
+
+    ```python
+    show_qc_plot(fig)
+    ```
     """
     if not is_qc_plot_display_enabled():
         return

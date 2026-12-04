@@ -120,7 +120,7 @@ def test_showplots_shows_every_recorded_qc_pdf_of_a_recipe(
     from soxspipe.commonutils import qc_plot_display
 
     monkeypatch.setattr(commonutils, "data_organiser", _IsolatedOrganiser)
-    monkeypatch.setattr(qc_plot_display, "_enabledBackend", "agg" if isShowing else None)
+    monkeypatch.setattr(qc_plot_display, "_ENABLED_BACKEND", "agg" if isShowing else None)
     shown = []
     monkeypatch.setattr(plt, "show", lambda *args, **kwargs: shown.append(plt.gcf()))
     workspace = tmp_path / "workspace"
@@ -140,3 +140,34 @@ def test_showplots_shows_every_recorded_qc_pdf_of_a_recipe(
     qcPdfs = products[(products["file_type"] == "PDF") & (products["label"] == "QC")]
     assert len(qcPdfs) >= 1
     assert len(shown) == (len(qcPdfs) if isShowing else 0)
+
+
+def test_showplots_reaches_a_recipe_run_by_the_serial_reducer(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """`reduce all` and `reduce sof` run each recipe through `reducer.run_recipe` in this process (DY-1343)."""
+    # ARRANGE
+    from importlib import import_module
+
+    import matplotlib.pyplot as plt
+
+    from soxspipe.commonutils import qc_plot_display
+
+    # THE PACKAGE EXPORTS THE `reducer` CLASS UNDER THE MODULE'S NAME, SO FETCH THE MODULE ITSELF
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    monkeypatch.setattr(commonutils, "data_organiser", _IsolatedOrganiser)
+    monkeypatch.setattr(qc_plot_display, "_ENABLED_BACKEND", "agg")
+    shown = []
+    monkeypatch.setattr(plt, "show", lambda *args, **kwargs: shown.append(plt.gcf()))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+
+    # ACT
+    reducerModule.run_recipe(
+        log, "mbias", _bias_frames(tmp_path / "raw"), _settings(workspace), overwrite=True, turnOffMP=True
+    )
+
+    # ASSERT
+    assert len(shown) >= 1

@@ -32,7 +32,7 @@ def shown_figures(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 @pytest.fixture
 def display_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """*turn the QC plot display on, as `--showplots` does, without switching the backend*"""
-    monkeypatch.setattr(qc_plot_display, "_enabledBackend", "agg")
+    monkeypatch.setattr(qc_plot_display, "_ENABLED_BACKEND", "agg")
 
 
 def _pdf_without_dates(path: Path) -> bytes:
@@ -78,7 +78,7 @@ def test_the_saved_pdf_is_the_same_with_and_without_showplots(
 
     # ACT
     draw_and_save(tmp_path / "off.pdf")
-    monkeypatch.setattr(qc_plot_display, "_enabledBackend", "agg")
+    monkeypatch.setattr(qc_plot_display, "_ENABLED_BACKEND", "agg")
     draw_and_save(tmp_path / "on.pdf")
 
     # ASSERT
@@ -139,7 +139,7 @@ def test_enabling_the_display_picks_the_first_backend_that_loads(monkeypatch: py
             raise ImportError(f"no {name}")
 
     monkeypatch.setattr(plt, "switch_backend", switch_backend)
-    monkeypatch.setattr(qc_plot_display, "_enabledBackend", None)
+    monkeypatch.setattr(qc_plot_display, "_ENABLED_BACKEND", None)
 
     # ACT
     backend = qc_plot_display.enable_qc_plot_display(("macosx", "qtagg", "tkagg"))
@@ -156,7 +156,7 @@ def test_enabling_the_display_without_an_interactive_backend_fails_clearly(monke
         raise ImportError("headless")
 
     monkeypatch.setattr(plt, "switch_backend", switch_backend)
-    monkeypatch.setattr(qc_plot_display, "_enabledBackend", None)
+    monkeypatch.setattr(qc_plot_display, "_ENABLED_BACKEND", None)
 
     # ACT
     with pytest.raises(qc_plot_display.QcPlotDisplayError) as errorInfo:
@@ -267,3 +267,38 @@ def test_the_display_is_off_unless_turned_on() -> None:
     # ASSERT
     assert not qc_plot_display.is_qc_plot_display_enabled()
     assert matplotlib.get_backend()
+
+
+@pytest.mark.parametrize("argv", [["reduce", "sof", "watch", ".", "--showplots"], ["mbias", "watch", "--showplots"]])
+def test_a_file_or_folder_called_watch_does_not_refuse_showplots(argv: list[str]) -> None:
+    # ACT
+    arguments = _parse(argv)
+
+    # ASSERT
+    assert arguments["--showplots"] is True
+
+
+def test_showplots_is_refused_for_watch_after_a_leading_option(capsys: pytest.CaptureFixture[str]) -> None:
+    # ACT
+    with pytest.raises(SystemExit) as exitInfo:
+        _parse(["-s", "mine.yaml", "watch", "start", "--showplots"])
+
+    # ASSERT
+    assert exitInfo.value.code == 1
+    assert SHOWPLOTS_MESSAGE in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("isDisplayOn", "expected"), [(True, True), (False, False)])
+def test_a_recipe_runs_its_own_steps_in_this_process_with_showplots(
+    isDisplayOn: bool, expected: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A QC plot saved in a recipe's worker process could not be shown, so `--showplots` turns them off."""
+    # ARRANGE
+    baseRecipe = import_module("soxspipe.recipes.base_recipe")
+    monkeypatch.setattr(qc_plot_display, "_ENABLED_BACKEND", "agg" if isDisplayOn else None)
+
+    # ACT
+    turnOffMP = baseRecipe.recipe_turns_off_multiprocessing(False)
+
+    # ASSERT
+    assert turnOffMP is expected

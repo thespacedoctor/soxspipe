@@ -3917,6 +3917,8 @@ class create_dispersion_map:
         - ``res_plots`` -- path the the output QC plot
         ```
         """
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
         self.log.debug("starting the ``create_dispersion_map_qc_plot`` method")
 
         import matplotlib.pyplot as plt
@@ -4610,8 +4612,6 @@ class create_dispersion_map:
             plt.show()
 
         if not self.settings["tune-pipeline"]:
-            from soxspipe.commonutils.toolkit import save_qc_plot
-
             save_qc_plot(filePath, dpi=360, bboxInches=None)
         plt.close(fig)
         plt.close("all")

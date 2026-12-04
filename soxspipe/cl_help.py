@@ -45,10 +45,15 @@ _WORKSPACE_PAGE = "user_manual/preparing_a_workspace"
 _REDUCE_PAGE = "user_manual/reductions/reduce_command"
 _WATCH_PAGE = "user_manual/reductions/automatic_reductions"
 _USAGE_PAGE = "usage"
-_RECIPE_PAGES = {name: f"user_manual/reductions/recipes/soxs_{name}" for name in RECIPE_COMMANDS}
-_RECIPE_PAGES["spat_solution"] = "user_manual/reductions/recipes/soxs_spatial_solution"
-# THE USER MANUAL HAS NO PAGE FOR THE JOIN RECIPE; THE DESIGN MANUAL PAGE IS THE CLOSEST
-_RECIPE_PAGES["join"] = "recipes/soxs_join"
+# THE RECIPE PAGE NAMES THAT DIFFER FROM THE COMMAND NAME. THE USER MANUAL HAS NO PAGE FOR THE JOIN RECIPE, SO
+# THE DESIGN MANUAL PAGE, THE CLOSEST, IS USED
+_RECIPE_PAGE_EXCEPTIONS = {
+    "spat_solution": "user_manual/reductions/recipes/soxs_spatial_solution",
+    "join": "recipes/soxs_join",
+}
+_RECIPE_PAGES = {
+    name: _RECIPE_PAGE_EXCEPTIONS.get(name, f"user_manual/reductions/recipes/soxs_{name}") for name in RECIPE_COMMANDS
+}
 
 # THE DOCS PAGE OF EVERY COMMAND, KEYED BY ITS COMMAND PATH. WHERE NO PAGE COVERS A COMMAND, THE CLOSEST PAGE
 # IS USED: `session` (PREPARING A WORKSPACE), `raw` (THE FAQ), `check-phase3` AND `docs` (THE USAGE PAGE)
@@ -93,6 +98,7 @@ EXAMPLES = {
     **{
         name: (f"soxspipe {name} sof/{name}.sof", f"soxspipe {name} sof/{name}.sof -x -o products")
         for name in RECIPE_COMMANDS
+        if name != "disp_solution"
     },
     "disp_solution": (
         "soxspipe disp_solution sof/disp_solution.sof",
@@ -133,13 +139,43 @@ def docs_url(path: Sequence[str]) -> str:
 
 
 def examples_text(path: Sequence[str]) -> str:
-    """*return the examples block of a command's help; `\\b` keeps the line breaks*"""
+    """*return the examples block of a command's help; `\\b` keeps the line breaks*
+
+    **Key Arguments:**
+
+    - ``path`` -- the command names, for example ``("reduce", "all")``; empty for the top-level help
+
+    **Return:**
+
+    - ``text`` -- the examples block, ready to append to the help text
+
+    **Usage:**
+
+    ```python
+    examples_text(("prep",))
+    ```
+    """
     lines = "\n".join(f"  {example}" for example in EXAMPLES[" ".join(path)])
     return f"\b\nExamples:\n{lines}"
 
 
 def docs_epilog(path: Sequence[str]) -> str:
-    """*return the docs line of a command's help: a clickable link on a terminal, the plain URL otherwise*"""
+    """*return the docs line of a command's help: a clickable link on a terminal, the plain URL otherwise*
+
+    **Key Arguments:**
+
+    - ``path`` -- the command names; empty for the docs home page
+
+    **Return:**
+
+    - ``line`` -- ``Docs: <url>``
+
+    **Usage:**
+
+    ```python
+    docs_epilog(("mbias",))
+    ```
+    """
     url = docs_url(path)
     return f"Docs: {docs_link(url, text=url)}"
 

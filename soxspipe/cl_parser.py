@@ -511,7 +511,7 @@ cli.add_command(completion_command(progName="soxspipe", cls=soxspipe_command))
 def _argument_metavar(argument: click.Argument) -> str:
     """*return the usage text of an argument: its metavar, with `...` when it takes any number of values*"""
     metavar = argument.metavar or f"<{argument.name}>"
-    if argument.nargs == -1 and not metavar.startswith("(") and not metavar.endswith("..."):
+    if argument.nargs == -1 and not metavar.startswith("(") and "..." not in metavar:
         return f"{metavar}..."
     return metavar
 
@@ -677,7 +677,7 @@ def parse_command_line(argv: Sequence[str]) -> dict[str, object]:
     ```
     """
     configure_rich_click()
-    if "--showplots" in argv and "watch" in argv:
+    if "--showplots" in argv and normalise_command_line(cli, argv)[:1] == ["watch"]:
         # THE WATCH COMMANDS HAVE NO `--showplots`; SAY WHY, RATHER THAN CALL IT AN UNKNOWN OPTION
         _refuse_showplots()
     try:
