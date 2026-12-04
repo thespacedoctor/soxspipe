@@ -286,6 +286,36 @@ def _sliding_mean(values, window):
     return np.concatenate((np.full(halfWindow, means[0]), means, np.full(halfWindow, means[-1])))
 
 
+def _local_residual_and_scatter(residual, isUsed):
+    """*the rolling median of the sky-fit residual and its robust scatter, over the used pixels in row order*
+
+    A misfit shared by neighbouring wavelengths (an unresolved skyline) is for the knots to fix, not the clip, so the
+    residual clip measures each residual from this local median (DY-1281).
+
+    **Key Arguments:**
+
+    - ``residual`` -- the residual of every pixel of the order, sorted by wavelength
+    - ``isUsed`` -- boolean array, True for the pixels the window runs over
+
+    **Return:**
+
+    - ``localResidual`` -- the median of the ``RESIDUAL_MEDIAN_WINDOW`` used residuals around each used pixel; NaN
+      at the other pixels
+    - ``localScatter`` -- the MAD of those residuals about it, scaled to a gaussian sigma; NaN at the other pixels
+    """
+    import numpy as np
+    import pandas as pd
+
+    usedResidual = pd.Series(residual[isUsed])
+    localMedian = usedResidual.rolling(RESIDUAL_MEDIAN_WINDOW, center=True, min_periods=1).median()
+    localMad = (usedResidual - localMedian).abs().rolling(RESIDUAL_MEDIAN_WINDOW, center=True, min_periods=1).median()
+    localResidual = np.full(residual.shape, np.nan)
+    localResidual[isUsed] = localMedian.to_numpy()
+    localScatter = np.full(residual.shape, np.nan)
+    localScatter[isUsed] = MAD_TO_SIGMA * localMad.to_numpy()
+    return localResidual, localScatter
+
+
 def _sky_residual_scatter_factor(wavelength, residual):
     """*the local scatter of the sky-fit residuals along wavelength, as a factor of at least 1 for each pixel*
 
@@ -535,6 +565,8 @@ class subtract_sky:
     # THE REDSHIFT INFERRED FROM THE DETECTED WINDOWS, AND THE COMPANION WINDOWS IT ADDED, SET WITH hostLineWindows
     hostRedshift = None
     hostInferredWindows = ()
+    # THE OBJECT SLIT RANGES OF THE AGGRESSIVE OBJECT MASK; SET BY clip_object_slit_positions (DY-2622)
+    objectSlitRanges = ()
 
     def __init__(
         self,
@@ -1075,6 +1107,8 @@ class subtract_sky:
             if isWingCorrectionOn:
                 fitResult = self._refit_without_object_wings(preFitOrder, fitResult, minLeakSigma, minSkySigma)
             imageMapOrder, tck, knots, flux_error_ratio, residualFloor = fitResult
+            # AFTER THE FINAL FIT, SO THE FLAGS SURVIVE THE OBJECT-WING REFIT AND THE MODEL IS UNCHANGED (DY-2622)
+            self._flag_prefit_clipped_outliers(imageMapOrder, tck)
             totalKnots += len(knots)
             fittedOrders.append(imageMapOrder)
             allFluxErrorRatios.append(flux_error_ratio)
@@ -2470,27 +2504,12 @@ class subtract_sky:
         - ``newlyClipped`` -- boolean array, True for the pixels this call flagged
         """
         import numpy as np
-        import pandas as pd
 
         model = _evaluate_sky_spline(imageMapOrder["wavelength"].to_numpy(), tck)
         residual = (imageMapOrder["flux"] / imageMapOrder["slit_normalisation_ratio"]).to_numpy(dtype=float) - model
         isUnclipped = ~imageMapOrder["flagged_all_clipped"].to_numpy(dtype=bool)
-        # A MISFIT SHARED BY NEIGHBOURING WAVELENGTHS (AN UNRESOLVED SKYLINE) IS FOR THE KNOTS TO FIX, NOT THE CLIP
-        unclippedResidual = pd.Series(residual[isUnclipped])
-        localMedian = unclippedResidual.rolling(RESIDUAL_MEDIAN_WINDOW, center=True, min_periods=1).median()
-        localMad = (
-            (unclippedResidual - localMedian).abs().rolling(RESIDUAL_MEDIAN_WINDOW, center=True, min_periods=1).median()
-        )
-        localResidual = np.full(residual.shape, np.nan)
-        localResidual[isUnclipped] = localMedian.to_numpy()
-        localScatter = np.full(residual.shape, np.nan)
-        localScatter[isUnclipped] = MAD_TO_SIGMA * localMad.to_numpy()
-        # THE NOISE OF THE LOCAL SKY, NOT OF A MODEL THAT MAY NOT YET RESOLVE A SKYLINE
-        ratio = imageMapOrder["slit_normalisation_ratio"].to_numpy(dtype=float)
-        noise = 1.0 / self._fit_weights(imageMapOrder, (model + localResidual) * ratio)
-        # A MISFIT THAT VARIES ALONG THE SLIT (E.G. A SMALL WAVELENGTH ERROR ON A SKYLINE FLANK) SCATTERS THE
-        # NEIGHBOURS TOO; THE CLIP NEVER CUTS INSIDE THAT SCATTER, AND NEVER INSIDE THE NOISE MODEL
-        noise = np.fmax(noise, localScatter)
+        localResidual, localScatter = _local_residual_and_scatter(residual, isUnclipped)
+        noise = self._residual_clip_noise(imageMapOrder, model, localResidual, localScatter)
         # A NAN RESIDUAL COMPARES FALSE, SO IT IS NEVER FLAGGED HERE
         deviation = residual - localResidual
         newlyClipped = isUnclipped & (np.abs(deviation) > sigma * noise)
@@ -2501,6 +2520,128 @@ class subtract_sky:
             imageMapOrder["flagged_bspline_clipped_high"] = False
         imageMapOrder.loc[newlyClipped, "flagged_bspline_clipped_high"] = deviation[newlyClipped] > 0
         return newlyClipped
+
+    def _residual_clip_noise(self, imageMapOrder, model, localResidual, localScatter):
+        """*the noise the residual clip compares each pixel's deviation with, in the fitted space (DY-1282, DY-2152)*
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- order dataframe with a ``slit_normalisation_ratio`` column
+        - ``model`` -- the spline evaluated at every pixel
+        - ``localResidual`` -- the local median residual at every pixel
+        - ``localScatter`` -- the local robust scatter of the residual at every pixel
+
+        **Return:**
+
+        - ``noise`` -- the larger of the noise model of the local sky and the local scatter, one value per pixel
+        """
+        import numpy as np
+
+        # THE NOISE OF THE LOCAL SKY, NOT OF A MODEL THAT MAY NOT YET RESOLVE A SKYLINE
+        ratio = imageMapOrder["slit_normalisation_ratio"].to_numpy(dtype=float)
+        noise = 1.0 / self._fit_weights(imageMapOrder, (model + localResidual) * ratio)
+        # A MISFIT THAT VARIES ALONG THE SLIT (E.G. A SMALL WAVELENGTH ERROR ON A SKYLINE FLANK) SCATTERS THE
+        # NEIGHBOURS TOO; THE CLIP NEVER CUTS INSIDE THAT SCATTER, AND NEVER INSIDE THE NOISE MODEL
+        return np.fmax(noise, localScatter)
+
+    def _flag_prefit_clipped_outliers(self, imageMapOrder, tck):
+        """*flag the pixels the pre-fit clip removed off the object that lie far above the final sky model (DY-2622)*
+
+        The rolling-percentile clip removes most cosmic-ray pixels before the fit (``flagged_object_clipped``), so
+        the residual clip, which tests only the fitted pixels, never sees them. This step tests them once against the
+        final spline, with the residual clip's rule (``_flag_residual_outliers``), on the high side only. The local
+        median residual and scatter of a tested pixel are interpolated in wavelength from those of the fitted pixels.
+        The flux is taken without the object-wing model when the order has one, the flux the final spline was fitted
+        to. The tested pixels are those of ``_prefit_clipped_candidates``. The step does not refit: the sky model is
+        unchanged. Pixels that fail get ``flagged_prefit_clipped_high``, which ``_mask_high_sky_fit_outliers`` writes
+        to the mask.
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- the fitted order dataframe. Updated in place.
+        - ``tck`` -- the final spline of the order
+
+        **Return:**
+
+        - ``isFlagged`` -- boolean array, True for the pixels this call flagged
+        """
+        import numpy as np
+
+        isFlagged = np.zeros(len(imageMapOrder.index), dtype=bool)
+        imageMapOrder["flagged_prefit_clipped_high"] = isFlagged
+        if not self.objectSlitRanges:
+            return isFlagged
+
+        wavelength = imageMapOrder["wavelength"].to_numpy(dtype=float)
+        isCandidate = self._prefit_clipped_candidates(imageMapOrder, wavelength)
+        isFitted = ~imageMapOrder["flagged_all_clipped"].to_numpy(dtype=bool)
+        if not isCandidate.any() or not isFitted.any():
+            return isFlagged
+
+        wings = (
+            imageMapOrder["object_wing_model"].to_numpy(dtype=float) if "object_wing_model" in imageMapOrder else 0.0
+        )
+        # THE RESIDUAL CLIP'S OWN LIMIT; NO SETTING OF ITS OWN (DY-2622)
+        sigma = self.recipeSettings["sky-subtraction"]["bspline_fitting_residual_clipping_sigma"]
+        model = _evaluate_sky_spline(wavelength, tck)
+        ratio = imageMapOrder["slit_normalisation_ratio"].to_numpy(dtype=float)
+        # AFTER THE OBJECT-WING REFIT THE FINAL SPLINE IS FITTED TO THE FLUX MINUS THE WING MODEL, WHILE THE flux
+        # COLUMN HOLDS THE REAL FLUX: THE WINGS ARE TAKEN OFF SO THEY ARE NOT MISTAKEN FOR AN EXCESS ABOVE THE SKY
+        residual = (imageMapOrder["flux"].to_numpy(dtype=float) - wings) / ratio - model
+        localResidual, localScatter = _local_residual_and_scatter(residual, isFitted)
+        # A TESTED PIXEL TAKES THE LOCAL VALUES INTERPOLATED IN WAVELENGTH FROM THE FITTED PIXELS
+        byWavelength = np.argsort(wavelength[isFitted], kind="stable")
+        fittedWavelength = wavelength[isFitted][byWavelength]
+        localResidual = np.where(
+            isCandidate, np.interp(wavelength, fittedWavelength, localResidual[isFitted][byWavelength]), localResidual
+        )
+        localScatter = np.where(
+            isCandidate, np.interp(wavelength, fittedWavelength, localScatter[isFitted][byWavelength]), localScatter
+        )
+        noise = self._residual_clip_noise(imageMapOrder, model, localResidual, localScatter)
+        # HIGH SIDE ONLY: A PIXEL FAR ABOVE THE SKY IS A COSMIC RAY; A NAN RESIDUAL COMPARES FALSE
+        isFlagged = isCandidate & (residual - localResidual > sigma * noise)
+        imageMapOrder["flagged_prefit_clipped_high"] = isFlagged
+        self.log.info(
+            f"\t\t{int(isFlagged.sum())} of {int(isCandidate.sum())} pixels clipped before the fit of order "
+            f"{imageMapOrder['order'].values[0]} lie more than {sigma} sigma above the final sky model.\n"
+        )
+        return isFlagged
+
+    def _prefit_clipped_candidates(self, imageMapOrder, wavelength):
+        """*the pixels the pre-fit clip removed that ``_flag_prefit_clipped_outliers`` tests (DY-2622)*
+
+        Only pixels outside every object slit range that ``clip_object_slit_positions`` found are tested, because the
+        object flag also holds the object trace. With no object range found (or no aggressive masking), nothing is
+        tested, since an undetected object may sit anywhere. Pixels in a host-line window, edge-clipped and bad pixels,
+        pixels with no slit position, and pixels the residual clip already flagged are not tested.
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- the fitted order dataframe with the component clipping flags
+        - ``wavelength`` -- the wavelength of each row, as a numpy array
+
+        **Return:**
+
+        - ``isCandidate`` -- boolean array, True for the pixels to test
+        """
+        import numpy as np
+
+        from soxspipe.commonutils.host_line_mask import host_line_pixel_mask
+
+        slitPosition = imageMapOrder["slit_position"].to_numpy(dtype=float)
+        isInObject = np.zeros(slitPosition.shape, dtype=bool)
+        for lower, upper in self.objectSlitRanges:
+            isInObject |= (slitPosition >= lower) & (slitPosition <= upper)
+        return (
+            imageMapOrder["flagged_object_clipped"].to_numpy(dtype=bool)
+            & ~imageMapOrder["flagged_edge_clipped"].to_numpy(dtype=bool)
+            & ~imageMapOrder["flagged_bad_pixel_clipped"].to_numpy(dtype=bool)
+            & ~imageMapOrder["flagged_bspline_clipped"].to_numpy(dtype=bool)
+            & np.isfinite(slitPosition)
+            & ~isInObject
+            & ~host_line_pixel_mask(wavelength, self.hostLineWindows)
+        )
 
     def _clip_residual_outliers_and_refit(self, imageMapOrder, tck, allKnots, starterKnots, sigma):
         """*refit without the residual outliers, then clip and refit with the same knots until none is new (DY-1281)*
@@ -3313,21 +3454,27 @@ class subtract_sky:
         The direction is the clip's own (``flagged_bspline_clipped_high``), not the sign of ``sky_subtracted_flux``:
         after the object-wing refit that column holds the real flux, wings included, while the clip judged the flux
         without the wings. The sky model is good at these pixels, so its mask is not changed.
+        The pixels the pre-fit clip removed that lie far above the final model (``flagged_prefit_clipped_high``, see
+        ``_flag_prefit_clipped_outliers``) are masked the same way (DY-2622).
 
         **Key Arguments:**
 
         - ``imageMapOrderDF`` -- single order dataframe. Without the ``flagged_bspline_clipped`` and
-          ``flagged_bspline_clipped_high`` columns no pixel is masked.
+          ``flagged_bspline_clipped_high`` columns, or the ``flagged_prefit_clipped_high`` column, those pixels are
+          not masked.
         - ``skySubtractedCCDData`` -- the sky-subtracted frame. Its mask is updated in place.
         """
         import numpy as np
 
         # AN ORDER WITH NO CLIP COLUMN HAD NO PIXEL CLIPPED, AS IN ``fit_bspline_curve_to_sky``
-        if not {"flagged_bspline_clipped", "flagged_bspline_clipped_high"} <= set(imageMapOrderDF.columns):
-            return
-        isHigh = imageMapOrderDF["flagged_bspline_clipped"].to_numpy(dtype=bool) & imageMapOrderDF[
-            "flagged_bspline_clipped_high"
-        ].to_numpy(dtype=bool)
+        isHigh = np.zeros(len(imageMapOrderDF.index), dtype=bool)
+        if {"flagged_bspline_clipped", "flagged_bspline_clipped_high"} <= set(imageMapOrderDF.columns):
+            isHigh |= imageMapOrderDF["flagged_bspline_clipped"].to_numpy(dtype=bool) & imageMapOrderDF[
+                "flagged_bspline_clipped_high"
+            ].to_numpy(dtype=bool)
+        # THE PRE-FIT-CLIPPED PIXELS FAR ABOVE THE FINAL MODEL ARE COSMIC RAYS TOO (DY-2622)
+        if "flagged_prefit_clipped_high" in imageMapOrderDF.columns:
+            isHigh |= imageMapOrderDF["flagged_prefit_clipped_high"].to_numpy(dtype=bool)
         if not isHigh.any():
             return
         columns = imageMapOrderDF[self.axisA].to_numpy(dtype=int)[isHigh]
@@ -3675,6 +3822,9 @@ class subtract_sky:
 
                 # AVOID EDGES WHEN SELECTING OBJECT SLIT-POSITIONS
                 object_ranges = self._object_slit_ranges(result.to_numpy(), bins, OBJECT_EDGE_MARGIN_BINS)
+
+        # THE STEP AFTER THE FIT TESTS ONLY THE PRE-FIT-CLIPPED PIXELS OUTSIDE THESE RANGES (DY-2622)
+        self.objectSlitRanges = tuple(object_ranges) if aggressive else ()
 
         # READ THE SETTING ON EVERY PATH, SO A BAD VALUE RAISES WHETHER OR NOT ANYTHING IS RESTORED (DY-1972)
         isRestoreEnabled = self._restore_skyline_cores_enabled()
