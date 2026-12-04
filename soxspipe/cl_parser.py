@@ -16,6 +16,7 @@ import click
 import rich_click
 from fundamentals.click_tools import (
     arguments_from_context,
+    completion_command,
     configure_rich_click,
     settings_option,
     verbose_option,
@@ -24,6 +25,7 @@ from fundamentals.click_tools import (
 from rich_click.rich_panel import RichCommandPanel, RichOptionPanel
 
 from soxspipe import cl_help
+from soxspipe.cl_completion import complete_directory, complete_frames, complete_session_words
 
 # THE WORDS `session` TAKES BEFORE A SESSION ID
 SESSION_LIST_WORD = "ls"
@@ -204,11 +206,13 @@ def _leaf(name: str, helpText: str, decorators: Sequence[Decorator]) -> click.Co
 
 
 def _workspace_argument() -> Decorator:
-    return click.argument("workspaceDirectory", metavar="[<workspaceDirectory>]", required=False)
+    return click.argument(
+        "workspaceDirectory", metavar="[<workspaceDirectory>]", required=False, shell_complete=complete_directory
+    )
 
 
 def _sof_argument() -> Decorator:
-    return click.argument("sofFile", metavar="<sofFile>")
+    return click.argument("sofFile", metavar="<sofFile>", shell_complete=complete_frames)
 
 
 QUIT_ON_FAIL = _flag("-q", "--quitOnFail", "stop the pipeline if a recipe fails")
@@ -216,7 +220,13 @@ OVERWRITE = _flag("-x", "--overwrite", "overwrite existing products")
 DEBUG = _flag("-d", "--debug", "show debugging plots")
 NO_STACK = _flag(None, "--no-stack", "extract each frame or cycle on its own, not stacked (use -x to redo a SOF)")
 STARE = _flag(None, "--stare", "reduce nodding frames in stare mode")
-OUTPUT = click.option("-o", "--output", metavar="<outputDirectory>", help="the output directory for the recipe product")
+OUTPUT = click.option(
+    "-o",
+    "--output",
+    metavar="<outputDirectory>",
+    shell_complete=complete_directory,
+    help="the output directory for the recipe product",
+)
 
 
 def _poly_option(metavar: str) -> Decorator:
@@ -236,7 +246,7 @@ def _recipe_command(name: str, helpText: str, extraOptions: Sequence[Decorator] 
         name,
         helpText,
         [
-            click.argument("inputFrames", metavar="<inputFrames>"),
+            click.argument("inputFrames", metavar="<inputFrames>", shell_complete=complete_frames),
             verbose_option,
             OVERWRITE,
             DEBUG,
@@ -397,9 +407,13 @@ cli.add_command(
         ),
         short_help="list, start or switch data-reduction sessions",
     )(
-        click.argument("session_words", metavar="(ls|new [<sessionId>]|<sessionId>)", nargs=-1, required=True)(
-            _session_callback
-        )
+        click.argument(
+            "session_words",
+            metavar="(ls|new [<sessionId>]|<sessionId>)",
+            nargs=-1,
+            required=True,
+            shell_complete=complete_session_words,
+        )(_session_callback)
     )
 )
 
@@ -472,6 +486,7 @@ cli.add_command(
         [click.argument("command_words", metavar="[<command>...]", nargs=-1)],
     )
 )
+cli.add_command(completion_command(progName="soxspipe", cls=soxspipe_command))
 
 
 def _argument_metavar(argument: click.Argument) -> str:

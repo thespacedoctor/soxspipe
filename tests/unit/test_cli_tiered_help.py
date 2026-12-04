@@ -23,6 +23,7 @@ OTHER_TOP_LEVEL_COMMANDS = (
     "check-phase3",
     "watch",
     "docs",
+    "completion",
     "mbias",
     "mdark",
     "mflat",
@@ -53,7 +54,7 @@ HELP_ALL_GROUPS = {
         "offset",
         "join",
     ),
-    "Tools": ("raw", "check-phase3", "docs"),
+    "Tools": ("raw", "check-phase3", "docs", "completion"),
 }
 ESCAPE = "\x1b"
 
@@ -179,7 +180,11 @@ def test_every_help_example_runs_against_the_parser(example: str) -> None:
     assert words[0] == "soxspipe"
 
     # ACT
-    arguments = parse_command_line(words[1:])
+    try:
+        arguments = parse_command_line(words[1:])
+    except SystemExit as error:
+        # A COMMAND THAT DOES ITS WORK WHILE THE COMMAND LINE IS READ (`completion`) EXITS WITH STATUS 0
+        arguments = {} if error.code == 0 else None
 
     # ASSERT
     assert isinstance(arguments, dict)

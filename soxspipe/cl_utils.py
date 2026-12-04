@@ -7,10 +7,8 @@ http://soxspipe.readthedocs.org
 """
 
 ################# GLOBAL IMPORTS ####################
-import glob
 import os
 import pickle
-import readline
 import sys
 import time
 
@@ -38,10 +36,6 @@ QUICK_SKIP_COMMANDS = (
 # THE LAUNCH COMMAND OF THE WATCH DAEMON: A NEW INTERPRETER THAT RUNS THE CLI WITH THE ARGUMENTS OF `watch start`
 # -P KEEPS THE WORKSPACE (THE CURRENT DIRECTORY) OFF THE IMPORT PATH, SO A STRAY MODULE THERE CANNOT SHADOW A DEPENDENCY
 WATCH_DAEMON_COMMAND = [sys.executable, "-P", "-c", "from soxspipe.cl_utils import main; main()"]
-
-
-def tab_complete(text, state):
-    return (glob.glob(text + "*") + [None])[state]
 
 
 def soxspipe_tools(arguments: dict | None) -> object:
@@ -303,11 +297,6 @@ def main(arguments=None):
         astrolog.setLevel("WARNING")
     except (ImportError, AttributeError) as e:
         log.debug(f"main: `from astropy import log as astrolog` failed, continuing: {e}")
-
-    # tab completion for raw_input
-    readline.set_completer_delims(" \t\n;")
-    readline.parse_and_bind("tab: complete")
-    readline.set_completer(tab_complete)
 
     # UNPACK REMAINING CL ARGUMENTS USING `EXEC` TO SETUP THE VARIABLE NAMES
     # AUTOMATICALLY

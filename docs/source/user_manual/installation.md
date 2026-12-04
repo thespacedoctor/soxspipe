@@ -119,3 +119,27 @@ source ~/soxspipe/venv/bin/activate
 
 
 ::::
+
+## Shell completion
+
+soxspipe can complete its commands, options, session IDs, SOF files and folders when you press the tab key. To turn on completion, add one line to your shell's profile, then open a new terminal.
+
+For bash, add this line to `~/.bashrc`:
+
+```bash
+eval "$(soxspipe completion bash)"
+```
+
+For zsh, add this line to `~/.zshrc`:
+
+```zsh
+eval "$(soxspipe completion zsh)"
+```
+
+For fish, add this line to `~/.config/fish/config.fish`:
+
+```fish
+soxspipe completion fish | source
+```
+
+If you use a virtual environment, add the line after the line that activates it, or completion will not find `soxspipe`. Session IDs complete only when the current folder is a workspace. Completion reads folder listings only: it never changes the workspace.
