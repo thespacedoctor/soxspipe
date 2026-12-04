@@ -993,10 +993,12 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             if extraction.nearSlitEdge:
                 self.log.error(NEAR_SLIT_EDGE_STANDARD_MESSAGE)
 
-        # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS
-        if extraction.extractionPath:
-            self._barycentre_science_spectrum(extraction.extractionPath, isFinal=isFinal)
-        self._write_ascii_spectrum(extraction.extractionPath, bool(filePathFluxcal))
+        # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS. THE
+        # SPECTRUM IS THE FLUX-CALIBRATED ONE WHEN THERE IS ONE (DY-2627)
+        spectrumPath = filePathFluxcal or extraction.extractionPath
+        if spectrumPath:
+            self._barycentre_science_spectrum(spectrumPath, isFinal=isFinal)
+        self._write_ascii_spectrum(spectrumPath, bool(filePathFluxcal))
         self._write_rectified_2d_products(self._merge_rectified(extraction.rectified, extraction.orderJoins))
         self._plot_merged_spectrum_qcs(
             extraction.mergedSpectrum,

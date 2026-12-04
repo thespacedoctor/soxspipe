@@ -34,6 +34,8 @@ from tests.factories.disp_tab import disp_tab_with_qcs
 from tests.factories.flux_calibration import calibrate_spectrum
 from tests.unit._plot_spies import probe_on_savefig
 
+horne_module = importlib.import_module("soxspipe.commonutils.horne_extraction")
+
 pytestmark = pytest.mark.unit
 
 # A FLAT RESPONSE THAT COVERS THE SYNTHETIC NIR ORDERS OF THE EMPTY-ORDER TEST
@@ -482,7 +484,7 @@ def test_constructor_prepares_vis_extraction_after_trace_detection(
         locationSetIndex=2,
     )
 
-    assert extractor.noddingSequence == "_A2"
+    assert extractor.noddingSequence == ""
     assert extractor.filenameTemplate == "SYNTHETIC.fits"
     assert extractor.slitHalfLength == 4
     assert extractor.orderPixelTable["order"].tolist() == [10, 10]
@@ -952,6 +954,53 @@ def test_offset_extraction_without_cumoff_y_is_suffixed_by_its_location_set(
     assert captured["locationSetIndex"] == locationSetIndex
 
 
+@pytest.mark.parametrize("recipeName", ["soxs-stare", "soxs-stare-std"])
+@pytest.mark.parametrize("cumulativeOffset", [3.0, -3.0])
+@pytest.mark.parametrize("locationSetIndex", [False, 2])
+def test_a_stare_recipe_extraction_of_a_nodding_frame_takes_no_nodding_suffix(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    recipeName: str,
+    cumulativeOffset: float,
+    locationSetIndex: object,
+) -> None:
+    """A stare spectrum is the one spectrum of its SOF, so the CUMOFF Y of a nod frame must not rename it (DY-2627)."""
+    # ACT
+    extractor, _ = _construct_extractor(
+        log,
+        monkeypatch,
+        headerOverrides={"HIERARCH ESO SEQ CUMOFF Y": cumulativeOffset},
+        recipeName=recipeName,
+        locationSetIndex=locationSetIndex,
+    )
+
+    # ASSERT
+    assert extractor.noddingSequence == ""
+
+
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
+@pytest.mark.parametrize(("cumulativeOffset", "suffix"), [(3.0, "_A"), (-3.0, "_B")])
+def test_a_nod_or_offset_recipe_extraction_keeps_its_nodding_suffix(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    recipeName: str,
+    cumulativeOffset: float,
+    suffix: str,
+) -> None:
+    """Only the stare recipes drop the suffix; each position of a nod or offset recipe keeps its own (DY-2627)."""
+    # ACT
+    extractor, _ = _construct_extractor(
+        log,
+        monkeypatch,
+        headerOverrides={"HIERARCH ESO SEQ CUMOFF Y": cumulativeOffset},
+        recipeName=recipeName,
+        locationSetIndex=1,
+    )
+
+    # ASSERT
+    assert extractor.noddingSequence == f"{suffix}1"
+
+
 def test_constructor_names_products_without_a_sof_name(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
@@ -1231,6 +1280,7 @@ def test_extract_gives_the_not_flattened_spectrum_no_resolution_or_accuracy_card
     extractor.skySubtractedFrame.header["SLIT_VIS"] = "SLIT1.0"
     calls: list[dict[str, object]] = []
     monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(horne_module, "write_ascii_spectrum", lambda *_: None)
 
     # ACT
     extractor.extract()
@@ -1289,6 +1339,7 @@ def test_extract_gives_the_not_flattened_spectrum_no_spec_sye(
     extractor.scienceHeaders = []
     calls: list[dict[str, object]] = []
     monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(horne_module, "write_ascii_spectrum", lambda *_: None)
 
     # ACT
     extractor.extract()
@@ -1382,45 +1433,53 @@ def test_extract_writes_a_real_spectrum_file_tagged_sci_slit_flux(
     assert not list(tmp_path.glob("*EXTRACTED_MERGED*"))
 
 
-def _extract_labels_for_sequence(
+@pytest.mark.parametrize(
+    ("notFlattened", "expectedAscii"),
+    [("", []), ("_NOTFLAT", ["SYNTHETIC_SPECTRUM_NOTFLAT.txt"])],
+)
+def test_extract_writes_the_ascii_spectrum_of_a_not_flattened_pass_and_leaves_the_flattened_one_to_the_recipe(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    notFlattened: str,
+    expectedAscii: list[str],
+) -> None:
+    """The flattened spectrum gets its ASCII file after flux calibration; the not-flattened one never does (DY-2627)."""
+    # ARRANGE
+    extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.productDir = str(tmp_path)
+    extractor.noddingSequence = ""
+    extractor.notFlattened = notFlattened
+    extractor.qc = qc_table()
+
+    # ACT
+    _, products, _, _, _ = extractor.extract()
+
+    # ASSERT: THE NOT-FLATTENED SPECTRUM HAS NO FITS ROW, SO IT HAS NO ASCII ROW
+    assert sorted(path.name for path in tmp_path.glob("*.txt")) == expectedAscii
+    assert "SPECTRUM_ASCII" not in products["product_label"].tolist()
+
+
+def _extract_one_nod_position(
     log: object, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, recipeName: str, cumulativeOffset: float
-) -> list[str]:
-    """Run ``extract`` for a frame with ``ESO SEQ CUMOFF Y`` and return the product labels it registers."""
-    import soxspipe.commonutils.phase3 as phase3
+) -> tuple[list[str], str]:
+    """Run ``extract`` for a frame with ``ESO SEQ CUMOFF Y``; return the product labels it registers and its path."""
     from soxspipe.commonutils.toolkit import nodding_sequence_suffix
 
     extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=product_table().iloc[0:0])
     extractor.recipeName = recipeName
     extractor.filenameTemplate = "SYNTHETIC.fits"
     extractor.productDir = str(tmp_path)
-    # THE SUFFIX THE CONSTRUCTOR BUILDS FOR A FRAME WITH A NODDING OFFSET: STARE-MODE FRAMES OF A NODDING SOF CARRY IT
+    extractor.qc = qc_table()
+    # THE SUFFIX THE CONSTRUCTOR BUILDS FOR A FRAME WITH A NODDING OFFSET
     extractor.noddingSequence = nodding_sequence_suffix(
         header={"HIERARCH ESO SEQ CUMOFF Y": cumulativeOffset}, locationSetIndex=False, recipeName=recipeName
     )
-    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: None)
 
-    _, products, _, _, _ = extractor.extract()
+    _, products, _, _, filePath = extractor.extract()
 
-    assert not list(tmp_path.glob("*.txt"))
-    return products["product_label"].tolist()
-
-
-@pytest.mark.parametrize(("cumulativeOffset", "suffix"), [(3.0, "_A"), (-3.0, "_B")])
-@pytest.mark.parametrize("recipeName", ["soxs-stare", "soxs-stare-std"])
-def test_a_stare_pass_over_nodding_frames_registers_the_merged_table_like_a_normal_stare_run(
-    log: object,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    recipeName: str,
-    cumulativeOffset: float,
-    suffix: str,
-) -> None:
-    """``nod --stare`` frames carry ``CUMOFF Y``, but the stare recipe still gets its merged-table row (DY-1361)."""
-    # ACT
-    labels = _extract_labels_for_sequence(log, monkeypatch, tmp_path, recipeName, cumulativeOffset)
-
-    # ASSERT: THE ORDERS TABLE KEEPS ITS SEQUENCE SUFFIX; THE MERGED TABLE HAS THE LABEL OF A NORMAL STARE RUN
-    assert labels == [f"EXTRACTED_ORDERS_TABLE{suffix}", "SPECTRUM_TABLE"]
+    return products["product_label"].tolist(), filePath
 
 
 @pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
@@ -1432,10 +1491,30 @@ def test_a_nod_mode_extraction_of_one_position_registers_no_merged_table(
 ) -> None:
     """The nod recipes register the stacked table themselves, so a single position adds no row (DY-1361)."""
     # ACT
-    labels = _extract_labels_for_sequence(log, monkeypatch, tmp_path, recipeName, 3.0)
+    labels, _ = _extract_one_nod_position(log, monkeypatch, tmp_path, recipeName, 3.0)
 
     # ASSERT
     assert labels == ["EXTRACTED_ORDERS_TABLE_A"]
+
+
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
+@pytest.mark.parametrize(("cumulativeOffset", "suffix"), [(3.0, "_A"), (-3.0, "_B")])
+def test_a_nod_mode_extraction_of_one_position_writes_an_ascii_spectrum_beside_its_fits_and_registers_no_row(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    recipeName: str,
+    cumulativeOffset: float,
+    suffix: str,
+) -> None:
+    """Every ``*SPECTRUM*.fits`` has a ``.txt`` of the same stem; a position registers no ASCII row (DY-2627)."""
+    # ACT
+    labels, filePath = _extract_one_nod_position(log, monkeypatch, tmp_path, recipeName, cumulativeOffset)
+
+    # ASSERT
+    assert filePath == str(tmp_path / f"SYNTHETIC_SPECTRUM{suffix}.fits")
+    assert (tmp_path / f"SYNTHETIC_SPECTRUM{suffix}.txt").is_file()
+    assert "SPECTRUM_ASCII" not in labels
 
 
 WRITE_WAVE_GRID = np.array([500.12345, 502.98765])

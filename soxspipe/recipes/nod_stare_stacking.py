@@ -14,7 +14,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from soxspipe.commonutils.on_target_frames import without_untraced_positions
-from soxspipe.commonutils.spectrum_names import SPECTRUM_TABLE_LABEL
+from soxspipe.commonutils.spectrum_ascii import write_ascii_spectrum_product
+from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL, SPECTRUM_TABLE_LABEL
 
 if TYPE_CHECKING:
     import numpy as np
@@ -364,6 +365,7 @@ class nod_stare_stacking:
             self.sofName, self.filenameTemplate, self.onTargetFrames = sofName, filenameTemplate, onTargetFrames
             self.recipeSettings, self.subtractSky = recipeSettings, subtractSky
         self._relabel_merged_table_rows_from(firstNewRow, stack.position)
+        self._write_ascii_of_merged_table_rows_from(firstNewRow, stack.position)
         return extraction
 
     def _extract_not_flattened_of_standard(self, extraction: stack_extraction) -> stack_extraction:
@@ -398,6 +400,27 @@ class nod_stare_stacking:
         """
         isMerged = (self.products["product_label"] == SPECTRUM_TABLE_LABEL) & (self.products.index >= firstRow)
         self.products.loc[isMerged, "product_label"] = f"{SPECTRUM_TABLE_LABEL}_{position}"
+
+    def _write_ascii_of_merged_table_rows_from(self, firstRow: int, position: str) -> None:
+        """*write the ASCII spectrum of every merged-table row of a nod position, and record it beside the row*
+
+        The position's spectrum is in counts and never flux calibrated, because the combined spectrum is. An ASCII row
+        is added only where the extraction registered the merged-table row, labelled with the position as that row
+        is. Updates ``self.products``.
+
+        **Key Arguments:**
+
+        - ``firstRow`` -- the position in ``self.products`` of the first row the extraction added
+        - ``position`` -- ``A`` or ``B``
+        """
+        isPosition = (self.products["product_label"] == f"{SPECTRUM_TABLE_LABEL}_{position}") & (
+            self.products.index >= firstRow
+        )
+        for spectrumPath in self.products.loc[isPosition, "file_path"].tolist():
+            self.products = write_ascii_spectrum_product(
+                spectrumPath, False, self.products, self.recipeName, self.dateObs
+            )
+            self.products.loc[self.products.index[-1], "product_label"] = f"{SPECTRUM_ASCII_LABEL}_{position}"
 
     def _reduce_nod_positions(
         self,

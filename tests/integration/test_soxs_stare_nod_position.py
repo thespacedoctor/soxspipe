@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+from astropy.table import Table
 
 from soxspipe.recipes import soxs_stare
 from soxspipe.recipes.nod_stare_stacking import position_stack, stack_extraction
@@ -170,11 +171,16 @@ def _recipe_with_merged_row(
             captured["extractor"].append(kwargs)
 
         def extract(self) -> tuple[Any, pd.DataFrame, pd.DataFrame, dict[str, int], str]:
+            # A STARE-RECIPE EXTRACTION TAKES NO NODDING SUFFIX, SO THE POSITION IS IN THE SOF NAME ALONE (DY-2627)
+            fileName = f"{captured['extractor'][-1]['sofName']}_SPECTRUM.fits"
+            filePath = tmp_path / fileName
+            Table({"WAVE": [500.0, 501.0], "FLUX_COUNTS": [1.0, 2.0]}).write(filePath)
             row = dict.fromkeys(recipe.products.columns, "x")
             row["product_label"] = MERGED_LABEL
-            row["file_name"] = f"{captured['extractor'][-1]['sofName']}_SPECTRUM_A.fits"
+            row["file_name"] = fileName
+            row["file_path"] = str(filePath)
             products = pd.concat([recipe.products, pd.DataFrame([row])], ignore_index=True)
-            return recipe.qc, products, pd.DataFrame({"WAVE": [500.0]}), {"10-11": 11}, "extracted.fits"
+            return recipe.qc, products, pd.DataFrame({"WAVE": [500.0]}), {"10-11": 11}, str(filePath)
 
     monkeypatch.setattr(import_module("soxspipe.commonutils"), "horne_extraction", Extractor)
     return recipe, captured
@@ -211,3 +217,37 @@ def test_a_product_row_of_an_earlier_step_keeps_its_label(
     # ASSERT
     labels = recipe.products["product_label"]
     assert labels[labels.str.startswith(MERGED_LABEL)].tolist() == [MERGED_LABEL, f"{MERGED_LABEL}_A"]
+
+
+def test_each_position_spectrum_gets_an_ascii_file_and_an_ascii_row_labelled_with_its_position(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, _ = _recipe_with_merged_row(log, tmp_path, monkeypatch)
+
+    # ACT
+    recipe._extract_position(_stack("A"), _tail_inputs(), False)
+    recipe._extract_position(_stack("B"), _tail_inputs(), False)
+
+    # ASSERT: THE POSITIONS DO NOT SHARE A FILE, AND EACH FITS ROW HAS ITS ASCII ROW BESIDE IT
+    stems = [f"{SOF_NAME}_{position}{MARKER}_SPECTRUM" for position in ("A", "B")]
+    assert sorted(path.name for path in tmp_path.glob("*_SPECTRUM.*")) == sorted(
+        f"{stem}.{extension}" for stem in stems for extension in ("fits", "txt")
+    )
+    ascii_rows = recipe.products[recipe.products["product_label"].str.startswith("SPECTRUM_ASCII")]
+    assert ascii_rows["product_label"].tolist() == ["SPECTRUM_ASCII_A", "SPECTRUM_ASCII_B"]
+    assert ascii_rows["file_name"].tolist() == [f"{stem}.txt" for stem in stems]
+    assert "SPECTRUM_ASCII" not in set(recipe.products["product_label"])
+
+
+def test_a_position_that_registers_no_spectrum_row_gets_no_ascii_row(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE DEFAULT DOUBLE OF THE TAIL TESTS REGISTERS NO MERGED-TABLE ROW
+    recipe, _, _ = _tail_recipe(log, tmp_path, monkeypatch)
+
+    # ACT
+    recipe._extract_position(_stack("A"), _tail_inputs(), False)
+
+    # ASSERT
+    assert not recipe.products["product_label"].str.startswith("SPECTRUM_ASCII").any()
