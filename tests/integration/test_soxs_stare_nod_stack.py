@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -20,6 +20,7 @@ from soxspipe.commonutils.slit_alignment import WHOLE_FRAME, build_two_d_map_ima
 from soxspipe.commonutils.stack_counts import CountedStack
 from soxspipe.recipes import soxs_stare
 from soxspipe.recipes.nod_stare_stacking import position_stack, reduction_inputs
+from tests.conftest import RecordingLogger
 from tests.factories import pipeline_settings, qc_table
 from tests.factories.slit_alignment import FOOTPRINT_HALF, PIXEL_ARCSEC, synthetic_alignment_map, synthetic_nod_frame
 from tests.integration.test_observing_recipe_orchestration import _empty_products
@@ -168,18 +169,106 @@ def scene(tmp_path: Path) -> Any:
     return synthetic_alignment_map(tmp_path)
 
 
-def test_each_frame_is_detrended_without_the_flat_then_the_aligned_frames_are_flat_fielded(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
-) -> None:
+class stack_run(NamedTuple):
+    """One real stack of the A and B positions, with what the recorders saw while it ran."""
+
+    recipe: soxs_stare
+    scene: Any
+    frames: list[Any]
+    stackA: position_stack
+    stackB: position_stack
+    detrends: list[dict[str, Any]]
+    stacks: list[dict[str, Any]]
+    shifts: list[dict[int, float]]
+
+
+def _run_stack(workspacePath: Path, scene: Any, *, masterFlat: Any, jitterB: float) -> stack_run:
+    """Stack the positions of the synthetic frames once, with the detrending, stacking and shifts recorded."""
+    frames = _frames(scene, jitterB=jitterB)
+    with pytest.MonkeyPatch.context() as patch:
+        recipe = _recipe(RecordingLogger(), workspacePath, patch, scene)
+        detrends = _record_detrend(recipe, patch)
+        stacks = _record_stack(recipe, patch)
+        shifts = _record_shifts(patch)
+        stackA, stackB = _stack_positions(recipe, scene, frames, masterFlat=masterFlat)
+    return stack_run(recipe, scene, frames, stackA, stackB, detrends, stacks, shifts)
+
+
+def _copy_run(run: stack_run) -> stack_run:
+    """Return ``run`` with every frame and array copied, so a test cannot change what another test reads.
+
+    A frame that appears twice in ``run``, such as a raw frame in its position's list, is copied once, so the
+    identities that the tests assert survive the copy.
+    """
+    copies: dict[int, Any] = {}
+
+    def dup(item: Any) -> Any:
+        return copies.setdefault(id(item), item.copy())
+
+    def dup_position(position: position_stack) -> position_stack:
+        return position._replace(
+            objectFrames=[dup(frame) for frame in position.objectFrames],
+            notFlattened=dup(position.notFlattened),
+            flattened=dup(position.flattened),
+            uncovered=dup(position.uncovered),
+        )
+
+    return run._replace(
+        frames=[dup(frame) for frame in run.frames],
+        stackA=dup_position(run.stackA),
+        stackB=dup_position(run.stackB),
+        detrends=[dict(call) for call in run.detrends],
+        stacks=[
+            {**call, "frames": [dup(frame) for frame in call["frames"]], "result": dup(call["result"])}
+            for call in run.stacks
+        ],
+        shifts=[dict(frameShifts) for frameShifts in run.shifts],
+    )
+
+
+@pytest.fixture(scope="module")
+def shared_scene(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    return synthetic_alignment_map(tmp_path_factory.mktemp("stack_scene"))
+
+
+@pytest.fixture(scope="module")
+def _unflattened_run(tmp_path_factory: pytest.TempPathFactory, shared_scene: Any) -> stack_run:
+    return _run_stack(tmp_path_factory.mktemp("stack_unflattened"), shared_scene, masterFlat=False, jitterB=0.0)
+
+
+@pytest.fixture(scope="module")
+def _flat_run(tmp_path_factory: pytest.TempPathFactory, shared_scene: Any) -> stack_run:
+    return _run_stack(tmp_path_factory.mktemp("stack_flat"), shared_scene, masterFlat="FLAT", jitterB=0.0)
+
+
+@pytest.fixture(scope="module")
+def _jitter_run(tmp_path_factory: pytest.TempPathFactory, shared_scene: Any) -> stack_run:
+    return _run_stack(tmp_path_factory.mktemp("stack_jitter"), shared_scene, masterFlat=False, jitterB=JITTER_ARCSEC)
+
+
+@pytest.fixture
+def unflattened_run(_unflattened_run: stack_run) -> stack_run:
+    """The stack of the frames with no flat, as a copy for one test."""
+    return _copy_run(_unflattened_run)
+
+
+@pytest.fixture
+def flat_run(_flat_run: stack_run) -> stack_run:
+    """The stack of the frames with a flat, as a copy for one test."""
+    return _copy_run(_flat_run)
+
+
+@pytest.fixture
+def jitter_run(_jitter_run: stack_run) -> stack_run:
+    """The stack of frames whose second B frame sits ``JITTER_ARCSEC`` higher, as a copy for one test."""
+    return _copy_run(_jitter_run)
+
+
+def test_each_frame_is_detrended_without_the_flat_then_the_aligned_frames_are_flat_fielded(flat_run: stack_run) -> None:
     # ARRANGE
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    detrends = _record_detrend(recipe, monkeypatch)
-    frames = _frames(scene)
+    detrends = flat_run.detrends
 
-    # ACT
-    _stack_positions(recipe, scene, frames, masterFlat="FLAT")
-
-    # ASSERT: FOUR FRAMES WITH THE BIAS AND THE SCATTERED-LIGHT TABLE AND NO FLAT, THEN FOUR WITH THE FLAT ONLY
+    # ACT / ASSERT: FOUR FRAMES WITH THE BIAS AND THE SCATTERED-LIGHT TABLE AND NO FLAT, THEN FOUR WITH THE FLAT ONLY
     assert len(detrends) == 8
     for call in detrends[:4]:
         assert (call["master_bias"], call["dark"], call["master_flat"], call["order_table"]) == (
@@ -214,34 +303,23 @@ def test_the_dark_is_what_the_nir_frames_are_detrended_with(
     assert [(call["master_bias"], call["dark"]) for call in detrends] == [(False, "DARK")] * 4
 
 
-def test_each_nod_position_stack_records_the_file_names_of_its_frames(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
-) -> None:
-    # ARRANGE
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    _record_detrend(recipe, monkeypatch)
+def test_each_nod_position_stack_records_the_file_names_of_its_frames(unflattened_run: stack_run) -> None:
+    # ARRANGE: THE FRAMES ARE READ A, B, A, B
+    stackA, stackB = unflattened_run.stackA, unflattened_run.stackB
 
-    # ACT: THE FRAMES ARE READ A, B, A, B
-    stackA, stackB = _stack_positions(recipe, scene, _frames(scene))
-
-    # ASSERT
+    # ACT / ASSERT
     assert stackA.frameNames == ("frame-0.fits", "frame-2.fits")
     assert stackB.frameNames == ("frame-1.fits", "frame-3.fits")
 
 
 def test_each_nod_position_is_stacked_on_its_own_and_the_b_object_stays_where_it_is(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
+    unflattened_run: stack_run,
 ) -> None:
     # ARRANGE
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    _record_detrend(recipe, monkeypatch)
-    stacks = _record_stack(recipe, monkeypatch)
-    frames = _frames(scene)
+    scene, frames, stacks = unflattened_run.scene, unflattened_run.frames, unflattened_run.stacks
+    stackA, stackB = unflattened_run.stackA, unflattened_run.stackB
 
-    # ACT
-    stackA, stackB = _stack_positions(recipe, scene, frames)
-
-    # ASSERT: TWO STACKS OF TWO FRAMES EACH, STACKED AS STARE FRAMES THAT KEEP THEIR MASKS
+    # ACT / ASSERT: TWO STACKS OF TWO FRAMES EACH, STACKED AS STARE FRAMES THAT KEEP THEIR MASKS
     assert [call["recipe"] for call in stacks] == ["soxs_stare", "soxs_stare"]
     assert [call["ignore_input_masks"] for call in stacks] == [False, False]
     assert [call["post_stack_clipping"] for call in stacks] == [False, False]
@@ -257,34 +335,22 @@ def test_each_nod_position_is_stacked_on_its_own_and_the_b_object_stays_where_it
         assert heightB == pytest.approx(_peak(scene, frames[1], order)[1], rel=0.1)
 
 
-def test_each_position_keeps_the_raw_frames_of_its_own_nod_position(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
-) -> None:
+def test_each_position_keeps_the_raw_frames_of_its_own_nod_position(unflattened_run: stack_run) -> None:
     # ARRANGE
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    _record_detrend(recipe, monkeypatch)
-    frames = _frames(scene)
+    frames = unflattened_run.frames
+    stackA, stackB = unflattened_run.stackA, unflattened_run.stackB
 
-    # ACT
-    stackA, stackB = _stack_positions(recipe, scene, frames)
-
-    # ASSERT
+    # ACT / ASSERT
     assert stackA.objectFrames == [frames[0], frames[2]]
     assert stackB.objectFrames == [frames[1], frames[3]]
 
 
-def test_the_frames_are_resampled_only_by_their_alignment_to_their_own_position(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
-) -> None:
+def test_the_frames_are_resampled_only_by_their_alignment_to_their_own_position(jitter_run: stack_run) -> None:
     # ARRANGE: THE SECOND B FRAME SITS 1 ARCSEC HIGHER ALONG THE SLIT
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    _record_detrend(recipe, monkeypatch)
-    shifts = _record_shifts(monkeypatch)
+    shifts = jitter_run.shifts
 
-    # ACT
-    _stack_positions(recipe, scene, _frames(scene, jitterB=JITTER_ARCSEC))
-
-    # ASSERT: EACH FRAME OF AN ALIGNED POSITION IS RESAMPLED ONCE. THE LARGEST SHIFT IS THE JITTER, NOT THE NOD THROW
+    # ACT / ASSERT: EACH FRAME OF AN ALIGNED POSITION IS RESAMPLED ONCE
+    # THE LARGEST SHIFT IS THE JITTER, NOT THE NOD THROW
     assert len(shifts) == 4
     largest = [max(abs(shift) for shift in frameShifts.values()) for frameShifts in shifts]
     assert largest[0] == pytest.approx(0.0, abs=ALIGNMENT_TOLERANCE_ARCSEC)
@@ -294,17 +360,11 @@ def test_the_frames_are_resampled_only_by_their_alignment_to_their_own_position(
     assert max(largest) < NOD_THROW / 2
 
 
-def test_a_position_with_no_jitter_has_nothing_uncovered(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
-) -> None:
+def test_a_position_with_no_jitter_has_nothing_uncovered(unflattened_run: stack_run) -> None:
     # ARRANGE
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    _record_detrend(recipe, monkeypatch)
+    scene, stackA, stackB = unflattened_run.scene, unflattened_run.stackA, unflattened_run.stackB
 
-    # ACT
-    stackA, stackB = _stack_positions(recipe, scene, _frames(scene))
-
-    # ASSERT: THE ALIGNMENT SHIFTS ARE TOO SMALL TO UNCOVER A PIXEL AWAY FROM THE SLIT ENDS
+    # ACT / ASSERT: THE ALIGNMENT SHIFTS ARE TOO SMALL TO UNCOVER A PIXEL AWAY FROM THE SLIT ENDS
     inside = _middle(scene, np.abs(scene.slit) < FOOTPRINT_HALF - EDGE_MARGIN_ARCSEC)
     assert stackA.uncovered.dtype == bool
     assert not stackA.uncovered[inside].any()
@@ -312,20 +372,16 @@ def test_a_position_with_no_jitter_has_nothing_uncovered(
 
 
 def test_the_jitter_of_one_position_leaves_the_slit_end_of_that_position_only_uncovered(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
+    jitter_run: stack_run,
 ) -> None:
     # ARRANGE: THE SECOND B FRAME IS ALIGNED BY +1 ARCSEC, SO ITS TOP ARCSEC TAKES ITS VALUE FROM OFF THE SLIT
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    _record_detrend(recipe, monkeypatch)
+    scene, stackA, stackB = jitter_run.scene, jitter_run.stackA, jitter_run.stackB
     edge = FOOTPRINT_HALF - JITTER_ARCSEC
     isUncoveredBand = _middle(scene, scene.slit > edge + EDGE_MARGIN_ARCSEC)
     isCoveredBand = _middle(scene, scene.slit < edge - EDGE_MARGIN_ARCSEC)
     assert isUncoveredBand.any() and isCoveredBand.any()
 
-    # ACT
-    stackA, stackB = _stack_positions(recipe, scene, _frames(scene, jitterB=JITTER_ARCSEC))
-
-    # ASSERT: THE A FRAMES COVER THE WHOLE SLIT, AND THE B FRAMES DO NOT
+    # ACT / ASSERT: THE A FRAMES COVER THE WHOLE SLIT, AND THE B FRAMES DO NOT
     assert stackB.uncovered[isUncoveredBand].all()
     assert not stackB.uncovered[isCoveredBand].any()
     assert not stackA.uncovered[isUncoveredBand].any()
@@ -434,35 +490,23 @@ def test_a_position_whose_alignment_leaves_no_common_slit_range_in_any_order_is_
         _stack_positions(recipe, scene, _frames(scene))
 
 
-def test_the_unflattened_stack_is_the_same_stack_when_no_flat_is_used(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
-) -> None:
+def test_the_unflattened_stack_is_the_same_stack_when_no_flat_is_used(unflattened_run: stack_run) -> None:
     # ARRANGE
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    _record_detrend(recipe, monkeypatch)
-    stacks = _record_stack(recipe, monkeypatch)
+    stacks, stackA, stackB = unflattened_run.stacks, unflattened_run.stackA, unflattened_run.stackB
 
-    # ACT
-    stackA, stackB = _stack_positions(recipe, scene, _frames(scene), masterFlat=False)
-
-    # ASSERT: ONE STACK FOR EACH POSITION
+    # ACT / ASSERT: ONE STACK FOR EACH POSITION
     assert stackA.notFlattened is stackA.flattened
     assert stackB.notFlattened is stackB.flattened
     assert len(stacks) == 2
 
 
 def test_with_a_flat_both_the_unflattened_and_the_flat_fielded_frames_of_each_position_are_stacked(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
+    flat_run: stack_run,
 ) -> None:
     # ARRANGE
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    detrends = _record_detrend(recipe, monkeypatch)
-    stacks = _record_stack(recipe, monkeypatch)
+    detrends, stacks, stackA, stackB = flat_run.detrends, flat_run.stacks, flat_run.stackA, flat_run.stackB
 
-    # ACT
-    stackA, stackB = _stack_positions(recipe, scene, _frames(scene), masterFlat="FLAT")
-
-    # ASSERT: A'S NOT-FLATTENED STACK, A'S FLAT-FIELDED STACK, THEN B'S TWO. A FLAT-FIELD IS A FLAT-ONLY DETREND
+    # ACT / ASSERT: A'S NOT-FLATTENED STACK, A'S FLAT-FIELDED STACK, THEN B'S TWO. A FLAT-FIELD IS A FLAT-ONLY DETREND
     assert len(stacks) == 4
     assert stackA.notFlattened is stacks[0]["result"]
     assert stackA.flattened is stacks[1]["result"]
@@ -472,18 +516,12 @@ def test_with_a_flat_both_the_unflattened_and_the_flat_fielded_frames_of_each_po
     assert [call["master_flat"] for call in detrends[4:]] == ["FLAT"] * 4
 
 
-def test_each_stack_header_comes_from_the_frames_of_its_position(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
-) -> None:
+def test_each_stack_header_comes_from_the_frames_of_its_position(unflattened_run: stack_run) -> None:
     # ARRANGE
-    recipe = _recipe(log, tmp_path, monkeypatch, scene)
-    _record_detrend(recipe, monkeypatch)
-    offsetKey = recipe.kw("NOD_CUMULATIVE_OFFSETY")
+    offsetKey = unflattened_run.recipe.kw("NOD_CUMULATIVE_OFFSETY")
+    stackA, stackB = unflattened_run.stackA, unflattened_run.stackB
 
-    # ACT
-    stackA, stackB = _stack_positions(recipe, scene, _frames(scene))
-
-    # ASSERT
+    # ACT / ASSERT
     assert stackA.notFlattened.header[offsetKey] == OFFSET_A
     assert stackB.notFlattened.header[offsetKey] == OFFSET_B
 
