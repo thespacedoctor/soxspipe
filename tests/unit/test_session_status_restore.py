@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from soxspipe.commonutils import session_status_restore
 from soxspipe.commonutils.session_status_restore import (
     classify_session_sofs,
     format_session_summary,
@@ -18,6 +19,7 @@ from soxspipe.commonutils.session_status_restore import (
     session_status_snapshot,
 )
 from soxspipe.commonutils.sql_identifiers import UnsafeSqlIdentifierError
+from tests.factories.sqlite_scope import sqlite3_with_connect
 
 pytestmark = pytest.mark.unit
 
@@ -410,7 +412,9 @@ def test_quick_check_failure_message_is_bounded_however_long_the_sqlite_output(t
         def close(self):
             pass
 
-    monkeypatch.setattr(sqlite3, "connect", lambda *args, **kwargs: _FakeConnection())
+    monkeypatch.setattr(
+        session_status_restore, "sqlite3", sqlite3_with_connect(lambda *args, **kwargs: _FakeConnection())
+    )
 
     # ACT
     with pytest.raises(sqlite3.DatabaseError, match="quick check") as caught:
