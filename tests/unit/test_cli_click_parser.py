@@ -211,6 +211,10 @@ REFUSED_FORMS = [
 ]
 
 
+# KEYS FOR COMMANDS ADDED AFTER THE MOVE FROM DOCOPT, WITH THEIR VALUES WHEN THE COMMAND IS NOT USED
+ADDED_AFTER_DOCOPT = {"docs": False, "<command>": []}
+
+
 def _parse(argv: list[str]) -> dict[str, object]:
     clUtils = import_module("soxspipe.cl_utils")
     return clUtils.parse_command_line(argv)
@@ -225,6 +229,8 @@ def test_the_click_parser_gives_the_same_arguments_as_docopt(argv: list[str]) ->
     parsed = _parse(argv)
 
     # ASSERT
+    addedKeys = {key: parsed.pop(key, None) for key in ADDED_AFTER_DOCOPT}
+    assert addedKeys == ADDED_AFTER_DOCOPT
     assert parsed == expected
 
 
@@ -269,10 +275,10 @@ def test_help_exits_0(argv: list[str], capsys: pytest.CaptureFixture[str]) -> No
     assert "Usage" in capsys.readouterr().out
 
 
-def test_the_top_level_help_lists_every_command_in_one_flat_list(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_all_lists_every_command(capsys: pytest.CaptureFixture[str]) -> None:
     # ACT
     with pytest.raises(SystemExit):
-        _parse(["--help"])
+        _parse(["--help-all"])
 
     # ASSERT
     helpText = capsys.readouterr().out
@@ -306,22 +312,20 @@ def test_the_top_level_help_lists_every_command_in_one_flat_list(capsys: pytest.
         "soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]",
     ],
 )
-def test_the_top_level_help_shows_every_command_form_with_its_options(
-    form: str, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_help_all_shows_every_command_form_with_its_options(form: str, capsys: pytest.CaptureFixture[str]) -> None:
     # ACT
     with pytest.raises(SystemExit):
-        _parse(["--help"])
+        _parse(["--help-all"])
 
     # ASSERT
     helpText = " ".join(capsys.readouterr().out.split())
     assert form in helpText
 
 
-def test_the_top_level_help_lists_the_options_of_reduce_all(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_all_lists_the_options_of_reduce_all(capsys: pytest.CaptureFixture[str]) -> None:
     # ACT
     with pytest.raises(SystemExit):
-        _parse(["--help"])
+        _parse(["--help-all"])
 
     # ASSERT
     helpText = " ".join(capsys.readouterr().out.split())

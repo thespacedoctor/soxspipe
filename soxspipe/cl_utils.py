@@ -243,6 +243,11 @@ def main(arguments=None):
         from soxspipe.commonutils.phase3_check import check_phase3_command
 
         sys.exit(check_phase3_command(arguments["<file>"]))
+    if arguments["docs"]:
+        # OPENING THE DOCS NEEDS NO WORKSPACE, SESSION OR SETTINGS
+        from soxspipe.cl_help import open_docs
+
+        sys.exit(open_docs(arguments["<command>"]))
     if arguments["<workspaceDirectory>"]:
         # CHANGE INTO WORKSPACE DIRECTORY
         os.chdir(arguments["<workspaceDirectory>"])
