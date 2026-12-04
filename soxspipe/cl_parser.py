@@ -4,6 +4,10 @@
 `parse_command_line` turns the command-line words into the docopt-style arguments dictionary that `cl_utils.main`
 has always used (`--settings`, `<inputFrames>`, `reduce`, ...), so the command handlers did not change when the
 command line moved from docopt to click (DY-2612).
+
+The help is tiered (DY-2613): `soxspipe --help` shows the common commands, `soxspipe --help-all` shows every command
+in groups, and each command's help has grouped options, examples and a docs link. The help content lives in
+`cl_help`.
 """
 
 from collections.abc import Callable, Sequence
@@ -17,8 +21,9 @@ from fundamentals.click_tools import (
     verbose_option,
     version_option,
 )
+from rich_click.rich_panel import RichCommandPanel, RichOptionPanel
 
-DOCS_URL = "http://soxspipe.readthedocs.org"
+from soxspipe import cl_help
 
 # THE WORDS `session` TAKES BEFORE A SESSION ID
 SESSION_LIST_WORD = "ls"
@@ -31,8 +36,31 @@ HELP_PAGE_WIDTH = 100
 # A CLICK DECORATOR THAT ADDS AN OPTION OR ARGUMENT TO A COMMAND
 Decorator = Callable[[Callable], Callable]
 
+# THE KEY IN `ctx.meta` THAT SAYS WHICH TIER OF THE TOP-LEVEL HELP IS BEING SHOWN
+HELP_TIER_KEY = "soxspipe.helpTier"
+FIRST_GLANCE_TIER = "first glance"
+HELP_ALL_TIER = "all"
 
-class ordered_group(rich_click.RichGroup):
+
+class _docs_epilog:
+    """*a mixin that ends a command's help with the link to its docs page*
+
+    The link is made each time the help is shown, so it is clickable on a terminal and a plain URL in a pipe. It
+    is added after rich-click has laid out the help, so a long URL is never wrapped. `docsPath` holds the command
+    names of the command; `_attach_help` sets it.
+    """
+
+    docsPath: tuple[str, ...] = ()
+
+    def get_help(self, ctx: click.Context) -> str:
+        return f"{super().get_help(ctx).rstrip()}\n\n {cl_help.docs_epilog(self.docsPath)}\n"
+
+
+class soxspipe_command(_docs_epilog, rich_click.RichCommand):
+    """*a leaf command whose help ends with its docs link*"""
+
+
+class ordered_group(_docs_epilog, rich_click.RichGroup):
     """*a rich-click group that lists its commands in the order they were added, and reads the command line as
     docopt did*
 
@@ -123,7 +151,8 @@ def normalise_command_line(rootGroup: click.Group, args: Sequence[str]) -> list[
     """
     args = list(args)
     allOptions = _all_options(rootGroup)
-    allLongNames = _long_names(allOptions)
+    # THE HELP OPTION IS NOT A PARAMETER, SO ADD IT BY NAME: `--help` MUST NOT BE READ AS A PREFIX OF `--help-all`
+    allLongNames = _long_names(allOptions) | {"--help"}
     valueOptions = {name for option in allOptions if not option.is_flag for name in option.opts}
 
     commandPath = []
@@ -171,7 +200,7 @@ def _leaf(name: str, helpText: str, decorators: Sequence[Decorator]) -> click.Co
     callback = _return_context
     for decorator in reversed(decorators):
         callback = decorator(callback)
-    return rich_click.command(name, help=helpText, short_help=helpText)(callback)
+    return rich_click.command(name, cls=soxspipe_command, help=helpText, short_help=helpText)(callback)
 
 
 def _workspace_argument() -> Decorator:
@@ -228,12 +257,70 @@ def _session_callback(session_words: tuple[str, ...]) -> click.Context:
     return click.get_current_context()
 
 
-@rich_click.group(
-    cls=ordered_group,
-    help=f"Documentation for soxspipe can be found here: {DOCS_URL}",
-    context_settings={"help_option_names": ["-h", "--help"]},
-)
+class root_group(ordered_group):
+    """*the top-level group: its help shows the common commands, or with `--help-all` every command in groups*"""
+
+    @property
+    def help(self) -> str:
+        return _top_level_help(_help_tier())
+
+    @help.setter
+    def help(self, value: str | None) -> None:
+        # THE TOP-LEVEL HELP IS BUILT FOR THE TIER BEING SHOWN
+        pass
+
+    @property
+    def panels(self) -> list[RichCommandPanel]:
+        if _help_tier() != HELP_ALL_TIER:
+            return []
+        return [RichCommandPanel(name, commands=list(names)) for name, names in cl_help.HELP_ALL_GROUPS.items()]
+
+    @panels.setter
+    def panels(self, value: list) -> None:
+        # THE PANELS DEPEND ON THE TIER BEING SHOWN
+        pass
+
+    def list_commands(self, ctx: click.Context | None) -> list[str]:
+        names = super().list_commands(ctx)
+        if _help_tier() == FIRST_GLANCE_TIER:
+            return [name for name in names if name in cl_help.FIRST_GLANCE_COMMANDS]
+        return names
+
+    def get_help(self, ctx: click.Context) -> str:
+        isTierSet = HELP_TIER_KEY in ctx.meta
+        ctx.meta.setdefault(HELP_TIER_KEY, FIRST_GLANCE_TIER)
+        try:
+            return super().get_help(ctx)
+        finally:
+            if not isTierSet:
+                del ctx.meta[HELP_TIER_KEY]
+
+
+def _help_tier() -> str | None:
+    """*return the tier of the top-level help being shown, or None when no help is being shown*"""
+    ctx = click.get_current_context(silent=True)
+    return ctx.meta.get(HELP_TIER_KEY) if ctx is not None else None
+
+
+def _show_every_command(ctx: click.Context, param: click.Parameter, value: bool) -> None:
+    """*the `--help-all` callback: print the help with every command, in groups, and exit*"""
+    if not value or ctx.resilient_parsing:
+        return
+    ctx.meta[HELP_TIER_KEY] = HELP_ALL_TIER
+    click.echo(ctx.get_help(), color=ctx.color)
+    ctx.exit()
+
+
+@rich_click.group(cls=root_group, context_settings={"help_option_names": ["-h", "--help"]})
 @version_option(distributionName="soxspipe")
+@click.option(
+    "--help-all",
+    is_flag=True,
+    is_eager=True,
+    expose_value=False,
+    callback=_show_every_command,
+    help="Show every command, in groups, and exit.",
+)
 def cli() -> None:
     """the soxspipe command line"""
 
@@ -303,6 +390,7 @@ reduce.add_command(
 cli.add_command(
     rich_click.command(
         "session",
+        cls=soxspipe_command,
         help=(
             "manage data-reduction sessions: `session ls` lists them, `session new [<sessionId>]` starts a new one "
             "(A-Z, a-z, 0-9 and/or _; 16 chars max), `session <sessionId>` switches to an existing one"
@@ -377,11 +465,19 @@ watch.add_command(_leaf("start", "start the watch daemon", [settings_option]))
 watch.add_command(_leaf("stop", "stop the watch daemon", [settings_option]))
 watch.add_command(_leaf("status", "print the status of the watch daemon", [settings_option]))
 
+cli.add_command(
+    _leaf(
+        "docs",
+        "open the soxspipe docs, or the docs page of a command, in the default browser",
+        [click.argument("command_words", metavar="[<command>...]", nargs=-1)],
+    )
+)
+
 
 def _argument_metavar(argument: click.Argument) -> str:
     """*return the usage text of an argument: its metavar, with `...` when it takes any number of values*"""
     metavar = argument.metavar or f"<{argument.name}>"
-    if argument.nargs == -1 and not metavar.startswith("("):
+    if argument.nargs == -1 and not metavar.startswith("(") and not metavar.endswith("..."):
         return f"{metavar}..."
     return metavar
 
@@ -440,10 +536,57 @@ def command_forms(command: click.Command | None = None, path: tuple[str, ...] = 
     return forms
 
 
-# THE TOP-LEVEL HELP LISTS EVERY COMMAND FORM, AS THE DOCOPT USAGE BLOCK DID. `\b` KEEPS THE LINE BREAKS
-cli.help = f"Documentation for soxspipe can be found here: {DOCS_URL}\n\n\b\nUsage forms:\n" + "\n".join(
-    f"  soxspipe {form}" for form in ["--version", *command_forms()]
-)
+def _top_level_help(tier: str | None) -> str:
+    """*return the top-level help text: the usage forms of the common commands, or with `--help-all` of every
+    command, then examples*"""
+    forms = ["--version", *command_forms()]
+    if tier != HELP_ALL_TIER:
+        forms = [form for form in forms if form.split()[0] in cl_help.FIRST_GLANCE_COMMANDS]
+    usageForms = "\n".join(f"  soxspipe {form}" for form in forms)
+    helpText = (
+        "soxspipe reduces raw SOXS data to calibrated spectra.\n\n"
+        f"\b\nUsage forms:\n{usageForms}\n\n{cl_help.examples_text(())}"
+    )
+    if tier == HELP_ALL_TIER:
+        return helpText
+    return (
+        f"{helpText}\n\nRun `soxspipe --help-all` to see every command, or `soxspipe <command> --help` for the help "
+        "of one command."
+    )
+
+
+def _option_panels(command: click.Command) -> list[RichOptionPanel]:
+    """*return the help groups of a leaf command: its arguments, its common options and its advanced options*"""
+    arguments = [param.name for param in command.params if isinstance(param, click.Argument)]
+    options = [param.opts[-1] for param in command.params if isinstance(param, click.Option)]
+    common = [name for name in options if name not in cl_help.ADVANCED_OPTIONS]
+    advanced = [name for name in options if name in cl_help.ADVANCED_OPTIONS]
+    panels = [RichOptionPanel("Arguments", options=arguments)] if arguments else []
+    panels.append(RichOptionPanel("Common options", options=[*common, "--help"]))
+    if advanced:
+        panels.append(RichOptionPanel("Advanced options", options=advanced))
+    return panels
+
+
+def _attach_help(command: click.Command, path: tuple[str, ...] = ()) -> None:
+    """*give every command below ``command`` its examples, its docs link and, for a leaf, its option groups*
+
+    This runs once, while the command line is built.
+    """
+    command.docsPath = path
+    if path:
+        summary = command.help
+        command.short_help = command.short_help or summary
+        command.help = f"{summary}\n\n{cl_help.examples_text(path)}"
+    if not isinstance(command, click.Group):
+        for panel in _option_panels(command):
+            command.add_panel(panel)
+        return
+    for name, subcommand in command.commands.items():
+        _attach_help(subcommand, (*path, name))
+
+
+_attach_help(cli)
 
 
 def _legacy_arguments(arguments: dict[str, object]) -> dict[str, object]:
@@ -566,7 +709,7 @@ def help_text(path: Sequence[str] = ()) -> str:
 
     result = CliRunner().invoke(
         cli,
-        [*path, "--help"],
+        [*path, "--help"] if path else ["--help-all"],
         prog_name="soxspipe",
         env={"NO_COLOR": "1", "COLUMNS": str(HELP_PAGE_WIDTH), "TERM": "dumb"},
         terminal_width=HELP_PAGE_WIDTH,

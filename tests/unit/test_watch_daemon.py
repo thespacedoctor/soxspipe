@@ -494,7 +494,7 @@ def test_the_launch_command_starts_the_cli_and_ignores_modules_in_the_workspace(
     monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))
 
     result = subprocess.run(  # noqa: S603
-        [*cl_utils.WATCH_DAEMON_COMMAND, "--help"],
+        [*cl_utils.WATCH_DAEMON_COMMAND, "--help-all"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
