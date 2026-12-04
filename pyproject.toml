@@ -25,7 +25,8 @@ dependencies = [
     'astropy==7.2.2',
     'uncompresspy==0.4.1',
     'ccdproc==2.4.2',
-    'docopt==0.6.2',
+    'click==8.5.1',
+    'rich-click==1.9.9',
     'photutils==1.13.0',
     'matplotlib',
     'numpy==2.1.0',
@@ -69,6 +70,8 @@ docs = [
 ]
 tests = [
     "diff-cover==10.5.1",
+    # THE CLI TESTS COMPARE THE CLICK PARSER WITH THE OLD DOCOPT USAGE BLOCK (DY-2612)
+    "docopt==0.6.2",
     "pytest",
     "pytest-cov",
     # PINNED BECAUSE THE REQUIRED CI JOB RUNS UNDER IT (-n auto): A FLOATING VERSION COULD

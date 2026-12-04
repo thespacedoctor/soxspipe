@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
-from docopt import docopt as parse_docopt
 
 pytestmark = pytest.mark.unit
 
@@ -117,14 +116,14 @@ def _run_cli(
     commonutilsModule = import_module("soxspipe.commonutils")
     fundamentalsModule = import_module("fundamentals")
     watchDaemonModule = import_module("soxspipe.commonutils.watch_daemon")
-    parsedArguments = parse_docopt(clUtils.__doc__, argv=argv[1:] if parseArgv is None else parseArgv)
+    parsedArguments = clUtils.parse_command_line(argv[1:] if parseArgv is None else parseArgv)
     if argumentOverrides:
         parsedArguments = {**parsedArguments, **argumentOverrides}
     parserCalls: list[dict[str, object]] = []
     CliLogger.instances = []
     logger = logger if logger is not None else CliLogger()
 
-    def fake_docopt(docString: str, **kwargs: object) -> dict[str, object]:
+    def fake_parse_command_line(argv: list[str], **kwargs: object) -> dict[str, object]:
         parserCalls.append(kwargs)
         return dict(parsedArguments)
 
@@ -155,8 +154,8 @@ def _run_cli(
     RecordingDaemon.calls = []
     RecordingDaemon.instances = []
     monkeypatch.setattr(sys, "argv", argv.copy())
-    monkeypatch.setattr(clUtils, "docopt", fake_docopt)
-    monkeypatch.setattr(clUtils, "tools", RecordingTools)
+    monkeypatch.setattr(clUtils, "parse_command_line", fake_parse_command_line)
+    monkeypatch.setattr(clUtils, "soxspipe_tools", RecordingTools)
     monkeypatch.setattr(clUtils, "times", FixedTimes)
     monkeypatch.setattr(commonutilsModule, "data_organiser", RecordingOrganiser)
     monkeypatch.setattr(fundamentalsModule, "daemonise", RecordingDaemon)
@@ -1064,10 +1063,10 @@ def _stacking_off(settings: dict[str, object]) -> dict[str, object]:
     ],
 )
 def test_usage_accepts_no_stack_on_stare_nod_offset_and_reduce(argv: list[str]) -> None:
-    """The docopt usage lets `--no-stack` through on every command that reduces stare, nod or offset data."""
+    """The command line lets `--no-stack` through on every command that reduces stare, nod or offset data."""
     clUtils = import_module("soxspipe.cl_utils")
 
-    parsed = parse_docopt(clUtils.__doc__, argv=argv[1:])
+    parsed = clUtils.parse_command_line(argv[1:])
 
     assert parsed["--no-stack"] is True
 
@@ -1087,13 +1086,13 @@ def test_usage_rejects_no_stack_on_other_commands(argv: list[str]) -> None:
     clUtils = import_module("soxspipe.cl_utils")
 
     with pytest.raises(SystemExit):
-        parse_docopt(clUtils.__doc__, argv=argv)
+        clUtils.parse_command_line(argv)
 
 
 def test_usage_leaves_no_stack_off_by_default() -> None:
     clUtils = import_module("soxspipe.cl_utils")
 
-    parsed = parse_docopt(clUtils.__doc__, argv=["stare", "frames"])
+    parsed = clUtils.parse_command_line(["stare", "frames"])
 
     assert parsed["--no-stack"] is False
 
@@ -1207,10 +1206,10 @@ def test_main_gives_the_reducer_unchanged_settings_without_no_stack(
     ],
 )
 def test_usage_accepts_stare_on_nod_and_nod_std(argv: list[str]) -> None:
-    """The docopt usage lets `--stare` through on the nodding commands, with or without `--no-stack`."""
+    """The command line lets `--stare` through on the nodding commands, with or without `--no-stack`."""
     clUtils = import_module("soxspipe.cl_utils")
 
-    parsed = parse_docopt(clUtils.__doc__, argv=argv)
+    parsed = clUtils.parse_command_line(argv)
 
     assert parsed["--stare"] is True
 
@@ -1232,13 +1231,13 @@ def test_usage_rejects_stare_on_other_commands(argv: list[str]) -> None:
     clUtils = import_module("soxspipe.cl_utils")
 
     with pytest.raises(SystemExit):
-        parse_docopt(clUtils.__doc__, argv=argv)
+        clUtils.parse_command_line(argv)
 
 
 def test_usage_leaves_stare_off_by_default() -> None:
     clUtils = import_module("soxspipe.cl_utils")
 
-    parsed = parse_docopt(clUtils.__doc__, argv=["nod", "frames"])
+    parsed = clUtils.parse_command_line(["nod", "frames"])
 
     assert parsed["--stare"] is False
 

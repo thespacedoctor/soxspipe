@@ -9,7 +9,6 @@ from importlib import import_module
 from pathlib import Path
 
 import pytest
-from docopt import docopt as parse_docopt
 
 from soxspipe.commonutils import phase3_check
 from tests.factories.phase3_products import (
@@ -128,28 +127,12 @@ def test_soxspipe_check_phase3_exits_1_when_any_of_several_files_fails(
     assert "FAIL" in output
 
 
-def test_the_usage_text_that_fundamentals_reads_has_only_names_it_can_unpack() -> None:
+def test_the_command_line_still_has_the_check_phase3_command() -> None:
     # ARRANGE
     clUtils = import_module("soxspipe.cl_utils")
 
     # ACT
-    arguments = parse_docopt(clUtils.TOOLS_DOC, argv=["prep"])
-
-    # ASSERT
-    unpackedNames = [
-        argument.replace("-", "") + "Flag" if argument[0] == "-" else argument.replace("<", "").replace(">", "")
-        for argument in arguments
-    ]
-    assert all(name.isidentifier() for name in unpackedNames)
-    assert "check-phase3" not in arguments
-
-
-def test_the_full_usage_text_still_has_the_check_phase3_command() -> None:
-    # ARRANGE
-    clUtils = import_module("soxspipe.cl_utils")
-
-    # ACT
-    arguments = parse_docopt(clUtils.__doc__, argv=["check-phase3", "a.fits", "b.fits"])
+    arguments = clUtils.parse_command_line(["check-phase3", "a.fits", "b.fits"])
 
     # ASSERT
     assert arguments["check-phase3"] is True
