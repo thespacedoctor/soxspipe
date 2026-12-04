@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import builtins
+import contextlib
 import os
+import pickle
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -280,9 +283,10 @@ def test_a_stored_template_is_private_and_leaves_no_temporary_file(tmp_path_fact
     assert sorted(path.suffix for path in folder.iterdir() if path.is_file()) == [".lock", ".pickle"]
 
 
-def test_a_failed_build_shows_its_own_error_every_time_it_is_asked_for(tmp_path_factory) -> None:
+def test_a_failed_build_shows_its_own_error_every_time_and_leaves_no_build_folder(tmp_path_factory) -> None:
     # ARRANGE
-    cache = WorkspaceTemplates(tmp_path_factory.mktemp("failed-tests"), logFactory=RecordingLogger)
+    folder = tmp_path_factory.mktemp("failed-tests")
+    cache = WorkspaceTemplates(folder, logFactory=RecordingLogger)
 
     def build(scratch, log, patch):
         raise RuntimeError("the build failed")
@@ -290,10 +294,110 @@ def test_a_failed_build_shows_its_own_error_every_time_it_is_asked_for(tmp_path_
     # ACT
     with pytest.raises(RuntimeError, match="the build failed"):
         cache.get("failing", build)
+    foldersAfterFirst = [path for path in folder.iterdir() if path.is_dir()]
 
     # ASSERT
     with pytest.raises(RuntimeError, match="the build failed"):
         cache.get("failing", build)
+    assert foldersAfterFirst == []
+    assert [path for path in folder.iterdir() if path.is_dir()] == []
+
+
+def _fail_with(errorName):
+    """Raise the built-in exception called ``errorName``: a stored template that does this when it is loaded."""
+    raise getattr(builtins, errorName)("damaged store")
+
+
+class _DamagedStore:
+    """Pickles to a store that raises the named error when it is loaded."""
+
+    def __init__(self, errorName):
+        self.errorName = errorName
+
+    def __reduce__(self):
+        return _fail_with, (self.errorName,)
+
+
+@pytest.mark.parametrize("errorName", ["ValueError", "AttributeError", "ImportError", "IndexError"])
+def test_a_stored_template_that_raises_when_it_is_loaded_is_rebuilt(tmp_path_factory, errorName) -> None:
+    # ARRANGE
+    folder = tmp_path_factory.mktemp("damaged-tests")
+    built = []
+
+    def build(scratch, log, patch):
+        built.append(scratch)
+        return _build_empty_workspace(scratch, log, patch)
+
+    WorkspaceTemplates(folder, logFactory=RecordingLogger).get("empty", build)
+    for stored in folder.glob("*.pickle"):
+        stored.write_bytes(pickle.dumps(_DamagedStore(errorName)))
+
+    # ACT
+    template = WorkspaceTemplates(folder, logFactory=RecordingLogger).get("empty", build)
+
+    # ASSERT
+    assert len(built) == 2
+    assert (template.root / "soxspipe.db").is_file()
+
+
+def test_a_failed_move_into_place_leaves_no_stored_template_and_no_temporary_file(
+    tmp_path_factory, monkeypatch
+) -> None:
+    # ARRANGE
+    folder = tmp_path_factory.mktemp("replace-tests")
+    realReplace = os.replace
+
+    def refuse_the_store(source, destination):
+        if str(destination).endswith(".pickle"):
+            raise OSError("disk full")
+        return realReplace(source, destination)
+
+    monkeypatch.setattr(os, "replace", refuse_the_store)
+
+    # ACT
+    with pytest.raises(OSError, match="disk full"):
+        WorkspaceTemplates(folder, logFactory=RecordingLogger).get("empty", _build_empty_workspace)
+
+    # ASSERT
+    assert [path.name for path in folder.iterdir() if path.is_file() and path.suffix != ".lock"] == []
+
+
+def test_a_failed_open_of_the_temporary_file_closes_its_descriptor_and_removes_it(
+    tmp_path_factory, monkeypatch
+) -> None:
+    # ARRANGE
+    folder = tmp_path_factory.mktemp("fdopen-tests")
+    descriptors = []
+
+    def refuse_to_open(descriptor, *args, **kwargs):
+        descriptors.append(descriptor)
+        raise OSError("too many open files")
+
+    monkeypatch.setattr(os, "fdopen", refuse_to_open)
+
+    # ACT
+    with pytest.raises(OSError, match="too many open files"):
+        WorkspaceTemplates(folder, logFactory=RecordingLogger).get("empty", _build_empty_workspace)
+
+    # ASSERT
+    try:
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(descriptors[0])
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(descriptors[0])
+    assert [path.name for path in folder.iterdir() if path.is_file() and path.suffix != ".lock"] == []
+
+
+def test_a_cache_folder_that_is_not_a_directory_is_refused(tmp_path_factory) -> None:
+    # ARRANGE
+    notFolder = tmp_path_factory.mktemp("file-tests") / "templates"
+    notFolder.write_text("not a folder")
+    notFolder.chmod(0o600)
+
+    # ACT
+    with pytest.raises(PermissionError, match="not a directory"):
+        WorkspaceTemplates(notFolder, logFactory=RecordingLogger).get("empty", _build_empty_workspace)
 
 
 def test_two_builders_that_share_a_key_do_not_share_a_template(tmp_path_factory) -> None:

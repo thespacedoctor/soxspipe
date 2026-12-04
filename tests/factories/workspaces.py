@@ -248,6 +248,8 @@ def _refuse_unsafe_folder(folder: Path) -> None:
     info = folder.lstat()
     if stat.S_ISLNK(info.st_mode):
         raise PermissionError(f"the template folder `{folder}` is a symlink")
+    if not stat.S_ISDIR(info.st_mode):
+        raise PermissionError(f"the template folder `{folder}` is not a directory")
     if info.st_uid != os.geteuid():
         raise PermissionError(f"the template folder `{folder}` is not owned by the current user")
     if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
@@ -258,7 +260,13 @@ def _write_atomically(path: Path, content: bytes) -> None:
     """Write ``content`` to ``path`` so that a reader sees all of it or none, in a file only the user can read."""
     descriptor, temporaryName = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.")
     try:
-        with os.fdopen(descriptor, "wb") as handle:
+        try:
+            handle = os.fdopen(descriptor, "wb")
+        except BaseException:
+            # THE DESCRIPTOR IS OURS UNTIL A FILE OBJECT TAKES IT OVER
+            os.close(descriptor)
+            raise
+        with handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
@@ -308,11 +316,22 @@ class WorkspaceTemplates:
         try:
             # WRITTEN BY THIS RUN, INTO ITS OWN PRIVATE FOLDER, WHICH `_refuse_unsafe_folder` HAS CHECKED
             return pickle.loads(frozenPath.read_bytes())  # noqa: S301
-        except (FileNotFoundError, EOFError, pickle.UnpicklingError):
+        except (
+            FileNotFoundError,
+            EOFError,
+            pickle.UnpicklingError,
+            ValueError,
+            AttributeError,
+            ImportError,
+            IndexError,
+        ):
             return None
 
     def _build(self, name: str, build: Callable[[Path, Any, Any], data_organiser]) -> WorkspaceTemplate:
-        """Build and freeze one template in a new private folder, which is removed again when the build fails."""
+        """Build and freeze one template in a new private folder, which is removed again when the build fails.
+
+        A failure to remove the folder is ignored, so that the error of the build stays the one that is raised.
+        """
         scratch = Path(tempfile.mkdtemp(dir=self._baseDir, prefix=f"{name}-"))
         try:
             with pytest.MonkeyPatch.context() as patch:
