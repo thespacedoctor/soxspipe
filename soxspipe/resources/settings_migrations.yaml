@@ -111,6 +111,14 @@ soxs:
     old: 1
     new: 0.1
     ticket: DY-2609
+  - path: soxs-join/scale-windows-nm
+    old: [[795, 810], [835, 850]]
+    new: [[806, 810], [836, 846]]
+    ticket: DY-2379
+  - path: soxs-join/scale-windows-nm
+    old: [[806, 810], [836, 846]]
+    new: [[836, 846]]
+    ticket: DY-2608
 
 xsh: []
 

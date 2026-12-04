@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ def test_the_shipped_soxs_defaults_give_the_cut_the_windows_and_the_limits_of_th
 
     # ASSERT
     assert join.joinWavelengthNm == 844.78
-    assert join.scaleWindowsNm == ((806.0, 810.0), (836.0, 846.0))
+    assert join.scaleWindowsNm == ((836.0, 846.0),)
     assert join.acceptableScaleRange == (0.7, 1.3)
 
 
@@ -60,6 +61,37 @@ def test_the_scale_windows_lie_outside_the_shipped_telluric_regions() -> None:
 
     # ASSERT
     assert overlaps == []
+
+
+def test_the_shipped_scale_window_holds_the_cut_and_avoids_nir_order_24() -> None:
+    # ARRANGE: THE NIR RESPONSE FIT EXTRAPOLATES OVER NIR ORDER 24 BELOW 828.5 NM, SO THE SCALE IS MEASURED ABOVE IT,
+    # NEXT TO THE CUT WHERE THE JOINED SPECTRUM TAKES ITS NIR FLUX (DY-2604, DY-2608)
+    join = read_join_settings(_shipped())
+
+    # ACT
+    (lower, upper), *others = join.scaleWindowsNm
+
+    # ASSERT
+    assert others == []
+    assert lower > 828.5
+    assert lower < join.joinWavelengthNm < upper
+
+
+def test_the_shipped_scale_window_gives_each_arm_grid_the_fewest_bins_many_times_over() -> None:
+    # ARRANGE: THE SOXS ARM GRIDS ARE LOG-LAMBDA, WITH STEPS OF 17.83 KM/S (UV-VIS) AND 13.16 KM/S (NIR)
+    join = read_join_settings(_shipped())
+    speedOfLightKms = 299792.458
+
+    # ACT
+    binsPerArm = {
+        arm: sum(math.log(upper / lower) * speedOfLightKms / stepKms for lower, upper in join.scaleWindowsNm)
+        for arm, stepKms in (("VIS", 17.83), ("NIR", 13.16))
+    }
+
+    # ASSERT: ABOUT 200 UV-VIS AND 271 NIR BINS, SO HALF THE BINS CAN BE MASKED OR CLIPPED AND THE JOIN STILL WORKS
+    assert binsPerArm["VIS"] == pytest.approx(199.9, abs=0.5)
+    assert binsPerArm["NIR"] == pytest.approx(270.9, abs=0.5)
+    assert min(binsPerArm.values()) > 10 * join.minBins
 
 
 def test_x_shooter_default_settings_carry_no_join_block() -> None:

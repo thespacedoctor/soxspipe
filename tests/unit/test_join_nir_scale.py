@@ -74,6 +74,21 @@ def test_flux_outside_the_windows_does_not_change_the_scale(joinSettings) -> Non
     assert scale.value == pytest.approx(2.0)
 
 
+def test_one_window_measures_the_scale_over_that_window_only(joinSettings) -> None:
+    # ARRANGE: THE RATIO IS 2 IN 836-846 NM AND 4 ELSEWHERE IN THE OVERLAP
+    oneWindow = replace(joinSettings, scaleWindowsNm=((836.0, 846.0),))
+    vis = _vis(100.0)
+    nir = _nir(lambda wave: np.where((wave >= 836) & (wave <= 846), 50.0, 25.0))
+
+    # ACT
+    scale = _scale(vis, nir, oneWindow)
+
+    # ASSERT
+    assert scale.value == pytest.approx(2.0)
+    assert scale.visBinCount == int(_in_windows(vis, oneWindow.scaleWindowsNm).sum())
+    assert scale.nirBinCount == int(_in_windows(nir, oneWindow.scaleWindowsNm).sum())
+
+
 @pytest.mark.parametrize("bit", [QUAL_NO_DATA, QUAL_MASKED_PIXEL, QUAL_SLIT_EDGE, STACK_REJECTED])
 def test_a_bin_with_any_qual_bit_is_left_out_of_the_scale(joinSettings, bit: int) -> None:
     # ARRANGE: HALF THE UV-VIS BINS IN THE WINDOWS CARRY THE BIT AND A FLUX OF 0 (BIT 1 IS FLUX 0) OR 1000
@@ -181,7 +196,8 @@ def test_the_scale_error_propagates_the_mad_standard_error_of_each_median(joinSe
     vis.loc[inWindows, "FLUX"] = 100.0 + np.where(np.arange(inWindows.size) % 2 == 0, -1.0, 1.0)
     values = vis["FLUX"].to_numpy()[inWindows]
     median = np.median(values)
-    standardError = 1.4826 * np.median(np.abs(values - median)) / np.sqrt(values.size)
+    # 1 / PHI^-1(3/4), THE MAD-TO-SIGMA FACTOR OF A NORMAL DISTRIBUTION TO DOUBLE PRECISION
+    standardError = 1.482602218505602 * np.median(np.abs(values - median)) / np.sqrt(values.size)
 
     # ACT
     scale = _scale(vis, nir, joinSettings)
