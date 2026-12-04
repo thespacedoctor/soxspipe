@@ -108,7 +108,10 @@ def _filters(**filters: str) -> tuple[tuple[str, str], ...]:
 def test_calibrate_frame_set_bias_corrects_each_soxs_lamp_collection(
     log: object,
 ) -> None:
-    """D, Q, and dome flats retain their collection and normalized filenames."""
+    """D, Q, and dome flats are each bias-subtracted by `detrend` and keep their normalized filenames.
+
+    The plain-flat lookup is still issued, though a SOXS VIS set has no plain flats.
+    """
     recipe = _recipe(log)
     recipe.inst = "SOXS"
     recipe.detectorParams = {}
