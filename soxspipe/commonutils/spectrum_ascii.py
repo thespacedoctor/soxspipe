@@ -97,6 +97,7 @@ def write_ascii_spectrum_product(
     productsTable: pd.DataFrame,
     recipeName: str,
     obsDateUtc: str,
+    productLabel: str = SPECTRUM_ASCII_LABEL,
 ) -> pd.DataFrame:
     """*write the ASCII spectrum of a pass once and record it as a product*
 
@@ -107,10 +108,11 @@ def write_ascii_spectrum_product(
     - ``productsTable`` -- the products table to add the ASCII file to. It is not changed
     - ``recipeName`` -- the recipe name to record against the product
     - ``obsDateUtc`` -- the observation date (UTC) to record against the product
+    - ``productLabel`` -- the product label of the row. Default ``SPECTRUM_ASCII``
 
     **Return:**
 
-    - ``productsTable`` -- a new products table with the ``SPECTRUM_ASCII`` row added
+    - ``productsTable`` -- a new products table with the ASCII row added
     """
     from soxspipe.commonutils.toolkit import append_product, utcnow_string
 
@@ -119,7 +121,7 @@ def write_ascii_spectrum_product(
     return append_product(
         productsTable,
         recipeName=recipeName,
-        productLabel=SPECTRUM_ASCII_LABEL,
+        productLabel=productLabel,
         fileName=os.path.basename(asciiPath),
         filePath=asciiPath,
         productDesc=FLUXCAL_DESCRIPTION if isFluxCalibrated else COUNTS_DESCRIPTION,

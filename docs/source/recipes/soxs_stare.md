@@ -44,6 +44,14 @@ A stare SOF holds all the frames of one observation block (OB) and arm that shar
 
 The recipe also reduces the frames of a nodding SOF, when you use the `--stare` option of `soxspipe nod` and `nod_std` or the `reduce-as-stare` setting. The recipe then reads the frames with the technique `ECHELLE,SLIT,NODDING`, aligns the A frames to each other and the B frames to each other along the slit, stacks the A frames and the B frames apart, extracts each stack, combines the two extractions, needs a master dark on the NIR arm, and marks its products with `_STAREMODE`. See [Reduce the frames in stare mode](soxs_nod.md#reduce-the-frames-in-stare-mode---stare) in the `soxs_nod` page.
 
+### Flux calibration and the ASCII files
+
+The recipe flux-calibrates a science spectrum when a response curve is available. This rule applies to every science spectrum, including a nodding object that the recipe reduces in stare mode. The response curve does not need to come from the same observing mode as the science object. A response curve from a stare, nod, or offset standard star calibrates any science spectrum, and the data organiser matches the nearest wide-slit response curve of the three.
+
+The recipe writes one spectrum file for each SOF, `<sof name>_SPECTRUM.fits`. The extraction writes the spectrum in counts. Flux calibration then replaces the file with the calibrated spectrum, so the file name is the same. A nodding frame has a nod offset in its header (`ESO SEQ CUMOFF Y`), but the stare recipe does not add `_A` or `_B` to the name of its spectrum. The barycentric correction, the ASCII file, and the `SPECTRUM_TABLE` row of the products table all use this file.
+
+Each `*SPECTRUM*.fits` file has a `.txt` file of the same name beside it. This includes the not-flattened spectrum of a standard star (`<sof name>_SPECTRUM_NOTFLAT.fits`), and the spectrum of each nod position (`<sof name>_A_STAREMODE_SPECTRUM.fits` and `<sof name>_B_STAREMODE_SPECTRUM.fits`). The ASCII file holds the calibrated spectrum when the spectrum is calibrated. The products table has a `SPECTRUM_ASCII` row for each `SPECTRUM_TABLE` row. The not-flattened spectrum of a stare standard star, which the Horne extraction writes, has no row in the products table, so it has no ASCII row. The stacked not-flattened spectrum of a nodding standard star has a `SPECTRUM_TABLE` row and a `SPECTRUM_ASCII` row, as in the nod mode. The spectrum of each nod position has a `SPECTRUM_TABLE_A` or `SPECTRUM_TABLE_B` row and a `SPECTRUM_ASCII_A` or `SPECTRUM_ASCII_B` row.
+
 ### Extract each frame with `--no-stack`
 
 The `--no-stack` option sets `stack_before_extraction` to `False` for one run. It does not change your settings file. It works on `soxspipe reduce all`, `soxspipe reduce sof`, `soxspipe stare` and `soxspipe stare_std`. It has no short form.

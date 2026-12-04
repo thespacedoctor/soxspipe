@@ -14,7 +14,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from soxspipe.commonutils.on_target_frames import without_untraced_positions
-from soxspipe.commonutils.spectrum_names import SPECTRUM_TABLE_LABEL
+from soxspipe.commonutils.spectrum_ascii import write_ascii_spectrum_product
+from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL, SPECTRUM_TABLE_LABEL
 
 if TYPE_CHECKING:
     import numpy as np
@@ -324,8 +325,9 @@ class nod_stare_stacking:
         The SOF name carries the position (``<SOF>_A``) while the position is reduced, so the sky products, the sky QC
         plots and the extraction products of the A and B stacks do not overwrite each other. The sky fallback edits the
         recipe settings in place, so the position runs on a copy. The SOF name, filename template, recipe settings and
-        sky flag are restored afterwards, whatever happens. The Horne extraction registers a merged-table product row
-        that the combined spectrum registers again, so the position's own row is labelled with the position.
+        sky flag are restored afterwards, whatever happens. The Horne extraction registers product rows that the A and
+        the B extraction register again, and the combined spectrum registers the merged table again, so every row the
+        position adds is labelled with the position.
 
         **Key Arguments:**
 
@@ -363,7 +365,8 @@ class nod_stare_stacking:
         finally:
             self.sofName, self.filenameTemplate, self.onTargetFrames = sofName, filenameTemplate, onTargetFrames
             self.recipeSettings, self.subtractSky = recipeSettings, subtractSky
-        self._relabel_merged_table_rows_from(firstNewRow, stack.position)
+        self._relabel_rows_from(firstNewRow, stack.position)
+        self._write_ascii_of_merged_table_rows_from(firstNewRow, stack.position)
         return extraction
 
     def _extract_not_flattened_of_standard(self, extraction: stack_extraction) -> stack_extraction:
@@ -386,18 +389,45 @@ class nod_stare_stacking:
         notFlatPath, notFlatSpectrum = self._extract_not_flattened(*extraction.responseInputs)
         return extraction._replace(responseInputs=None, notFlatPath=notFlatPath, notFlatSpectrum=notFlatSpectrum)
 
-    def _relabel_merged_table_rows_from(self, firstRow: int, position: str) -> None:
-        """*relabel every merged-table product row from ``firstRow`` on with a nod position*
+    def _relabel_rows_from(self, firstRow: int, position: str) -> None:
+        """*relabel every product row from ``firstRow`` on with a nod position*
 
-        Updates ``self.products``.
+        The A and the B extraction register the same labels, so the position goes on each one. The label of the
+        combined spectrum stays free for the final product. Updates ``self.products``.
 
         **Key Arguments:**
 
         - ``firstRow`` -- the position in ``self.products`` of the first row the extraction added
         - ``position`` -- ``A`` or ``B``
         """
-        isMerged = (self.products["product_label"] == SPECTRUM_TABLE_LABEL) & (self.products.index >= firstRow)
-        self.products.loc[isMerged, "product_label"] = f"{SPECTRUM_TABLE_LABEL}_{position}"
+        isNew = self.products.index >= firstRow
+        labels = self.products["product_label"].where(~isNew, self.products["product_label"] + f"_{position}")
+        self.products = self.products.assign(product_label=labels)
+
+    def _write_ascii_of_merged_table_rows_from(self, firstRow: int, position: str) -> None:
+        """*write the ASCII spectrum of every merged-table row of a nod position, and record it beside the row*
+
+        The position's spectrum is in counts and never flux calibrated, because the combined spectrum is. An ASCII row
+        is added only where the extraction registered the merged-table row, labelled with the position as that row
+        is. Updates ``self.products``.
+
+        **Key Arguments:**
+
+        - ``firstRow`` -- the position in ``self.products`` of the first row the extraction added
+        - ``position`` -- ``A`` or ``B``
+        """
+        isPosition = (self.products["product_label"] == f"{SPECTRUM_TABLE_LABEL}_{position}") & (
+            self.products.index >= firstRow
+        )
+        for spectrumPath in self.products.loc[isPosition, "file_path"].tolist():
+            self.products = write_ascii_spectrum_product(
+                spectrumPath,
+                False,
+                self.products,
+                self.recipeName,
+                self.dateObs,
+                productLabel=f"{SPECTRUM_ASCII_LABEL}_{position}",
+            )
 
     def _reduce_nod_positions(
         self,

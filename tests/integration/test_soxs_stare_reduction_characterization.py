@@ -1029,8 +1029,8 @@ def test_the_ascii_spectrum_is_written_once_from_the_fluxcal_table_when_a_respon
     # ACT
     recipe.produce_product()
 
-    # ASSERT
-    assert captured["ascii"] == [{"spectrum": str(tmp_path / "extracted.fits"), "isFluxCalibrated": True}]
+    # ASSERT: THE FILE IS THE FLUX-CALIBRATED SPECTRUM THE FLUX CALIBRATION REPORTED (DY-2627)
+    assert captured["ascii"] == [{"spectrum": "fluxcal.fits", "isFluxCalibrated": True}]
 
 
 def test_the_ascii_spectrum_falls_back_to_the_merged_table_without_a_response(

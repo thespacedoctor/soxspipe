@@ -40,6 +40,7 @@ from .sky_shift_error import (
     sky_shift_error_qc_name,
     uncertainty_of_untuned_order_nm,
 )
+from .spectrum_ascii import ascii_spectrum_path, write_ascii_spectrum
 from .spectrum_columns import ERR_COUNTS_COLUMN, is_soxs_instrument
 from .spectrum_names import SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
 from .wavelength_keywords import with_merged_spectrum_cards
@@ -434,9 +435,15 @@ class horne_extraction(base_util):
             )
         self.notFlattened = "_NOTFLAT" if notFlattened else ""
 
-        # DETECTING SEQUENCE AUTOMATICALLY
-        self.noddingSequence = nodding_sequence_suffix(
-            header=skySubtractedFrame.header, locationSetIndex=locationSetIndex, recipeName=recipeName
+        # DETECTING SEQUENCE AUTOMATICALLY. A STARE RECIPE MAKES ONE SPECTRUM OF ITS SOF, WHATEVER THE NODDING OFFSET OF
+        # THE FRAMES, SO ITS FILE IS THE ONE FLUX CALIBRATION REPLACES (DY-2627). THE NOD POSITIONS OF A STARE-MODE
+        # REDUCTION ARE TOLD APART BY THE SOF NAME THEY ARE GIVEN
+        self.noddingSequence = (
+            ""
+            if self._is_stare_recipe()
+            else nodding_sequence_suffix(
+                header=skySubtractedFrame.header, locationSetIndex=locationSetIndex, recipeName=recipeName
+            )
         )
 
         # COLLECT SETTINGS FROM SETTINGS FILE
@@ -957,10 +964,13 @@ class horne_extraction(base_util):
                 extname="SPECTRUM",
             )
 
-            # THE ASCII SPECTRUM IS WRITTEN BY THE RECIPE AFTER FLUX CALIBRATION (SEE spectrum_ascii). THE MERGED-TABLE
-            # ROW IS REGISTERED FOR THE FLATTENED PASS OF A STARE RUN, WHATEVER THE FRAMES' NODDING OFFSET. A NOD OR
-            # OFFSET RECIPE REGISTERS NO ROW FOR A SINGLE POSITION: IT REGISTERS THE STACKED ONE ITSELF
-            isNodPosition = bool(self.noddingSequence) and not self._is_stare_recipe()
+            # THE ASCII FILE OF THE FLATTENED PASS OF A STARE RUN IS WRITTEN AFTER FLUX CALIBRATION, BY THE RECIPE (SEE
+            # spectrum_ascii). A NOT-FLATTENED SPECTRUM AND THE SPECTRUM OF ONE NOD OR OFFSET POSITION ARE NEVER FLUX
+            # CALIBRATED, SO THEY GET THEIR ASCII FILE NOW. A NOD OR OFFSET RECIPE REGISTERS NO ROW FOR A SINGLE
+            # POSITION: IT REGISTERS THE STACKED ONE ITSELF, AND A NOT-FLATTENED SPECTRUM HAS NO ROW EITHER
+            isNodPosition = bool(self.noddingSequence)
+            if isNodPosition or self.notFlattened:
+                write_ascii_spectrum(filePath, ascii_spectrum_path(filePath))
             if not isNodPosition and not self.notFlattened:
                 self.products = pd.concat(
                     [

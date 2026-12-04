@@ -63,9 +63,9 @@ You can reduce the frames of a nodding SOF in stare mode (the `--stare` option, 
 | Rectified 2D spectrum | `<SOF>_2D.fits` | `<SOF>_STAREMODE_2D.fits` |
 | Product of one frame (`--no-stack`) | - | `<SOF>_F<N>_STAREMODE_SPECTRUM.fits` |
 | Sky-subtracted frame of one nod position | - | `<SOF>_A_STAREMODE_SKYSUB.fits` and `<SOF>_B_STAREMODE_SKYSUB.fits` |
-| Extraction of one nod position | - | `<SOF>_A_STAREMODE_SPECTRUM_A.fits` and `<SOF>_B_STAREMODE_SPECTRUM_B.fits` |
+| Extraction of one nod position | - | `<SOF>_A_STAREMODE_SPECTRUM.fits` and `<SOF>_B_STAREMODE_SPECTRUM.fits` |
 
-The recipe stacks the A frames and the B frames apart, so the sky products and the extraction of each nod position carry the position before the marker. The combined spectrum has no position in its name. In `--no-stack` mode, the frame number comes before the marker. The names of the SOF in the database, in the QC metrics and in the status of the SOF do not carry the marker. The data organiser does not predict the stare-mode products, so a later SOF never uses them.
+The recipe stacks the A frames and the B frames apart, so the sky products and the extraction of each nod position carry the position before the marker. The combined spectrum has no position in its name. The stare recipe adds no `_A` or `_B` to the name of a spectrum, even when the frames have a nod offset. Each `*SPECTRUM*.fits` file has a `.txt` file of the same name beside it. In `--no-stack` mode, the frame number comes before the marker. The names of the SOF in the database, in the QC metrics and in the status of the SOF do not carry the marker. The data organiser names the stare-mode products of a SOF when the `reduce-as-stare` setting is on, so a later SOF can use them. It does not know the `--stare` option of one run, so it does not predict that run.
 
 
 ## Rectified 2D spectrum
