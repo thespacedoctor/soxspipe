@@ -33,7 +33,7 @@ HELP_ALL_GROUPS = {
     "Workspace": ("prep", "session", "list"),
     "Reduction": ("reduce", "watch"),
     "Single recipes": RECIPE_COMMANDS,
-    "Tools": ("raw", "check-phase3", "docs"),
+    "Tools": ("raw", "check-phase3", "docs", "completion"),
 }
 
 # OPTIONS THAT SIT IN THE "Advanced options" GROUP OF A COMMAND'S HELP; EVERY OTHER OPTION IS COMMON
@@ -71,6 +71,7 @@ DOCS_PAGES = {
     "watch stop": _WATCH_PAGE,
     "watch status": _WATCH_PAGE,
     "docs": _USAGE_PAGE,
+    "completion": "user_manual/installation",
 }
 
 SOF_EXAMPLE = "20260128T075112_NIR_3_STARE-OBJ_SLIT1_0_600_0S_SOXS_PAQS135626+042348.sof"
@@ -102,6 +103,7 @@ EXAMPLES = {
     "watch stop": ("soxspipe watch stop",),
     "watch status": ("soxspipe watch status",),
     "docs": ("soxspipe docs", "soxspipe docs reduce all"),
+    "completion": ("soxspipe completion bash", "soxspipe completion zsh", "soxspipe completion fish"),
 }
 
 

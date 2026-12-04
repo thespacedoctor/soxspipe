@@ -184,9 +184,6 @@ def _run_cli(
         "watch_daemon_status",
         lambda daemon: RecordingDaemon.calls.append(("status", None)),
     )
-    monkeypatch.setattr(clUtils.readline, "set_completer_delims", lambda value: None)
-    monkeypatch.setattr(clUtils.readline, "parse_and_bind", lambda value: None)
-    monkeypatch.setattr(clUtils.readline, "set_completer", lambda value: None)
     monkeypatch.setattr(
         clUtils.pickle,
         "dump",
@@ -211,16 +208,11 @@ def _run_cli(
     return logger, parserCalls
 
 
-def test_tab_complete_returns_matching_path_then_sentinel(
-    tmp_path: Path,
-) -> None:
-    """Expose filesystem completions followed by the readline sentinel."""
+def test_the_readline_tab_completer_is_gone() -> None:
+    """No prompt reads input, and shell completion covers the command line, so the readline helper went (DY-2614)."""
     clUtils = import_module("soxspipe.cl_utils")
-    prefix = tmp_path / "calibration"
-    (tmp_path / "calibration-file.fits").touch()
 
-    assert clUtils.tab_complete(str(prefix), 0) == str(tmp_path / "calibration-file.fits")
-    assert clUtils.tab_complete(str(prefix), 1) is None
+    assert not hasattr(clUtils, "tab_complete")
 
 
 @pytest.mark.parametrize(

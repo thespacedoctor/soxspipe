@@ -37,6 +37,7 @@
    soxspipe join <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
    soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]
    soxspipe docs [<command>...]...
+   soxspipe completion <shell>
 
 
  Examples:
@@ -76,6 +77,7 @@
 │ raw            export raw frames                                                                 │
 │ check-phase3   check ESO Phase 3 products against the standard; exits 1 if any file fails        │
 │ docs           open the soxspipe docs, or the docs page of a command, in the default browser     │
+│ completion     print the shell completion script (bash, zsh or fish)                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
  Docs: https://soxspipe.readthedocs.io/en/main/
@@ -657,4 +659,21 @@
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
  Docs: https://soxspipe.readthedocs.io/en/main/usage.html
+
+ Usage: soxspipe completion [OPTIONS] {bash|zsh|fish}
+
+ print the shell completion script (bash, zsh or fish)
+ Examples:
+ soxspipe completion bash
+ soxspipe completion zsh
+ soxspipe completion fish
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *  SHELL  {bash|zsh|fish}  [required]                                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Common options ─────────────────────────────────────────────────────────────────────────────────╮
+│ --help  -h  Show this message and exit.                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ Docs: https://soxspipe.readthedocs.io/en/main/user_manual/installation.html
 ```
