@@ -1031,6 +1031,7 @@ This is only a summary of some of the updates included in this release:
 * **FEATURE:** added function in toolkit to unpack an order table into lists of coordinates, one list per order.
 * **FEATURE:** added image slice tool to toolkit
 * **ENHANCEMENT** Added a `-o <outputDirectory>` switch to the command-line to optionally override the 'intermediate-data-root' setting in the settings file.
+* **ENHANCEMENT**: the CI `tests` job timeout is 40 min, up from 30, until the faster data organiser tests of DY-2632 are measured (DY-2631).
 * **ENHANCEMENT:** added a fraction of a second tolerance when matching exptimes between darks and science/calibration frames 
 * **ENHANCEMENT:** y limits now added to the order table to show limits of order locations on detector
 * **REFACTOR:** Change the "SOXSPIPE PRE" date stamp keyword to "SXSPRE" to future-proof for phase III (8 character keyword limit)
