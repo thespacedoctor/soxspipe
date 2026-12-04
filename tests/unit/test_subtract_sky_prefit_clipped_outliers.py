@@ -244,10 +244,10 @@ def test_nothing_is_tested_without_aggressive_object_masking(log: Any) -> None:
     assert not fitted[0]["flagged_prefit_clipped_high"].any()
 
 
-def test_current_rule_tests_nothing_when_aggressive_masking_finds_no_object_range(log: Any) -> None:
-    """The current rule: an undetected faint object may sit anywhere, so with no object range nothing is tested.
+def test_nothing_is_tested_when_aggressive_masking_finds_no_object_range(log: Any) -> None:
+    """An undetected faint object may sit anywhere, so with no object range nothing is tested.
 
-    This pins today's behaviour, not a ruling that it must stay: the rays here go unmasked.
+    Dave ruled this on 2026-12-04 (DY-2622): the rays here go unmasked rather than risk masking a faint object.
     """
     # ARRANGE
     order, rays = _order_with_cosmic_rays(objectAmplitude=0.0)
