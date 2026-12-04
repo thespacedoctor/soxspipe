@@ -347,6 +347,8 @@ soxs-stare-std:
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS, SO THE WINGS OF A TRACK ARE MASKED WITH ITS CORE (DY-2601). 0 SWITCHES IT OFF
+        lacosmic-grow-pixels: 1
         # A FLUX STANDARD FAILS WHEN ITS OBJECT HOLDS HALF ITS PEAK WITHIN THIS MANY ARCSEC OF A USABLE SLIT END (DY-2509). THE SLIT IMAGE MOVES WITH THE ROTATOR, SO THE ROTATOR-0 SLIT ENDS ARE NOT EXACT. THE LARGEST MEASURED MOVE IS 1.1 ARCSEC. null SWITCHES THE CHECK OFF
         slit-end-margin-arcsec: 1.2
         # THE LENGTH OF THE 'SLIT' USED TO COLLECT OBJECT FLUX (IN PIXELS)
@@ -470,6 +472,8 @@ soxs-stare-std:
             clip-sigma: 3.0
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS (DY-2601). 0 IN NIR: THE HITS INCLUDE BRIGHT OH LINE CORES, AND GROWING THEM SHIFTS THE SKY MODEL
+        lacosmic-grow-pixels: 0
         # THE LENGTH OF THE 'SLIT' USED TO COLLECT OBJECT FLUX (IN PIXELS)
         horne-extraction-slit-length: 15
         # DEGREE OF THE POLYNOMIAL USED TO FIT THE DISPERSION-DIRECTION PROFILES OF THE OBJECT
@@ -599,6 +603,8 @@ soxs-stare:
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS, SO THE WINGS OF A TRACK ARE MASKED WITH ITS CORE (DY-2601). 0 SWITCHES IT OFF
+        lacosmic-grow-pixels: 1
         # THE LENGTH OF THE 'SLIT' USED TO COLLECT OBJECT FLUX (IN PIXELS)
         horne-extraction-slit-length: 15
         # DEGREE OF THE POLYNOMIAL USED TO FIT THE DISPERSION-DIRECTION PROFILES OF THE OBJECT
@@ -732,6 +738,8 @@ soxs-stare:
             clip-sigma: 3.0
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS (DY-2601). 0 IN NIR: THE HITS INCLUDE BRIGHT OH LINE CORES, AND GROWING THEM SHIFTS THE SKY MODEL
+        lacosmic-grow-pixels: 0
         # THE LENGTH OF THE 'SLIT' USED TO COLLECT OBJECT FLUX (IN PIXELS)
         horne-extraction-slit-length: 15
         # DEGREE OF THE POLYNOMIAL USED TO FIT THE DISPERSION-DIRECTION PROFILES OF THE OBJECT
@@ -882,6 +890,8 @@ soxs-nod-std:
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS, SO THE WINGS OF A TRACK ARE MASKED WITH ITS CORE (DY-2601). 0 SWITCHES IT OFF
+        lacosmic-grow-pixels: 1
         # A FLUX STANDARD FAILS WHEN ITS OBJECT HOLDS HALF ITS PEAK WITHIN THIS MANY ARCSEC OF A USABLE SLIT END (DY-2509). THE SLIT IMAGE MOVES WITH THE ROTATOR, SO THE ROTATOR-0 SLIT ENDS ARE NOT EXACT. THE LARGEST MEASURED MOVE IS 1.1 ARCSEC. null SWITCHES THE CHECK OFF
         slit-end-margin-arcsec: 1.2
         detect-continuum:
@@ -936,6 +946,8 @@ soxs-nod-std:
             clip-sigma: 3.0
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS (DY-2601). 0 IN NIR: THE HITS INCLUDE BRIGHT OH LINE CORES, AND GROWING THEM SHIFTS THE SKY MODEL
+        lacosmic-grow-pixels: 0
         detect-continuum:
             # NUMBER OF CROSS-ORDER SLICES PER ORDER
             order-sample-count: 150
@@ -1014,6 +1026,8 @@ soxs-nod:
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS, SO THE WINGS OF A TRACK ARE MASKED WITH ITS CORE (DY-2601). 0 SWITCHES IT OFF
+        lacosmic-grow-pixels: 1
         detect-continuum:
             # NUMBER OF CROSS-ORDER SLICES PER ORDER
             order-sample-count: 150
@@ -1068,6 +1082,8 @@ soxs-nod:
             clip-sigma: 3.0
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS (DY-2601). 0 IN NIR: THE HITS INCLUDE BRIGHT OH LINE CORES, AND GROWING THEM SHIFTS THE SKY MODEL
+        lacosmic-grow-pixels: 0
         detect-continuum:
             # NUMBER OF CROSS-ORDER SLICES PER ORDER
             order-sample-count: 150
@@ -1129,6 +1145,8 @@ soxs-offset:
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS, SO THE WINGS OF A TRACK ARE MASKED WITH ITS CORE (DY-2601). 0 SWITCHES IT OFF
+        lacosmic-grow-pixels: 1
         detect-continuum:
             # NUMBER OF CROSS-ORDER SLICES PER ORDER
             order-sample-count: 150
@@ -1183,6 +1201,8 @@ soxs-offset:
             clip-sigma: 3.0
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS (DY-2601). 0 IN NIR: THE HITS INCLUDE BRIGHT OH LINE CORES, AND GROWING THEM SHIFTS THE SKY MODEL
+        lacosmic-grow-pixels: 0
         detect-continuum:
             # NUMBER OF CROSS-ORDER SLICES PER ORDER
             order-sample-count: 150
@@ -1242,6 +1262,8 @@ soxs-offset-std:
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS, SO THE WINGS OF A TRACK ARE MASKED WITH ITS CORE (DY-2601). 0 SWITCHES IT OFF
+        lacosmic-grow-pixels: 1
         detect-continuum:
             # NUMBER OF CROSS-ORDER SLICES PER ORDER
             order-sample-count: 150
@@ -1284,6 +1306,8 @@ soxs-offset-std:
             clip-sigma: 3.0
         # LA COSMIC SIGMA CLIPPING LIMIT
         lacosmic-sigma: 25
+        # GROW EACH L.A.COSMIC HIT BY THIS MANY PIXELS (DY-2601). 0 IN NIR: THE HITS INCLUDE BRIGHT OH LINE CORES, AND GROWING THEM SHIFTS THE SKY MODEL
+        lacosmic-grow-pixels: 0
         detect-continuum:
             # NUMBER OF CROSS-ORDER SLICES PER ORDER
             order-sample-count: 150
