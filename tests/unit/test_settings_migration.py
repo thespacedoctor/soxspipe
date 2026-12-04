@@ -26,6 +26,7 @@ pytestmark = pytest.mark.unit
 
 PACKAGE_DIR = Path(soxspipe.__file__).parent
 SPECTRAL_DEG_PATH = "soxs-spat-solution/nir/order-deg"
+JOIN_SCALE_WINDOWS_PATH = "soxs-join/scale-windows-nm"
 OWN_CORRECTION_PATHS = [
     f"{recipe}/nir/sky-tuning/own-correction-orders"
     for recipe in ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
@@ -1178,3 +1179,37 @@ def test_a_slit_end_margin_that_a_user_chose_or_switched_off_stays(log: Any, tmp
     assert _value_at(migrated, "soxs-stare-std/vis/slit-end-margin-arcsec") == 0.8
     assert _value_at(migrated, "soxs-nod-std/vis/slit-end-margin-arcsec") is None
     assert _value_at(migrated, "soxs-nod-std/nir/slit-end-margin-arcsec") == 2.0
+
+
+@pytest.mark.parametrize(
+    "oldWindows",
+    [
+        pytest.param([[795, 810], [835, 850]], id="dy-2368"),
+        pytest.param([[806, 810], [836, 846]], id="dy-2379"),
+    ],
+)
+def test_a_session_with_an_old_join_scale_windows_default_gets_the_one_window_default(oldWindows: list) -> None:
+    # ARRANGE: A WORKSPACE PREPARED ON DEVELOP BEFORE DY-2379 OR BEFORE DY-2608
+    defaults = _shipped_defaults("soxs")
+    session = copy.deepcopy(defaults)
+    session["soxs-join"]["scale-windows-nm"] = oldWindows
+
+    # ACT
+    result = apply_migration(session, defaults, superseded_defaults("soxs"))
+
+    # ASSERT
+    assert result.settings["soxs-join"]["scale-windows-nm"] == [[836, 846]]
+    assert [change.path for change in result.changes if change.path == JOIN_SCALE_WINDOWS_PATH]
+
+
+def test_a_join_scale_window_that_a_user_chose_stays() -> None:
+    # ARRANGE
+    defaults = _shipped_defaults("soxs")
+    session = copy.deepcopy(defaults)
+    session["soxs-join"]["scale-windows-nm"] = [[830, 846]]
+
+    # ACT
+    result = apply_migration(session, defaults, superseded_defaults("soxs"))
+
+    # ASSERT
+    assert result.settings["soxs-join"]["scale-windows-nm"] == [[830, 846]]
