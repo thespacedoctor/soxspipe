@@ -85,6 +85,26 @@ def _image_stats(dat):
     return (dat.min(), dat.max(), dat.mean(), dat.std())
 
 
+def choose_matplotlib_backend(debug):
+    """*choose the matplotlib backend for a recipe: TkAgg for debug plots, otherwise Agg*
+
+    With `--showplots` the interactive backend chosen at startup is kept, so the recipe's QC plots can be shown
+    (DY-1343).
+
+    **Key Arguments:**
+
+    - ``debug`` -- True when the recipe shows debug plots
+    """
+    import matplotlib
+
+    from soxspipe.commonutils.qc_plot_display import is_qc_plot_display_enabled
+
+    if debug:
+        matplotlib.use("TkAgg")
+    elif not is_qc_plot_display_enabled():
+        matplotlib.use("Agg")
+
+
 class RecipeProductExistsError(FileExistsError):
     """A recipe refused to run because its product, or the error log of an earlier failed run, is already in place."""
 
@@ -156,7 +176,6 @@ class base_recipe:
     ):
         import tempfile
 
-        import matplotlib
         import pandas as pd
 
         from soxspipe.commonutils.toolkit import ignore_expected_library_warnings
@@ -172,10 +191,7 @@ class base_recipe:
         self.workspaceRootPath = self._absolute_path(self.settings["workspace-root-dir"])
         self.turnOffMP = turnOffMP
 
-        if self.debug:
-            matplotlib.use("TkAgg")
-        else:
-            matplotlib.use("Agg")
+        choose_matplotlib_backend(self.debug)
 
         self.darkDetrendWarningIssued2 = False
 

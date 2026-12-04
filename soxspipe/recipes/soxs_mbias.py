@@ -657,7 +657,9 @@ class soxs_mbias(base_recipe):
         fig, ax = plt.subplots()
         try:
             _draw_bias_distribution(ax, rawFrameSample["pixels"], masterPixels, summary, self.arm)
-            fig.savefig(filePath, format="pdf", bbox_inches="tight")
+            from soxspipe.commonutils.toolkit import save_qc_plot
+
+            save_qc_plot(filePath, dpi=None, figure=fig)
         finally:
             plt.close(fig)
 

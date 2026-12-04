@@ -242,6 +242,14 @@ def main(arguments=None):
         from soxspipe.cl_help import open_docs
 
         sys.exit(open_docs(arguments["<command>"]))
+    if arguments["--showplots"]:
+        # FAIL NOW, NOT AT THE FIRST QC PLOT, WHEN NO WINDOW CAN BE SHOWN
+        from soxspipe.commonutils import qc_plot_display
+
+        try:
+            qc_plot_display.enable_qc_plot_display()
+        except qc_plot_display.QcPlotDisplayError as error:
+            _exit_with_message(error)
     if arguments["<workspaceDirectory>"]:
         # CHANGE INTO WORKSPACE DIRECTORY
         os.chdir(arguments["<workspaceDirectory>"])

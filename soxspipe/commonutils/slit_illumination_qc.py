@@ -224,7 +224,9 @@ def plot_slit_illumination_qc(result, title, filePath):
             axis.set_visible(False)
         fig.suptitle(title, fontsize=10)
         fig.tight_layout()
-        fig.savefig(filePath, dpi=120, format="pdf", bbox_inches="tight")
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
+        save_qc_plot(filePath, figure=fig)
     finally:
         plt.close(fig)
     return filePath

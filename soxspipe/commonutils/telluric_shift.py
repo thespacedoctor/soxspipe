@@ -569,7 +569,9 @@ def plot_telluric_shift_qc(result: telluric_shift_result, filePath: str, title: 
         axis.set_title(title, fontsize=10)
         if axis.get_legend_handles_labels()[0]:
             axis.legend(fontsize=8, loc="best")
-        fig.savefig(filePath, dpi=120, format="pdf", bbox_inches="tight")
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
+        save_qc_plot(filePath, figure=fig)
     finally:
         plt.close(fig)
     return filePath

@@ -4610,7 +4610,9 @@ class create_dispersion_map:
             plt.show()
 
         if not self.settings["tune-pipeline"]:
-            plt.savefig(filePath, dpi=360, format="pdf")
+            from soxspipe.commonutils.toolkit import save_qc_plot
+
+            save_qc_plot(filePath, dpi=360, bboxInches=None)
         plt.close(fig)
         plt.close("all")
 

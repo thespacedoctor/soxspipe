@@ -8,33 +8,37 @@
    soxspipe --version
    soxspipe prep [<workspaceDirectory>] [-r] [--vlt]
    soxspipe reduce all [<workspaceDirectory>] [<batchSize>] [-qwpVmb] [-c <cores>] [-s
- <pathToSettingsFile>] [--no-stack]
+ <pathToSettingsFile>] [--no-stack] [--showplots]
    soxspipe reduce sof <sofFile> [<workspaceDirectory>] [-qxV] [-s <pathToSettingsFile>]
- [--no-stack]
+ [--no-stack] [--showplots]
    soxspipe session (ls|new [<sessionId>]|<sessionId>)
    soxspipe list (ob|sof) [<workspaceDirectory>] [-s <pathToSettingsFile>]
    soxspipe raw sof <sofFile> [<workspaceDirectory>] [-s <pathToSettingsFile>]
    soxspipe check-phase3 <file>...
    soxspipe mdark <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ [--showplots]
    soxspipe mbias <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ [--showplots]
    soxspipe disp_solution <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--poly=<ooww>]
+ [--poly=<ooww>] [--showplots]
    soxspipe order_centres <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--poly=<ooww>]
+ [--poly=<ooww>] [--showplots]
    soxspipe mflat <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ [--showplots]
    soxspipe spat_solution <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--poly=<oowwss>]
+ [--poly=<oowwss>] [--showplots]
    soxspipe stare <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--no-stack]
+ [--no-stack] [--showplots]
    soxspipe stare_std <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--no-stack]
+ [--no-stack] [--showplots]
    soxspipe nod <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>] [--no-stack]
- [--stare]
+ [--stare] [--showplots]
    soxspipe nod_std <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--no-stack] [--stare]
+ [--no-stack] [--stare] [--showplots]
    soxspipe offset <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--no-stack]
+ [--no-stack] [--showplots]
    soxspipe join <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ [--showplots]
    soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]
    soxspipe docs [<command>...]...
    soxspipe completion <shell>
@@ -140,6 +144,8 @@
 │ --prep        -p                        prepare a workspace before reducing data                 │
 │ --verbose     -V                        more verbose output                                      │
 │ --settings    -s  <pathToSettingsFile>  the settings file                                        │
+│ --showplots                             show each QC plot in a window as it is saved; the run    │
+│                                         waits until you close it (serial runs only)              │
 │ --help        -h                        Show this message and exit.                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -169,6 +175,8 @@
 │ --overwrite   -x                        overwrite existing products                              │
 │ --verbose     -V                        more verbose output                                      │
 │ --settings    -s  <pathToSettingsFile>  the settings file                                        │
+│ --showplots                             show each QC plot in a window as it is saved; the run    │
+│                                         waits until you close it (serial runs only)              │
 │ --help        -h                        Show this message and exit.                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -309,6 +317,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -332,6 +342,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -355,6 +367,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -381,6 +395,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -407,6 +423,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -430,6 +448,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -456,6 +476,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -480,6 +502,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -504,6 +528,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -529,6 +555,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -554,6 +582,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -578,6 +608,8 @@
 │ --overwrite  -x                        overwrite existing products                               │
 │ --output     -o  <outputDirectory>     the output directory for the recipe product               │
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
+│ --showplots                            show each QC plot in a window as it is saved; the run     │
+│                                        waits until you close it (serial runs only)               │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮

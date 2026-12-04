@@ -220,6 +220,14 @@ OVERWRITE = _flag("-x", "--overwrite", "overwrite existing products")
 DEBUG = _flag("-d", "--debug", "show debugging plots")
 NO_STACK = _flag(None, "--no-stack", "extract each frame or cycle on its own, not stacked (use -x to redo a SOF)")
 STARE = _flag(None, "--stare", "reduce nodding frames in stare mode")
+SHOW_PLOTS = _flag(
+    None,
+    "--showplots",
+    "show each QC plot in a window as it is saved; the run waits until you close it (serial runs only)",
+)
+SHOWPLOTS_SERIAL_MESSAGE = (
+    "--showplots needs a serial run: it cannot be used with -m/--multiprocess, -w/--watch or the watch daemon."
+)
 OUTPUT = click.option(
     "-o",
     "--output",
@@ -253,6 +261,7 @@ def _recipe_command(name: str, helpText: str, extraOptions: Sequence[Decorator] 
             OUTPUT,
             settings_option,
             *extraOptions,
+            SHOW_PLOTS,
         ],
     )
 
@@ -386,6 +395,7 @@ reduce.add_command(
             ),
             settings_option,
             NO_STACK,
+            SHOW_PLOTS,
         ],
     )
 )
@@ -393,7 +403,16 @@ reduce.add_command(
     _leaf(
         "sof",
         "reduce a single science object SOF file",
-        [_sof_argument(), _workspace_argument(), QUIT_ON_FAIL, OVERWRITE, verbose_option, settings_option, NO_STACK],
+        [
+            _sof_argument(),
+            _workspace_argument(),
+            QUIT_ON_FAIL,
+            OVERWRITE,
+            verbose_option,
+            settings_option,
+            NO_STACK,
+            SHOW_PLOTS,
+        ],
     )
 )
 
@@ -658,6 +677,9 @@ def parse_command_line(argv: Sequence[str]) -> dict[str, object]:
     ```
     """
     configure_rich_click()
+    if "--showplots" in argv and "watch" in argv:
+        # THE WATCH COMMANDS HAVE NO `--showplots`; SAY WHY, RATHER THAN CALL IT AN UNKNOWN OPTION
+        _refuse_showplots()
     try:
         result = cli.main(args=list(argv), prog_name="soxspipe", standalone_mode=False)
     except click.exceptions.ClickException as error:
@@ -674,7 +696,16 @@ def parse_command_line(argv: Sequence[str]) -> dict[str, object]:
         # HELP, VERSION, OR A GROUP NAMED WITHOUT ITS COMMAND (WHICH PRINTS ITS HELP): click RETURNS THE EXIT
         # STATUS INSTEAD OF A CONTEXT. AS WITH DOCOPT, EVERY FAILURE EXITS WITH STATUS 1
         raise SystemExit(1 if result else 0)
-    return _legacy_arguments(arguments_from_context(result))
+    arguments = _legacy_arguments(arguments_from_context(result))
+    if arguments["--showplots"] and (arguments["--multiprocess"] or arguments["--watch"]):
+        _refuse_showplots()
+    return arguments
+
+
+def _refuse_showplots() -> None:
+    """*print why `--showplots` cannot be used in this run, and exit with status 1*"""
+    click.echo(f"Error: {SHOWPLOTS_SERIAL_MESSAGE}", err=True)
+    raise SystemExit(1)
 
 
 def command_paths(command: click.Command | None = None, path: tuple[str, ...] = ()) -> list[tuple[str, ...]]:

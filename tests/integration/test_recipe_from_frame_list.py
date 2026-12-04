@@ -104,3 +104,39 @@ def test_master_bias_runs_to_completion_from_a_frame_list_without_a_sof_file(
         assert hdus[0].data.shape == (4096, 808)
     assert set(qcTable["sof_name"]) == {EXPECTED_SOF_NAME}
     assert (workspace / "qc" / EXPECTED_NIGHT / "soxs-mbias").is_dir()
+
+
+@pytest.mark.parametrize("isShowing", [True, False])
+def test_showplots_shows_every_recorded_qc_pdf_of_a_recipe(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    isShowing: bool,
+) -> None:
+    """With `--showplots`, each recorded QC PDF is shown once; without it, none is (DY-1343)."""
+    # ARRANGE
+    import matplotlib.pyplot as plt
+
+    from soxspipe.commonutils import qc_plot_display
+
+    monkeypatch.setattr(commonutils, "data_organiser", _IsolatedOrganiser)
+    monkeypatch.setattr(qc_plot_display, "_enabledBackend", "agg" if isShowing else None)
+    shown = []
+    monkeypatch.setattr(plt, "show", lambda *args, **kwargs: shown.append(plt.gcf()))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    recipe = soxs_mbias(
+        log=log,
+        settings=_settings(workspace),
+        inputFrames=_bias_frames(tmp_path / "raw"),
+        turnOffMP=True,
+    )
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    products = recipe.products
+    qcPdfs = products[(products["file_type"] == "PDF") & (products["label"] == "QC")]
+    assert len(qcPdfs) >= 1
+    assert len(shown) == (len(qcPdfs) if isShowing else 0)

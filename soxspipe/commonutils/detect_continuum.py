@@ -1812,7 +1812,9 @@ class detect_continuum(_base_detect):
         filePath = f"{self.qcDir}/{filename}"
         # plt.tight_layout()
         if not self.settings["tune-pipeline"]:
-            plt.savefig(filePath, dpi=120, format="pdf", bbox_inches="tight")
+            from soxspipe.commonutils.toolkit import save_qc_plot
+
+            save_qc_plot(filePath)
         if self.debug:
             plt.show()
         plt.close(fig)

@@ -423,7 +423,9 @@ def plot_slit_drift_qc(
         residualAxis.set_xlabel("wavelength (nm)", fontsize=10)
         mainAxis.set_title(title, fontsize=10)
         mainAxis.legend(fontsize=8, loc="best")
-        fig.savefig(filePath, dpi=120, format="pdf", bbox_inches="tight")
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
+        save_qc_plot(filePath, figure=fig)
     finally:
         plt.close(fig)
     return filePath

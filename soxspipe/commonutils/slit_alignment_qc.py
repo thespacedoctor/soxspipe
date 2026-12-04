@@ -61,7 +61,9 @@ def plot_slit_alignment_qc(shifts, title, filePath):
         axis.legend(fontsize=7)
         axis.set_title(title, fontsize=10)
         fig.tight_layout()
-        plt.savefig(filePath, dpi=120, format="pdf", bbox_inches="tight")
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
+        save_qc_plot(filePath)
     finally:
         plt.close(fig)
     return filePath

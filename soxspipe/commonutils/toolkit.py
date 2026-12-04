@@ -4421,8 +4421,11 @@ def quiet_constrained_layout() -> Iterator[None]:
         yield
 
 
-def save_qc_plot(filePath, dpi=120, bboxInches="tight"):
-    """*save the current matplotlib figure as a QC PDF plot*
+def save_qc_plot(filePath, dpi=120, bboxInches="tight", figure=None):
+    """*save a matplotlib figure as a QC PDF plot, and show it when `--showplots` is in use*
+
+    Every recorded QC plot is saved through this function, so it is the one place that decides whether a QC plot
+    is shown (DY-1343). The PDF is the same whether or not the plot is shown.
 
     ``bboxInches=None`` means OMIT the `bbox_inches` keyword from the
     `plt.savefig` call entirely, not pass `bbox_inches=None` -- that is what
@@ -4432,9 +4435,10 @@ def save_qc_plot(filePath, dpi=120, bboxInches="tight"):
     **Key Arguments:**
 
     - ``filePath`` -- the path to save the plot to
-    - ``dpi`` -- the plot resolution in dots per inch. Default *120*
+    - ``dpi`` -- the plot resolution in dots per inch, or `None` to omit the keyword. Default *120*
     - ``bboxInches`` -- the `bbox_inches` value to forward to `plt.savefig`, or `None` to omit
       the keyword entirely. Default *"tight"*
+    - ``figure`` -- the figure to save. Default: the current figure, saved with `plt.savefig`.
 
     **Return:**
 
@@ -4449,11 +4453,19 @@ def save_qc_plot(filePath, dpi=120, bboxInches="tight"):
     """
     import matplotlib.pyplot as plt
 
-    kwargs = {"dpi": dpi, "format": "pdf"}
+    from soxspipe.commonutils.qc_plot_display import show_qc_plot
+
+    kwargs = {"format": "pdf"}
+    if dpi is not None:
+        kwargs["dpi"] = dpi
     if bboxInches is not None:
         kwargs["bbox_inches"] = bboxInches
     with quiet_constrained_layout():
-        plt.savefig(filePath, **kwargs)
+        if figure is None:
+            plt.savefig(filePath, **kwargs)
+        else:
+            figure.savefig(filePath, **kwargs)
+    show_qc_plot(figure if figure is not None else plt.gcf())
     return filePath
 
 

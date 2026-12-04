@@ -2044,7 +2044,9 @@ class subtract_sky:
         filePath = f"{self.qcDir}/{filename}"
 
         plt.show()
-        plt.savefig(filePath, dpi=120, format="pdf")
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
+        save_qc_plot(filePath, bboxInches=None)
         plt.close("all")
 
         self.log.debug("completed the ``plot_sky_sampling`` method")
@@ -3464,7 +3466,9 @@ class subtract_sky:
         filename = self.filenameTemplate.replace(".fits", "_skysub_quicklook.pdf")
 
         filePath = f"{self.qcDir}/{filename}"
-        plt.savefig(filePath, dpi=120, format="pdf")
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
+        save_qc_plot(filePath, bboxInches=None)
         plt.close("all")
 
         self.log.debug("completed the ``plot_results`` method")
