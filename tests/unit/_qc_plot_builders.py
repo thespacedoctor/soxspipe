@@ -119,6 +119,8 @@ def strip_subtractor(
 ) -> subtract_sky:
     subtractor = subtract_sky.__new__(subtract_sky)
     subtractor.log = log
+    # THE CONSTRUCTOR SETS `debug`; THESE PLOTS ARE BUILT WITHOUT IT
+    subtractor.debug = False
     subtractor.arm = "VIS"
     # THE CONSTRUCTOR SWAPS THE AXES FOR A Y-DISPERSION ARM
     subtractor.axisA, subtractor.axisB = ("x", "y") if dispersionAxis == "x" else ("y", "x")

@@ -614,6 +614,8 @@ class response_function:
         **Return:**
             - `plotFilePath` -- the path to the QC plot PDF
         """
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
         self.log.debug("starting the ``plot_response_curve`` method")
 
         import matplotlib.pyplot as plt
@@ -635,7 +637,7 @@ class response_function:
         plotFilename = self.sofName + "_RESPONSE.pdf"
         plotFilePath = f"{self.qcDir}/{plotFilename}"
         try:
-            fig.savefig(plotFilePath, dpi=120, format="pdf", bbox_inches="tight")
+            save_qc_plot(plotFilePath, figure=fig)
         finally:
             plt.close(fig)
 

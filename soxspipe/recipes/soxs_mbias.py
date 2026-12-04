@@ -637,6 +637,8 @@ class soxs_mbias(base_recipe):
         filePath = self.plot_bias_distribution_qc(rawFrameSample, masterFrame, rawRon, masterRon, productPath)
         ```
         """
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
         self.log.debug("starting the ``plot_bias_distribution_qc`` method")
 
         import matplotlib.pyplot as plt
@@ -657,7 +659,7 @@ class soxs_mbias(base_recipe):
         fig, ax = plt.subplots()
         try:
             _draw_bias_distribution(ax, rawFrameSample["pixels"], masterPixels, summary, self.arm)
-            fig.savefig(filePath, format="pdf", bbox_inches="tight")
+            save_qc_plot(filePath, dpi=None, figure=fig)
         finally:
             plt.close(fig)
 

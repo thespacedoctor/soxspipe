@@ -1512,6 +1512,8 @@ class detect_continuum(_base_detect):
 
         - ``filePath`` -- path to the plot pdf
         """
+        from soxspipe.commonutils.toolkit import save_qc_plot
+
         self.log.debug("starting the ``plot_results`` method")
 
         import matplotlib.pyplot as plt
@@ -1812,7 +1814,7 @@ class detect_continuum(_base_detect):
         filePath = f"{self.qcDir}/{filename}"
         # plt.tight_layout()
         if not self.settings["tune-pipeline"]:
-            plt.savefig(filePath, dpi=120, format="pdf", bbox_inches="tight")
+            save_qc_plot(filePath)
         if self.debug:
             plt.show()
         plt.close(fig)

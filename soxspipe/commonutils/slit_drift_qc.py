@@ -402,6 +402,8 @@ def plot_slit_drift_qc(
     """
     import matplotlib.pyplot as plt
 
+    from soxspipe.commonutils.toolkit import save_qc_plot
+
     fig, (mainAxis, residualAxis) = plt.subplots(
         2, 1, sharex=True, figsize=(16, 8), gridspec_kw={"height_ratios": [3, 1], "hspace": 0.05}
     )
@@ -423,7 +425,7 @@ def plot_slit_drift_qc(
         residualAxis.set_xlabel("wavelength (nm)", fontsize=10)
         mainAxis.set_title(title, fontsize=10)
         mainAxis.legend(fontsize=8, loc="best")
-        fig.savefig(filePath, dpi=120, format="pdf", bbox_inches="tight")
+        save_qc_plot(filePath, figure=fig)
     finally:
         plt.close(fig)
     return filePath

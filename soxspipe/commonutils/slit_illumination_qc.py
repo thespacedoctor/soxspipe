@@ -202,6 +202,8 @@ def plot_slit_illumination_qc(result, title, filePath):
     """
     import matplotlib.pyplot as plt
 
+    from soxspipe.commonutils.toolkit import save_qc_plot
+
     orders = _panel_orders(result)
     nColumns = min(max(len(orders), 1), PANEL_COLUMNS)
     nRows = max(math.ceil(len(orders) / nColumns), 1)
@@ -224,7 +226,7 @@ def plot_slit_illumination_qc(result, title, filePath):
             axis.set_visible(False)
         fig.suptitle(title, fontsize=10)
         fig.tight_layout()
-        fig.savefig(filePath, dpi=120, format="pdf", bbox_inches="tight")
+        save_qc_plot(filePath, figure=fig)
     finally:
         plt.close(fig)
     return filePath

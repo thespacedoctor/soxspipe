@@ -369,3 +369,26 @@ def test_image_comparison_images_are_embedded_without_resampling(
     subtractor.plot_image_comparison(frame, frame.copy(), frame.copy())
 
     assert probes == [["none", "none", "none"]]
+
+
+@pytest.mark.parametrize(("isDisplayOn", "expectedShows"), [(False, 0), (True, 1)])
+def test_the_sky_sampling_plot_is_shown_only_by_showplots_and_only_after_it_is_saved(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isDisplayOn: bool, expectedShows: int
+) -> None:
+    """Without debug, no window opens unless `--showplots` is on; then the saved figure is shown (DY-1343)."""
+    # ARRANGE
+    import matplotlib.pyplot as plt
+
+    from soxspipe.commonutils import qc_plot_display
+
+    monkeypatch.setattr(toolkit, "quicklook_image", lambda **kwargs: None)
+    monkeypatch.setattr(qc_plot_display, "_ENABLED_BACKEND", "agg" if isDisplayOn else None)
+    shownAxes = []
+    monkeypatch.setattr(plt, "show", lambda *args, **kwargs: shownAxes.append(len(plt.gcf().axes)))
+    subtractor = strip_subtractor(log, tmp_path, dispersionAxis="x", rotate=False)
+
+    # ACT
+    subtractor.plot_sky_sampling(order=11, imageMapOrderDF=order_strip(), knotLocations=np.array([502.0, 508.0]))
+
+    # ASSERT
+    assert shownAxes == [9] * expectedShows

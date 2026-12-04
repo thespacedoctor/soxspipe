@@ -316,3 +316,12 @@ def test_soxspipe_docs_opens_the_page_without_touching_the_workspace(
     assert exitInfo.value.code == 0
     assert openedUrls == [cl_help.docs_url(("reduce",))]
     assert sorted(tmp_path.rglob("*")) == filesBefore
+
+
+def test_a_repeatable_argument_shows_one_ellipsis_in_its_usage_form() -> None:
+    # ACT
+    helpText = " ".join(_help(["--help-all"]).split())
+
+    # ASSERT
+    assert "soxspipe docs [<command>...]" in helpText
+    assert "[<command>...]..." not in helpText

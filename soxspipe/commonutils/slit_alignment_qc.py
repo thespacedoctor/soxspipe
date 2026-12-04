@@ -35,6 +35,8 @@ def plot_slit_alignment_qc(shifts, title, filePath):
     """
     import matplotlib.pyplot as plt
 
+    from soxspipe.commonutils.toolkit import save_qc_plot
+
     frames = shifts.sort_values("mjd", kind="stable")["frame"].drop_duplicates().tolist()
     framePosition = {frame: index for index, frame in enumerate(frames)}
     fig, axis = plt.subplots(figsize=PLOT_SIZE_INCHES)
@@ -61,7 +63,7 @@ def plot_slit_alignment_qc(shifts, title, filePath):
         axis.legend(fontsize=7)
         axis.set_title(title, fontsize=10)
         fig.tight_layout()
-        plt.savefig(filePath, dpi=120, format="pdf", bbox_inches="tight")
+        save_qc_plot(filePath)
     finally:
         plt.close(fig)
     return filePath

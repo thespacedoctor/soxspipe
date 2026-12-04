@@ -17,7 +17,24 @@ SESSION_KEYWORDS = ("ls", "new")
 
 
 def complete_directory(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
-    """*let the shell complete folder names*"""
+    """*let the shell complete folder names*
+
+    **Key Arguments:**
+
+    - ``ctx`` -- the click context of the command being completed
+    - ``param`` -- the argument or option being completed
+    - ``incomplete`` -- the text typed so far
+
+    **Return:**
+
+    - ``items`` -- one `dir` item, which tells the shell to complete folder names itself
+
+    **Usage:**
+
+    ```python
+    click.argument("workspaceDirectory", shell_complete=complete_directory)
+    ```
+    """
     return [CompletionItem(incomplete, type="dir")]
 
 
@@ -25,6 +42,22 @@ def complete_frames(ctx: click.Context, param: click.Parameter, incomplete: str)
     """*offer the SOF files that start with ``incomplete``, and let the shell complete folder names*
 
     A folder is offered as well because a recipe's `<inputFrames>` can be a folder of frames.
+
+    **Key Arguments:**
+
+    - ``ctx`` -- the click context of the command being completed
+    - ``param`` -- the argument being completed
+    - ``incomplete`` -- the text typed so far, which can include a folder path
+
+    **Return:**
+
+    - ``items`` -- the matching SOF files, then one `dir` item for the shell's own folder completion
+
+    **Usage:**
+
+    ```python
+    click.argument("inputFrames", shell_complete=complete_frames)
+    ```
     """
     folder, separator, prefix = incomplete.rpartition("/")
     searchFolder = Path(folder or separator or ".")
@@ -44,6 +77,20 @@ def session_ids(workspace: Path = Path()) -> list[str]:
     """*return the session IDs of the workspace in ``workspace``, or an empty list when it is not a workspace*
 
     A workspace has a `sessions` folder that holds a `.sessionid` file and one folder for each session.
+
+    **Key Arguments:**
+
+    - ``workspace`` -- the folder to look in. Default: the current folder.
+
+    **Return:**
+
+    - ``sessionIds`` -- the session IDs, sorted
+
+    **Usage:**
+
+    ```python
+    session_ids(Path("/data/soxs/night1"))
+    ```
     """
     sessionsFolder = workspace / SESSIONS_FOLDER
     if not (sessionsFolder / SESSION_ID_FILE).is_file():
@@ -60,6 +107,22 @@ def complete_session_words(ctx: click.Context, param: click.Parameter, incomplet
     """*complete the first word after `session`: `ls`, `new`, or a session ID of the workspace in the current folder*
 
     Nothing is offered after `session new`, because the new session ID is a new name.
+
+    **Key Arguments:**
+
+    - ``ctx`` -- the click context of `session`; its params hold the words already typed
+    - ``param`` -- the `session_words` argument
+    - ``incomplete`` -- the text typed so far
+
+    **Return:**
+
+    - ``items`` -- the matching words
+
+    **Usage:**
+
+    ```python
+    click.argument("session_words", nargs=-1, shell_complete=complete_session_words)
+    ```
     """
     if ctx.params.get(param.name):
         return []
