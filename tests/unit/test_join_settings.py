@@ -9,11 +9,14 @@ import yaml
 
 import soxspipe
 from soxspipe.commonutils.join_settings import read_join_settings
+from soxspipe.commonutils.log_wavelength_grid import covered_bin_range, grid_step_kms
 from soxspipe.commonutils.settings_migration import apply_migration, superseded_defaults
 
 pytestmark = pytest.mark.unit
 
 PACKAGE_DIR = Path(soxspipe.__file__).parent
+# HOW MANY TIMES scale-min-bins THE SHIPPED WINDOWS MUST HOLD ON EVERY ARM GRID
+BIN_MARGIN = 5
 
 
 def _shipped(fileName: str = "soxs_default_settings.yaml") -> dict:
@@ -29,7 +32,7 @@ def test_the_shipped_soxs_defaults_give_the_cut_the_windows_and_the_limits_of_th
 
     # ASSERT
     assert join.joinWavelengthNm == 844.78
-    assert join.scaleWindowsNm == ((806.0, 810.0), (836.0, 846.0))
+    assert join.scaleWindowsNm == ((836.0, 846.0),)
     assert join.acceptableScaleRange == (0.7, 1.3)
 
 
@@ -60,6 +63,37 @@ def test_the_scale_windows_lie_outside_the_shipped_telluric_regions() -> None:
 
     # ASSERT
     assert overlaps == []
+
+
+def test_the_shipped_scale_window_holds_the_cut_and_avoids_nir_order_24() -> None:
+    # ARRANGE: THE NIR RESPONSE FIT EXTRAPOLATES OVER NIR ORDER 24 BELOW 828.5 NM, SO THE SCALE IS MEASURED ABOVE IT,
+    # NEXT TO THE CUT WHERE THE JOINED SPECTRUM TAKES ITS NIR FLUX (DY-2604, DY-2608)
+    join = read_join_settings(_shipped())
+
+    # ACT
+    (lower, upper), *others = join.scaleWindowsNm
+
+    # ASSERT
+    assert others == []
+    assert lower > 828.5
+    assert lower < join.joinWavelengthNm < upper
+
+
+@pytest.mark.parametrize(("arm", "binning"), [("VIS", 1), ("VIS", 2), ("NIR", 1)])
+def test_the_shipped_scale_window_gives_each_arm_grid_the_fewest_bins_with_room_to_mask(arm: str, binning: int) -> None:
+    # ARRANGE: THE STEP OF THE ARM GRID COMES FROM THE SHIPPED DETECTOR PARAMETERS, TIMES THE SPECTRAL BINNING
+    join = read_join_settings(_shipped())
+    detectorParams = yaml.safe_load((PACKAGE_DIR / "resources" / "soxs_detector_parameters.yaml").read_text())[arm]
+    stepKms = grid_step_kms(detectorParams, binning)
+
+    # ACT
+    binCount = 0
+    for lower, upper in join.scaleWindowsNm:
+        firstIndex, lastIndex = covered_bin_range(lower, upper, stepKms)
+        binCount += lastIndex - firstIndex + 1
+
+    # ASSERT: THE JOIN STILL WORKS WHEN MOST OF THE BINS ARE MASKED, IN A TELLURIC REGION OR CLIPPED
+    assert binCount >= BIN_MARGIN * join.minBins
 
 
 def test_x_shooter_default_settings_carry_no_join_block() -> None:
