@@ -79,21 +79,12 @@ def _flat_flats(indexes, **kwargs):
 # A LATE FRAME REJOINS ITS SET
 
 
-def test_late_half_set_joins_the_existing_sof_map_entry(workspace_with_frames) -> None:
+def test_late_half_set_joins_the_existing_sof_and_leaves_one_mflat_sof_holding_every_flat(
+    workspace_with_frames,
+) -> None:
     # ARRANGE
     organiser = workspace_with_frames(_flat_flats(FIRST_HALF))
     assert _members(organiser, MFLAT_FROM_EXPNO_1) == {f"flat-{n}.fits" for n in FIRST_HALF}
-
-    # ACT
-    _late_prepare(organiser, _flat_flats(SECOND_HALF))
-
-    # ASSERT
-    assert _members(organiser, MFLAT_FROM_EXPNO_1) == {f"flat-{n}.fits" for n in WHOLE_RUN}
-
-
-def test_late_half_set_is_written_into_the_existing_sof_file(workspace_with_frames) -> None:
-    # ARRANGE
-    organiser = workspace_with_frames(_flat_flats(FIRST_HALF))
     sofPath = Path(organiser.sessionPath) / "sof" / MFLAT_FROM_EXPNO_1
 
     # ACT
@@ -101,18 +92,9 @@ def test_late_half_set_is_written_into_the_existing_sof_file(workspace_with_fram
 
     # ASSERT
     listed = sofPath.read_text()
-    assert all(f"flat-{n}.fits" in listed for n in WHOLE_RUN)
-
-
-def test_late_half_set_leaves_one_mflat_sof_holding_every_flat(workspace_with_frames) -> None:
-    # ARRANGE
-    organiser = workspace_with_frames(_flat_flats(FIRST_HALF))
-
-    # ACT
-    _late_prepare(organiser, _flat_flats(SECOND_HALF))
-
-    # ASSERT
     counts = organiser.conn.execute("SELECT DISTINCT counts FROM raw_frame_sets WHERE recipe = 'mflat'").fetchall()
+    assert _members(organiser, MFLAT_FROM_EXPNO_1) == {f"flat-{n}.fits" for n in WHOLE_RUN}
+    assert all(f"flat-{n}.fits" in listed for n in WHOLE_RUN)
     assert _mflat_sofs(organiser, "product_frames") == {MFLAT_FROM_EXPNO_1}
     assert _mflat_sofs(organiser, "raw_frame_sets") == {MFLAT_FROM_EXPNO_1}
     assert counts == [(10,)]

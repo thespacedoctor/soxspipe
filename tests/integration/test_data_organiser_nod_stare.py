@@ -8,10 +8,10 @@ import pandas as pd
 import pytest
 
 from tests.factories import raw_frame_table, workspace_organiser
+from tests.factories.workspaces import frames_digest, stub_prepare_inputs, thaw_workspace
 
 pytestmark = pytest.mark.integration
 
-INSTRUMENT = "SOXS"
 NOD_TECH = "ECHELLE,SLIT,NODDING"
 # THE UPSTREAM RECIPES A NIR NOD SOF NEEDS, IN THE ORDER THE SOF MAP LISTS THEM
 UPSTREAM = (
@@ -67,18 +67,31 @@ def _nir_frames(
     return pd.DataFrame(rows)
 
 
-def _workspace(tmp_path, log, monkeypatch, frames):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    organiser = workspace_organiser(tmp_path, log=log)
+def _workspace(scratch, log, patch, frames):
+    patch.setenv("HOME", str(scratch / "home"))
+    organiser = workspace_organiser(scratch, log=log)
     connection, _ = organiser._get_or_create_db_connection()
     organiser.conn = connection
     _insert_frames(connection, frames)
     organiser.session_create("science")
+    stub_prepare_inputs(organiser, patch)
+    return organiser
 
-    monkeypatch.setattr(organiser, "_fits_files_exist", lambda: True)
-    monkeypatch.setattr(organiser, "_move_misc_files", lambda: None)
-    monkeypatch.setattr(organiser, "_sync_raw_frames", lambda: organiser._select_instrument(inst=INSTRUMENT))
-    monkeypatch.setattr(organiser, "get_incomplete_sets_report", lambda: (None, None))
+
+def _prepared_copy(workspaceTemplates, tmp_path, log, monkeypatch, frames):
+    """Return a copy of the prepared workspace of ``frames`` with its upstream seeded, which a template builds once."""
+
+    def build(scratch, templateLog, patch):
+        organiser = _workspace(scratch, templateLog, patch, frames)
+        organiser.prepare(report=False)
+        _seed_upstream(organiser, UPSTREAM)
+        organiser.prepare(report=False)
+        return organiser
+
+    template = workspaceTemplates.get(("nod_stare", frames_digest(frames)), build)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    organiser = thaw_workspace(template, tmp_path, log=log)
+    stub_prepare_inputs(organiser, monkeypatch)
     return organiser
 
 
@@ -145,18 +158,14 @@ def data_organiser_sof_map(organiser):
     return organiser.sofMapLookup
 
 
-def _prepared(tmp_path, log, monkeypatch, *, withDark, nodType="OBJECT"):
+def _prepared(workspaceTemplates, tmp_path, log, monkeypatch, *, withDark, nodType="OBJECT"):
     """Prepare a workspace of NIR nod frames, with or without the raw darks of a master dark, and its upstream."""
     frames = [
         _nir_frames("nod", 4, dprType=nodType, tech=NOD_TECH, tplName="SOXS_slt_obs_Nod", exptime=300.0),
     ]
     if withDark:
         frames.insert(0, _nir_frames("dark", 3, dprType="DARK", tech="IMAGE", tplName="SOXS_cal_dark", exptime=300.0))
-    organiser = _workspace(tmp_path, log, monkeypatch, pd.concat(frames, ignore_index=True))
-    organiser.prepare(report=False)
-    _seed_upstream(organiser, UPSTREAM)
-    organiser.prepare(report=False)
-    return organiser
+    return _prepared_copy(workspaceTemplates, tmp_path, log, monkeypatch, pd.concat(frames, ignore_index=True))
 
 
 @pytest.fixture
@@ -167,11 +176,16 @@ def organisers():
         organiser.conn.close()
 
 
-def test_a_nir_nod_sof_lists_the_matching_master_dark(tmp_path, log, monkeypatch, organisers) -> None:
+def test_a_nir_nod_sof_lists_the_matching_master_dark_and_predicts_its_spectrum_and_its_2d_spectrum(
+    workspace_templates, tmp_path, log, monkeypatch, organisers
+) -> None:
     # ACT
-    organiser = _prepared(tmp_path, log, monkeypatch, withDark=True)
+    organiser = _prepared(workspace_templates, tmp_path, log, monkeypatch, withDark=True)
     organisers.append(organiser)
     sof = _nod_sof(organiser)
+    products = organiser.conn.execute(
+        'SELECT "eso pro catg", "eso pro tech", file FROM product_frames WHERE sof = ?', (sof,)
+    ).fetchall()
 
     # ASSERT
     assert _complete(organiser, sof) == {1}
@@ -184,11 +198,18 @@ def test_a_nir_nod_sof_lists_the_matching_master_dark(tmp_path, log, monkeypatch
         "ORDER_TAB_NIR",
         "RESP_TAB_NIR",
     ]
+    # THE NOD-MODE PRODUCTS, NAMED AFTER THE SOF, WITH NO MARKER AND NO STARE TECHNIQUE. THE 2D ONE IS DY-2367
+    assert products == [
+        ("SCI_SLIT_FLUX_NIR", NOD_TECH, sof.replace(".sof", "_SPECTRUM.fits")),
+        ("SCI_SLIT_FLUX_2D_NIR", NOD_TECH, sof.replace(".sof", "_2D.fits")),
+    ]
 
 
-def test_a_nir_nod_standard_sof_lists_the_matching_master_dark(tmp_path, log, monkeypatch, organisers) -> None:
+def test_a_nir_nod_standard_sof_lists_the_matching_master_dark(
+    workspace_templates, tmp_path, log, monkeypatch, organisers
+) -> None:
     # ACT
-    organiser = _prepared(tmp_path, log, monkeypatch, withDark=True, nodType="STD,FLUX")
+    organiser = _prepared(workspace_templates, tmp_path, log, monkeypatch, withDark=True, nodType="STD,FLUX")
     organisers.append(organiser)
     sof = _nod_sof(organiser, "nod_std")
 
@@ -198,10 +219,10 @@ def test_a_nir_nod_standard_sof_lists_the_matching_master_dark(tmp_path, log, mo
 
 
 def test_a_nir_nod_sof_with_no_master_dark_is_still_complete_without_one(
-    tmp_path, log, monkeypatch, organisers
+    workspace_templates, tmp_path, log, monkeypatch, organisers
 ) -> None:
     # ACT
-    organiser = _prepared(tmp_path, log, monkeypatch, withDark=False)
+    organiser = _prepared(workspace_templates, tmp_path, log, monkeypatch, withDark=False)
     organisers.append(organiser)
     sof = _nod_sof(organiser)
 
@@ -211,24 +232,6 @@ def test_a_nir_nod_sof_with_no_master_dark_is_still_complete_without_one(
     assert {"MASTER_FLAT_NIR", "ORDER_TAB_NIR", "DISP_TAB_NIR", "DISP_IMAGE_NIR", "RESP_TAB_NIR"} <= set(
         _tags(organiser, sof)
     )
-
-
-def test_the_predicted_products_of_a_nir_nod_sof_are_its_spectrum_and_its_2d_spectrum(
-    tmp_path, log, monkeypatch, organisers
-) -> None:
-    # ACT
-    organiser = _prepared(tmp_path, log, monkeypatch, withDark=True)
-    organisers.append(organiser)
-    sof = _nod_sof(organiser)
-    products = organiser.conn.execute(
-        'SELECT "eso pro catg", "eso pro tech", file FROM product_frames WHERE sof = ?', (sof,)
-    ).fetchall()
-
-    # ASSERT: THE NOD-MODE PRODUCTS, NAMED AFTER THE SOF, WITH NO MARKER AND NO STARE TECHNIQUE. THE 2D ONE IS DY-2367
-    assert products == [
-        ("SCI_SLIT_FLUX_NIR", NOD_TECH, sof.replace(".sof", "_SPECTRUM.fits")),
-        ("SCI_SLIT_FLUX_2D_NIR", NOD_TECH, sof.replace(".sof", "_2D.fits")),
-    ]
 
 
 def _set_reduce_as_stare(sessionsDir, sessionId, block="soxs-nod"):
@@ -261,10 +264,10 @@ def _unloaded_settings_warnings(log):
 
 @pytest.mark.parametrize("command", ["session_create", "session_switch"])
 def test_a_session_command_on_a_fresh_organiser_records_the_stare_mode_row_when_reduce_as_stare_is_on(
-    tmp_path, log, monkeypatch, organisers, command
+    workspace_templates, tmp_path, log, monkeypatch, organisers, command
 ) -> None:
     # ARRANGE
-    organiser = _prepared(tmp_path, log, monkeypatch, withDark=True)
+    organiser = _prepared(workspace_templates, tmp_path, log, monkeypatch, withDark=True)
     organisers.append(organiser)
     sessionsDir = Path(organiser.sessionsDir)
     organiser.session_create("beta")
@@ -297,7 +300,7 @@ def _nod_product_rows(organiser):
     }
 
 
-def _object_and_standard_rows(tmp_path, log, monkeypatch, organisers, stareBlocks):
+def _object_and_standard_rows(workspaceTemplates, tmp_path, log, monkeypatch, organisers, stareBlocks):
     """Return the NIR nod rows before and after a regroup with `reduce-as-stare` on in the ``stareBlocks``."""
     frames = [
         _nir_frames("dark", 3, dprType="DARK", tech="IMAGE", tplName="SOXS_cal_dark", exptime=300.0),
@@ -316,11 +319,8 @@ def _object_and_standard_rows(tmp_path, log, monkeypatch, organisers, stareBlock
             tplStart="2024-01-02T04:00:00",
         ),
     ]
-    organiser = _workspace(tmp_path, log, monkeypatch, pd.concat(frames, ignore_index=True))
+    organiser = _prepared_copy(workspaceTemplates, tmp_path, log, monkeypatch, pd.concat(frames, ignore_index=True))
     organisers.append(organiser)
-    organiser.prepare(report=False)
-    _seed_upstream(organiser, UPSTREAM)
-    organiser.prepare(report=False)
     before = _nod_product_rows(organiser)
 
     sessionsDir = Path(organiser.sessionsDir)
@@ -358,10 +358,10 @@ def _as_stare_rows(rows, folder):
     ids=["neither", "standard-only", "object-only", "both"],
 )
 def test_each_nod_sof_records_the_stare_rows_only_when_its_own_reduce_as_stare_key_is_on(
-    tmp_path, log, monkeypatch, organisers, stareBlocks, isObjectStare, isStandardStare
+    workspace_templates, tmp_path, log, monkeypatch, organisers, stareBlocks, isObjectStare, isStandardStare
 ) -> None:
     # ACT
-    before, after = _object_and_standard_rows(tmp_path, log, monkeypatch, organisers, stareBlocks)
+    before, after = _object_and_standard_rows(workspace_templates, tmp_path, log, monkeypatch, organisers, stareBlocks)
 
     # ASSERT: A REGROUP KEEPS THE OLD NOD-MODE ROWS, SO A SOF REDUCED AS STARE HAS BOTH, AND ANY OTHER HAS ONLY THOSE
     assert {row[0] for row in before["nod_std"]} == {"SCI_SLIT_FLUX_NIR", "RESP_TAB_NIR"}

@@ -72,10 +72,14 @@ def _join_built_on_a_fallback(organiser):
     return nearest, join, _run_join(organiser, join)
 
 
-def test_a_join_built_on_a_fallback_is_queued_again_when_the_calibration_recovers(k4x_workspace) -> None:  # noqa: F811
+def test_a_join_built_on_a_fallback_is_queued_again_and_rebuilt_when_the_calibration_recovers(
+    k4x_workspace,  # noqa: F811
+) -> None:
     # ARRANGE: THE STANDARD AND THE STARE FELL BACK, AND THE JOIN OF THE STANDARD'S SPECTRUM RAN ON THE FALLBACK
     organiser = k4x_workspace
-    nearest, join, _ = _join_built_on_a_fallback(organiser)
+    nearest, join, files = _join_built_on_a_fallback(organiser)
+    assert all(path.exists() for path in files)
+    listed = organiser.conn.execute(f"SELECT filepath FROM sof_map_{SESSION} WHERE sof = ?", (join,)).fetchall()  # noqa: S608
 
     # ACT
     _refresh(organiser, failure=False, recoveredSofs=[nearest])
@@ -84,43 +88,11 @@ def test_a_join_built_on_a_fallback_is_queued_again_when_the_calibration_recover
     assert _status_row(organiser, join) == {(None, None, None, 1)}
     assert organiser.conn.execute("SELECT complete FROM raw_frame_sets WHERE sof = ?", (join,)).fetchall() == [(1,)]
     assert not any(join in message for message in _warnings(organiser))
-
-
-def test_the_rebuild_of_a_join_writes_a_line_that_names_the_join_sof(k4x_workspace) -> None:  # noqa: F811
-    # ARRANGE
-    organiser = k4x_workspace
-    nearest, join, _ = _join_built_on_a_fallback(organiser)
-
-    # ACT
-    _refresh(organiser, failure=False, recoveredSofs=[nearest])
-
-    # ASSERT
+    # THE REBUILD WRITES A LINE THAT NAMES THE JOIN SOF
     assert any(f"`{join}`" in line for line in _rebuilding_lines(organiser))
-
-
-def test_a_requeued_join_deletes_its_phase3_product_and_ancillary_files(k4x_workspace) -> None:  # noqa: F811
-    # ARRANGE
-    organiser = k4x_workspace
-    nearest, join, files = _join_built_on_a_fallback(organiser)
-    assert all(path.exists() for path in files)
-
-    # ACT
-    _refresh(organiser, failure=False, recoveredSofs=[nearest])
-
-    # ASSERT
+    # THE JOIN DELETES ITS PHASE 3 PRODUCT AND ANCILLARY FILES
     assert [path.name for path in files if path.exists()] == []
-
-
-def test_a_requeued_join_keeps_its_sof_map_lines_and_its_phase3_file_name(k4x_workspace) -> None:  # noqa: F811
-    # ARRANGE
-    organiser = k4x_workspace
-    nearest, join, _ = _join_built_on_a_fallback(organiser)
-    listed = organiser.conn.execute(f"SELECT filepath FROM sof_map_{SESSION} WHERE sof = ?", (join,)).fetchall()  # noqa: S608
-
-    # ACT
-    _refresh(organiser, failure=False, recoveredSofs=[nearest])
-
-    # ASSERT
+    # THE JOIN KEEPS ITS SOF MAP LINES AND ITS PHASE 3 FILE NAME
     assert organiser.conn.execute(f"SELECT filepath FROM sof_map_{SESSION} WHERE sof = ?", (join,)).fetchall() == listed  # noqa: S608
     assert organiser.conn.execute("SELECT file FROM product_frames WHERE sof = ?", (join,)).fetchall() == [
         (f"{PH3_STEM}.fits",)

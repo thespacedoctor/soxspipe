@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+import copy
+import fcntl
+import hashlib
+import inspect
+import os
+import pickle
+import shutil
+from collections.abc import Callable, Hashable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import pandas as pd
+import pytest
 
 from soxspipe.commonutils import data_organiser
 
@@ -41,9 +53,206 @@ def workspace_organiser(destination: Path, *, log: Any) -> data_organiser:
     return data_organiser(log=log, rootDir=str(layout.root), dbConnect=False)
 
 
+def stub_prepare_inputs(organiser: data_organiser, patch: Any, syncRawFrames: Callable[[], Any] | None = None) -> None:
+    """Make `prepare` skip the FITS harvest and the misc-file move, and read the rows the test inserted.
+
+    ``syncRawFrames`` replaces the harvest. By default it only selects the SOXS instrument.
+    """
+    patch.setattr(organiser, "_fits_files_exist", lambda: True)
+    patch.setattr(organiser, "_move_misc_files", lambda: None)
+    patch.setattr(organiser, "_sync_raw_frames", syncRawFrames or (lambda: organiser._select_instrument(inst="SOXS")))
+    patch.setattr(organiser, "get_incomplete_sets_report", lambda: (None, None))
+
+
 def session_workspace(destination: Path, sessionId: str) -> Path:
     """Create a workspace whose current reduction session is `sessionId` and return its root."""
     rootPath = destination / "workspace"
     (rootPath / "sessions" / sessionId).mkdir(parents=True)
     (rootPath / "sessions" / ".sessionid").write_text(sessionId, encoding="utf-8")
     return rootPath
+
+
+@dataclass(frozen=True)
+class WorkspaceTemplate:
+    """A prepared workspace frozen on disk, with the in-memory state of the organiser that prepared it.
+
+    The workspace and the state name the folder they were built in (``buildFolder``) in a few places, such as the
+    absolute log path in the session settings. A copy rewrites each of these to the folder of the copy.
+    """
+
+    root: Path
+    buildFolder: str
+    state: dict[str, Any]
+    textFiles: tuple[Path, ...]
+    log: Any
+    messages: tuple[tuple[str, str], ...]
+
+
+# ATTRIBUTES THAT A COPY MUST BUILD FOR ITSELF: THE CONNECTION IS REOPENED AND THE LOG BELONGS TO THE TEST
+_NOT_CARRIED = frozenset({"conn", "log"})
+_DATABASE_SUFFIXES = frozenset({".db", ".sqlite"})
+
+
+def frames_digest(*frames: pd.DataFrame) -> str:
+    """Return a key that is equal for equal frame tables, so it can name a cached workspace."""
+    digest = hashlib.sha256()
+    for table in frames:
+        digest.update(table.to_json(orient="split", double_precision=15, default_handler=str).encode())
+    return digest.hexdigest()
+
+
+def _rebase(value: Any, oldFolder: str, newFolder: str) -> Any:
+    """Return a copy of ``value`` with ``oldFolder`` replaced by ``newFolder`` in every string it holds."""
+    if isinstance(value, str):
+        return value.replace(oldFolder, newFolder)
+    if isinstance(value, dict):
+        return {_rebase(key, oldFolder, newFolder): _rebase(item, oldFolder, newFolder) for key, item in value.items()}
+    if isinstance(value, list | tuple | set):
+        return type(value)(_rebase(item, oldFolder, newFolder) for item in value)
+    return value
+
+
+def _is_patched_in(value: Any, organiser: data_organiser) -> bool:
+    """Return True for a function a test set on ``organiser`` to stub it, which the copy's test sets again."""
+    return inspect.isfunction(value) or getattr(value, "__self__", None) is organiser
+
+
+def _carried_state(organiser: data_organiser, buildFolder: str) -> dict[str, Any]:
+    """Return what the build set on ``organiser`` beyond the state that a new organiser on the same root derives.
+
+    Raise ValueError when a value holds the build folder in a way that ``_rebase`` cannot rewrite.
+    """
+    pristine = data_organiser(log=organiser.log, rootDir=organiser.rootDir, dbConnect=False)
+    state = {}
+    for name, value in vars(organiser).items():
+        if name in _NOT_CARRIED or _is_patched_in(value, organiser):
+            continue
+        if name in vars(pristine) and repr(value) == repr(vars(pristine)[name]):
+            continue
+        if buildFolder in repr(_rebase(value, buildFolder, "")):
+            raise ValueError(
+                f"the attribute `{name}` holds the build folder `{buildFolder}` in a form a copy cannot move"
+            )
+        state[name] = value
+    return state
+
+
+def _text_files_naming(buildFolder: str, root: Path) -> tuple[Path, ...]:
+    """Return the files under ``root`` whose bytes hold ``buildFolder``.
+
+    Raise ValueError for a database that holds it, as a database cannot be rewritten.
+    """
+    needle = buildFolder.encode()
+    found = []
+    for folder, _, names in os.walk(root):
+        for name in names:
+            path = Path(folder) / name
+            if path.is_symlink() or needle not in path.read_bytes():
+                continue
+            if path.suffix in _DATABASE_SUFFIXES:
+                raise ValueError(
+                    f"the database `{path}` holds the build folder `{buildFolder}`, so a copy would use it"
+                )
+            found.append(path.relative_to(root))
+    return tuple(found)
+
+
+def freeze_workspace(organiser: data_organiser) -> WorkspaceTemplate:
+    """Close ``organiser`` and keep its workspace and in-memory state as a template.
+
+    The organiser must not be used after this. Raise ValueError when a database or an attribute holds the folder the
+    workspace was built in in a form that a copy cannot move to its own folder.
+    """
+    messages = tuple(organiser.log.messages)
+    root = Path(organiser.rootDir)
+    buildFolder = str(root.parent)
+    state = _carried_state(organiser, buildFolder)
+    organiser.conn.close()
+    return WorkspaceTemplate(
+        root=root,
+        buildFolder=buildFolder,
+        state=state,
+        textFiles=_text_files_naming(buildFolder, root),
+        log=organiser.log,
+        messages=messages,
+    )
+
+
+def _move_links_and_text(template: WorkspaceTemplate, destination: Path) -> None:
+    """Point every symlink and rewrite every text file of the copy at ``destination``, not at the build folder."""
+    root = destination / "workspace"
+    for folder, folderNames, names in os.walk(root):
+        for name in folderNames + names:
+            link = Path(folder) / name
+            if link.is_symlink():
+                target = _rebase(os.readlink(link), template.buildFolder, str(destination))
+                link.unlink()
+                link.symlink_to(target)
+    for relativePath in template.textFiles:
+        path = root / relativePath
+        path.write_text(_rebase(path.read_text(), template.buildFolder, str(destination)))
+
+
+def thaw_workspace(template: WorkspaceTemplate, destination: Path, *, log: Any) -> data_organiser:
+    """Copy ``template`` into ``destination`` and return a connected organiser on the copy.
+
+    The organiser holds a copy of the state the build set on the organiser that was frozen. The new ``log`` is reset
+    to the messages of the build. The stubs that a test patched onto that organiser are not carried: patch them again.
+    """
+    root = workspace_layout(destination).root
+    shutil.copytree(template.root, root, symlinks=True, dirs_exist_ok=True)
+    _move_links_and_text(template, destination)
+
+    organiser = data_organiser(log=log, rootDir=str(root), dbConnect=False)
+    organiser.conn, _ = organiser._get_or_create_db_connection()
+    for name, value in template.state.items():
+        # THE MEMO KEEPS ANY OBJECT THAT HOLDS THE LOG OF THE BUILD FROM KEEPING IT IN THE COPY
+        carried = copy.deepcopy(_rebase(value, template.buildFolder, str(destination)), {id(template.log): log})
+        setattr(organiser, name, carried)
+    # THE COPY LOGGED ITS OWN CREATION, WHICH THE BUILD HAS ALREADY RECORDED
+    log.messages[:] = template.messages
+    return organiser
+
+
+@contextmanager
+def _exclusive(lockPath: Path) -> Iterator[None]:
+    """Hold an exclusive lock on ``lockPath``, which another process (or cache) waits for. The OS frees it on exit."""
+    with open(lockPath, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+class WorkspaceTemplates:
+    """Build each distinct prepared workspace once and hand out the frozen template.
+
+    Every cache over one ``baseDir`` shares its templates, so the pytest-xdist workers of one run, which build in the
+    same folder, build each template once between them.
+    """
+
+    def __init__(self, baseDir: Path, logFactory: Callable[[], Any]) -> None:
+        self._baseDir = baseDir
+        self._logFactory = logFactory
+        self._templates: dict[Hashable, WorkspaceTemplate] = {}
+
+    def get(self, key: Hashable, build: Callable[[Path, Any, Any], data_organiser]) -> WorkspaceTemplate:
+        """Return the template for ``key``, calling ``build(scratch, log, patch)`` only the first time.
+
+        ``key`` must have the same ``repr`` in every process. ``build`` returns the prepared organiser. It builds in
+        the empty folder ``scratch``, logs to ``log`` and sets every environment variable and every stub through
+        ``patch``, which is undone when the build returns.
+        """
+        if key not in self._templates:
+            name = hashlib.sha256(repr(key).encode()).hexdigest()[:16]
+            frozenPath = self._baseDir / f"{name}.pickle"
+            with _exclusive(self._baseDir / f"{name}.lock"):
+                if not frozenPath.exists():
+                    frozenPath.write_bytes(pickle.dumps(self._build(self._baseDir / name, build)))
+            # WRITTEN ABOVE, BY THIS RUN, INTO ITS OWN TEMPORARY FOLDER
+            self._templates[key] = pickle.loads(frozenPath.read_bytes())  # noqa: S301
+        return self._templates[key]
+
+    def _build(self, scratch: Path, build: Callable[[Path, Any, Any], data_organiser]) -> WorkspaceTemplate:
+        scratch.mkdir()
+        with pytest.MonkeyPatch.context() as patch:
+            organiser = build(scratch, self._logFactory(), patch)
+        return freeze_workspace(organiser)

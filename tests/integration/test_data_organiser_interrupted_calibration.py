@@ -204,11 +204,13 @@ def _fall_back_then_recover(organiser):
     return nearest, standard, stare, stale
 
 
-def test_a_recovered_spatial_solution_rebuilds_the_standard_and_the_stare_from_it(k4x_workspace) -> None:
+def test_a_recovered_spatial_solution_rebuilds_the_standard_and_the_stare_from_it_and_says_so(k4x_workspace) -> None:
     # ARRANGE
     organiser = k4x_workspace
-    nearest, standard, stare, _ = _fall_back_then_recover(organiser)
+    nearest, standard, stare, stale = _fall_back_then_recover(organiser)
     fallback = _calibrations(organiser, standard, "spat_solution")
+    recoveredFile = nearest.replace("_SPAT_SOLUTION_", "_SSOL_").replace(".sof", ".fits")
+    assert stale and all(path.exists() for path in stale)
 
     # ACT
     _refresh(organiser, failure=False, recoveredSofs=[nearest])
@@ -218,32 +220,10 @@ def test_a_recovered_spatial_solution_rebuilds_the_standard_and_the_stare_from_i
     rebuilt = _calibrations(organiser, standard, "spat_solution")
     assert rebuilt and rebuilt.isdisjoint(fallback)
     assert all(nearest.split("_SPAT")[0] in name for name in rebuilt)
-
-
-def test_a_recovered_spatial_solution_deletes_the_stale_products_of_its_dependents(k4x_workspace) -> None:
-    # ARRANGE
-    organiser = k4x_workspace
-    nearest, _, _, stale = _fall_back_then_recover(organiser)
-    assert stale and all(path.exists() for path in stale)
-
-    # ACT
-    _refresh(organiser, failure=False, recoveredSofs=[nearest])
-
-    # ASSERT
+    # THE STALE PRODUCTS OF THE DEPENDENTS ARE DELETED
     assert not any(path.exists() for path in stale)
-
-
-def test_the_rebuild_says_which_sof_is_rebuilt_and_which_calibration_it_now_uses(k4x_workspace) -> None:
-    # ARRANGE
-    organiser = k4x_workspace
-    nearest, standard, stare, _ = _fall_back_then_recover(organiser)
-    recoveredFile = nearest.replace("_SPAT_SOLUTION_", "_SSOL_").replace(".sof", ".fits")
-
-    # ACT
-    _refresh(organiser, failure=False, recoveredSofs=[nearest])
-
-    # ASSERT
-    lines = [message for level, message in organiser.log.messages if level == "print" and "Rebuilding" in message]
+    # THE REBUILD SAYS WHICH SOF IS REBUILT AND WHICH CALIBRATION IT NOW USES
+    lines = _rebuilding_lines(organiser)
     standardLine = next(line for line in lines if standard in line)
     assert recoveredFile in standardLine
     assert any(stare in line for line in lines)
