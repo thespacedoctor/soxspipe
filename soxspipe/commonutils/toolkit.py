@@ -2989,7 +2989,9 @@ def plot_merged_spectrum_qc(
         shade_telluric_bands,
     )
     from soxspipe.commonutils.rectified_2d_qc_panel import (
+        PANEL_HEIGHT_RATIO,
         draw_rectified_2d_panel,
+        has_excluded_cells,
         has_masked_cells,
         usable_rectified_2d_image,
     )
@@ -3005,7 +3007,9 @@ def plot_merged_spectrum_qc(
 
     fig = plt.figure(figsize=(14, 10), constrained_layout=True, dpi=180)
     # NO EMPTY LAST ROW: A ROW OF ZERO HEIGHT STOPS CONSTRAINED LAYOUT FROM APPLYING
-    ratios = [3, 1, 1, 1] if hasRow1 else [3, 1, 1]
+    # THE 2D PANEL IS SHORTER THAN THE LOG PANEL IT REPLACES
+    row1Ratio = PANEL_HEIGHT_RATIO if image is not None else 1
+    ratios = [3, row1Ratio, 1, 1] if hasRow1 else [3, 1, 1]
     gs = fig.add_gridspec(len(ratios), 1, height_ratios=ratios)
     snrRow, skyRow = (2, 3) if hasRow1 else (1, 2)
 
@@ -3053,6 +3057,7 @@ def plot_merged_spectrum_qc(
         hasCalibrationSkylines=hasCalibrationSkylines,
         hasOtherSkylines=hasOtherSkylines,
         hasMasked=image is not None and has_masked_cells(image),
+        hasExcluded=image is not None and has_excluded_cells(image),
         spectrumColour=spectrumColour,
     )
     legend_below_axis(

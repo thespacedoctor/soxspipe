@@ -26,15 +26,19 @@ from matplotlib.collections import QuadMesh
 from soxspipe.commonutils import toolkit
 from soxspipe.commonutils.barycentric_correction import barycentric_correction
 from soxspipe.commonutils.log_wavelength_grid import grid_wavelength
-from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA
+from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
 from soxspipe.commonutils.rectified_2d_qc_panel import (
     DISPLAY_COLUMNS,
+    EXCLUDED_COLOUR,
     LOWER_LIMIT_SIGMA,
+    PANEL_HEIGHT_RATIO,
     SLIT_DISPLAY_LIMIT,
     UPPER_LIMIT_PERCENTILE,
+    _excluded_cells,
     asinh_display_limits,
     bin_columns,
     draw_rectified_2d_panel,
+    has_excluded_cells,
     has_masked_cells,
     read_rectified_2d_image,
     rectified_2d_image,
@@ -294,7 +298,8 @@ def test_limits_are_the_clipped_median_less_one_sigma_and_the_99_5th_percentile(
 
 
 def test_limits_ignore_the_no_data_bit_and_cells_that_are_not_finite() -> None:
-    # ARRANGE: FOUR OUTLIERS THAT QUAL OR THE VALUE ITSELF MARKS AS NOT GOOD, AND ONE BAD-PIXEL CELL THAT STAYS GOOD
+    # ARRANGE: FOUR OUTLIERS THAT QUAL OR THE VALUE ITSELF MARKS AS NOT GOOD, AND ONE BAD-PIXEL CELL THAT IS GOOD BUT
+    # EXCLUDED, SO THE LIMITS LEAVE IT OUT TOO
     flux = _flux_image()
     qual = np.zeros(flux.shape, dtype=np.int32)
     flux[0, 0], qual[0, 0] = 9.0, QUAL_NO_DATA
@@ -304,30 +309,33 @@ def test_limits_ignore_the_no_data_bit_and_cells_that_are_not_finite() -> None:
     qual[4, 4] = QUAL_MASKED_PIXEL
     isGood = np.isfinite(flux) & ((qual & 1) == 0)
     assert isGood.sum() == flux.size - 4
+    isKept = isGood & ((qual & QUAL_MASKED_PIXEL) == 0)
 
     # ACT
     limits = asinh_display_limits(flux, qual)
 
     # ASSERT: THE LIMITS ARE THOSE OF THE GOOD VALUES ALONE, AND THE OUTLIERS WOULD HAVE MOVED THEM
-    assert limits == pytest.approx(_expected_limits(flux[isGood]), rel=1e-12, abs=0)
+    assert limits == pytest.approx(_expected_limits(flux[isKept]), rel=1e-12, abs=0)
     assert _expected_limits(np.nan_to_num(flux, posinf=9.0).ravel()) != pytest.approx(limits, rel=1e-3, abs=0)
 
 
 def test_limits_ignore_masked_pixel_cells_with_zero_flux() -> None:
-    # ARRANGE: A MASKED PIXEL AT ZERO FLUX HAS NO DATA; A MASKED PIXEL WITH FLUX AND A ZERO WITHOUT THE BIT STAY GOOD
+    # ARRANGE: A MASKED PIXEL AT ZERO FLUX HAS NO DATA, A MASKED PIXEL WITH FLUX IS EXCLUDED, AND A ZERO WITHOUT THE
+    # BIT STAYS GOOD
     flux = _flux_image()
     qual = np.zeros(flux.shape, dtype=np.int32)
     flux[0, :], qual[0, :] = 0.0, QUAL_MASKED_PIXEL
     qual[4, 4] = QUAL_MASKED_PIXEL
     flux[5, 5] = 0.0
-    isGood = np.ones(flux.shape, dtype=bool)
-    isGood[0, :] = False
+    isKept = np.ones(flux.shape, dtype=bool)
+    isKept[0, :] = False
+    isKept[4, 4] = False
 
     # ACT
     limits = asinh_display_limits(flux, qual)
 
     # ASSERT
-    assert limits == pytest.approx(_expected_limits(flux[isGood]), rel=1e-12, abs=0)
+    assert limits == pytest.approx(_expected_limits(flux[isKept]), rel=1e-12, abs=0)
     assert _expected_limits(flux.ravel()) != pytest.approx(limits, rel=1e-3, abs=0)
 
 
@@ -1140,7 +1148,6 @@ def test_calibrated_plot_with_a_2d_file_has_an_image_and_no_log_flux_panel(
     assert any(isinstance(artist, QuadMesh) for artist in figure.axes[1].collections)
     assert [axes.get_ylabel() for axes in figure.axes if axes.get_yscale() == "log"] == [SKY_LABEL]
     assert figure.axes[1].get_xlim() == pytest.approx(figure.axes[0].get_xlim(), rel=1e-12)
-    assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1, 1]
     assert [axes.get_subplotspec().rowspan.start for axes in figure.axes] == [0, 1, 2, 3]
 
 
@@ -1276,3 +1283,238 @@ def test_an_image_has_no_masked_cells_when_every_cell_is_good(tmp_path: Path, lo
 
     # ACT / ASSERT
     assert not has_masked_cells(image)
+
+
+def _excluded_test_image(excludedPerBlock: int, factor: int = 4) -> rectified_2d_image:
+    """Return one block of ``factor`` columns in a single row, ``excludedPerBlock`` of its cells masked with flux."""
+    flux = np.arange(1.0, factor + 1).reshape(1, factor)
+    qual = np.zeros((1, factor), dtype=np.int64)
+    qual[0, :excludedPerBlock] = QUAL_MASKED_PIXEL
+    return rectified_2d_image(
+        waveEdges=np.linspace(500.0, 504.0, factor + 1),
+        slitEdges=np.array([-0.5, 0.5]),
+        flux=flux,
+        qual=qual,
+        isCalibrated=True,
+    )
+
+
+def test_binning_keeps_the_masked_pixel_bit_when_more_than_half_of_the_good_cells_carry_it() -> None:
+    # ARRANGE: 3 OF THE 4 GOOD CELLS OF THE BLOCK ARE MASKED PIXELS WITH FLUX
+    image = _excluded_test_image(excludedPerBlock=3)
+
+    # ACT
+    binned = bin_columns(image, 4)
+
+    # ASSERT
+    assert binned.qual[0, 0] == QUAL_MASKED_PIXEL
+
+
+def test_binning_drops_the_masked_pixel_bit_at_exactly_half_of_the_good_cells() -> None:
+    # ARRANGE
+    image = _excluded_test_image(excludedPerBlock=2)
+
+    # ACT
+    binned = bin_columns(image, 4)
+
+    # ASSERT
+    assert binned.qual[0, 0] == 0
+
+
+def test_binning_keeps_no_data_and_not_the_masked_pixel_bit_for_a_block_of_zero_flux_masked_cells() -> None:
+    # ARRANGE: A BLOCK OF MASKED PIXELS AT ZERO FLUX HAS NO GOOD CELL, SO IT IS NO DATA AND NOT EXCLUDED
+    image = _excluded_test_image(excludedPerBlock=4)
+    image = replace(image, flux=np.zeros((1, 4)))
+
+    # ACT
+    binned = bin_columns(image, 4)
+
+    # ASSERT
+    assert binned.qual[0, 0] == QUAL_NO_DATA
+
+
+def test_a_masked_pixel_cell_at_zero_flux_is_no_data_and_not_excluded() -> None:
+    # ARRANGE
+    image = _excluded_test_image(excludedPerBlock=2)
+    flux = image.flux.copy()
+    flux[0, 0] = 0.0
+
+    # ACT
+    isExcluded = _excluded_cells(flux, image.qual)
+
+    # ASSERT
+    assert isExcluded.tolist() == [[False, True, False, False]]
+
+
+def test_the_stack_rejected_bit_never_makes_a_cell_excluded_or_masked() -> None:
+    # ARRANGE
+    image = _excluded_test_image(excludedPerBlock=0)
+    qual = np.full(image.qual.shape, QUAL_STACK_REJECTED, dtype=np.int64)
+    rejected = replace(image, qual=qual)
+
+    # ACT
+    binned = bin_columns(rejected, 4)
+
+    # ASSERT
+    assert not _excluded_cells(rejected.flux, qual).any()
+    assert not has_excluded_cells(rejected)
+    assert not has_masked_cells(rejected)
+    assert binned.qual[0, 0] == 0
+
+
+def test_limits_ignore_a_large_excluded_value() -> None:
+    # ARRANGE
+    flux = _flux_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    flux[4, 4], qual[4, 4] = 9.0, QUAL_MASKED_PIXEL
+    isOther = np.ones(flux.shape, dtype=bool)
+    isOther[4, 4] = False
+
+    # ACT
+    limits = asinh_display_limits(flux, qual)
+
+    # ASSERT
+    assert limits == pytest.approx(_expected_limits(flux[isOther]), rel=1e-12, abs=0)
+
+
+def test_limits_fall_back_to_all_the_good_cells_when_every_good_cell_is_excluded() -> None:
+    # ARRANGE
+    flux = _flux_image()
+    qual = np.full(flux.shape, QUAL_MASKED_PIXEL, dtype=np.int32)
+
+    # ACT
+    limits = asinh_display_limits(flux, qual)
+
+    # ASSERT
+    assert limits == pytest.approx(_expected_limits(flux.ravel()), rel=1e-12, abs=0)
+
+
+def _image_with_excluded_cells(tmp_path: Path, log: object) -> rectified_2d_image:
+    """Return a usable image with a bad column of masked pixels with flux and one cell with no data."""
+    flux = _flux_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    qual[:, 5] = QUAL_MASKED_PIXEL
+    qual[2, 9] = QUAL_NO_DATA
+    return usable_rectified_2d_image(_write_2d(tmp_path / "files", flux=flux, qual=qual), log)
+
+
+def test_panel_draws_a_second_mesh_that_shows_only_the_excluded_cells_in_orange(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = _image_with_excluded_cells(tmp_path, log)
+
+    # ACT
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    meshes = [artist for artist in panel.collections if isinstance(artist, QuadMesh)]
+    assert len(meshes) == 2
+    overlay = meshes[1]
+    shown = ~np.ma.getmaskarray(overlay.get_array())
+    assert np.array_equal(shown, _excluded_cells(image.flux, image.qual))
+    assert shown.any()
+    assert overlay.get_rasterized()
+    colours = overlay.to_rgba(overlay.get_array()).reshape(SLIT_ROWS, BINS, 4)
+    assert tuple(colours[0, 5]) == pytest.approx(matplotlib.colors.to_rgba(EXCLUDED_COLOUR))
+    assert EXCLUDED_COLOUR == "orange"
+
+
+def test_panel_keeps_no_data_cells_red_and_out_of_the_excluded_overlay(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = _image_with_excluded_cells(tmp_path, log)
+
+    # ACT
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    base, overlay = [artist for artist in panel.collections if isinstance(artist, QuadMesh)]
+    colours = base.to_rgba(base.get_array()).reshape(SLIT_ROWS, BINS, 4)
+    assert tuple(colours[2, 9]) == pytest.approx(matplotlib.colors.to_rgba("red"))
+    assert np.ma.getmaskarray(overlay.get_array())[2, 9]
+
+
+def test_panel_has_no_second_mesh_when_no_cell_is_excluded(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files"), log)
+
+    # ACT
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    assert len([artist for artist in panel.collections if isinstance(artist, QuadMesh)]) == 1
+
+
+def test_an_image_has_excluded_cells_when_a_good_cell_carries_the_masked_pixel_bit(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = _image_with_excluded_cells(tmp_path, log)
+
+    # ACT, ASSERT
+    assert has_excluded_cells(image)
+
+
+def test_an_image_has_no_excluded_cells_when_only_a_zero_flux_cell_carries_the_masked_pixel_bit(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    flux = _flux_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    flux[4, 7], qual[4, 7] = 0.0, QUAL_MASKED_PIXEL
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files", flux=flux, qual=qual), log)
+
+    # ACT, ASSERT
+    assert not has_excluded_cells(image)
+
+
+def test_calibrated_plot_lists_excluded_cells_in_the_figure_legend_in_orange(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    qual = np.zeros((SLIT_ROWS, BINS), dtype=np.int32)
+    qual[:, 5] = QUAL_MASKED_PIXEL
+    path = _write_2d(tmp_path / "files", qual=qual)
+
+    # ACT
+    figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
+
+    # ASSERT
+    legend = figure.axes[-1].get_legend()
+    labels = [text.get_text() for text in legend.get_texts()]
+    assert labels[-1] == "masked pixel (not extracted)"
+    assert tuple(legend.legend_handles[-1].get_facecolor()) == matplotlib.colors.to_rgba("orange")
+
+
+def test_calibrated_plot_without_excluded_cells_has_no_excluded_entry_in_its_legend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    path = _write_2d(tmp_path / "files")
+
+    # ACT
+    figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
+
+    # ASSERT
+    labels = [text.get_text() for text in figure.axes[-1].get_legend().get_texts()]
+    assert "masked pixel (not extracted)" not in labels
+
+
+def test_calibrated_plot_with_an_image_gives_the_2d_panel_a_shorter_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    path = _write_2d(tmp_path / "files")
+
+    # ACT
+    figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
+
+    # ASSERT
+    assert PANEL_HEIGHT_RATIO == 0.7
+    assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 0.7, 1, 1]
+
+
+def test_uncalibrated_plot_keeps_its_equal_log_panel_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
+) -> None:
+    # ACT
+    figure = _plot(monkeypatch, tmp_path, log, fluxCalibrated=False)
+
+    # ASSERT
+    assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1, 1]
