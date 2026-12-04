@@ -136,6 +136,46 @@ def test_placeholder_images_receive_model_flux_and_normalised_residuals(log: obj
     assert np.count_nonzero(np.isfinite(model.data)) == 1
 
 
+@pytest.mark.parametrize("dispersionAxis", ["x", "y"])
+def test_only_pixels_the_sky_fit_clipped_high_are_masked_in_the_sky_subtracted_frame(
+    log: object, dispersionAxis: str
+) -> None:
+    """A b-spline-clipped pixel above the sky (a cosmic-ray wing) is masked in SKYSUB, not in the model (DY-2601)."""
+    # ARRANGE
+    subtractor = _subtractor(log)
+    subtractor.objectFrame = CCDData(
+        np.zeros((4, 4), dtype=float),
+        unit="electron",
+        mask=np.zeros((4, 4), dtype=bool),
+    )
+    subtractor.axisA = "x"
+    subtractor.axisB = "y"
+    subtractor.detectorParams = {"dispersion-axis": dispersionAxis}
+    pixels = pd.DataFrame(
+        {
+            "x": [0, 1, 2, 3],
+            "y": [3, 3, 3, 3],
+            "sky_model": [10.0, 10.0, 10.0, 10.0],
+            # THE LAST PIXEL WAS CLIPPED LOW AGAINST THE FIT TO THE WING-SUBTRACTED FLUX, BUT ITS REAL FLUX, WINGS
+            # INCLUDED, IS ABOVE THE SKY MODEL: THE CLIP'S OWN DIRECTION DECIDES, NOT THE SIGN OF THIS COLUMN
+            "sky_subtracted_flux": [80.0, -60.0, 70.0, 5.0],
+            "error": [3.0, 3.0, 3.0, 3.0],
+            "flagged_bspline_clipped": [True, True, False, True],
+            "flagged_bspline_clipped_high": [True, False, False, False],
+        }
+    )
+    model, subtracted, residuals = subtractor.create_placeholder_images()
+
+    # ACT
+    model, subtracted, residuals = subtractor.add_data_to_placeholder_images(pixels, model, subtracted, residuals)
+
+    # ASSERT
+    expected = np.zeros((4, 4), dtype=bool)
+    expected[(3, 0) if dispersionAxis == "x" else (0, 3)] = True
+    assert np.array_equal(subtracted.mask, expected)
+    assert not model.mask.any()
+
+
 def test_subtract_runs_one_order_workflow_and_returns_finite_product_frames(
     log: object,
 ) -> None:

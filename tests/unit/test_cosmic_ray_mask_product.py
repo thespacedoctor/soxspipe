@@ -30,6 +30,8 @@ SPIKE_LEVEL = 60000.0
 BAD_PIXEL = (10, 10)
 FIRST_RAY = (30, 40)
 SECOND_RAY = (50, 20)
+# A ONE-PIXEL HIT IS GROWN BY ONE PIXEL IN EVERY DIRECTION, SO IT MASKS A 3X3 SQUARE (DY-2601)
+GROWN_HIT_PIXELS = 9
 MASK_PRODUCT_LABEL = "LACOSMIC_MASK"
 MASK_QC_NAME = "COSMIC RAY PIX NUM"
 PRODUCT_COLUMNS = [
@@ -42,7 +44,7 @@ PRODUCT_COLUMNS = [
     "file_path",
     "label",
 ]
-LACOSMIC_SETTINGS = {"use_lacosmic": True, "vis": {"lacosmic-sigma": 25}}
+LACOSMIC_SETTINGS = {"use_lacosmic": True, "vis": {"lacosmic-sigma": 25, "lacosmic-grow-pixels": 1}}
 
 
 def _raw_object_frame(
@@ -132,12 +134,13 @@ def test_a_cosmic_ray_is_written_to_the_qc_mask_and_the_bad_pixel_is_not(log: An
         assert mask.dtype == np.uint8
         assert mask[FIRST_RAY] == 1
         assert mask[BAD_PIXEL] == 0
-        assert mask.sum() == 1
+        assert mask.sum() == GROWN_HIT_PIXELS
+        assert mask[FIRST_RAY[0] - 1 : FIRST_RAY[0] + 2, FIRST_RAY[1] - 1 : FIRST_RAY[1] + 2].all()
         header = hdus[1].header
         assert header["ORIGFILE"] == "raw_1.fits"
         assert header["MJD-OBS"] == pytest.approx(60000.5)
         assert header["DATE-OBS"] == "2024-01-02T03:04:05.000"
-        assert header["NCRPIX"] == 1
+        assert header["NCRPIX"] == GROWN_HIT_PIXELS
 
 
 def test_the_mask_product_and_its_qc_value_are_registered_when_the_recipe_reports(log: Any, tmp_path: Path) -> None:
@@ -157,7 +160,7 @@ def test_the_mask_product_and_its_qc_value_are_registered_when_the_recipe_report
     assert product["file_name"] == "OBJECT_VIS_LACOSMIC_MASK.fits"
     assert product["obs_date_utc"] == "2024-01-02T03:04:05.000"
     assert qcTable["qc_name"].tolist() == [MASK_QC_NAME]
-    assert qcTable["qc_value"].tolist() == [1]
+    assert qcTable["qc_value"].tolist() == [GROWN_HIT_PIXELS]
     assert qcTable["sof_name"].tolist() == ["OBJECT_VIS.sof"]
 
 
@@ -210,7 +213,7 @@ def test_a_multi_frame_sof_gives_one_file_with_one_extension_per_frame_in_order(
         assert hdus[1].data[SECOND_RAY] == 0
         assert hdus[2].data[SECOND_RAY] == 1
         assert hdus[2].data[FIRST_RAY] == 0
-    assert _report(recipe)["qc_value"].tolist() == [2]
+    assert _report(recipe)["qc_value"].tolist() == [2 * GROWN_HIT_PIXELS]
 
 
 def test_no_file_and_no_qc_value_are_written_when_lacosmic_is_off(log: Any, tmp_path: Path) -> None:
@@ -321,3 +324,40 @@ def test_a_path_object_keeps_its_file_name(log: Any, tmp_path: Path) -> None:
 
     # ASSERT
     assert entry["fileName"] == "raw_1.fits"
+
+
+@pytest.mark.parametrize("growPixels", [-1, 1.5, True, "1"])
+def test_a_growth_that_is_not_a_whole_number_of_zero_or_more_is_refused(growPixels: Any) -> None:
+    # ARRANGE
+    from soxspipe.commonutils.cosmic_ray_mask import grow_cosmic_ray_hits
+
+    maskAfter = np.zeros((4, 4), dtype=bool)
+    maskAfter[1, 1] = True
+
+    # ACT AND ASSERT
+    with pytest.raises(ValueError, match="lacosmic-grow-pixels"):
+        grow_cosmic_ray_hits(np.zeros((4, 4), dtype=bool), maskAfter, growPixels)
+
+
+def test_the_shipped_soxs_settings_grow_vis_hits_by_one_pixel_and_leave_nir_hits_alone() -> None:
+    """NIR L.A.Cosmic hits fall on bright OH line cores, so growing them would shift the sky model (DY-2601)."""
+    # ARRANGE
+    import yaml
+
+    import soxspipe
+
+    settingsPath = Path(soxspipe.__file__).parent / "soxs_default_settings.yaml"
+
+    # ACT
+    settings = yaml.safe_load(settingsPath.read_text())
+
+    # ASSERT
+    lacosmicRecipes = [
+        name for name, block in settings.items() if isinstance(block, dict) and block.get("use_lacosmic")
+    ]
+    assert sorted(lacosmicRecipes) == sorted(
+        ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+    )
+    for name in lacosmicRecipes:
+        assert settings[name]["vis"]["lacosmic-grow-pixels"] == 1, name
+        assert settings[name]["nir"]["lacosmic-grow-pixels"] == 0, name
