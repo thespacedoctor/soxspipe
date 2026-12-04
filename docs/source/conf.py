@@ -381,25 +381,14 @@ def linkcode_resolve(domain, info):
 
 def updateUsageMd():
     """
-    *Grab the usage from cl_utils.py to display in README.md*
+    *Write the command-line help, as click prints it, to usage.md*
     """
-    from soxspipe import cl_utils
     import codecs
 
-    usage = cl_utils.__doc__
+    from soxspipe.cl_parser import command_paths, help_text
 
-    if not "Usage:" in usage or "todo:" in usage:
-        return None
-    usageString = ""
-    for l in usage.split("\n"):
-        usageString += "    " + l + "\n"
-
-    usage = """
-
-```bash
-%(usageString)s
-```
-""" % locals()
+    usageString = "\n".join(help_text(path) for path in command_paths())
+    usage = "\n\n```text\n" + usageString + "```\n"
 
     moduleDirectory = os.path.dirname(__file__)
     uFile = moduleDirectory + "/usage.md"

@@ -490,7 +490,7 @@ def test_the_launch_command_starts_the_cli_and_ignores_modules_in_the_workspace(
 ) -> None:
     """The real launch string runs the CLI, and `-P` stops a module in the workspace from shadowing a dependency."""
     cl_utils = import_module("soxspipe.cl_utils")
-    (tmp_path / "docopt.py").write_text("raise RuntimeError('a module in the workspace shadowed docopt')\n")
+    (tmp_path / "click.py").write_text("raise RuntimeError('a module in the workspace shadowed click')\n")
     monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))
 
     result = subprocess.run(  # noqa: S603
