@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 from fundamentals import tools
 
 from soxspipe.commonutils.calibration_matching import has_calibration_matches_table, refresh_calibration_matches
-from soxspipe.commonutils.calibration_recovery import requeue_fallback_dependents
+from soxspipe.commonutils.calibration_recovery import delete_pending_stale_files, requeue_fallback_dependents
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
 from soxspipe.commonutils.interrupted_run import (
@@ -37,7 +37,6 @@ from soxspipe.commonutils.interrupted_run import (
 )
 from soxspipe.commonutils.late_frame_rejoin import (
     collect_sof_name_pins,
-    delete_stale_files,
     find_consumer_sofs,
     find_rejoined_sofs,
     format_rejoin_summary,
@@ -70,7 +69,11 @@ from soxspipe.commonutils.session_status_restore import (
 )
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from soxspipe.commonutils.sqlite_dataframe_writer import write_dataframe_to_sqlite
-from soxspipe.commonutils.stale_files_pending import insert_stale_file_rows, read_every_stale_file_row
+from soxspipe.commonutils.stale_files_pending import (
+    insert_stale_file_rows,
+    read_every_stale_file_row,
+    write_stale_files_pending,
+)
 from soxspipe.commonutils.workspace_paths import path_under_root
 
 if TYPE_CHECKING:
@@ -4211,9 +4214,13 @@ class data_organiser:
         stalePaths = reset_rejoined_sofs(
             self.conn, sofMapTableName, {**rejoined, **consumers}, self.rootDir, _validate_owned_path, self.log
         )
+        # THE STALE FILES ARE RECORDED IN THE SAME TRANSACTION AS THE RESET (DY-2615)
+        with closing(self.conn.cursor()) as cursor:
+            write_stale_files_pending(cursor, self.sessionId, stalePaths)
         self.conn.commit()
-        # DELETE ONLY AFTER THE COMMIT, SO A FAILED COMMIT NEVER LEAVES A PRODUCT THE DATABASE STILL EXPECTS DELETED
-        delete_stale_files(stalePaths, self.log)
+        # DELETE ONLY AFTER THE COMMIT, SO A FAILED COMMIT NEVER LEAVES A PRODUCT THE DATABASE STILL EXPECTS DELETED;
+        # THE RECORDED ROWS LET THE NEXT SOF BUILD FINISH THE DELETE IF THIS PROCESS DIES OR A FILE CANNOT BE DELETED
+        delete_pending_stale_files(self.conn, self.sessionId, self.rootDir, _validate_owned_path, self.log)
         self.log.debug(
             f"_rejoin_late_frames: reset {len(rejoined)} SOF(s) that gained late frames, {len(consumers)} that use them"
         )

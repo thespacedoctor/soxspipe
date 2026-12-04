@@ -300,8 +300,9 @@ def reset_rejoined_sofs(
     Marks each SOF's products incomplete with this session's status and `set_first_file` cleared, frees its raw
     frames to be grouped again, and drops its rows from the SOF map and the raw frame sets. The `product_frames`
     rows themselves are kept. With ``keepSetRows`` the raw frame set rows stay, marked incomplete, so the SOF can
-    complete in the same SOF build. Nothing is deleted from disk: the caller commits, then passes the returned paths to
-    `delete_stale_files`, so a failed commit never leaves a product deleted that the database still expects.
+    complete in the same SOF build. Nothing is deleted from disk: the caller records the returned paths in
+    `stale_files_pending` in the same transaction, commits, then deletes them, so a failed commit never leaves a product
+    deleted that the database still expects, and a process killed before the delete leaves the paths recorded.
 
     **Key Arguments:**
 

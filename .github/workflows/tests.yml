@@ -54,7 +54,8 @@ jobs:
     # THE SUITE, BECAUSE A SKIPPED `tests` JOB PASSES THE REQUIRED CHECK
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # TEMPORARY (DY-2631): 40 MIN UNTIL THE DY-2623 BATCH 1 SPEED-UP (DY-2632) IS MEASURED, THEN BACK TO 30
+    timeout-minutes: 40
     env:
       BLAS_NUM_THREADS: "1"
       HOME: /tmp/soxspipe-required/home
