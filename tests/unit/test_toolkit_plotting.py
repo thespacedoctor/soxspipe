@@ -12,7 +12,6 @@ from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 
 from soxspipe.commonutils import toolkit
-from tests.factories import product_table
 
 pytestmark = pytest.mark.unit
 
@@ -100,59 +99,6 @@ def test_merged_spectrum_plot_skips_work_when_no_product_table_is_supplied(
 
     assert products is False
     assert path is None
-
-
-@pytest.mark.parametrize("fluxCalibrated", [False, True])
-def test_merged_spectrum_plot_writes_qc_pdf_and_product_record(
-    tmp_path: Path,
-    log: object,
-    monkeypatch: pytest.MonkeyPatch,
-    fluxCalibrated: bool,
-) -> None:
-    """Merged spectra generate a local plot with sky lines, joins, and SNR labels."""
-    monkeypatch.setattr(
-        toolkit,
-        "get_skylines_dataframe",
-        lambda *_: pd.DataFrame({"WAVELENGTH": [501.0, 503.0], "ISOLATED": [True, False]}),
-    )
-    merged = pd.DataFrame(
-        {
-            "WAVE": [500.0, 501.0, 502.0, 503.0, 504.0],
-            "FLUX_COUNTS": [10.0, 12.0, 11.0, 13.0, 12.0],
-            "SNR": [5.0, 6.0, 5.5, 7.0, 6.5],
-            "SKY_COUNTS": [11.0, 12.0, 13.0, 12.0, 11.0],
-        }
-    )
-    qc = pd.DataFrame(
-        {
-            "qc_name": ["SNR MEDIAN", "SNR MEDIAN O12", "SNR MEDIAN O11"],
-            "qc_order": ["GLOBAL", 12, 11],
-            "qc_value": [6.0, 5.0, 7.0],
-        }
-    )
-
-    products, outputPath = toolkit.plot_merged_spectrum_qc(
-        merged,
-        product_table().iloc[0:0].copy(),
-        log,
-        str(tmp_path),
-        "synthetic.fits",
-        "_AB",
-        "2024-01-02T03:04:05",
-        "VIS",
-        "soxs-nod",
-        orderJoins={"11-12": 502.0},
-        fluxCalibrated=fluxCalibrated,
-        qcTable=qc,
-        settings={},
-    )
-
-    assert Path(outputPath).read_bytes().startswith(b"%PDF")
-    product = products.iloc[-1]
-    assert product["soxspipe_recipe"] == "soxs-nod"
-    assert product["label"] == "QC"
-    assert product["file_path"] == outputPath
-    assert ("FLUXCALIBRATED" in product["product_label"]) is fluxCalibrated
 
 
 @pytest.mark.parametrize("useSkylines", [False, True])

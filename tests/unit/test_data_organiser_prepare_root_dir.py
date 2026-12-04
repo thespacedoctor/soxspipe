@@ -23,34 +23,16 @@ def _prepare(organiser: data_organiser) -> None:
         organiser.close()
 
 
-def test_prepare_files_frames_from_the_workspace_when_the_cwd_is_empty(
+def test_prepare_deletes_a_known_duplicate_from_the_workspace_before_the_move_and_leaves_the_cwd_copy(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE
-    organiser = workspace_organiser(tmp_path, log=log)
-    root = Path(organiser.rootDir)
-    harvestable_raw_fits(root / "frame1.fits")
-    emptyCwd = tmp_path / "empty"
-    emptyCwd.mkdir()
-    monkeypatch.chdir(emptyCwd)
-
-    # ACT
-    _prepare(organiser)
-
-    # ASSERT
-    assert list((root / "raw").rglob("frame1.fits"))
-    assert list(emptyCwd.iterdir()) == []
-
-
-def test_prepare_deletes_a_duplicate_from_the_workspace_and_leaves_the_cwd_copy(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # ARRANGE: PREPARE ONCE SO THE FRAME IS KNOWN, THEN DROP A DUPLICATE IN THE WORKSPACE ROOT
+    # ARRANGE: PREPARE ONCE SO THE FRAME IS INDEXED, THEN DROP A DUPLICATE IN THE WORKSPACE ROOT (DY-2262)
     firstOrganiser = workspace_organiser(tmp_path, log=log)
     root = Path(firstOrganiser.rootDir)
     harvestable_raw_fits(root / "frame1.fits")
     _prepare(firstOrganiser)
     filed = next((root / "raw").rglob("frame1.fits"))
+    filedBytes = filed.read_bytes()
     duplicate = root / "frame1.fits"
     shutil.copy(filed, duplicate)
     bystander = tmp_path / "bystander"
@@ -64,7 +46,8 @@ def test_prepare_deletes_a_duplicate_from_the_workspace_and_leaves_the_cwd_copy(
     # ASSERT
     assert not duplicate.exists()
     assert (bystander / "frame1.fits").exists()
-    assert filed.exists()
+    assert filed.read_bytes() == filedBytes
+    assert [message for level, message in log.messages if level == "warning"] == []
 
 
 def _link_frame_into_workspace(root: Path, target: Path) -> Path:
@@ -124,7 +107,7 @@ def test_sync_never_deletes_the_target_of_a_linked_duplicate_outside_the_workspa
     assert victim.is_file()
 
 
-def test_prepare_files_the_good_frame_and_moves_an_empty_fits_file_to_misc(
+def test_prepare_from_an_empty_cwd_files_the_good_frame_moves_an_empty_fits_file_to_misc_and_writes_nothing_to_the_cwd(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
@@ -132,9 +115,9 @@ def test_prepare_files_the_good_frame_and_moves_an_empty_fits_file_to_misc(
     root = Path(organiser.rootDir)
     harvestable_raw_fits(root / "frame1.fits")
     (root / "empty.fits").write_bytes(b"")
-    foreignCwd = tmp_path / "foreign"
-    foreignCwd.mkdir()
-    monkeypatch.chdir(foreignCwd)
+    emptyCwd = tmp_path / "empty"
+    emptyCwd.mkdir()
+    monkeypatch.chdir(emptyCwd)
 
     # ACT
     _prepare(organiser)
@@ -142,6 +125,7 @@ def test_prepare_files_the_good_frame_and_moves_an_empty_fits_file_to_misc(
     # ASSERT
     assert list((root / "raw").rglob("frame1.fits"))
     assert (root / "misc" / "empty.fits").exists()
+    assert list(emptyCwd.iterdir()) == []
 
 
 def test_prepare_refuses_to_file_a_frame_into_a_dated_folder_that_links_outside_the_workspace(

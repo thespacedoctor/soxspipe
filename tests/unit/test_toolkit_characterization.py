@@ -549,13 +549,22 @@ def _stub_skylines(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.parametrize("fluxCalibrated", [False, True])
-def test_plot_merged_spectrum_qc_saves_pdf_with_pinned_savefig_arguments(
+@pytest.mark.parametrize(
+    ("fluxCalibrated", "expectedLabel"),
+    [
+        (False, "EXTRACTED_MERGED_QC_PLOT_AB"),
+        (True, "EXTRACTED_MERGED_FLUXCALIBRATED_QC_PLOT_AB"),
+    ],
+)
+def test_plot_merged_spectrum_qc_saves_pdf_with_pinned_savefig_arguments_and_pins_product_row_under_frozen_clock(
     tmp_path: Path,
     log: object,
     monkeypatch: pytest.MonkeyPatch,
+    frozen_clock: object,
     fluxCalibrated: bool,
+    expectedLabel: str,
 ) -> None:
+    """Merged spectra generate a real QC PDF with sky lines, joins, and SNR labels, and one product row."""
     _stub_skylines(monkeypatch)
     recorder = _record_calls(monkeypatch, ["savefig"])
 
@@ -580,42 +589,6 @@ def test_plot_merged_spectrum_qc_saves_pdf_with_pinned_savefig_arguments(
     assert savefigArgs == (outputPath,)
     assert savefigKwargs == {"dpi": 120, "bbox_inches": "tight", "format": "pdf"}
     assert Path(outputPath).read_bytes().startswith(b"%PDF")
-    assert products is not None
-
-
-@pytest.mark.parametrize(
-    ("fluxCalibrated", "expectedLabel"),
-    [
-        (False, "EXTRACTED_MERGED_QC_PLOT_AB"),
-        (True, "EXTRACTED_MERGED_FLUXCALIBRATED_QC_PLOT_AB"),
-    ],
-)
-def test_plot_merged_spectrum_qc_pins_product_row_under_frozen_clock(
-    tmp_path: Path,
-    log: object,
-    monkeypatch: pytest.MonkeyPatch,
-    frozen_clock: object,
-    fluxCalibrated: bool,
-    expectedLabel: str,
-) -> None:
-    _stub_skylines(monkeypatch)
-
-    products, outputPath = toolkit.plot_merged_spectrum_qc(
-        _merged_orders(),
-        product_table().iloc[0:0].copy(),
-        log,
-        str(tmp_path),
-        "synthetic.fits",
-        "_AB",
-        "2024-01-02T03:04:05",
-        "VIS",
-        "soxs-nod",
-        orderJoins={"11-12": 502.0},
-        fluxCalibrated=fluxCalibrated,
-        qcTable=_qc_table_for_plot(),
-        settings={},
-    )
-
     assert list(products.columns) == [
         "soxspipe_recipe",
         "product_label",
