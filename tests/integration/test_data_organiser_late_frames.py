@@ -15,6 +15,7 @@ from soxspipe.commonutils.late_frame_rejoin import (
     reset_rejoined_sofs,
 )
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
+from soxspipe.commonutils.stale_files_pending import pending_stale_files
 from tests.factories import insert_frames, pinhole_frame, raw_flat_run_table, raw_frame_table
 
 pytestmark = pytest.mark.integration
@@ -307,6 +308,85 @@ def test_prepare_deletes_the_stale_product_files_and_error_logs_of_a_rejoined_se
 
     # ASSERT
     assert productPaths and not any(path.exists() for path in productPaths + errorLogs)
+
+
+class _Killed(BaseException):
+    """Stands in for the signal that kills the process; a `BaseException`, so no `except Exception` catches it."""
+
+
+def _kill_before_the_stale_files_are_deleted(monkeypatch):
+    """Make the rejoin die after its reset commits and before any stale file is deleted (DY-2615)."""
+
+    def die(*args, **kwargs):
+        raise _Killed
+
+    # THE REJOIN DELETED THROUGH ITS OWN IMPORT BEFORE DY-2615 AND THROUGH THE RECOVERY HELPER SINCE; THE PACKAGE
+    # EXPORTS A CLASS NAMED `data_organiser`, SO THE MODULE IS REACHED THROUGH `sys.modules`
+    dataOrganiserModule = sys.modules["soxspipe.commonutils.data_organiser"]
+    monkeypatch.setattr(dataOrganiserModule, "delete_stale_files", die, raising=False)
+    monkeypatch.setattr("soxspipe.commonutils.calibration_recovery.delete_stale_files", die)
+
+
+def _stale_product_files(organiser, sof):
+    """Write a product and an error log for each product row of ``sof``, and return their paths."""
+    productPaths = _product_paths(organiser, sof)
+    errorLogs = [path.with_name(path.stem + "_ERROR.log") for path in productPaths]
+    for path in productPaths + errorLogs:
+        _touch(path)
+    return productPaths + errorLogs
+
+
+def test_a_kill_between_the_rejoin_commit_and_the_file_delete_leaves_the_stale_files_recorded(
+    workspace_with_frames, monkeypatch
+) -> None:
+    # ARRANGE
+    organiser = workspace_with_frames(_flat_flats(FIRST_HALF))
+    stale = _stale_product_files(organiser, MFLAT_FROM_EXPNO_1)
+    _kill_before_the_stale_files_are_deleted(monkeypatch)
+
+    # ACT
+    with pytest.raises(_Killed):
+        _late_prepare(organiser, _flat_flats(SECOND_HALF))
+
+    # ASSERT
+    recorded = {staleFile.filepath for staleFile in pending_stale_files(organiser.conn, "science")}
+    assert stale and all(path.exists() for path in stale)
+    assert recorded == {str(path.resolve()) for path in stale}
+
+
+def test_a_kill_between_the_rejoin_commit_and_the_file_delete_still_rebuilds_the_set(
+    workspace_with_frames, monkeypatch
+) -> None:
+    # ARRANGE: THE REJOIN COMMITS, THEN THE PROCESS IS KILLED BEFORE THE STALE PRODUCTS ARE DELETED
+    organiser = workspace_with_frames(_flat_flats(FIRST_HALF))
+    _seed_status(organiser, "science", MFLAT_FROM_EXPNO_1, "pass")
+    stale = _stale_product_files(organiser, MFLAT_FROM_EXPNO_1)
+    with monkeypatch.context() as patch:
+        _kill_before_the_stale_files_are_deleted(patch)
+        with pytest.raises(_Killed):
+            _late_prepare(organiser, _flat_flats(SECOND_HALF))
+
+    # ACT: THE NEXT RUN IS TOLD NOTHING
+    organiser.prepare(report=False)
+
+    # ASSERT: NO STALE PRODUCT IS LEFT TO MAKE THE RECIPE REFUSE, AND THE WHOLE SET IS QUEUED AGAIN
+    assert not any(path.exists() for path in stale)
+    assert pending_stale_files(organiser.conn, "science") == []
+    assert _members(organiser, MFLAT_FROM_EXPNO_1) == {f"flat-{n}.fits" for n in WHOLE_RUN}
+    assert _status_row(organiser, MFLAT_FROM_EXPNO_1) == {(None, None, None, 1)}
+
+
+def test_a_rejoin_that_completes_leaves_no_stale_file_recorded(workspace_with_frames) -> None:
+    # ARRANGE
+    organiser = workspace_with_frames(_flat_flats(FIRST_HALF))
+    stale = _stale_product_files(organiser, MFLAT_FROM_EXPNO_1)
+
+    # ACT
+    _late_prepare(organiser, _flat_flats(SECOND_HALF))
+
+    # ASSERT
+    assert stale and not any(path.exists() for path in stale)
+    assert pending_stale_files(organiser.conn, "science") == []
 
 
 def test_reset_does_not_return_a_product_path_outside_the_workspace_and_warns(workspace_with_frames, tmp_path) -> None:
