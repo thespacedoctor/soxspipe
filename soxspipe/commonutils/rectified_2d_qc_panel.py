@@ -12,8 +12,9 @@ The stretch comes from the columns where the object is, not from the whole image
 NIR arm, the telluric bands and the sky-residual stripes of a nodding frame are much larger than the trace, and would
 set the limits. The 1D spectrum says where the object is: ``trace_columns`` takes the columns where its SNR, put on the
 wavelengths of the image, is above its median. ``asinh_display_limits`` takes its statistics from the good cells of
-those columns. A 1D table with no usable SNR, or columns with no good cell or no range of flux, give the limits of all
-the good cells instead, and the debug log says so.
+those columns, leaving out the excluded cells (see below). A 1D table with no usable SNR, or columns with no good cell
+that is not excluded or no range of flux, give the limits of all the cells that are not excluded instead, and of all
+the good cells when every one is excluded. The debug log says so.
 
 A NIR 2D file has about 21000 columns and the panel is about 2500 pixels wide, so the renderer would subsample the
 columns and alias a faint trace. ``usable_rectified_2d_image`` first averages the columns down to ``DISPLAY_COLUMNS`` at
@@ -242,7 +243,8 @@ def bin_columns(image: rectified_2d_image, factor: int) -> rectified_2d_image:
     Each binned cell is the mean of the good cells (see ``_good_cells``) of its block in the same slit
     row. A binned cell with no good cell has flux 0 and ``QUAL_NO_DATA``. A binned cell keeps ``QUAL_MASKED_PIXEL`` when
     more than ``EXCLUDED_BLOCK_FRACTION`` of the good cells of its block are excluded cells (see ``_excluded_cells``),
-    so the panel marks a column that the extraction mostly leaves out. No other ``QUAL`` bit is kept, because only
+    so the panel marks a column that the extraction mostly leaves out. A block with half or fewer excluded cells
+    averages them in as ordinary data. No other ``QUAL`` bit is kept, because only
     those two matter for display. The last block holds the remaining columns when ``factor`` does not divide
     their number. The wavelength edges are those of the first column of each block and the final edge of the image,
     so the last block keeps its true right edge. The slit edges and ``isCalibrated`` are kept.
@@ -378,9 +380,11 @@ def asinh_display_limits(
     """*the display limits of one asinh stretch for the whole image, from its good cells that are not excluded*
 
     A good cell is one ``_good_cells`` keeps. An excluded cell (see ``_excluded_cells``) is left out, because the
-    cosmic-ray residuals in those cells would raise the upper limit; when every good cell is excluded, the limits
-    come from all the good cells. The lower limit is the sigma-clipped median of the cells less ``LOWER_LIMIT_SIGMA``
-    sigma, and the upper limit is their ``UPPER_LIMIT_PERCENTILE`` percentile.
+    cosmic-ray residuals in those cells would raise the upper limit. With no ``columns``, the limits come from all the
+    good cells when every good cell is excluded. With ``columns``, they come from the cells of those columns that are
+    not excluded, and there are none when those cells are all excluded or there are no good cells. The lower limit is
+    the sigma-clipped median of the cells less ``LOWER_LIMIT_SIGMA`` sigma, and the upper limit is their
+    ``UPPER_LIMIT_PERCENTILE`` percentile.
 
     **Key Arguments:**
 
@@ -391,7 +395,7 @@ def asinh_display_limits(
 
     **Return:**
 
-    - ``limits`` -- ``(vmin, vmax)``, or *None* when there is no good cell or the limits do not span a range. A flat
+    - ``limits`` -- ``(vmin, vmax)``, or *None* when there is no cell to use or the limits do not span a range. A flat
       image, whose limits are equal (to ``FLAT_RANGE_FRACTION``), has none on purpose: a stretch with no range shows
       nothing, so the plot leaves the panel out
     """
@@ -401,7 +405,9 @@ def asinh_display_limits(
     if columns is not None:
         isGood = isGood & np.asarray(columns, dtype=bool)[np.newaxis, :]
     isKept = isGood & ~_excluded_cells(flux, qual)
-    values = np.asarray(flux, dtype=float)[isKept if isKept.any() else isGood]
+    if columns is None and not isKept.any():
+        isKept = isGood
+    values = np.asarray(flux, dtype=float)[isKept]
     if values.size == 0:
         return None
     _, median, std = sigma_clipped_stats(values)
@@ -415,6 +421,9 @@ def asinh_display_limits(
 def _stretch_limits(image: rectified_2d_image, merged_orders: Any, log: logging.Logger) -> tuple[float, float] | None:
     """*the limits from the trace columns, or from all the good cells when there is no trace to use*
 
+    The order of use is the cells of the trace columns that are not excluded, then all the cells that are not excluded,
+    then all the good cells (see ``asinh_display_limits``).
+
     With a ``merged_orders`` table, a fall back to all the good cells is logged at debug level, with its reason.
     """
     columns = None if merged_orders is None else trace_columns(image.waveEdges, merged_orders)
@@ -426,7 +435,7 @@ def _stretch_limits(image: rectified_2d_image, merged_orders: Any, log: logging.
         limits = asinh_display_limits(image.flux, image.qual, columns)
         if limits is not None:
             return limits
-        reason = "the selected columns hold no good cell or no range of flux"
+        reason = "the selected columns hold no good cell that is not excluded, or no range of flux"
     if merged_orders is not None:
         log.debug(f"The 2D spectrum panel takes its limits from all good cells: {reason}.")
     return asinh_display_limits(image.flux, image.qual)

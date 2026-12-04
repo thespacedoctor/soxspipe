@@ -29,9 +29,7 @@ from soxspipe.commonutils.log_wavelength_grid import grid_wavelength
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
 from soxspipe.commonutils.rectified_2d_qc_panel import (
     DISPLAY_COLUMNS,
-    EXCLUDED_COLOUR,
     LOWER_LIMIT_SIGMA,
-    PANEL_HEIGHT_RATIO,
     SLIT_DISPLAY_LIMIT,
     UPPER_LIMIT_PERCENTILE,
     _excluded_cells,
@@ -516,6 +514,37 @@ def test_limits_fall_back_to_all_good_cells_when_the_selected_columns_hold_none(
     assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, NOISY].ravel()), rel=1e-12, abs=0)
     assert [level for level, _ in log.messages] == ["debug"]
     assert "all good cells" in log.messages[0][1]
+
+
+def test_limits_fall_back_to_the_cells_that_are_not_excluded_when_the_selected_columns_are_all_excluded(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE: THE HIGH-SNR COLUMNS HOLD GOOD CELLS, BUT THE EXTRACTION LEFT EVERY ONE OF THEM OUT
+    flux = _trace_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    qual[:, QUIET] = QUAL_MASKED_PIXEL
+    path = _write_2d(tmp_path / "files", flux=flux, qual=qual)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, _merged_with_snr(_snr_high_on_the_quiet_columns()))
+
+    # ASSERT: THE LIMITS ARE THOSE OF THE UNEXCLUDED CELLS OF THE WHOLE IMAGE, NOT OF THE EXCLUDED TRACE CELLS
+    assert (image.vmin, image.vmax) == pytest.approx(_expected_limits(flux[:, NOISY].ravel()), rel=1e-12, abs=0)
+    assert "all good cells" in log.messages[0][1]
+
+
+def test_columns_that_hold_only_excluded_cells_give_no_limits() -> None:
+    # ARRANGE
+    flux = _flux_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    qual[:, QUIET] = QUAL_MASKED_PIXEL
+    columns = np.arange(BINS) >= BINS // 2
+
+    # ACT
+    limits = asinh_display_limits(flux, qual, columns)
+
+    # ASSERT
+    assert limits is None
 
 
 def _quiet_half_limits(flux: np.ndarray, columns: slice = QUIET) -> tuple[float, float]:
@@ -1395,7 +1424,9 @@ def _image_with_excluded_cells(tmp_path: Path, log: object) -> rectified_2d_imag
     qual = np.zeros(flux.shape, dtype=np.int32)
     qual[:, 5] = QUAL_MASKED_PIXEL
     qual[2, 9] = QUAL_NO_DATA
-    return usable_rectified_2d_image(_write_2d(tmp_path / "files", flux=flux, qual=qual), log)
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files", flux=flux, qual=qual), log)
+    assert image is not None
+    return image
 
 
 def test_panel_draws_a_second_mesh_that_shows_only_the_excluded_cells_in_orange(tmp_path: Path, log: object) -> None:
@@ -1409,13 +1440,12 @@ def test_panel_draws_a_second_mesh_that_shows_only_the_excluded_cells_in_orange(
     meshes = [artist for artist in panel.collections if isinstance(artist, QuadMesh)]
     assert len(meshes) == 2
     overlay = meshes[1]
-    shown = ~np.ma.getmaskarray(overlay.get_array())
-    assert np.array_equal(shown, _excluded_cells(image.flux, image.qual))
-    assert shown.any()
+    expectedShown = np.zeros((SLIT_ROWS, BINS), dtype=bool)
+    expectedShown[:, 5] = True
+    assert np.array_equal(~np.ma.getmaskarray(overlay.get_array()), expectedShown)
     assert overlay.get_rasterized()
     colours = overlay.to_rgba(overlay.get_array()).reshape(SLIT_ROWS, BINS, 4)
-    assert tuple(colours[0, 5]) == pytest.approx(matplotlib.colors.to_rgba(EXCLUDED_COLOUR))
-    assert EXCLUDED_COLOUR == "orange"
+    assert tuple(colours[0, 5]) == pytest.approx(matplotlib.colors.to_rgba("orange"))
 
 
 def test_panel_keeps_no_data_cells_red_and_out_of_the_excluded_overlay(tmp_path: Path, log: object) -> None:
@@ -1506,7 +1536,6 @@ def test_calibrated_plot_with_an_image_gives_the_2d_panel_a_shorter_row(
     figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
 
     # ASSERT
-    assert PANEL_HEIGHT_RATIO == 0.7
     assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 0.7, 1, 1]
 
 
@@ -1518,3 +1547,53 @@ def test_uncalibrated_plot_keeps_its_equal_log_panel_row(
 
     # ASSERT
     assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1, 1]
+
+
+def _odd_width_image(log: object, tmp_path: Path, excludedCells: list[tuple[int, int]]) -> rectified_2d_image:
+    """Return the usable image of a file with ``DISPLAY_COLUMNS + 1`` columns and the given masked-pixel cells.
+
+    The factor is 2, so the last of the 1251 blocks holds one column.
+    """
+    rng = np.random.default_rng(13)
+    flux = 1.0e-17 * rng.normal(0.0, 1.0, (SLIT_ROWS, DISPLAY_COLUMNS + 1)) + 1.0e-16
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    for row, column in excludedCells:
+        qual[row, column] = QUAL_MASKED_PIXEL
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files", flux=flux, qual=qual), log)
+    assert image is not None
+    return image
+
+
+def test_excluded_cells_survive_binning_of_an_odd_width_image_into_the_overlay(tmp_path: Path, log: object) -> None:
+    # ARRANGE: ROW 1 HAS THE ONE-COLUMN LAST BLOCK, ROW 2 A BLOCK WITH BOTH CELLS MASKED, ROW 3 A BLOCK WITH ONE OF TWO
+    cells = [(1, DISPLAY_COLUMNS), (2, 20), (2, 21), (3, 22)]
+
+    # ACT
+    image = _odd_width_image(log, tmp_path, cells)
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    expected = np.zeros((SLIT_ROWS, DISPLAY_COLUMNS // 2 + 1), dtype=bool)
+    expected[1, DISPLAY_COLUMNS // 2] = True
+    expected[2, 10] = True
+    assert image.qual.shape == expected.shape
+    assert np.array_equal(image.qual == QUAL_MASKED_PIXEL, expected)
+    assert not (image.qual & ~QUAL_MASKED_PIXEL).any()
+    overlay = [artist for artist in panel.collections if isinstance(artist, QuadMesh)][1]
+    assert np.array_equal(~np.ma.getmaskarray(overlay.get_array()), expected)
+    assert has_excluded_cells(image)
+
+
+def test_the_excluded_flag_is_false_and_no_overlay_is_drawn_when_only_a_minority_block_is_masked(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE: ONE OF TWO CELLS OF A BLOCK IS MASKED, WHICH IS EXACTLY HALF, SO THE BLOCK IS NOT EXCLUDED
+    image = _odd_width_image(log, tmp_path, [(3, 22)])
+
+    # ACT
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    assert not image.qual.any()
+    assert not has_excluded_cells(image)
+    assert len([artist for artist in panel.collections if isinstance(artist, QuadMesh)]) == 1
