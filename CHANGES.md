@@ -64,6 +64,7 @@
 * **TEST**: the tests that fake `sqlite3.connect` replace it on the `sqlite3` name of the module under test, not on the global `sqlite3`, so a full run with `--cov-context=test` no longer ends with `INTERNALERROR` and cascade errors (DY-2630).
 * **TEST**: the merged-spectrum QC legend test draws the figure on an Agg canvas to measure the legend, so it passes with matplotlib 3.11, where a closed figure has no renderer (DY-2598).
 * **TEST**: re-record the real-data gate values that the 3σ NIR spatial solution and the refitted ramps move, from six identical CI runs scaled by three develop runs (two of each after the rebase onto the DY-2485 order-level correction): NIR spatial solution `GOODLINES FRAC` (20250514T121227 0.5468 to 0.6075, 20251128T122217 0.4661 to 0.5552) and `XY RES MEDIAN` (20251128T122217 0.13367 to 0.14656), and the NIR standard-star response median and points (up to 0.7%, at 1650 and 2020 nm) (DY-2507).
+* **TEST**: the master-flat test of `calibrate_frame_set` now fails when the SOXS D-lamp or QTH-lamp flats skip bias subtraction: it checks that `detrend` runs three times on the D-lamp, QTH-lamp and dome flats, returns the bias-subtracted values, and that the plain-flat lookup is issued (DY-2634).
 
 ## v0.20.0 - November 30, 2026
 
