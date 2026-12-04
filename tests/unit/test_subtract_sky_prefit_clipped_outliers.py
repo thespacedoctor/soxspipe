@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+from astropy.nddata import CCDData
 
 from soxspipe.commonutils.subtract_sky import subtract_sky
 from tests.unit.test_subtract_sky_bspline_characterization import _subtractor as _fit_subtractor
@@ -33,6 +34,8 @@ CONTINUUM_LIMIT = CONTINUUM + 1.0
 # THE BRIGHT OBJECT OF THE OBJECT-GUARD TESTS: ITS CORE AND WINGS STAND FAR ABOVE THE CLIP; ONLY THE GUARD SAVES THEM
 BRIGHT_OBJECT_AMPLITUDE = 5000.0
 WING_LOW_SIGMA, WING_HIGH_SIGMA = 1.5, 3.0
+# A BROAD FAINT HALO AROUND THE OBJECT THAT LEAKS PAST THE OBJECT MASK, SO THE REAL OBJECT-WING REFIT CORRECTS THE ORDER
+HALO_AMPLITUDE, HALO_WIDTH_ARCSEC = 40.0, 2.0
 
 
 def _pipeline_subtractor(log: Any, wingCorrection: bool = False) -> subtract_sky:
@@ -61,9 +64,8 @@ def _pipeline_subtractor(log: Any, wingCorrection: bool = False) -> subtract_sky
     return subtractor
 
 
-def _frame():
-    from astropy.nddata import CCDData
-
+def _frame() -> CCDData:
+    """An empty frame the size of the synthetic order, the placeholder for the sky model and sky-subtracted frames."""
     return CCDData(np.zeros((SLIT_ROWS, LINE_COLUMNS)), unit="electron", mask=np.zeros((SLIT_ROWS, LINE_COLUMNS), bool))
 
 
@@ -83,6 +85,13 @@ def _order_with_cosmic_rays(objectAmplitude: float | None = None, seed: int = 1)
     )
     rays = rng.choice(np.flatnonzero(isEligible.to_numpy()), size=COSMIC_RAY_COUNT, replace=False)
     order.loc[rays, "flux"] += COSMIC_RAY_EXCESS
+    return order, rays
+
+
+def _order_with_halo_and_cosmic_rays() -> tuple[pd.DataFrame, np.ndarray]:
+    """The cosmic-ray order with a broad faint halo around the object, whose light leaks into the first sky fit."""
+    order, rays = _order_with_cosmic_rays()
+    order["flux"] += HALO_AMPLITUDE * np.exp(-0.5 * ((order["slit_position"] - OBJECT_CENTRE) / HALO_WIDTH_ARCSEC) ** 2)
     return order, rays
 
 
@@ -171,34 +180,58 @@ def test_the_new_step_leaves_the_sky_model_and_sky_subtracted_flux_byte_identica
     assert (subtracted.mask >= subtractedWithout.mask).all()
 
 
-def test_the_flags_survive_the_object_wing_refit(log: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The refit returns a new order frame; the flags are set on the frame the order is written from."""
+def test_the_flags_survive_a_real_object_wing_refit(log: Any) -> None:
+    """The halo makes the real refit correct the order; the rays it leaves pre-fit-clipped are still masked."""
+    # ARRANGE
+    order, rays = _order_with_halo_and_cosmic_rays()
+
+    # ACT
+    firstFit, _, _ = _reduce(log, order, wingCorrection=False)
+    refitted, _, subtracted = _reduce(log, order, wingCorrection=True)
+
+    # ASSERT
+    # THE REFIT RAN AND CHANGED THE SKY MODEL; ITS WING MODEL (ZERO POINT FAR FROM THE OBJECT) IS NONZERO AT THE RAYS
+    assert refitted["object_wing_model"].max() > 0
+    assert (refitted.loc[rays, "object_wing_model"] != 0).all()
+    assert not np.allclose(refitted.sort_index()["sky_model"], firstFit.sort_index()["sky_model"])
+    rayRows = refitted.loc[rays]
+    assert rayRows["flagged_object_clipped"].all()
+    assert rayRows["flagged_prefit_clipped_high"].all()
+    assert subtracted.mask[rayRows["y"].to_numpy(), rayRows["x"].to_numpy()].all()
+
+
+def test_the_flag_tests_the_flux_minus_the_object_wing_model(log: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A wing model as large as a ray's excess explains it, so that ray is not flagged; the others still are."""
     # ARRANGE
     order, rays = _order_with_cosmic_rays()
+    explained = rays[::2]
+    wings = pd.Series(0.0, index=order.index)
+    wings.loc[explained] = COSMIC_RAY_EXCESS
 
     def refit(self: subtract_sky, preFitOrder: pd.DataFrame, fitResult: tuple, *_: object) -> tuple:
-        # LIKE THE REAL REFIT: A FRESH FIT OF A COPY OF THE PRE-FIT ORDER, CARRYING THE WING MODEL
+        # AS THE REAL REFIT DOES: FIT THE FLUX MINUS THE WING MODEL, THEN PUT THE REAL FLUX BACK BESIDE THE WING MODEL
         refitInput = preFitOrder.copy()
+        refitInput["flux"] = preFitOrder["flux"] - wings.reindex(preFitOrder.index)
         refitOrder, *rest = self.fit_bspline_curve_to_sky(refitInput)
-        refitOrder["object_wing_model"] = 0.0
+        refitOrder["flux"] = preFitOrder["flux"].reindex(refitOrder.index)
+        refitOrder["object_wing_model"] = wings.reindex(refitOrder.index)
         return (refitOrder, *rest)
 
     monkeypatch.setattr(subtract_sky, "_refit_without_object_wings", refit)
 
     # ACT
-    fitted, _, subtracted = _reduce(log, order, wingCorrection=True)
+    fitted, _, _ = _reduce(log, order, wingCorrection=True)
 
     # ASSERT
-    assert "object_wing_model" in fitted.columns
-    rayRows = fitted.loc[rays]
-    assert rayRows["flagged_prefit_clipped_high"].all()
-    assert subtracted.mask[rayRows["y"].to_numpy(), rayRows["x"].to_numpy()].all()
+    assert fitted.loc[rays, "flagged_object_clipped"].all()
+    assert not fitted.loc[explained, "flagged_prefit_clipped_high"].any()
+    assert fitted.loc[np.setdiff1d(rays, explained), "flagged_prefit_clipped_high"].all()
 
 
-def test_nothing_is_tested_when_no_object_range_was_found(log: Any) -> None:
-    """An undetected faint object may sit anywhere on the slit, so no pre-fit-clipped pixel is masked."""
+def test_nothing_is_tested_without_aggressive_object_masking(log: Any) -> None:
+    """With no aggressive masking there are no object ranges, so no pre-fit-clipped pixel is tested."""
     # ARRANGE
-    order, rays = _order_with_cosmic_rays()
+    order, _ = _order_with_cosmic_rays()
     subtractor = _pipeline_subtractor(log)
     clipped = subtractor.get_over_sampled_sky_from_order(order.copy())
     masked = subtractor.clip_object_slit_positions([clipped], aggressive=False)
@@ -207,5 +240,25 @@ def test_nothing_is_tested_when_no_object_range_was_found(log: Any) -> None:
     fitted, _, _ = subtractor._fit_sky_to_orders(masked)
 
     # ASSERT
-    assert subtractor.objectSlitRanges == []
+    assert subtractor.objectSlitRanges == ()
+    assert not fitted[0]["flagged_prefit_clipped_high"].any()
+
+
+def test_current_rule_tests_nothing_when_aggressive_masking_finds_no_object_range(log: Any) -> None:
+    """The current rule: an undetected faint object may sit anywhere, so with no object range nothing is tested.
+
+    This pins today's behaviour, not a ruling that it must stay: the rays here go unmasked.
+    """
+    # ARRANGE
+    order, rays = _order_with_cosmic_rays(objectAmplitude=0.0)
+    subtractor = _pipeline_subtractor(log)
+    clipped = subtractor.get_over_sampled_sky_from_order(order.copy())
+    masked = subtractor.clip_object_slit_positions([clipped], aggressive=True)
+
+    # ACT
+    fitted, _, _ = subtractor._fit_sky_to_orders(masked)
+
+    # ASSERT
+    assert subtractor.objectSlitRanges == ()
+    assert fitted[0].loc[rays, "flagged_object_clipped"].all()
     assert not fitted[0]["flagged_prefit_clipped_high"].any()
