@@ -103,6 +103,14 @@ soxs:
     old: 1436.499
     new: 1438.496
     ticket: DY-2507
+  - path: soxs-response/nir/telluric_regions
+    old: [[890, 980], [1095, 1175], [1305, 1500], [1780, 1975], [1995, 2028]]
+    new: [[810, 835], [890, 980], [1095, 1175], [1305, 1500], [1780, 1975], [1995, 2028]]
+    ticket: DY-2609
+  - path: soxs-response/nir/smoothing_penalty
+    old: 1
+    new: 0.1
+    ticket: DY-2609
 
 xsh: []
 
