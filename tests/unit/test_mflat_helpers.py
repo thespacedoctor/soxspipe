@@ -89,12 +89,14 @@ class _Collection:
 
 
 class _Collections:
-    """Return collections keyed by the exact filter contract passed by mflat."""
+    """Return collections keyed by the exact filter contract passed by mflat, recording every call."""
 
     def __init__(self, collections: dict[tuple[tuple[str, str], ...], _Collection]) -> None:
         self._collections = collections
+        self.calls: list[dict[str, str]] = []
 
     def filter(self, **filters: str) -> _Collection:
+        self.calls.append(dict(filters))
         return self._collections.get(tuple(sorted(filters.items())), _Collection([], []))
 
 
@@ -116,7 +118,7 @@ def test_calibrate_frame_set_bias_corrects_each_soxs_lamp_collection(
     domeflat = _frame(np.full((3, 3), 30.0))
     for index, frame in enumerate([bias, dflat, qflat, domeflat]):
         frame.header["MJDOBS"] = float(index)
-    recipe.inputFrames = _Collections(
+    inputFrames = _Collections(
         {
             _filters(PRO_CATG="MASTER_BIAS_VIS"): _Collection(["bias_pre.fits"], [bias]),
             _filters(LAMP2="Deut_Lamp", DPR_TECH="ECHELLE,SLIT"): _Collection(["dflat_pre.fits"], [dflat]),
@@ -124,21 +126,30 @@ def test_calibrate_frame_set_bias_corrects_each_soxs_lamp_collection(
             _filters(DPR_TYPE="DOME,FLAT", DPR_TECH="ECHELLE,SLIT"): _Collection(["dome_pre.fits"], [domeflat]),
         }
     )
+    recipe.inputFrames = inputFrames
     detrendCalls: list[dict[str, Any]] = []
 
     def detrend(**kwargs: Any) -> CCDData:
         detrendCalls.append(kwargs)
-        return kwargs["inputFrame"].copy()
+        return kwargs["inputFrame"].subtract(kwargs["master_bias"])
 
     recipe.detrend = detrend
 
     calibrated, dcalibrated, qcalibrated, domecalibrated = recipe.calibrate_frame_set()
 
+    # A SOXS VIS SET HAS NO PLAIN FLATS, BUT THE PLAIN-FLAT LOOKUP MUST STILL BE ISSUED. AN EMPTY
+    # `calibrated` ALONE WOULD ALSO HOLD IF THE LOOKUP WERE DELETED.
+    assert _filters(DPR_TYPE="JUNK_DO_NOT_MATCH") in [_filters(**call) for call in inputFrames.calls]
     assert calibrated == []
-    assert [frame.data[0, 0] for frame in dcalibrated] == [10.0]
-    assert [frame.data[0, 0] for frame in qcalibrated] == [20.0]
-    assert [frame.data[0, 0] for frame in domecalibrated] == [30.0]
+    # EACH LAMP FRAME MUST REACH `detrend` WITH THE MASTER BIAS, AND THE BIAS-SUBTRACTED RESULT MUST BE RETURNED.
+    assert len(detrendCalls) == 3
+    assert all(
+        call["inputFrame"] is expected for call, expected in zip(detrendCalls, [dflat, qflat, domeflat], strict=True)
+    )
     assert all(call["master_bias"] is bias and call["dark"] is None for call in detrendCalls)
+    assert [frame.data[0, 0] for frame in dcalibrated] == [8.0]
+    assert [frame.data[0, 0] for frame in qcalibrated] == [18.0]
+    assert [frame.data[0, 0] for frame in domecalibrated] == [28.0]
     assert recipe.dFlatFiles == ["dflat.fits"]
     assert recipe.qFlatFiles == ["qflat.fits"]
     assert recipe.domeFlatFiles == ["dome.fits"]
