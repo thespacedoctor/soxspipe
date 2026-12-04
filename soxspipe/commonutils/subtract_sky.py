@@ -1443,6 +1443,7 @@ class subtract_sky:
         imageMapOrder["flagged_all_clipped"] = False
         imageMapOrder["flagged_object_clipped"] = False
         imageMapOrder["flagged_bspline_clipped"] = False
+        imageMapOrder["flagged_bspline_clipped_high"] = False
         imageMapOrder["flagged_edge_clipped"] = False
         imageMapOrder["flagged_bad_pixel_clipped"] = False
 
@@ -2451,7 +2452,9 @@ class subtract_sky:
         1 / ``_fit_weights`` (DY-2152). With a ratio of 1 this is the noise of the sky itself.
         Where the neighbouring residuals scatter more than the noise model (a misfit that varies along the slit),
         their robust (MAD) scatter is used instead, so the clip does not hide that misfit from knot insertion.
-        Flagged pixels get ``flagged_bspline_clipped`` and ``flagged_all_clipped`` (DY-1281).
+        Flagged pixels get ``flagged_bspline_clipped`` and ``flagged_all_clipped`` (DY-1281). Each one also gets
+        ``flagged_bspline_clipped_high``: True when it was clipped above the local fit, False when below (DY-2601).
+        The column is only meaningful where ``flagged_bspline_clipped`` is True.
 
         **Key Arguments:**
 
@@ -2486,9 +2489,14 @@ class subtract_sky:
         # NEIGHBOURS TOO; THE CLIP NEVER CUTS INSIDE THAT SCATTER, AND NEVER INSIDE THE NOISE MODEL
         noise = np.fmax(noise, localScatter)
         # A NAN RESIDUAL COMPARES FALSE, SO IT IS NEVER FLAGGED HERE
-        newlyClipped = isUnclipped & (np.abs(residual - localResidual) > sigma * noise)
+        deviation = residual - localResidual
+        newlyClipped = isUnclipped & (np.abs(deviation) > sigma * noise)
         imageMapOrder.loc[newlyClipped, "flagged_bspline_clipped"] = True
         imageMapOrder.loc[newlyClipped, "flagged_all_clipped"] = True
+        # THE DIRECTION OF THE CLIP ITSELF: ONLY A PIXEL CLIPPED ABOVE THE SKY IS MASKED IN SKYSUB (DY-2601)
+        if "flagged_bspline_clipped_high" not in imageMapOrder.columns:
+            imageMapOrder["flagged_bspline_clipped_high"] = False
+        imageMapOrder.loc[newlyClipped, "flagged_bspline_clipped_high"] = deviation[newlyClipped] > 0
         return newlyClipped
 
     def _clip_residual_outliers_and_refit(self, imageMapOrder, tck, allKnots, starterKnots, sigma):
@@ -2768,6 +2776,7 @@ class subtract_sky:
             # TWO-SIDED RESIDUAL CLIP AFTER EACH FIT; THE NEXT ITERATION REFITS WITHOUT THE CLIPPED PIXELS (DY-1281).
             # THE CLIP STARTS AFRESH EACH TIME, SO A SKYLINE CLIPPED BY A FIT WITH TOO FEW KNOTS RETURNS ONCE RESOLVED
             imageMapOrder["flagged_bspline_clipped"] = False
+            imageMapOrder["flagged_bspline_clipped_high"] = False
             imageMapOrder["flagged_all_clipped"] = mask_clipped_before_fit
             self._flag_residual_outliers(imageMapOrder, tck, bsplineSigma)
             mask_all_clipped = imageMapOrder["flagged_all_clipped"].astype(bool)
@@ -3287,8 +3296,46 @@ class subtract_sky:
             else:
                 skySubtractedResidualsCCDData.data[x][y] = skypixel
 
+        self._mask_high_sky_fit_outliers(imageMapOrderDF, skySubtractedCCDData)
+
         self.log.debug("completed the ``add_data_to_placeholder_images`` method")
         return skymodelCCDData, skySubtractedCCDData, skySubtractedResidualsCCDData
+
+    def _mask_high_sky_fit_outliers(self, imageMapOrderDF, skySubtractedCCDData):
+        """*mask the pixels the b-spline residual clip flagged above the sky in the sky-subtracted frame (DY-2601)*
+
+        A pixel the clip flagged above the sky model is a cosmic-ray track, or a wing of one that L.A.Cosmic did not
+        flag, and carries no recoverable signal. It is flagged in the ``mask`` (``QUAL``) of the sky-subtracted frame,
+        so the 2D products mask it. A pixel the clip flagged below the sky model (a cold pixel) is not masked here.
+        The direction is the clip's own (``flagged_bspline_clipped_high``), not the sign of ``sky_subtracted_flux``:
+        after the object-wing refit that column holds the real flux, wings included, while the clip judged the flux
+        without the wings. The sky model is good at these pixels, so its mask is not changed.
+
+        **Key Arguments:**
+
+        - ``imageMapOrderDF`` -- single order dataframe. Without the ``flagged_bspline_clipped`` and
+          ``flagged_bspline_clipped_high`` columns no pixel is masked.
+        - ``skySubtractedCCDData`` -- the sky-subtracted frame. Its mask is updated in place.
+        """
+        import numpy as np
+
+        # AN ORDER WITH NO CLIP COLUMN HAD NO PIXEL CLIPPED, AS IN ``fit_bspline_curve_to_sky``
+        if not {"flagged_bspline_clipped", "flagged_bspline_clipped_high"} <= set(imageMapOrderDF.columns):
+            return
+        isHigh = imageMapOrderDF["flagged_bspline_clipped"].to_numpy(dtype=bool) & imageMapOrderDF[
+            "flagged_bspline_clipped_high"
+        ].to_numpy(dtype=bool)
+        if not isHigh.any():
+            return
+        columns = imageMapOrderDF[self.axisA].to_numpy(dtype=int)[isHigh]
+        rows = imageMapOrderDF[self.axisB].to_numpy(dtype=int)[isHigh]
+        if self.detectorParams["dispersion-axis"] != "x":
+            rows, columns = columns, rows
+        mask = np.zeros(skySubtractedCCDData.data.shape, dtype=bool)
+        if skySubtractedCCDData.mask is not None:
+            mask |= np.asarray(skySubtractedCCDData.mask, dtype=bool)
+        mask[rows, columns] = True
+        skySubtractedCCDData.mask = mask
 
     def _flag_and_zero_fill_missing_pixels(self, skymodelCCDData, skySubtractedCCDData):
         """*flag every pixel that has no sky model, sky-subtracted value or uncertainty, and set its data to 0*

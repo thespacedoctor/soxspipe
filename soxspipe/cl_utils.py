@@ -63,6 +63,31 @@ def soxspipe_tools(arguments: dict | None) -> object:
     )
 
 
+def soxspipe_tools(arguments: dict | None) -> object:
+    """*set up the settings, logger and database connection for a command, as `fundamentals.tools` did*
+
+    **Key Arguments:**
+
+    - ``arguments`` -- the arguments dictionary, or *None* to read the command line again (now with any session
+      settings file that `main` added to it)
+
+    **Return:**
+
+    - ``su`` -- the `fundamentals.click_tools.click_tools` object; its `setup()` gives the arguments, settings,
+      logger and database connection
+    """
+    from fundamentals.click_tools import click_tools
+
+    if arguments is None:
+        arguments = parse_command_line(sys.argv[1:])
+    return click_tools(
+        arguments=arguments,
+        logLevel="WARNING",
+        projectName="soxspipe",
+        defaultSettingsFile=False,
+    )
+
+
 def _prepared_organiser(log, rootDir, vlt=False, **prepareArguments):
     """*build a `data_organiser` and prepare its workspace, exiting with status 1 if a database rebuild is refused*
 
