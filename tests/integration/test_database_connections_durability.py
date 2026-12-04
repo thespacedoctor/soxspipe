@@ -14,8 +14,10 @@ from typing import Any
 
 import pytest
 
+from soxspipe.commonutils import workspace_database
 from soxspipe.recipes import base_recipe
 from tests.factories import workspace_organiser
+from tests.factories.sqlite_scope import sqlite3_with_connect
 from tests.unit.test_base_recipe_init_characterization import TEST_SESSION, _isolate, _settings
 
 pytestmark = pytest.mark.integration
@@ -106,7 +108,7 @@ def test_reducer_selection_connection_reaches_the_helper_and_sets_no_synchronous
         connection.set_trace_callback(statements.append)
         return connection
 
-    monkeypatch.setattr(sqlite3, "connect", recording_connect)
+    monkeypatch.setattr(workspace_database, "sqlite3", sqlite3_with_connect(recording_connect))
 
     selected = collection.select_sof_files_to_process(reductionTarget="all")
 
