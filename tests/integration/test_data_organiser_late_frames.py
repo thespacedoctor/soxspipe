@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -17,6 +18,9 @@ from soxspipe.commonutils.late_frame_rejoin import (
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from soxspipe.commonutils.stale_files_pending import pending_stale_files
 from tests.factories import insert_frames, pinhole_frame, raw_flat_run_table, raw_frame_table
+
+if TYPE_CHECKING:
+    from soxspipe.commonutils import data_organiser
 
 pytestmark = pytest.mark.integration
 
@@ -314,20 +318,16 @@ class _Killed(BaseException):
     """Stands in for the signal that kills the process; a `BaseException`, so no `except Exception` catches it."""
 
 
-def _kill_before_the_stale_files_are_deleted(monkeypatch):
+def _kill_before_the_stale_files_are_deleted(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the rejoin die after its reset commits and before any stale file is deleted (DY-2615)."""
 
-    def die(*args, **kwargs):
+    def die(*args: object, **kwargs: object) -> None:
         raise _Killed
 
-    # THE REJOIN DELETED THROUGH ITS OWN IMPORT BEFORE DY-2615 AND THROUGH THE RECOVERY HELPER SINCE; THE PACKAGE
-    # EXPORTS A CLASS NAMED `data_organiser`, SO THE MODULE IS REACHED THROUGH `sys.modules`
-    dataOrganiserModule = sys.modules["soxspipe.commonutils.data_organiser"]
-    monkeypatch.setattr(dataOrganiserModule, "delete_stale_files", die, raising=False)
     monkeypatch.setattr("soxspipe.commonutils.calibration_recovery.delete_stale_files", die)
 
 
-def _stale_product_files(organiser, sof):
+def _stale_product_files(organiser: data_organiser, sof: str) -> list[Path]:
     """Write a product and an error log for each product row of ``sof``, and return their paths."""
     productPaths = _product_paths(organiser, sof)
     errorLogs = [path.with_name(path.stem + "_ERROR.log") for path in productPaths]
@@ -386,6 +386,35 @@ def test_a_rejoin_that_completes_leaves_no_stale_file_recorded(workspace_with_fr
 
     # ASSERT
     assert stale and not any(path.exists() for path in stale)
+    assert pending_stale_files(organiser.conn, "science") == []
+
+
+def test_a_stale_file_the_rejoin_cannot_delete_stays_recorded_and_the_next_prepare_deletes_it(
+    workspace_with_frames, monkeypatch
+) -> None:
+    # ARRANGE: THE REJOIN'S DELETE LEAVES ONE STALE FILE ON DISK AND REPORTS IT UNDELETED
+    organiser = workspace_with_frames(_flat_flats(FIRST_HALF))
+    stale = _stale_product_files(organiser, MFLAT_FROM_EXPNO_1)
+    stuck = stale[0].resolve()
+    recoveryModule = sys.modules["soxspipe.commonutils.calibration_recovery"]
+    realDelete = recoveryModule.delete_stale_files
+
+    def delete_all_but_one(paths: list[Path], log: object) -> list[Path]:
+        realDelete([path for path in paths if path != stuck], log)
+        return [path for path in paths if path == stuck]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recoveryModule, "delete_stale_files", delete_all_but_one)
+        _late_prepare(organiser, _flat_flats(SECOND_HALF))
+    recorded = {staleFile.filepath for staleFile in pending_stale_files(organiser.conn, "science")}
+    assert stuck.exists()
+    assert recorded == {str(stuck)}
+
+    # ACT
+    organiser.prepare(report=False)
+
+    # ASSERT
+    assert not any(path.exists() for path in stale)
     assert pending_stale_files(organiser.conn, "science") == []
 
 
