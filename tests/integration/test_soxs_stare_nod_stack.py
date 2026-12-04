@@ -195,7 +195,10 @@ def _run_stack(workspacePath: Path, scene: Any, *, masterFlat: Any, jitterB: flo
 
 
 def _copy_run(run: stack_run) -> stack_run:
-    """Return ``run`` with every frame and array copied, so a test cannot change what another test reads.
+    """Return ``run`` with its frames, position stacks and recorded stack frames and results copied.
+
+    The recipe, the scene and the values inside the recorded detrend calls stay shared, so a test must not change
+    them.
 
     A frame that appears twice in ``run``, such as a raw frame in its position's list, is copied once, so the
     identities that the tests assert survive the copy.
@@ -203,7 +206,9 @@ def _copy_run(run: stack_run) -> stack_run:
     copies: dict[int, Any] = {}
 
     def dup(item: Any) -> Any:
-        return copies.setdefault(id(item), item.copy())
+        if id(item) not in copies:
+            copies[id(item)] = item.copy()
+        return copies[id(item)]
 
     def dup_position(position: position_stack) -> position_stack:
         return position._replace(
