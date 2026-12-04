@@ -687,6 +687,34 @@ def test_main_uses_current_session_settings_when_no_path_is_supplied(
     assert sys.argv[-2:] == ["-s", "./sessions/night1/soxspipe.yaml"]
 
 
+@pytest.mark.parametrize("settingsWords", [["--settings", "mine.yaml"], ["--settings=mine.yaml"], ["-smine.yaml"]])
+def test_main_keeps_a_settings_file_given_in_any_form_instead_of_the_session_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    settingsWords: list[str],
+) -> None:
+    """A settings file named on the command line, in any spelling, is never replaced by the session file (DY-2612)."""
+    recipesModule = import_module("soxspipe.recipes")
+
+    class RecordingRecipe:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+        def produce_product(self) -> None:
+            return None
+
+    monkeypatch.setattr(recipesModule, "soxs_mbias", RecordingRecipe)
+
+    _run_cli(
+        monkeypatch,
+        tmp_path,
+        ["soxspipe", "mbias", "frames", *settingsWords],
+        currentSession="night1",
+    )
+
+    assert sys.argv[1:] == ["mbias", "frames", *settingsWords]
+
+
 @pytest.mark.parametrize("daemonCommand", ["stop", "status"])
 def test_main_watch_dispatches_daemon_lifecycle_without_starting_action(
     monkeypatch: pytest.MonkeyPatch,

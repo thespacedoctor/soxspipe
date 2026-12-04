@@ -44,7 +44,7 @@ def tab_complete(text, state):
     return (glob.glob(text + "*") + [None])[state]
 
 
-def soxspipe_tools(arguments):
+def soxspipe_tools(arguments: dict | None) -> object:
     """*set up the settings, logger and database connection for a command, as `fundamentals.tools` did*
 
     **Key Arguments:**
@@ -252,6 +252,10 @@ def main(arguments=None):
     # QUICKLY SKIP IF PRODUCT EXIST
     _exit_if_recipe_product_exists(arguments, outputDir)
 
+    # A SETTINGS FILE NAMED IN ANY SPELLING (`-s x`, `-sx`, `--settings x`, `--settings=x`) IS NEVER REPLACED BY THE
+    # SESSION SETTINGS FILE
+    givenSettings = arguments["--settings"]
+
     # setup the command-line util settings
     arguments = None
 
@@ -268,7 +272,7 @@ def main(arguments=None):
         except (_UnsafePathError, DatabasePreservationError) as error:
             _exit_with_message(error)
 
-        if "-s" not in sys.argv and "prep" not in sys.argv and "session" not in sys.argv and currentSession:
+        if not givenSettings and "prep" not in sys.argv and "session" not in sys.argv and currentSession:
             settingsFile = f"./sessions/{currentSession}/soxspipe.yaml"
             exists = os.path.exists(settingsFile)
             sys.argv.append("-s")

@@ -165,6 +165,26 @@ COMMAND_FORMS = [
     ["watch", "start", "-s", "s.yaml"],
     ["-s", "s.yaml", "watch", "status"],
     *_recipe_forms(),
+    # A CLUSTER OF SHORT FLAGS BEFORE THE COMMAND CAN END IN AN OPTION THAT TAKES A VALUE
+    ["-Vs", "x.yaml", "mbias", "frames"],
+    ["-Vxo", "out", "mbias", "frames"],
+    ["-qs", "x.yaml", "reduce", "all", "ws"],
+    ["-qVmc", "4", "reduce", "all", "ws"],
+    ["-Vsx.yaml", "mbias", "frames"],
+    # DOCOPT ACCEPTED A UNIQUE PREFIX OF A LONG OPTION
+    ["disp_solution", "frames.sof", "--pol=3454"],
+    ["mbias", "frames.sof", "--over"],
+    ["stare", "frames.sof", "--no-st"],
+    ["reduce", "all", "--multi", "--quit"],
+    ["nod", "frames.sof", "--sta"],
+    ["mbias", "frames.sof", "--out", "out"],
+    # DOCOPT READ `-b` AS A FLAG AND `<batchSize>` AS A SECOND POSITIONAL ARGUMENT
+    ["reduce", "all", "-b"],
+    ["reduce", "all", "ws", "5", "-b"],
+    ["reduce", "all", "ws1", "ws2"],
+    ["reduce", "all", "-b", "5", "ws"],
+    ["reduce", "all", "-b", "5"],
+    ["reduce", "all", "--batch", "ws", "5"],
 ]
 
 # FORMS THAT DOCOPT REFUSES; THE CLICK PARSER REFUSES THEM TOO
@@ -270,6 +290,44 @@ def test_the_top_level_help_lists_every_command_in_one_flat_list(capsys: pytest.
         *NOD_RECIPES,
     ):
         assert command in helpText
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "soxspipe prep [<workspaceDirectory>] [-r] [--vlt]",
+        "soxspipe reduce all [<workspaceDirectory>] [<batchSize>]",
+        "soxspipe reduce sof <sofFile> [<workspaceDirectory>]",
+        "soxspipe session (ls|new [<sessionId>]|<sessionId>)",
+        "soxspipe list (ob|sof) [<workspaceDirectory>] [-s <pathToSettingsFile>]",
+        "soxspipe raw sof <sofFile> [<workspaceDirectory>] [-s <pathToSettingsFile>]",
+        "soxspipe check-phase3 <file>...",
+        "soxspipe disp_solution <inputFrames>",
+        "soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]",
+    ],
+)
+def test_the_top_level_help_shows_every_command_form_with_its_options(
+    form: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ACT
+    with pytest.raises(SystemExit):
+        _parse(["--help"])
+
+    # ASSERT
+    helpText = " ".join(capsys.readouterr().out.split())
+    assert form in helpText
+
+
+def test_the_top_level_help_lists_the_options_of_reduce_all(capsys: pytest.CaptureFixture[str]) -> None:
+    # ACT
+    with pytest.raises(SystemExit):
+        _parse(["--help"])
+
+    # ASSERT
+    helpText = " ".join(capsys.readouterr().out.split())
+    reduceAllForm = next(form for form in helpText.split("soxspipe ") if form.startswith("reduce all"))
+    for option in ("[-qwpVmb]", "[-c <cores>]", "[-s <pathToSettingsFile>]", "[--no-stack]"):
+        assert option in reduceAllForm
 
 
 def test_cl_utils_no_longer_imports_docopt() -> None:

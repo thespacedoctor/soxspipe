@@ -4,6 +4,35 @@
  Usage: soxspipe [OPTIONS] COMMAND [ARGS]...
 
  Documentation for soxspipe can be found here: http://soxspipe.readthedocs.org
+ Usage forms:
+ soxspipe --version
+ soxspipe prep [<workspaceDirectory>] [-r] [--vlt]
+ soxspipe reduce all [<workspaceDirectory>] [<batchSize>] [-qwpVmb] [-c <cores>] [-s
+ <pathToSettingsFile>] [--no-stack]
+ soxspipe reduce sof <sofFile> [<workspaceDirectory>] [-qxV] [-s <pathToSettingsFile>] [--no-stack]
+ soxspipe session (ls|new [<sessionId>]|<sessionId>)
+ soxspipe list (ob|sof) [<workspaceDirectory>] [-s <pathToSettingsFile>]
+ soxspipe raw sof <sofFile> [<workspaceDirectory>] [-s <pathToSettingsFile>]
+ soxspipe check-phase3 <file>...
+ soxspipe mdark <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ soxspipe mbias <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ soxspipe disp_solution <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ [--poly=<ooww>]
+ soxspipe order_centres <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ [--poly=<ooww>]
+ soxspipe mflat <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ soxspipe spat_solution <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ [--poly=<oowwss>]
+ soxspipe stare <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>] [--no-stack]
+ soxspipe stare_std <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ [--no-stack]
+ soxspipe nod <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>] [--no-stack]
+ [--stare]
+ soxspipe nod_std <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ [--no-stack] [--stare]
+ soxspipe offset <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>] [--no-stack]
+ soxspipe join <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
+ soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --version  -v  show version                                                                      │
@@ -53,7 +82,7 @@
 │ sof       reduce a single science object SOF file                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
- Usage: soxspipe reduce all [OPTIONS] [<workspaceDirectory>]
+ Usage: soxspipe reduce all [OPTIONS] [<workspaceDirectory>] [<batchSize>]
 
  reduce all of the data in a workspace
 
@@ -67,7 +96,7 @@
 │ --multiprocess  -m                        run reductions of recipe in parallel (experimental,    │
 │                                           use with caution and check your results carefully if   │
 │                                           using this flag)                                       │
-│ --batch         -b  <batchSize>           reduce data in batches of <batchSize> recipes          │
+│ --batch         -b                        reduce data in batches of <batchSize> recipes          │
 │ --cores         -c  <cores>               number of reductions to run in parallel (only with -m) │
 │ --settings      -s  <pathToSettingsFile>  the settings file                                      │
 │ --no-stack                                extract each frame or cycle on its own, not stacked    │
@@ -163,11 +192,11 @@
  the master dark recipe
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -176,11 +205,11 @@
  the master bias recipe
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -189,11 +218,11 @@
  the disp solution recipe
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --poly           <ooww>                polynomial degrees (overrides parameters found in setting │
 │                                        file). oowwss =                                           │
 │                                        order_x,order_y,wavelength_x,wavelength_y,slit_x,slit_y   │
@@ -206,11 +235,11 @@
  the order centres recipe
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --poly           <ooww>                polynomial degrees (overrides parameters found in setting │
 │                                        file). oowwss =                                           │
 │                                        order_x,order_y,wavelength_x,wavelength_y,slit_x,slit_y   │
@@ -223,11 +252,11 @@
  the master flat recipe
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 
@@ -236,11 +265,11 @@
  the spatial solution recipe
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --poly           <oowwss>              polynomial degrees (overrides parameters found in setting │
 │                                        file). oowwss =                                           │
 │                                        order_x,order_y,wavelength_x,wavelength_y,slit_x,slit_y   │
@@ -253,11 +282,11 @@
  reduce stare mode science frames
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --no-stack                             extract each frame or cycle on its own, not stacked (use  │
 │                                        -x to redo a SOF)                                         │
 │ --help       -h                        Show this message and exit.                               │
@@ -268,11 +297,11 @@
  reduce stare mode standard-star frames
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --no-stack                             extract each frame or cycle on its own, not stacked (use  │
 │                                        -x to redo a SOF)                                         │
 │ --help       -h                        Show this message and exit.                               │
@@ -283,11 +312,11 @@
  reduce nodding mode science frames
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --no-stack                             extract each frame or cycle on its own, not stacked (use  │
 │                                        -x to redo a SOF)                                         │
 │ --stare                                reduce nodding frames in stare mode                       │
@@ -299,11 +328,11 @@
  reduce nodding mode standard-star frames
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --no-stack                             extract each frame or cycle on its own, not stacked (use  │
 │                                        -x to redo a SOF)                                         │
 │ --stare                                reduce nodding frames in stare mode                       │
@@ -315,11 +344,11 @@
  reduce offset mode science frames
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --no-stack                             extract each frame or cycle on its own, not stacked (use  │
 │                                        -x to redo a SOF)                                         │
 │ --help       -h                        Show this message and exit.                               │
@@ -330,11 +359,11 @@
  join the UV-VIS and NIR spectra of one observation
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
-│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --verbose    -V                        more verbose output                                       │
 │ --overwrite  -x                        overwrite existing products                               │
 │ --debug      -d                        show debugging plots                                      │
+│ --output     -o  <outputDirectory>     the output directory for the recipe product               │
+│ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 

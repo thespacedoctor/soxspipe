@@ -503,8 +503,7 @@ def test_the_launch_command_starts_the_cli_and_ignores_modules_in_the_workspace(
     )
 
     assert result.returncode == 0, result.stderr
-    assert "Usage: soxspipe" in result.stdout
-    assert "watch" in result.stdout
+    assert "soxspipe watch (start|stop|status)" in result.stdout
 
 
 def test_the_launch_command_runs_python_in_isolated_path_mode() -> None:

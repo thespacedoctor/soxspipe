@@ -6,6 +6,8 @@ has always used (`--settings`, `<inputFrames>`, `reduce`, ...), so the command h
 command line moved from docopt to click (DY-2612).
 """
 
+from collections.abc import Callable, Sequence
+
 import click
 import rich_click
 from fundamentals.click_tools import (
@@ -18,34 +20,90 @@ from fundamentals.click_tools import (
 
 DOCS_URL = "http://soxspipe.readthedocs.org"
 
-# THE OPTIONS THAT TAKE A VALUE. THE WORD AFTER ONE OF THEM IS ITS VALUE, NOT A COMMAND NAME
-VALUE_OPTIONS = frozenset(("-s", "--settings", "-o", "--output", "-c", "--cores", "-b", "--batch", "--poly"))
-
 # THE WORDS `session` TAKES BEFORE A SESSION ID
 SESSION_LIST_WORD = "ls"
 SESSION_NEW_WORD = "new"
 MAX_SESSION_WORDS = 2
 
+# THE WIDTH OF THE HELP TEXT IN THE DOCS USAGE PAGE
+HELP_PAGE_WIDTH = 100
+
+# A CLICK DECORATOR THAT ADDS AN OPTION OR ARGUMENT TO A COMMAND
+Decorator = Callable[[Callable], Callable]
+
 
 class ordered_group(rich_click.RichGroup):
-    """*a rich-click group that lists its commands in the order they were added, and lets options go first*
+    """*a rich-click group that lists its commands in the order they were added, and reads the command line as
+    docopt did*
 
     docopt read an option wherever it was on the command line, so `soxspipe -qV reduce all` and
-    `soxspipe reduce all -qV` were the same command. click reads an option only after the name of the command it
-    belongs to, so the top-level group moves the options that come before the command names to just after them.
+    `soxspipe reduce all -qV` were the same command, and it took a unique prefix of a long option (`--over`). The
+    top-level group rewrites the command line into the form click reads (see `normalise_command_line`).
     """
 
-    def list_commands(self, ctx):
+    def list_commands(self, ctx: click.Context | None) -> list[str]:
         return list(self.commands)
 
-    def parse_args(self, ctx, args):
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         if ctx.parent is None:
-            args = move_leading_options(self, args)
+            args = normalise_command_line(self, args)
         return super().parse_args(ctx, args)
 
 
-def move_leading_options(rootGroup, args):
-    """*move the options found before and between the command names to just after the last command name*
+def _all_options(command: click.Command) -> list[click.Option]:
+    """*return every option of ``command`` and of the commands below it*"""
+    options = [param for param in command.params if isinstance(param, click.Option)]
+    for subcommand in getattr(command, "commands", {}).values():
+        options += _all_options(subcommand)
+    return options
+
+
+def _long_names(options: Sequence[click.Option]) -> set[str]:
+    return {name for option in options for name in option.opts if name.startswith("--")}
+
+
+def _expand_long_prefix(word: str, longNames: set[str]) -> str:
+    """*return ``word`` with a unique prefix of a long option name written in full, as docopt allowed*
+
+    **Key Arguments:**
+
+    - ``word`` -- one command-line word, for example ``--over`` or ``--pol=3454``
+    - ``longNames`` -- the long option names that can complete it
+
+    **Return:**
+
+    - ``word`` -- the word with the full option name, or unchanged when it is not a unique prefix
+    """
+    if not word.startswith("--") or word == "--":
+        return word
+    name, separator, value = word.partition("=")
+    if name in longNames:
+        return word
+    matches = [longName for longName in longNames if longName.startswith(name)]
+    if len(matches) != 1:
+        return word
+    return matches[0] + separator + value
+
+
+def _takes_a_value(word: str, valueOptions: set[str]) -> bool:
+    """*return True when the option word ends in an option that takes its value from the next word*
+
+    A cluster of short flags (``-Vs``) takes the next word when its last letter is an option that takes a value.
+    A word with the value attached (``-sx.yaml``, ``--settings=x.yaml``) does not.
+    """
+    if word.startswith("--"):
+        return "=" not in word and word in valueOptions
+    for position, letter in enumerate(word[1:], start=1):
+        if f"-{letter}" in valueOptions:
+            return position == len(word) - 1
+    return False
+
+
+def normalise_command_line(rootGroup: click.Group, args: Sequence[str]) -> list[str]:
+    """*rewrite the command line into the form click reads, keeping what docopt accepted*
+
+    - Options found before or between the command names move to just after the last command name.
+    - A unique prefix of a long option of the command (``--over``) is written in full (``--overwrite``).
 
     **Key Arguments:**
 
@@ -54,27 +112,30 @@ def move_leading_options(rootGroup, args):
 
     **Return:**
 
-    - ``args`` -- the command-line words, with the command names first
+    - ``args`` -- the rewritten command-line words
 
     **Usage:**
 
     ```python
-    move_leading_options(cli, ["-qV", "reduce", "all", "ws"])
-    # ["reduce", "all", "-qV", "ws"]
+    normalise_command_line(cli, ["-qV", "reduce", "all", "ws", "--multi"])
+    # ["reduce", "all", "-qV", "ws", "--multiprocess"]
     ```
     """
     args = list(args)
+    allOptions = _all_options(rootGroup)
+    allLongNames = _long_names(allOptions)
+    valueOptions = {name for option in allOptions if not option.is_flag for name in option.opts}
+
     commandPath = []
     leadingOptions = []
     command = rootGroup
     index = 0
     while index < len(args):
         word = args[index]
-        if word == "--":
-            break
-        if word.startswith("-") and word != "-":
+        if word.startswith("-") and word not in ("-", "--"):
+            word = _expand_long_prefix(word, allLongNames)
             leadingOptions.append(word)
-            if word in VALUE_OPTIONS and index + 1 < len(args):
+            if _takes_a_value(word, valueOptions) and index + 1 < len(args):
                 index += 1
                 leadingOptions.append(args[index])
             index += 1
@@ -86,35 +147,38 @@ def move_leading_options(rootGroup, args):
         index += 1
         if not isinstance(command, click.Group):
             break
-    return commandPath + leadingOptions + args[index:]
+
+    rest = args[index:]
+    endOfOptions = rest.index("--") if "--" in rest else len(rest)
+    commandLongNames = _long_names(_all_options(command)) | {"--help"}
+    words = leadingOptions + rest[:endOfOptions]
+    words = [_expand_long_prefix(word, commandLongNames) for word in words]
+    return commandPath + words + rest[endOfOptions:]
 
 
-def _return_context(**kwargs):
+def _return_context(**kwargs: object) -> click.Context:
     """*the callback of every leaf command: hand the parsed command back to `parse_command_line`*"""
     return click.get_current_context()
 
 
-def _flag(shortName, longName, help):
-    return (
-        click.option(shortName, longName, is_flag=True, help=help)
-        if shortName
-        else click.option(longName, is_flag=True, help=help)
-    )
+def _flag(shortName: str | None, longName: str, helpText: str) -> Decorator:
+    names = (shortName, longName) if shortName else (longName,)
+    return click.option(*names, is_flag=True, help=helpText)
 
 
-def _leaf(name, help, decorators):
+def _leaf(name: str, helpText: str, decorators: Sequence[Decorator]) -> click.Command:
     """*build a leaf command that returns its context, with the given option and argument decorators*"""
     callback = _return_context
     for decorator in reversed(decorators):
         callback = decorator(callback)
-    return rich_click.command(name, help=help, short_help=help)(callback)
+    return rich_click.command(name, help=helpText, short_help=helpText)(callback)
 
 
-def _workspace_argument():
+def _workspace_argument() -> Decorator:
     return click.argument("workspaceDirectory", metavar="[<workspaceDirectory>]", required=False)
 
 
-def _sof_argument():
+def _sof_argument() -> Decorator:
     return click.argument("sofFile", metavar="<sofFile>")
 
 
@@ -122,10 +186,11 @@ QUIT_ON_FAIL = _flag("-q", "--quitOnFail", "stop the pipeline if a recipe fails"
 OVERWRITE = _flag("-x", "--overwrite", "overwrite existing products")
 DEBUG = _flag("-d", "--debug", "show debugging plots")
 NO_STACK = _flag(None, "--no-stack", "extract each frame or cycle on its own, not stacked (use -x to redo a SOF)")
+STARE = _flag(None, "--stare", "reduce nodding frames in stare mode")
 OUTPUT = click.option("-o", "--output", metavar="<outputDirectory>", help="the output directory for the recipe product")
 
 
-def _poly_option(metavar):
+def _poly_option(metavar: str) -> Decorator:
     return click.option(
         "--poly",
         metavar=metavar,
@@ -136,25 +201,26 @@ def _poly_option(metavar):
     )
 
 
-def _recipe_command(name, help, extraOptions=()):
-    """*build a single-recipe command: `soxspipe [-Vxd] <name> <inputFrames> [-o <outputDirectory> -s ...]`*"""
+def _recipe_command(name: str, helpText: str, extraOptions: Sequence[Decorator] = ()) -> click.Command:
+    """*build a single-recipe command: `soxspipe <name> <inputFrames> [-Vxd] [-o <outputDirectory>] [-s ...]`*"""
     return _leaf(
         name,
-        help,
+        helpText,
         [
             click.argument("inputFrames", metavar="<inputFrames>"),
-            OUTPUT,
-            settings_option,
             verbose_option,
             OVERWRITE,
             DEBUG,
+            OUTPUT,
+            settings_option,
             *extraOptions,
         ],
     )
 
 
-def _session_callback(session_words):
+def _session_callback(session_words: tuple[str, ...]) -> click.Context:
     """*check the words after `session`: `ls`, `new`, `new <sessionId>` or `<sessionId>`*"""
+    # click PASSES THE ARGUMENT UNDER ITS LOWER-CASE NAME
     sessionWords = session_words
     isValid = len(sessionWords) == 1 or (len(sessionWords) == MAX_SESSION_WORDS and sessionWords[0] == SESSION_NEW_WORD)
     if not isValid:
@@ -168,7 +234,7 @@ def _session_callback(session_words):
     context_settings={"help_option_names": ["-h", "--help"]},
 )
 @version_option(distributionName="soxspipe")
-def cli():
+def cli() -> None:
     """the soxspipe command line"""
 
 
@@ -190,7 +256,7 @@ cli.add_command(
 
 
 @cli.group(cls=ordered_group, help="reduce all of the data in a workspace, or a single science object SOF file")
-def reduce():
+def reduce() -> None:
     """reduce data"""
 
 
@@ -200,6 +266,8 @@ reduce.add_command(
         "reduce all of the data in a workspace",
         [
             _workspace_argument(),
+            # DOCOPT READ `-b` AS A FLAG FOLLOWED BY A SECOND POSITIONAL ARGUMENT, `<batchSize>`
+            click.argument("batchSize", metavar="[<batchSize>]", required=False),
             QUIT_ON_FAIL,
             _flag(
                 "-w",
@@ -215,7 +283,7 @@ reduce.add_command(
                 "run reductions of recipe in parallel (experimental, use with caution and check your results "
                 "carefully if using this flag)",
             ),
-            click.option("-b", "--batch", metavar="<batchSize>", help="reduce data in batches of <batchSize> recipes"),
+            _flag("-b", "--batch", "reduce data in batches of <batchSize> recipes"),
             click.option(
                 "-c", "--cores", metavar="<cores>", help="number of reductions to run in parallel (only with -m)"
             ),
@@ -249,7 +317,7 @@ cli.add_command(
 
 
 @cli.group("list", cls=ordered_group, help="list the observations or science object SOF files in a workspace")
-def list_group():
+def list_group() -> None:
     """list workspace contents"""
 
 
@@ -262,7 +330,7 @@ list_group.add_command(
 
 
 @cli.group(cls=ordered_group, help="export raw frames")
-def raw():
+def raw() -> None:
     """export raw frames"""
 
 
@@ -283,7 +351,7 @@ cli.add_command(
     )
 )
 
-for _name, _help, _extra in (
+for _name, _helpText, _extra in (
     ("mdark", "the master dark recipe", ()),
     ("mbias", "the master bias recipe", ()),
     ("disp_solution", "the disp solution recipe", (_poly_option("<ooww>"),)),
@@ -292,24 +360,16 @@ for _name, _help, _extra in (
     ("spat_solution", "the spatial solution recipe", (_poly_option("<oowwss>"),)),
     ("stare", "reduce stare mode science frames", (NO_STACK,)),
     ("stare_std", "reduce stare mode standard-star frames", (NO_STACK,)),
-    (
-        "nod",
-        "reduce nodding mode science frames",
-        (NO_STACK, _flag(None, "--stare", "reduce nodding frames in stare mode")),
-    ),
-    (
-        "nod_std",
-        "reduce nodding mode standard-star frames",
-        (NO_STACK, _flag(None, "--stare", "reduce nodding frames in stare mode")),
-    ),
+    ("nod", "reduce nodding mode science frames", (NO_STACK, STARE)),
+    ("nod_std", "reduce nodding mode standard-star frames", (NO_STACK, STARE)),
     ("offset", "reduce offset mode science frames", (NO_STACK,)),
     ("join", "join the UV-VIS and NIR spectra of one observation", ()),
 ):
-    cli.add_command(_recipe_command(_name, _help, _extra))
+    cli.add_command(_recipe_command(_name, _helpText, _extra))
 
 
 @cli.group(cls=ordered_group, help="start, stop or check the watch daemon")
-def watch():
+def watch() -> None:
     """the watch daemon"""
 
 
@@ -318,7 +378,75 @@ watch.add_command(_leaf("stop", "stop the watch daemon", [settings_option]))
 watch.add_command(_leaf("status", "print the status of the watch daemon", [settings_option]))
 
 
-def _legacy_arguments(arguments):
+def _argument_metavar(argument: click.Argument) -> str:
+    """*return the usage text of an argument: its metavar, with `...` when it takes any number of values*"""
+    metavar = argument.metavar or f"<{argument.name}>"
+    if argument.nargs == -1 and not metavar.startswith("("):
+        return f"{metavar}..."
+    return metavar
+
+
+def _synopsis_pieces(command: click.Command) -> str:
+    """*return the arguments and options of a command in the docopt usage style: `<sofFile> [-qxV] [-s <x>]`*"""
+    pieces = [_argument_metavar(param) for param in command.params if isinstance(param, click.Argument)]
+    options = [param for param in command.params if isinstance(param, click.Option)]
+    shortFlags = "".join(name[1] for option in options if option.is_flag for name in option.opts if len(name) == 2)
+    if shortFlags:
+        pieces.append(f"[-{shortFlags}]")
+    for option in options:
+        shortNames = [name for name in option.opts if len(name) == 2]
+        if option.is_flag and not shortNames:
+            pieces.append(f"[{option.opts[0]}]")
+        elif not option.is_flag:
+            name, separator = (shortNames[0], " ") if shortNames else (option.opts[0], "=")
+            pieces.append(f"[{name}{separator}{option.metavar}]")
+    return " ".join(pieces)
+
+
+def command_forms(command: click.Command | None = None, path: tuple[str, ...] = ()) -> list[str]:
+    """*return one usage line for every command, in the docopt style of the old help*
+
+    Commands of the same group with the same arguments and options share one line: `soxspipe watch
+    (start|stop|status) [-s <pathToSettingsFile>]`.
+
+    **Key Arguments:**
+
+    - ``command`` -- the command to start from. Default: the top-level group.
+    - ``path`` -- the command names that lead to ``command``
+
+    **Return:**
+
+    - ``forms`` -- the usage lines, without a leading program name
+
+    **Usage:**
+
+    ```python
+    command_forms()[0]  # "prep [<workspaceDirectory>] [-r] [--vlt]"
+    ```
+    """
+    command = command if command is not None else cli
+    if not isinstance(command, click.Group):
+        return [" ".join([*path, _synopsis_pieces(command)]).strip()]
+
+    forms = []
+    subcommands = [command.commands[name] for name in command.list_commands(None)]
+    leaves = [sub for sub in subcommands if not isinstance(sub, click.Group)]
+    leafPieces = {_synopsis_pieces(leaf) for leaf in leaves}
+    if path and len(leaves) > 1 and len(leafPieces) == 1 and len(leaves) == len(subcommands):
+        names = "|".join(leaf.name for leaf in leaves)
+        return [" ".join([*path, f"({names})", leafPieces.pop()]).strip()]
+    for subcommand in subcommands:
+        forms += command_forms(subcommand, (*path, subcommand.name))
+    return forms
+
+
+# THE TOP-LEVEL HELP LISTS EVERY COMMAND FORM, AS THE DOCOPT USAGE BLOCK DID. `\b` KEEPS THE LINE BREAKS
+cli.help = f"Documentation for soxspipe can be found here: {DOCS_URL}\n\n\b\nUsage forms:\n" + "\n".join(
+    f"  soxspipe {form}" for form in ["--version", *command_forms()]
+)
+
+
+def _legacy_arguments(arguments: dict[str, object]) -> dict[str, object]:
     """*turn the click arguments dictionary into the exact dictionary docopt gave for the old usage block*
 
     **Key Arguments:**
@@ -330,11 +458,6 @@ def _legacy_arguments(arguments):
     - ``arguments`` -- a new dictionary with the docopt keys and values
     """
     arguments = dict(arguments)
-
-    # DOCOPT READ `-b` AS A FLAG FOLLOWED BY A `<batchSize>` POSITIONAL ARGUMENT
-    batchSize = arguments.pop("--batch", None)
-    arguments["--batch"] = batchSize is not None
-    arguments["<batchSize>"] = batchSize
 
     # `--version` EXITS DURING PARSING, SO IT IS NEVER SET HERE
     arguments["--version"] = False
@@ -353,7 +476,7 @@ def _legacy_arguments(arguments):
     return arguments
 
 
-def parse_command_line(argv):
+def parse_command_line(argv: Sequence[str]) -> dict[str, object]:
     """*parse the soxspipe command line into the docopt-style arguments dictionary*
 
     Help and version requests print their text and exit with status 0. A command line that is not valid prints
@@ -396,11 +519,7 @@ def parse_command_line(argv):
     return _legacy_arguments(arguments_from_context(result))
 
 
-# THE WIDTH OF THE HELP TEXT IN THE DOCS USAGE PAGE
-HELP_PAGE_WIDTH = 100
-
-
-def command_paths(command=None, path=()):
+def command_paths(command: click.Command | None = None, path: tuple[str, ...] = ()) -> list[tuple[str, ...]]:
     """*return the command-name path of every command, groups first, in the order `soxspipe --help` lists them*
 
     **Key Arguments:**
@@ -411,6 +530,12 @@ def command_paths(command=None, path=()):
     **Return:**
 
     - ``paths`` -- a list of tuples of command names; the top-level group is the empty tuple
+
+    **Usage:**
+
+    ```python
+    command_paths()[:3]  # [(), ("prep",), ("reduce",)]
+    ```
     """
     command = command if command is not None else cli
     paths = [tuple(path)]
@@ -420,7 +545,7 @@ def command_paths(command=None, path=()):
     return paths
 
 
-def help_text(path=()):
+def help_text(path: Sequence[str] = ()) -> str:
     """*return the plain help text of a command, as `soxspipe <path> --help` prints it, without colour*
 
     **Key Arguments:**
@@ -430,6 +555,12 @@ def help_text(path=()):
     **Return:**
 
     - ``text`` -- the help text
+
+    **Usage:**
+
+    ```python
+    print(help_text(("reduce", "all")))
+    ```
     """
     from click.testing import CliRunner
 
