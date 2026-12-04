@@ -7,9 +7,11 @@ import shutil
 import sqlite3
 import struct
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from soxspipe.commonutils import data_organiser
 from soxspipe.commonutils.data_organiser import DatabasePreservationError
 from tests.factories import workspace_organiser
 from tests.factories.workspaces import thaw_workspace
@@ -146,7 +148,7 @@ def open_sqlite():
         connection.close()
 
 
-def _build_science_workspace(scratch, log, patch):
+def _build_science_workspace(scratch: Path, log: Any, patch: pytest.MonkeyPatch) -> data_organiser:
     """Build a workspace in a named `science` session with seeded QC history, before any `prep`."""
     patch.setenv("HOME", str(scratch / "home"))
     organiser = workspace_organiser(scratch, log=log)

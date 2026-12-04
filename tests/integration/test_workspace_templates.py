@@ -6,16 +6,24 @@ import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from soxspipe.commonutils import data_organiser
 from tests.conftest import RecordingLogger
 from tests.factories import (
     insert_frames,
     raw_frame_table,
     workspace_organiser,
 )
-from tests.factories.workspaces import WorkspaceTemplates, frames_digest, freeze_workspace, thaw_workspace
+from tests.factories.workspaces import (
+    WorkspaceTemplate,
+    WorkspaceTemplates,
+    frames_digest,
+    freeze_workspace,
+    thaw_workspace,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -23,7 +31,7 @@ MBIAS = "20240102T030405_VIS_1X1_FAST_MBIAS_SOXS.sof"
 PINS = {MBIAS: MBIAS}
 
 
-def _build_alpha_workspace(scratch, log, patch):
+def _build_alpha_workspace(scratch: Path, log: Any, patch: pytest.MonkeyPatch) -> data_organiser:
     """Build a workspace that holds the two biases, has a session `alpha` and a pin held only in memory."""
     organiser = workspace_organiser(scratch, log=log)
     organiser.conn, _ = organiser._get_or_create_db_connection()
@@ -33,25 +41,26 @@ def _build_alpha_workspace(scratch, log, patch):
     return organiser
 
 
-def _build_empty_workspace(scratch, log, patch):
+def _build_empty_workspace(scratch: Path, log: Any, patch: pytest.MonkeyPatch) -> data_organiser:
+    """Build a workspace that holds no frame and has a session `alpha`."""
     organiser = workspace_organiser(scratch, log=log)
     organiser.conn, _ = organiser._get_or_create_db_connection()
     organiser.session_create("alpha")
     return organiser
 
 
-def _raw_files(root):
+def _raw_files(root: Path) -> list[str]:
     with closing(sqlite3.connect(Path(root) / "soxspipe.db")) as connection:
         return sorted(row[0] for row in connection.execute("SELECT file FROM raw_frames"))
 
 
 @pytest.fixture(scope="module")
-def templates(tmp_path_factory):
+def templates(tmp_path_factory: pytest.TempPathFactory) -> WorkspaceTemplates:
     return WorkspaceTemplates(tmp_path_factory.mktemp("template-tests"), logFactory=RecordingLogger)
 
 
 @pytest.fixture(scope="module")
-def alpha_template(templates):
+def alpha_template(templates: WorkspaceTemplates) -> WorkspaceTemplate:
     return templates.get("alpha", _build_alpha_workspace)
 
 
@@ -234,3 +243,99 @@ def test_freeze_closes_the_connection_of_the_organiser(tmp_path, log) -> None:
     # ASSERT
     with pytest.raises(sqlite3.ProgrammingError):
         connection.execute("SELECT 1")
+
+
+def test_a_corrupt_stored_template_is_rebuilt_instead_of_failing(tmp_path_factory) -> None:
+    # ARRANGE
+    folder = tmp_path_factory.mktemp("corrupt-tests")
+    built = []
+
+    def build(scratch, log, patch):
+        built.append(scratch)
+        return _build_empty_workspace(scratch, log, patch)
+
+    WorkspaceTemplates(folder, logFactory=RecordingLogger).get("empty", build)
+    for stored in folder.glob("*.pickle"):
+        stored.write_bytes(stored.read_bytes()[:10])
+
+    # ACT
+    template = WorkspaceTemplates(folder, logFactory=RecordingLogger).get("empty", build)
+
+    # ASSERT
+    assert len(built) == 2
+    assert (template.root / "soxspipe.db").is_file()
+
+
+def test_a_stored_template_is_private_and_leaves_no_temporary_file(tmp_path_factory) -> None:
+    # ARRANGE
+    folder = tmp_path_factory.mktemp("private-tests")
+
+    # ACT
+    WorkspaceTemplates(folder, logFactory=RecordingLogger).get("empty", _build_empty_workspace)
+
+    # ASSERT
+    stored = list(folder.glob("*.pickle"))
+    assert len(stored) == 1
+    assert stored[0].stat().st_mode & 0o077 == 0
+    assert sorted(path.suffix for path in folder.iterdir() if path.is_file()) == [".lock", ".pickle"]
+
+
+def test_a_failed_build_shows_its_own_error_every_time_it_is_asked_for(tmp_path_factory) -> None:
+    # ARRANGE
+    cache = WorkspaceTemplates(tmp_path_factory.mktemp("failed-tests"), logFactory=RecordingLogger)
+
+    def build(scratch, log, patch):
+        raise RuntimeError("the build failed")
+
+    # ACT
+    with pytest.raises(RuntimeError, match="the build failed"):
+        cache.get("failing", build)
+
+    # ASSERT
+    with pytest.raises(RuntimeError, match="the build failed"):
+        cache.get("failing", build)
+
+
+def test_two_builders_that_share_a_key_do_not_share_a_template(tmp_path_factory) -> None:
+    # ARRANGE
+    cache = WorkspaceTemplates(tmp_path_factory.mktemp("collision-tests"), logFactory=RecordingLogger)
+
+    # ACT
+    withPin = cache.get("same-key", _build_alpha_workspace)
+    withoutPin = cache.get("same-key", _build_empty_workspace)
+
+    # ASSERT
+    assert withPin.root != withoutPin.root
+    assert withPin.state["pinnedSofNames"] == PINS
+    assert "pinnedSofNames" not in withoutPin.state
+
+
+def test_a_cache_folder_that_others_can_write_to_is_refused(tmp_path_factory) -> None:
+    # ARRANGE
+    folder = tmp_path_factory.mktemp("open-tests")
+    folder.chmod(0o770)
+
+    # ACT
+    with pytest.raises(PermissionError, match="write"):
+        WorkspaceTemplates(folder, logFactory=RecordingLogger).get("empty", _build_empty_workspace)
+
+
+def test_a_cache_folder_that_is_a_symlink_is_refused(tmp_path_factory) -> None:
+    # ARRANGE
+    real = tmp_path_factory.mktemp("real-tests")
+    link = real.parent / "link-tests"
+    link.symlink_to(real)
+
+    # ACT
+    with pytest.raises(PermissionError, match="symlink"):
+        WorkspaceTemplates(link, logFactory=RecordingLogger).get("empty", _build_empty_workspace)
+
+
+def test_a_cache_folder_owned_by_another_user_is_refused(tmp_path_factory, monkeypatch) -> None:
+    # ARRANGE
+    folder = tmp_path_factory.mktemp("owner-tests")
+    monkeypatch.setattr(os, "geteuid", lambda: os.stat(folder).st_uid + 1)
+
+    # ACT
+    with pytest.raises(PermissionError, match="owned"):
+        WorkspaceTemplates(folder, logFactory=RecordingLogger).get("empty", _build_empty_workspace)

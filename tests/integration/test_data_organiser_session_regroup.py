@@ -5,10 +5,12 @@ from __future__ import annotations
 import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
 
+from soxspipe.commonutils import data_organiser
 from soxspipe.commonutils.data_organiser import OutdatedWorkspaceError
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from tests.factories import (
@@ -19,7 +21,7 @@ from tests.factories import (
     raw_frame_table,
     workspace_organiser,
 )
-from tests.factories.workspaces import frames_digest, stub_prepare_inputs, thaw_workspace
+from tests.factories.workspaces import frames_digest, stub_prepare_inputs, thaw_prepared
 
 pytestmark = pytest.mark.integration
 
@@ -30,7 +32,9 @@ FIRST_HALF = [1, 2, 3, 4, 5]
 SECOND_HALF = [6, 7, 8, 9, 10]
 
 
-def _build_prepared_workspace(scratch, log, patch, frames):
+def _build_prepared_workspace(
+    scratch: Path, log: Any, patch: pytest.MonkeyPatch, frames: pd.DataFrame
+) -> data_organiser:
     """Build a workspace holding ``frames`` in ``scratch``, create session `alpha` and run a plain `prep` in it."""
     patch.setenv("HOME", str(scratch / "home"))
     organiser = workspace_organiser(scratch, log=log)
@@ -56,9 +60,7 @@ def prepared_workspace(workspace_templates, tmp_path, log, monkeypatch):
             ("session_regroup", frames_digest(frames)),
             lambda scratch, templateLog, patch: _build_prepared_workspace(scratch, templateLog, patch, frames),
         )
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
-        organiser = thaw_workspace(template, tmp_path, log=log)
-        stub_prepare_inputs(organiser, monkeypatch)
+        organiser = thaw_prepared(template, tmp_path, log=log, patch=monkeypatch)
         organisers.append(organiser)
         return organiser
 

@@ -9,6 +9,8 @@ import inspect
 import os
 import pickle
 import shutil
+import stat
+import tempfile
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -214,6 +216,25 @@ def thaw_workspace(template: WorkspaceTemplate, destination: Path, *, log: Any) 
     return organiser
 
 
+def thaw_prepared(
+    template: WorkspaceTemplate,
+    destination: Path,
+    *,
+    log: Any,
+    patch: pytest.MonkeyPatch,
+    makeSyncRawFrames: Callable[[data_organiser], Callable[[], Any]] | None = None,
+) -> data_organiser:
+    """Copy ``template`` as `thaw_workspace` does, then give the copy the stubs that `prepare` needs.
+
+    ``patch`` sets `HOME` below ``destination`` and the stubs on the copy. ``makeSyncRawFrames`` takes the copy and
+    returns the harvest stand-in (see `stub_prepare_inputs`).
+    """
+    patch.setenv("HOME", str(destination / "home"))
+    organiser = thaw_workspace(template, destination, log=log)
+    stub_prepare_inputs(organiser, patch, makeSyncRawFrames(organiser) if makeSyncRawFrames else None)
+    return organiser
+
+
 @contextmanager
 def _exclusive(lockPath: Path) -> Iterator[None]:
     """Hold an exclusive lock on ``lockPath``, which another process (or cache) waits for. The OS frees it on exit."""
@@ -222,11 +243,38 @@ def _exclusive(lockPath: Path) -> Iterator[None]:
         yield
 
 
+def _refuse_unsafe_folder(folder: Path) -> None:
+    """Raise PermissionError unless ``folder`` is a real folder that only the current user can write to."""
+    info = folder.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        raise PermissionError(f"the template folder `{folder}` is a symlink")
+    if info.st_uid != os.geteuid():
+        raise PermissionError(f"the template folder `{folder}` is not owned by the current user")
+    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise PermissionError(f"the template folder `{folder}` allows write access to its group or to others")
+
+
+def _write_atomically(path: Path, content: bytes) -> None:
+    """Write ``content`` to ``path`` so that a reader sees all of it or none, in a file only the user can read."""
+    descriptor, temporaryName = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.")
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporaryName, path)
+    except BaseException:
+        Path(temporaryName).unlink(missing_ok=True)
+        raise
+
+
 class WorkspaceTemplates:
     """Build each distinct prepared workspace once and hand out the frozen template.
 
     Every cache over one ``baseDir`` shares its templates, so the pytest-xdist workers of one run, which build in the
-    same folder, build each template once between them.
+    same folder, build each template once between them. The folder must be private to the run and to the current
+    user: a custom `--basetemp` or `PYTEST_DEBUG_TEMPROOT` that several runs share is not supported, and a folder
+    that is a symlink, belongs to another user or is writable by others is refused, as the templates are pickles.
     """
 
     def __init__(self, baseDir: Path, logFactory: Callable[[], Any]) -> None:
@@ -235,24 +283,41 @@ class WorkspaceTemplates:
         self._templates: dict[Hashable, WorkspaceTemplate] = {}
 
     def get(self, key: Hashable, build: Callable[[Path, Any, Any], data_organiser]) -> WorkspaceTemplate:
-        """Return the template for ``key``, calling ``build(scratch, log, patch)`` only the first time.
+        """Return the template for ``key`` and ``build``, calling ``build(scratch, log, patch)`` only the first time.
 
-        ``key`` must have the same ``repr`` in every process. ``build`` returns the prepared organiser. It builds in
-        the empty folder ``scratch``, logs to ``log`` and sets every environment variable and every stub through
-        ``patch``, which is undone when the build returns.
+        ``key`` must have the same ``repr`` in every process. Two builders that share a key keep separate templates.
+        ``build`` returns the prepared organiser. It builds in the empty folder ``scratch``, logs to ``log`` and sets
+        every environment variable and every stub through ``patch``, which is undone when the build returns.
         """
-        if key not in self._templates:
-            name = hashlib.sha256(repr(key).encode()).hexdigest()[:16]
+        identity = (getattr(build, "__module__", ""), getattr(build, "__qualname__", ""), key)
+        if identity not in self._templates:
+            _refuse_unsafe_folder(self._baseDir)
+            name = hashlib.sha256(repr(identity).encode()).hexdigest()[:16]
             frozenPath = self._baseDir / f"{name}.pickle"
             with _exclusive(self._baseDir / f"{name}.lock"):
-                if not frozenPath.exists():
-                    frozenPath.write_bytes(pickle.dumps(self._build(self._baseDir / name, build)))
-            # WRITTEN ABOVE, BY THIS RUN, INTO ITS OWN TEMPORARY FOLDER
-            self._templates[key] = pickle.loads(frozenPath.read_bytes())  # noqa: S301
-        return self._templates[key]
+                template = self._load(frozenPath)
+                if template is None:
+                    template = self._build(name, build)
+                    _write_atomically(frozenPath, pickle.dumps(template))
+            self._templates[identity] = template
+        return self._templates[identity]
 
-    def _build(self, scratch: Path, build: Callable[[Path, Any, Any], data_organiser]) -> WorkspaceTemplate:
-        scratch.mkdir()
-        with pytest.MonkeyPatch.context() as patch:
-            organiser = build(scratch, self._logFactory(), patch)
-        return freeze_workspace(organiser)
+    @staticmethod
+    def _load(frozenPath: Path) -> WorkspaceTemplate | None:
+        """Return the template stored at ``frozenPath``, or None when there is none or it is damaged."""
+        try:
+            # WRITTEN BY THIS RUN, INTO ITS OWN PRIVATE FOLDER, WHICH `_refuse_unsafe_folder` HAS CHECKED
+            return pickle.loads(frozenPath.read_bytes())  # noqa: S301
+        except (FileNotFoundError, EOFError, pickle.UnpicklingError):
+            return None
+
+    def _build(self, name: str, build: Callable[[Path, Any, Any], data_organiser]) -> WorkspaceTemplate:
+        """Build and freeze one template in a new private folder, which is removed again when the build fails."""
+        scratch = Path(tempfile.mkdtemp(dir=self._baseDir, prefix=f"{name}-"))
+        try:
+            with pytest.MonkeyPatch.context() as patch:
+                organiser = build(scratch, self._logFactory(), patch)
+            return freeze_workspace(organiser)
+        except BaseException:
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise

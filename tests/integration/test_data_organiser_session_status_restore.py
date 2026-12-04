@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
 
+from soxspipe.commonutils import data_organiser
 from soxspipe.commonutils.data_organiser import _UnsafePathError
 from soxspipe.commonutils.interrupted_run import interrupted_sofs, write_interrupted_marker
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from tests.factories import raw_frame_table, workspace_organiser
-from tests.factories.workspaces import stub_prepare_inputs, thaw_workspace
+from tests.factories.workspaces import stub_prepare_inputs, thaw_prepared
 
 pytestmark = pytest.mark.integration
 
@@ -85,7 +88,7 @@ def _insert_all_frames(connection, replaceSecondBias=False):
     _insert_frames(connection, pd.concat(frames))
 
 
-def _fake_sync_raw_frames(organiser):
+def _fake_sync_raw_frames(organiser: data_organiser) -> Callable[[], None]:
     """Return a harvest stand-in that inserts the frames when the table is empty, then selects the instrument."""
 
     def fake_sync_raw_frames():
@@ -96,7 +99,9 @@ def _fake_sync_raw_frames(organiser):
     return fake_sync_raw_frames
 
 
-def _build_prepared_workspace(scratch, log, patch, sessionIds):
+def _build_prepared_workspace(
+    scratch: Path, log: Any, patch: pytest.MonkeyPatch, sessionIds: list[str]
+) -> data_organiser:
     """Prepare a workspace with real SOF building in ``scratch``, creating ``sessionIds`` (the last is current)."""
     patch.setenv("HOME", str(scratch / "home"))
     organiser = workspace_organiser(scratch, log=log)
@@ -118,11 +123,9 @@ def _prepared_workspace(workspaceTemplates, tmp_path, log, monkeypatch, sessionI
         ("session_status_restore", tuple(sessionIds)),
         lambda scratch, templateLog, patch: _build_prepared_workspace(scratch, templateLog, patch, sessionIds),
     )
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    organiser = thaw_workspace(template, tmp_path, log=log)
-    # THE STUBS AND THE FLAG THE FAKE HARVEST READS LIVE ONLY ON THE ORGANISER THAT A TEMPLATE WAS BUILT FROM
+    organiser = thaw_prepared(template, tmp_path, log=log, patch=monkeypatch, makeSyncRawFrames=_fake_sync_raw_frames)
+    # THE FLAG THE FAKE HARVEST READS IS SET BY HAND, LIKE THE STUBS, AS IT LIVES ONLY ON THE ORGANISER OF THE BUILD
     organiser.replaceSecondBias = False
-    stub_prepare_inputs(organiser, monkeypatch, _fake_sync_raw_frames(organiser))
     return organiser
 
 

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
 
+from soxspipe.commonutils import data_organiser
 from tests.factories import raw_frame_table, workspace_organiser
-from tests.factories.workspaces import frames_digest, stub_prepare_inputs, thaw_workspace
+from tests.factories.workspaces import WorkspaceTemplates, frames_digest, stub_prepare_inputs, thaw_prepared
 
 pytestmark = pytest.mark.integration
 
@@ -78,10 +80,16 @@ def _workspace(scratch, log, patch, frames):
     return organiser
 
 
-def _prepared_copy(workspaceTemplates, tmp_path, log, monkeypatch, frames):
+def _prepared_copy(
+    workspaceTemplates: WorkspaceTemplates,
+    tmp_path: Path,
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    frames: pd.DataFrame,
+) -> data_organiser:
     """Return a copy of the prepared workspace of ``frames`` with its upstream seeded, which a template builds once."""
 
-    def build(scratch, templateLog, patch):
+    def build(scratch: Path, templateLog: Any, patch: pytest.MonkeyPatch) -> data_organiser:
         organiser = _workspace(scratch, templateLog, patch, frames)
         organiser.prepare(report=False)
         _seed_upstream(organiser, UPSTREAM)
@@ -89,10 +97,7 @@ def _prepared_copy(workspaceTemplates, tmp_path, log, monkeypatch, frames):
         return organiser
 
     template = workspaceTemplates.get(("nod_stare", frames_digest(frames)), build)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    organiser = thaw_workspace(template, tmp_path, log=log)
-    stub_prepare_inputs(organiser, monkeypatch)
-    return organiser
+    return thaw_prepared(template, tmp_path, log=log, patch=monkeypatch)
 
 
 def _nod_sof(organiser, recipe="nod_obj"):
