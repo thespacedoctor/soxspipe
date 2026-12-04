@@ -91,7 +91,7 @@ When a late frame joins a set, the DO does these things in the same `prep` run:
 
 1. The set keeps its SOF name. The new SOF file is written under the old name.
 2. The status of the set's products is reset to NULL in the current session, so the session queues the set to run again. Each other session adds the late frame and resets the set the next time you switch to it or run `prep` in it.
-3. The set's stale product file and its `_ERROR.log` file are deleted. This happens at `prep`, not at `reduce`.
+3. The set's stale product file and its `_ERROR.log` file are deleted. This happens at `prep`, not at `reduce`. The DO records these files in the `stale_files_pending` table of `soxspipe.db` in the same database transaction that resets the set. If the process stops before the files are deleted, or a file cannot be deleted, the next SOF build deletes them.
 4. The DO prints a line that names the SOFs that gained late frames.
 5. Every set that used a product of the rejoined set as an input is queued again in the current session. This includes the sets that used a product of those sets, and so on, until no new set is found.
 
