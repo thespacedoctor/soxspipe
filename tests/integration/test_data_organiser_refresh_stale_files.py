@@ -12,35 +12,27 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from astropy.io import fits
 
 import soxspipe.commonutils.toolkit as toolkit
+from soxspipe.commonutils.data_organiser import data_organiser
 from soxspipe.commonutils.stale_files_pending import STALE_FILES_PENDING_TABLE, pending_stale_files
 from soxspipe.commonutils.workspace_database import connect_workspace_database
 from soxspipe.recipes import base_recipe
 from soxspipe.recipes.base_recipe import RecipeProductExistsError
-from tests.factories import (
-    calibration_chain_frames,
-    flux_standard_stare,
-    insert_frames,
-    raw_flat_run_table,
-    spatial_solution_arc,
-)
 from tests.integration.test_data_organiser_interrupted_calibration import (
     SESSION,
-    SLIT,
     _fall_back_then_recover,
     _kill_before_the_stale_files_are_deleted,
     _Killed,
     _record_recovery,
     _refresh,
-    _science_stare,
-    _second_spatial_solution_arc,
     _sof,
     _status_row,
     _warnings,
-    _wide_slit,
+    k4x_workspace,  # noqa: F401  (THE FIXTURE THE WRAPPER BELOW BUILDS ON)
 )
 
 pytestmark = pytest.mark.integration
@@ -50,28 +42,19 @@ INSTRUMENT = "SOXS"
 SQLITE_CORRUPT = 11
 
 
-def _k4x_frames():
-    return [
-        calibration_chain_frames(),
-        raw_flat_run_table(range(1, 11), slit=SLIT),
-        spatial_solution_arc(),
-        _second_spatial_solution_arc(),
-        _wide_slit(flux_standard_stare()),
-        _science_stare(),
-    ]
-
-
 @pytest.fixture
-def k4x_workspace(workspace_with_frames, monkeypatch):
+def k4x_refreshable_workspace(
+    k4x_workspace: data_organiser,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> data_organiser:
     """The K4x workspace of DY-2513, whose raw frames are read again when a refresh rebuilds the database."""
-    # THE FIXTURE INSERTS THE CALIBRATION CHAIN ITSELF
-    _, flats, *extraFrames = _k4x_frames()
-    organiser = workspace_with_frames(flats, extraFrames=extraFrames)
+    organiser = k4x_workspace
+    # THE FIXTURE INSERTS THE FRAMES STRAIGHT INTO THE DATABASE, SO A REBUILD HAS NO FILES TO READ THEM FROM
+    rawFrames = pd.read_sql_query("SELECT * FROM raw_frames", organiser.conn).assign(processed=0)
 
-    def sync_raw_frames():
+    def sync_raw_frames() -> None:
         if not organiser.conn.execute("SELECT count(*) FROM raw_frames").fetchone()[0]:
-            for frames in _k4x_frames():
-                insert_frames(organiser.conn, frames)
+            rawFrames.to_sql("raw_frames", con=organiser.conn, index=False, if_exists="append")
         organiser._select_instrument(inst=INSTRUMENT)
 
     monkeypatch.setattr(organiser, "_sync_raw_frames", sync_raw_frames)
@@ -84,7 +67,9 @@ def _write_fits(path: Path) -> None:
     fits.HDUList([fits.PrimaryHDU(np.zeros((4, 4), dtype="float32"))]).writeto(path)
 
 
-def _kill_after_the_requeue_commits(organiser, monkeypatch):
+def _kill_after_the_requeue_commits(
+    organiser: data_organiser, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, str, list[Path]]:
     """Leave the state of DY-2597: the requeue committed its pending rows, then the process died before the delete.
 
     Return the standard and the stare, which are queued to be rebuilt, and their stale products, all whole FITS files.
@@ -102,7 +87,7 @@ def _kill_after_the_requeue_commits(organiser, monkeypatch):
     return standard, stare, stale
 
 
-def _rebuild(organiser, sof, monkeypatch):
+def _rebuild(organiser: data_organiser, sof: str, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Run the start of `soxs-stare-std` on the standard ``sof``: it raises `RecipeProductExistsError` over a stale
     product, and otherwise returns the path it would write."""
     monkeypatch.setattr(toolkit, "add_recipe_logger", lambda log, productPath: log)
@@ -116,16 +101,17 @@ def _rebuild(organiser, sof, monkeypatch):
 
 
 def test_a_refresh_keeps_the_pending_rows_so_the_stale_products_are_deleted_before_the_rebuild(
-    k4x_workspace, monkeypatch
+    k4x_refreshable_workspace: data_organiser, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # ARRANGE
-    organiser = k4x_workspace
+    organiser = k4x_refreshable_workspace
     standard, stare, stale = _kill_after_the_requeue_commits(organiser, monkeypatch)
     with pytest.raises(RecipeProductExistsError):
         _rebuild(organiser, standard, monkeypatch)
 
     # ACT: THE USER REFRESHES THE WORKSPACE BEFORE ANY OTHER SOF BUILD
     organiser.prepare(refresh=True, report=False)
+    assert "pending stale-file rows from the preserved database" in capsys.readouterr().out
 
     # ASSERT: THE REFRESH'S OWN SOF BUILD DELETED THE STALE PRODUCTS AND SETTLED THEIR ROWS
     assert not any(path.exists() for path in stale)
@@ -134,9 +120,12 @@ def test_a_refresh_keeps_the_pending_rows_so_the_stale_products_are_deleted_befo
     assert not _rebuild(organiser, standard, monkeypatch).exists()
 
 
-def test_the_self_heal_rebuild_keeps_the_pending_rows_from_its_raw_copy(k4x_workspace, monkeypatch) -> None:
-    # ARRANGE: THE DATABASE FAILED ITS INTEGRITY CHECK, BUT ITS RAW COPY CAN STILL BE READ
-    organiser = k4x_workspace
+def test_the_self_heal_rebuild_keeps_the_pending_rows_from_its_raw_copy(
+    k4x_refreshable_workspace: data_organiser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE DATABASE FAILED ITS INTEGRITY CHECK, BUT ITS RAW COPY CAN STILL BE READ. THE READABLE COPY STANDS
+    # IN FOR A DATABASE THAT FAILED TO OPEN ONLY FOR A MOMENT; A TRULY CORRUPT ONE WOULD ONLY WARN (SEE THE LAST TEST)
+    organiser = k4x_refreshable_workspace
     standard, stare, stale = _kill_after_the_requeue_commits(organiser, monkeypatch)
     error = sqlite3.DatabaseError("database disk image is malformed")
     error.sqlite_errorcode = SQLITE_CORRUPT
@@ -154,9 +143,11 @@ def test_the_self_heal_rebuild_keeps_the_pending_rows_from_its_raw_copy(k4x_work
     assert not _rebuild(organiser, standard, monkeypatch).exists()
 
 
-def test_a_backup_with_no_pending_table_is_warned_about_and_the_refresh_completes(k4x_workspace) -> None:
+def test_a_backup_with_no_pending_table_is_warned_about_and_the_refresh_completes(
+    k4x_refreshable_workspace: data_organiser,
+) -> None:
     # ARRANGE
-    organiser = k4x_workspace
+    organiser = k4x_refreshable_workspace
     organiser.conn.execute(f"DROP TABLE IF EXISTS {STALE_FILES_PENDING_TABLE}")  # noqa: S608
     standard = _sof(organiser, "stare_std")
 
@@ -164,17 +155,19 @@ def test_a_backup_with_no_pending_table_is_warned_about_and_the_refresh_complete
     organiser.prepare(refresh=True, report=False)
 
     # ASSERT
-    assert any(STALE_FILES_PENDING_TABLE in message for message in _warnings(organiser))
+    assert any("No pending stale-file deletes were recorded" in message for message in _warnings(organiser))
     assert _status_row(organiser, standard)
     assert pending_stale_files(organiser.conn, SESSION) == []
 
 
-def test_a_backup_that_cannot_be_read_is_warned_about_and_the_refresh_completes(k4x_workspace, monkeypatch) -> None:
+def test_a_backup_that_cannot_be_read_is_warned_about_and_the_refresh_completes(
+    k4x_refreshable_workspace: data_organiser, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     # ARRANGE
-    organiser = k4x_workspace
+    organiser = k4x_refreshable_workspace
     standard = _sof(organiser, "stare_std")
 
-    def unreadable(backupPath):
+    def unreadable(backupPath: str) -> None:
         raise sqlite3.OperationalError(f"unable to open the preserved database `{backupPath}`")
 
     # THE PACKAGE RE-EXPORTS THE `data_organiser` CLASS UNDER THE MODULE'S NAME, SO PATCH THE MODULE ITSELF
@@ -186,5 +179,6 @@ def test_a_backup_that_cannot_be_read_is_warned_about_and_the_refresh_completes(
     organiser.prepare(refresh=True, report=False)
 
     # ASSERT
-    assert any(STALE_FILES_PENDING_TABLE in message and "unable to open" in message for message in _warnings(organiser))
+    assert any("pending stale-file rows" in message and "unable to open" in message for message in _warnings(organiser))
+    assert "WARNING: could not restore the pending stale-file rows" in capsys.readouterr().out
     assert _status_row(organiser, standard)

@@ -112,7 +112,7 @@ def read_every_stale_file_row(connection: sqlite3.Connection) -> list[tuple[str,
     - ``rows`` -- the ``(session_id, filepath, inode, mtime_ns)`` rows, or *None* when the database has no
       ``stale_files_pending`` table
     """
-    if not _has_table(connection):
+    if not _has_stale_files_pending_table(connection):
         return None
     sqlQuery = f"select session_id, filepath, inode, mtime_ns from {STALE_FILES_PENDING_TABLE}"  # noqa: S608
     return [tuple(row) for row in connection.execute(sqlQuery)]
@@ -134,7 +134,7 @@ def insert_stale_file_rows(cursor: sqlite3.Cursor, rows: Iterable[tuple[str, str
     )
 
 
-def _has_table(connection: sqlite3.Connection) -> bool:
+def _has_stale_files_pending_table(connection: sqlite3.Connection) -> bool:
     """*test whether the database has a* ``stale_files_pending`` *table*"""
     hasTable = connection.execute(
         "select 1 from sqlite_master where type = 'table' and name = ?", (STALE_FILES_PENDING_TABLE,)
@@ -154,7 +154,7 @@ def pending_stale_files(connection: sqlite3.Connection, sessionId: str) -> list[
 
     - ``staleFiles`` -- the rows, sorted by path. Empty when the database has no ``stale_files_pending`` table
     """
-    if not _has_table(connection):
+    if not _has_stale_files_pending_table(connection):
         return []
     sqlQuery = (
         f"select filepath, inode, mtime_ns from {STALE_FILES_PENDING_TABLE} "  # noqa: S608

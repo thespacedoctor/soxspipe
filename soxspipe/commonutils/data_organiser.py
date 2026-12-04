@@ -70,11 +70,7 @@ from soxspipe.commonutils.session_status_restore import (
 )
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from soxspipe.commonutils.sqlite_dataframe_writer import write_dataframe_to_sqlite
-from soxspipe.commonutils.stale_files_pending import (
-    STALE_FILES_PENDING_TABLE,
-    insert_stale_file_rows,
-    read_every_stale_file_row,
-)
+from soxspipe.commonutils.stale_files_pending import insert_stale_file_rows, read_every_stale_file_row
 from soxspipe.commonutils.workspace_paths import path_under_root
 
 if TYPE_CHECKING:
@@ -2874,7 +2870,7 @@ class data_organiser:
         print(f"Restored {restoredCount} of {len(qcRows)} quality-control rows from {source}.")
         return restoredCount
 
-    def _restore_stale_files_pending(self, backupPath):
+    def _restore_stale_files_pending(self, backupPath: str | os.PathLike) -> int:
         """*copy the `stale_files_pending` rows of every session from a preserved database into the rebuilt one*
 
         A requeue records the stale products it must still delete there (see `stale_files_pending`). The template
@@ -2890,24 +2886,26 @@ class data_organiser:
 
         - ``restoredCount`` -- the number of rows copied (0 when none could be)
         """
+        source = self._describe_preserved_database(backupPath)
         try:
-            with open_backup_read_only(backupPath) as source:
-                rows = read_every_stale_file_row(source)
-            if rows is None:
-                self.log.warning(
-                    f"The preserved database `{backupPath}` has no `{STALE_FILES_PENDING_TABLE}` table, so no "
-                    "pending stale-file deletes were carried into the rebuilt database."
-                )
-                return 0
-            with closing(self.conn.cursor()) as c:
-                insert_stale_file_rows(c, rows)
-        except (sqlite3.Error, OSError) as error:
-            self.log.warning(
-                f"Could not carry the `{STALE_FILES_PENDING_TABLE}` rows from `{backupPath}` into the rebuilt "
-                f"database ({error}). A stale product left by an interrupted run may need deleting by hand."
-            )
+            with open_backup_read_only(backupPath) as preserved:
+                rows = read_every_stale_file_row(preserved)
+            if rows is not None:
+                with closing(self.conn.cursor()) as c:
+                    insert_stale_file_rows(c, rows)
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError) as error:
+            self.log.warning(f"could not restore the pending stale-file rows from `{backupPath}`: {error}")
             self.log.debug(traceback.format_exc())
+            print(
+                f"WARNING: could not restore the pending stale-file rows from {source} ({error}). A stale product "
+                "left by an interrupted run may need deleting by hand."
+            )
             return 0
+        if rows is None:
+            self.log.warning(f"No pending stale-file deletes were recorded in {source}.")
+            return 0
+        if rows:
+            print(f"Restored {len(rows)} pending stale-file rows from {source}.")
         return len(rows)
 
     def _restore_session_statuses(self, backupPath):
