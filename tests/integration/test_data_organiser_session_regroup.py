@@ -5,10 +5,12 @@ from __future__ import annotations
 import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
 
+from soxspipe.commonutils import data_organiser
 from soxspipe.commonutils.data_organiser import OutdatedWorkspaceError
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from tests.factories import (
@@ -19,6 +21,7 @@ from tests.factories import (
     raw_frame_table,
     workspace_organiser,
 )
+from tests.factories.workspaces import frames_digest, stub_prepare_inputs, thaw_prepared
 
 pytestmark = pytest.mark.integration
 
@@ -29,24 +32,35 @@ FIRST_HALF = [1, 2, 3, 4, 5]
 SECOND_HALF = [6, 7, 8, 9, 10]
 
 
+def _build_prepared_workspace(
+    scratch: Path, log: Any, patch: pytest.MonkeyPatch, frames: pd.DataFrame
+) -> data_organiser:
+    """Build a workspace holding ``frames`` in ``scratch``, create session `alpha` and run a plain `prep` in it."""
+    patch.setenv("HOME", str(scratch / "home"))
+    organiser = workspace_organiser(scratch, log=log)
+    connection, _ = organiser._get_or_create_db_connection()
+    organiser.conn = connection
+    insert_frames(connection, frames)
+    organiser.session_create("alpha")
+    stub_prepare_inputs(organiser, patch)
+    organiser.prepare(report=False)
+    return organiser
+
+
 @pytest.fixture
-def prepared_workspace(tmp_path, log, monkeypatch):
-    """Build a workspace holding ``frames``, create session `alpha` and run a plain `prep` in it."""
+def prepared_workspace(workspace_templates, tmp_path, log, monkeypatch):
+    """Return a function that gives a workspace holding ``frames``, with session `alpha` created and a plain `prep` run.
+
+    The workspace is a copy of a template that is built once for each distinct set of frames.
+    """
     organisers = []
 
     def build(frames):
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
-        organiser = workspace_organiser(tmp_path, log=log)
-        connection, _ = organiser._get_or_create_db_connection()
-        organiser.conn = connection
-        insert_frames(connection, frames)
-        organiser.session_create("alpha")
-
-        monkeypatch.setattr(organiser, "_fits_files_exist", lambda: True)
-        monkeypatch.setattr(organiser, "_move_misc_files", lambda: None)
-        monkeypatch.setattr(organiser, "_sync_raw_frames", lambda: organiser._select_instrument(inst=INSTRUMENT))
-        monkeypatch.setattr(organiser, "get_incomplete_sets_report", lambda: (None, None))
-        organiser.prepare(report=False)
+        template = workspace_templates.get(
+            ("session_regroup", frames_digest(frames)),
+            lambda scratch, templateLog, patch: _build_prepared_workspace(scratch, templateLog, patch, frames),
+        )
+        organiser = thaw_prepared(template, tmp_path, log=log, patch=monkeypatch)
         organisers.append(organiser)
         return organiser
 
@@ -211,34 +225,30 @@ def _mflat_members(organiser, sessionId):
     return {row[0] for row in organiser.conn.execute(sqlQuery, (MFLAT,))}
 
 
-def test_a_late_frame_rejoined_in_one_session_leaves_the_other_sessions_untouched(prepared_workspace) -> None:
+def test_a_late_frame_rejoined_in_one_session_waits_in_the_others_until_they_switch_in(prepared_workspace) -> None:
     # ARRANGE
     organiser = _half_flat_workspace(prepared_workspace)
     betaMap = _sof_map_rows(organiser, "beta")
     betaFiles = _sof_files(organiser, "beta")
+    wholeRun = {f"flat-{n}.fits" for n in FIRST_HALF + SECOND_HALF}
 
     # ACT
     _late_prepare(organiser)
 
-    # ASSERT
-    assert _mflat_members(organiser, "alpha") == {f"flat-{n}.fits" for n in FIRST_HALF + SECOND_HALF}
+    # ASSERT: THE OTHER SESSIONS ARE UNTOUCHED
+    assert _mflat_members(organiser, "alpha") == wholeRun
     assert _sof_map_rows(organiser, "beta") == betaMap
     assert _sof_files(organiser, "beta") == betaFiles
     assert {row[1] for row in _statuses(organiser, MFLAT)} == {"pass"}
 
-
-def test_switching_to_a_session_gives_it_the_late_frame_and_queues_the_set_again(prepared_workspace) -> None:
     # ARRANGE
-    organiser = _half_flat_workspace(prepared_workspace)
-    _late_prepare(organiser)
     _seed_status(organiser, "alpha", MFLAT, "pass")
     alphaMap = _sof_map_rows(organiser, "alpha")
 
     # ACT
     organiser.session_switch("beta")
 
-    # ASSERT
-    wholeRun = {f"flat-{n}.fits" for n in FIRST_HALF + SECOND_HALF}
+    # ASSERT: SWITCHING TO A SESSION GIVES IT THE LATE FRAME AND QUEUES THE SET AGAIN
     sofText = _sof_files(organiser, "beta")[MFLAT]
     assert _mflat_members(organiser, "beta") == wholeRun
     assert all(f"flat-{n}.fits" in sofText for n in FIRST_HALF + SECOND_HALF)

@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
 
+from soxspipe.commonutils import data_organiser
 from soxspipe.commonutils.data_organiser import _UnsafePathError
 from soxspipe.commonutils.interrupted_run import interrupted_sofs, write_interrupted_marker
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 from tests.factories import raw_frame_table, workspace_organiser
+from tests.factories.workspaces import stub_prepare_inputs, thaw_prepared
 
 pytestmark = pytest.mark.integration
 
@@ -84,10 +88,23 @@ def _insert_all_frames(connection, replaceSecondBias=False):
     _insert_frames(connection, pd.concat(frames))
 
 
-def _prepared_workspace(tmp_path, log, monkeypatch, sessionIds):
-    """Prepare a workspace with real SOF building, creating ``sessionIds`` in order (the last is current)."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    organiser = workspace_organiser(tmp_path, log=log)
+def _fake_sync_raw_frames(organiser: data_organiser) -> Callable[[], None]:
+    """Return a harvest stand-in that inserts the frames when the table is empty, then selects the instrument."""
+
+    def fake_sync_raw_frames():
+        if not organiser.conn.execute("SELECT count(*) FROM raw_frames").fetchone()[0]:
+            _insert_all_frames(organiser.conn, organiser.replaceSecondBias)
+        organiser._select_instrument(inst=INSTRUMENT)
+
+    return fake_sync_raw_frames
+
+
+def _build_prepared_workspace(
+    scratch: Path, log: Any, patch: pytest.MonkeyPatch, sessionIds: list[str]
+) -> data_organiser:
+    """Prepare a workspace with real SOF building in ``scratch``, creating ``sessionIds`` (the last is current)."""
+    patch.setenv("HOME", str(scratch / "home"))
+    organiser = workspace_organiser(scratch, log=log)
     connection, _ = organiser._get_or_create_db_connection()
     organiser.conn = connection
     _insert_all_frames(connection)
@@ -95,33 +112,36 @@ def _prepared_workspace(tmp_path, log, monkeypatch, sessionIds):
         organiser.session_create(sessionId)
 
     organiser.replaceSecondBias = False
-
-    def fake_sync_raw_frames():
-        if not organiser.conn.execute("SELECT count(*) FROM raw_frames").fetchone()[0]:
-            _insert_all_frames(organiser.conn, organiser.replaceSecondBias)
-        organiser._select_instrument(inst=INSTRUMENT)
-
-    monkeypatch.setattr(organiser, "_fits_files_exist", lambda: True)
-    monkeypatch.setattr(organiser, "_move_misc_files", lambda: None)
-    monkeypatch.setattr(organiser, "_sync_raw_frames", fake_sync_raw_frames)
-    monkeypatch.setattr(organiser, "get_incomplete_sets_report", lambda: (None, None))
+    stub_prepare_inputs(organiser, patch, _fake_sync_raw_frames(organiser))
     organiser.prepare(report=False)
     return organiser
 
 
+def _prepared_workspace(workspaceTemplates, tmp_path, log, monkeypatch, sessionIds):
+    """Return a copy of the prepared workspace of ``sessionIds``, which a template builds once."""
+    template = workspaceTemplates.get(
+        ("session_status_restore", tuple(sessionIds)),
+        lambda scratch, templateLog, patch: _build_prepared_workspace(scratch, templateLog, patch, sessionIds),
+    )
+    organiser = thaw_prepared(template, tmp_path, log=log, patch=monkeypatch, makeSyncRawFrames=_fake_sync_raw_frames)
+    # THE FLAG THE FAKE HARVEST READS IS SET BY HAND, LIKE THE STUBS, AS IT LIVES ONLY ON THE ORGANISER OF THE BUILD
+    organiser.replaceSecondBias = False
+    return organiser
+
+
 @pytest.fixture
-def two_session_workspace(tmp_path, log, monkeypatch):
+def two_session_workspace(workspace_templates, tmp_path, log, monkeypatch):
     """A prepared workspace with an `archive` and a current `science` session and real SOF building."""
-    organiser = _prepared_workspace(tmp_path, log, monkeypatch, ["archive", "science"])
+    organiser = _prepared_workspace(workspace_templates, tmp_path, log, monkeypatch, ["archive", "science"])
     yield organiser
     if getattr(organiser, "conn", None) is not None:
         organiser.conn.close()
 
 
 @pytest.fixture
-def base_session_workspace(tmp_path, log, monkeypatch):
+def base_session_workspace(workspace_templates, tmp_path, log, monkeypatch):
     """A prepared workspace whose only and current session is `base`."""
-    organiser = _prepared_workspace(tmp_path, log, monkeypatch, [])
+    organiser = _prepared_workspace(workspace_templates, tmp_path, log, monkeypatch, [])
     yield organiser
     if getattr(organiser, "conn", None) is not None:
         organiser.conn.close()
@@ -169,11 +189,15 @@ def _debug_messages(log):
 # RESTORING STATUSES
 
 
-def test_refresh_restores_pass_fail_and_null_statuses_in_every_session(two_session_workspace) -> None:
+def test_refresh_restores_pass_fail_and_null_statuses_and_prints_one_summary_line_per_session(
+    two_session_workspace, log, capsys
+) -> None:
     # ARRANGE
     organiser = two_session_workspace
     _seed_statuses(organiser, "science", {MBIAS_ONE: "pass", MBIAS_TWO: "fail"})
     _seed_archive_session(organiser, {MBIAS_ONE: "fail", DISP_SOLUTION: "pass"})
+    (Path(organiser.sessionsDir) / "late").mkdir()
+    capsys.readouterr()
 
     # ACT
     organiser.prepare(refresh=True, report=False)
@@ -181,6 +205,12 @@ def test_refresh_restores_pass_fail_and_null_statuses_in_every_session(two_sessi
     # ASSERT
     assert _read_statuses(organiser, "science") == {MBIAS_ONE: "pass", MBIAS_TWO: "fail", DISP_SOLUTION: None}
     assert _read_statuses(organiser, "archive") == {MBIAS_ONE: "fail", MBIAS_TWO: None, DISP_SOLUTION: "pass"}
+    tail = "0 changed (frames differ, requeued), 0 dropped (product no longer exists)"
+    assert _summary_lines(capsys) == [
+        f"session 'archive': 2 statuses restored, {tail}",
+        f"session 'science': 2 statuses restored, {tail}",
+    ]
+    assert any("status_late" in message for message in _debug_messages(log))
 
 
 def test_restored_fail_with_in_range_quality_control_rows_ends_pass(two_session_workspace) -> None:
@@ -412,26 +442,6 @@ def test_in_range_qc_ends_pass_in_the_current_session(request, workspaceFixture,
 
 
 # REPORTING
-
-
-def test_refresh_prints_one_summary_line_per_session(two_session_workspace, log, capsys) -> None:
-    # ARRANGE
-    organiser = two_session_workspace
-    _seed_statuses(organiser, "science", {MBIAS_ONE: "pass", MBIAS_TWO: "fail"})
-    _seed_archive_session(organiser, {MBIAS_ONE: "fail", DISP_SOLUTION: "pass"})
-    (Path(organiser.sessionsDir) / "late").mkdir()
-    capsys.readouterr()
-
-    # ACT
-    organiser.prepare(refresh=True, report=False)
-
-    # ASSERT
-    tail = "0 changed (frames differ, requeued), 0 dropped (product no longer exists)"
-    assert _summary_lines(capsys) == [
-        f"session 'archive': 2 statuses restored, {tail}",
-        f"session 'science': 2 statuses restored, {tail}",
-    ]
-    assert any("status_late" in message for message in _debug_messages(log))
 
 
 def test_sof_only_in_the_backup_is_dropped_and_counted_with_the_backup_path(two_session_workspace, capsys) -> None:

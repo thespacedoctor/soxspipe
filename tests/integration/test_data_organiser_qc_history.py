@@ -7,11 +7,14 @@ import shutil
 import sqlite3
 import struct
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from soxspipe.commonutils import data_organiser
 from soxspipe.commonutils.data_organiser import DatabasePreservationError
 from tests.factories import workspace_organiser
+from tests.factories.workspaces import thaw_workspace
 
 pytestmark = pytest.mark.integration
 
@@ -145,16 +148,24 @@ def open_sqlite():
         connection.close()
 
 
-@pytest.fixture
-def science_workspace(tmp_path, log, monkeypatch):
-    """A workspace in a named `science` session, with seeded QC history and stubbed FITS harvesting."""
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    organiser = workspace_organiser(tmp_path, log=log)
+def _build_science_workspace(scratch: Path, log: Any, patch: pytest.MonkeyPatch) -> data_organiser:
+    """Build a workspace in a named `science` session with seeded QC history, before any `prep`."""
+    patch.setenv("HOME", str(scratch / "home"))
+    organiser = workspace_organiser(scratch, log=log)
     connection, _ = organiser._get_or_create_db_connection()
     organiser.conn = connection
     _insert_complete_raw_frame(connection)
     organiser.session_create("science")
     _seed_quality_control(connection)
+    return organiser
+
+
+@pytest.fixture
+def science_workspace(workspace_templates, tmp_path, log, monkeypatch):
+    """A workspace in a named `science` session, with seeded QC history and stubbed FITS harvesting."""
+    template = workspace_templates.get("qc_history_science", _build_science_workspace)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    organiser = thaw_workspace(template, tmp_path, log=log)
     organiser.syncCalls = []
 
     def fake_sync_raw_frames():

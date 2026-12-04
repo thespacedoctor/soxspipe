@@ -73,28 +73,31 @@ def _touch_products(organiser, sofs):
     return written
 
 
-def test_a_late_frame_queues_the_rejoined_set_and_both_levels_of_its_consumers(chain_workspace) -> None:
-    # ARRANGE
+def test_a_late_frame_queues_the_rejoined_set_and_its_consumers_and_leaves_everything_else_alone(
+    chain_workspace,
+) -> None:
+    # ARRANGE: THE CHAIN PASSED AND THE CONSUMERS HOLD STALE PRODUCTS. SO DO THE SETS THAT DO NOT USE THE REJOINED SET
     organiser = chain_workspace()
     _seed_all(organiser, CHAIN, "pass")
-
-    # ACT
-    _late_prepare(organiser, raw_flat_run_table(SECOND_HALF))
-
-    # ASSERT
-    assert [_status_row(organiser, sof) for sof in CHAIN] == [{QUEUED}] * len(CHAIN)
-
-
-def test_a_late_frame_deletes_the_stale_products_and_error_logs_of_the_consumers(chain_workspace) -> None:
-    # ARRANGE
-    organiser = chain_workspace()
+    _seed_all(organiser, UNRELATED, "pass")
     stale = _touch_products(organiser, CONSUMERS)
+    products = _touch_products(organiser, UNRELATED)
+    query = "SELECT DISTINCT sof, file FROM sof_map_science WHERE file LIKE 'std-%' OR file LIKE 'spat-%'"
+    framesBefore = organiser.conn.execute(query).fetchall()
 
     # ACT
     _late_prepare(organiser, raw_flat_run_table(SECOND_HALF))
 
-    # ASSERT
+    # ASSERT: THE REJOINED SET AND BOTH LEVELS OF ITS CONSUMERS ARE QUEUED AGAIN
+    assert [_status_row(organiser, sof) for sof in CHAIN] == [{QUEUED}] * len(CHAIN)
+    # THE STALE PRODUCTS AND ERROR LOGS OF THE CONSUMERS ARE DELETED
     assert stale and not any(path.exists() for path in stale)
+    # A CONSUMER KEEPS ITS SOF NAME AND ITS RAW FRAMES
+    framesAfter = organiser.conn.execute(query).fetchall()
+    assert framesBefore and sorted(framesAfter) == sorted(framesBefore)
+    # A PRODUCT THAT DOES NOT USE THE REJOINED SET KEEPS ITS STATUS AND ITS FILES
+    assert [_status_row(organiser, sof) for sof in UNRELATED] == [{PASSED}] * len(UNRELATED)
+    assert products and all(path.exists() for path in products)
 
 
 def test_a_consumer_that_failed_is_queued_again(chain_workspace) -> None:
@@ -123,34 +126,6 @@ def test_a_consumer_of_a_failed_consumer_is_queued_again_with_its_stale_product_
     # ASSERT
     assert _status_row(organiser, STARE_STD) == {QUEUED}
     assert stale and not any(path.exists() for path in stale)
-
-
-def test_a_consumer_keeps_its_sof_name_and_its_raw_frames(chain_workspace) -> None:
-    # ARRANGE
-    organiser = chain_workspace()
-    query = "SELECT DISTINCT sof, file FROM sof_map_science WHERE file LIKE 'std-%' OR file LIKE 'spat-%'"
-    framesBefore = organiser.conn.execute(query).fetchall()
-
-    # ACT
-    _late_prepare(organiser, raw_flat_run_table(SECOND_HALF))
-
-    # ASSERT
-    framesAfter = organiser.conn.execute(query).fetchall()
-    assert framesBefore and sorted(framesAfter) == sorted(framesBefore)
-
-
-def test_a_product_that_does_not_use_the_rejoined_set_keeps_its_status_and_its_files(chain_workspace) -> None:
-    # ARRANGE
-    organiser = chain_workspace()
-    _seed_all(organiser, UNRELATED, "pass")
-    products = _touch_products(organiser, UNRELATED)
-
-    # ACT
-    _late_prepare(organiser, raw_flat_run_table(SECOND_HALF))
-
-    # ASSERT
-    assert [_status_row(organiser, sof) for sof in UNRELATED] == [{PASSED}] * len(UNRELATED)
-    assert products and all(path.exists() for path in products)
 
 
 def test_the_consumers_of_another_session_keep_their_status(chain_workspace) -> None:
