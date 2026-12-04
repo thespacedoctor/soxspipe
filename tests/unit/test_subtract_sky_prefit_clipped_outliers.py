@@ -1,0 +1,211 @@
+"""Testing the pixels the pre-fit clip removed against the final sky model (DY-2622)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from soxspipe.commonutils.subtract_sky import subtract_sky
+from tests.unit.test_subtract_sky_bspline_characterization import _subtractor as _fit_subtractor
+from tests.unit.test_subtract_sky_restore_skyline_cores import (
+    CONTINUUM,
+    LINE_COLUMNS,
+    OBJECT_CENTRE,
+    OBJECT_WIDTH,
+    RESTORE_KEY,
+    SLIT_ROWS,
+    _sky_order_with_object,
+)
+
+pytestmark = pytest.mark.unit
+
+# THE SOXS DEFAULT FOR bspline_fitting_residual_clipping_sigma
+CLIPPING_SIGMA = 10
+COSMIC_RAY_COUNT = 30
+COSMIC_RAY_EXCESS = 3000.0
+# COSMIC RAYS ARE PUT THIS FAR FROM THE OBJECT CENTRE, AND AWAY FROM THE ORDER ENDS
+COSMIC_RAY_MIN_OFFSET_ARCSEC = 2.5
+END_MARGIN_COLUMNS = 50
+CONTINUUM_LIMIT = CONTINUUM + 1.0
+# THE BRIGHT OBJECT OF THE OBJECT-GUARD TESTS: ITS CORE AND WINGS STAND FAR ABOVE THE CLIP; ONLY THE GUARD SAVES THEM
+BRIGHT_OBJECT_AMPLITUDE = 5000.0
+WING_LOW_SIGMA, WING_HIGH_SIGMA = 1.5, 3.0
+
+
+def _pipeline_subtractor(log: Any, wingCorrection: bool = False) -> subtract_sky:
+    """A NIR subtractor with the settings of the real pre-fit clip, object masking and sky fit."""
+    subtractor = _fit_subtractor(log, arm="NIR", iterationLimit=25, noiseSigma=5)
+    subtractor.ndit = 1
+    subtractor.settings = {"instrument": "soxs"}
+    subtractor.axisA = "x"
+    subtractor.axisB = "y"
+    subtractor.detectorParams = {"dispersion-axis": "x"}
+    subtractor.objectFrame = _frame()
+    subtractor.recipeSettings["sky-subtraction"].update(
+        {
+            "bspline_fitting_residual_clipping_sigma": CLIPPING_SIGMA,
+            "percentile_clipping_sigma": 3,
+            "percentile_clipping_iterations": 15,
+            "percentile_rolling_window_size": 35,
+            "noise_rolling_window_size": 250,
+            "min_points_per_knot": 15,
+            "residual_floor_percentile": 80,
+            RESTORE_KEY: True,
+            "object_wing_correction": wingCorrection,
+            "host_line_mask": False,
+        }
+    )
+    return subtractor
+
+
+def _frame():
+    from astropy.nddata import CCDData
+
+    return CCDData(np.zeros((SLIT_ROWS, LINE_COLUMNS)), unit="electron", mask=np.zeros((SLIT_ROWS, LINE_COLUMNS), bool))
+
+
+def _order_with_cosmic_rays(objectAmplitude: float | None = None, seed: int = 1) -> tuple[pd.DataFrame, np.ndarray]:
+    """The synthetic NIR order with its detector pixels, and single-pixel cosmic rays well off the object."""
+    kwargs = {} if objectAmplitude is None else {"objectAmplitude": objectAmplitude}
+    order, _ = _sky_order_with_object(seed=seed, **kwargs)
+    order["x"] = np.repeat(np.arange(LINE_COLUMNS), SLIT_ROWS)
+    order["y"] = np.tile(np.arange(SLIT_ROWS), LINE_COLUMNS)
+    rng = np.random.default_rng(seed + 100)
+    # ON THE CONTINUUM: A RAY ON A SKYLINE CORE IS RELEASED TO THE FIT AND LEFT TO THE RESIDUAL CLIP (DY-1972)
+    isEligible = (
+        (np.abs(order["slit_position"] - OBJECT_CENTRE) > COSMIC_RAY_MIN_OFFSET_ARCSEC)
+        & (order["truth"] < CONTINUUM_LIMIT)
+        & (order["x"] > END_MARGIN_COLUMNS)
+        & (order["x"] < LINE_COLUMNS - END_MARGIN_COLUMNS)
+    )
+    rays = rng.choice(np.flatnonzero(isEligible.to_numpy()), size=COSMIC_RAY_COUNT, replace=False)
+    order.loc[rays, "flux"] += COSMIC_RAY_EXCESS
+    return order, rays
+
+
+def _reduce(log: Any, order: pd.DataFrame, wingCorrection: bool = False) -> tuple[pd.DataFrame, Any, Any]:
+    """Clip, mask the object, fit the sky and write the order to the sky model and sky-subtracted frames."""
+    subtractor = _pipeline_subtractor(log, wingCorrection)
+    clipped = subtractor.get_over_sampled_sky_from_order(order.copy())
+    masked = subtractor.clip_object_slit_positions([clipped], aggressive=True)
+    fitted, _, _ = subtractor._fit_sky_to_orders(masked)
+    model, subtracted, residuals = subtractor.create_placeholder_images()
+    model, subtracted, residuals = subtractor.add_data_to_placeholder_images(fitted[0], model, subtracted, residuals)
+    return fitted[0], model, subtracted
+
+
+def test_a_cosmic_ray_removed_by_the_pre_fit_clip_off_the_object_is_masked_in_skysub(log: Any) -> None:
+    # ARRANGE
+    order, rays = _order_with_cosmic_rays()
+
+    # ACT
+    fitted, _, subtracted = _reduce(log, order)
+
+    # ASSERT
+    rayRows = fitted.loc[rays]
+    # THE PRE-FIT CLIP TOOK THE RAYS, SO THE RESIDUAL CLIP NEVER SAW THEM
+    assert rayRows["flagged_object_clipped"].all()
+    assert not rayRows["flagged_bspline_clipped"].any()
+    assert subtracted.mask[rayRows["y"].to_numpy(), rayRows["x"].to_numpy()].all()
+
+
+@pytest.mark.parametrize("wingCorrection", [False, True])
+def test_object_trace_and_wing_pixels_removed_by_the_pre_fit_clip_stay_unmasked(log: Any, wingCorrection: bool) -> None:
+    # ARRANGE
+    order, _ = _order_with_cosmic_rays(objectAmplitude=BRIGHT_OBJECT_AMPLITUDE)
+
+    # ACT
+    fitted, _, subtracted = _reduce(log, order, wingCorrection)
+
+    # ASSERT
+    offset = (fitted["slit_position"] - OBJECT_CENTRE).abs()
+    isPrefitClipped = fitted["flagged_object_clipped"] & ~fitted["flagged_bad_pixel_clipped"]
+    isCore = isPrefitClipped & (offset < WING_LOW_SIGMA * OBJECT_WIDTH)
+    isWing = isPrefitClipped & offset.between(WING_LOW_SIGMA * OBJECT_WIDTH, WING_HIGH_SIGMA * OBJECT_WIDTH)
+    # THE BRIGHT CORE AND WINGS ARE FAR ABOVE THE SKY MODEL: WITHOUT THE OBJECT GUARD THEY WOULD BE MASKED
+    assert (fitted.loc[isCore, "flux"] - fitted.loc[isCore, "sky_model"]).min() > COSMIC_RAY_EXCESS / 10
+    assert isWing.sum() > 0
+    for rows in (fitted.loc[isCore], fitted.loc[isWing]):
+        assert not subtracted.mask[rows["y"].to_numpy(), rows["x"].to_numpy()].any()
+
+
+def test_pixels_removed_by_the_pre_fit_clip_near_the_sky_model_stay_unmasked(log: Any) -> None:
+    """Pre-fit-clipped pixels outside the object range that sit close to the model (noise tail, line flanks)."""
+    # ARRANGE
+    order, rays = _order_with_cosmic_rays()
+
+    # ACT
+    fitted, _, subtracted = _reduce(log, order)
+
+    # ASSERT
+    isRay = pd.Series(False, index=fitted.index)
+    isRay.loc[rays] = True
+    isOthers = fitted["flagged_object_clipped"] & ~fitted["flagged_bad_pixel_clipped"] & ~isRay
+    isOthers &= (fitted["slit_position"] - OBJECT_CENTRE).abs() > COSMIC_RAY_MIN_OFFSET_ARCSEC
+    assert isOthers.sum() > COSMIC_RAY_COUNT
+    rows = fitted.loc[isOthers]
+    assert not subtracted.mask[rows["y"].to_numpy(), rows["x"].to_numpy()].any()
+
+
+@pytest.mark.parametrize("wingCorrection", [False, True])
+def test_the_new_step_leaves_the_sky_model_and_sky_subtracted_flux_byte_identical(
+    log: Any, monkeypatch: pytest.MonkeyPatch, wingCorrection: bool
+) -> None:
+    # ARRANGE
+    order, _ = _order_with_cosmic_rays()
+    fitted, model, subtracted = _reduce(log, order, wingCorrection)
+
+    # ACT
+    monkeypatch.setattr(subtract_sky, "_flag_prefit_clipped_outliers", lambda *_: None)
+    fittedWithout, modelWithout, subtractedWithout = _reduce(log, order, wingCorrection)
+
+    # ASSERT
+    assert fitted["flagged_prefit_clipped_high"].any()
+    assert np.array_equal(model.data, modelWithout.data, equal_nan=True)
+    assert np.array_equal(subtracted.data, subtractedWithout.data, equal_nan=True)
+    assert np.array_equal(fitted["sky_model"].to_numpy(), fittedWithout["sky_model"].to_numpy(), equal_nan=True)
+    assert fitted["flagged_all_clipped"].equals(fittedWithout["flagged_all_clipped"])
+    assert (subtracted.mask >= subtractedWithout.mask).all()
+
+
+def test_the_flags_survive_the_object_wing_refit(log: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refit returns a new order frame; the flags are set on the frame the order is written from."""
+    # ARRANGE
+    order, rays = _order_with_cosmic_rays()
+
+    def refit(self: subtract_sky, preFitOrder: pd.DataFrame, fitResult: tuple, *_: object) -> tuple:
+        # LIKE THE REAL REFIT: A FRESH FIT OF A COPY OF THE PRE-FIT ORDER, CARRYING THE WING MODEL
+        refitInput = preFitOrder.copy()
+        refitOrder, *rest = self.fit_bspline_curve_to_sky(refitInput)
+        refitOrder["object_wing_model"] = 0.0
+        return (refitOrder, *rest)
+
+    monkeypatch.setattr(subtract_sky, "_refit_without_object_wings", refit)
+
+    # ACT
+    fitted, _, subtracted = _reduce(log, order, wingCorrection=True)
+
+    # ASSERT
+    assert "object_wing_model" in fitted.columns
+    rayRows = fitted.loc[rays]
+    assert rayRows["flagged_prefit_clipped_high"].all()
+    assert subtracted.mask[rayRows["y"].to_numpy(), rayRows["x"].to_numpy()].all()
+
+
+def test_nothing_is_tested_when_no_object_range_was_found(log: Any) -> None:
+    """An undetected faint object may sit anywhere on the slit, so no pre-fit-clipped pixel is masked."""
+    # ARRANGE
+    order, rays = _order_with_cosmic_rays()
+    subtractor = _pipeline_subtractor(log)
+    clipped = subtractor.get_over_sampled_sky_from_order(order.copy())
+    masked = subtractor.clip_object_slit_positions([clipped], aggressive=False)
+
+    # ACT
+    fitted, _, _ = subtractor._fit_sky_to_orders(masked)
+
+    # ASSERT
+    assert subtractor.objectSlitRanges == []
+    assert not fitted[0]["flagged_prefit_clipped_high"].any()

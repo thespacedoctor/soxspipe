@@ -87,6 +87,13 @@ the stored arrays, and re-running the frame gives them to within 6.1e-05 e-, whi
 cosmic rays (about 160 per arm off the star) stay unmasked, because the pre-fit clip already excludes them from the fit,
 so the b-spline clip never tests them.
 
+DY-2622 re-recorded both mask arrays only, because the pixels the pre-fit clip removed outside the object are now
+tested against the final sky model, high side only, at the residual-clip limit. The NIR mask gains 134 pixels (23 to
+157) and the VIS mask 115 (24 to 139). Every one is a synthetic cosmic ray, and no pixel left either mask. The model,
+sky-subtracted and ``ERRS`` arrays of both arms are the stored arrays, and re-running the frame gives them to within
+6.1e-05 e-, which is float32 rounding. Each cosmic ray left unmasked lies in an object slit range (found from the
+pooled orders, so it covers the sky order too) or in the clipped slit edges, which the new test leaves out.
+
 The file pins the default sky subtraction. To re-record it, run ``record_golden(path, log, workDir)`` with ``soxspipe``
 imported from a checkout of the commit that is the new reference and this module imported from its file path. ``log`` is
 the ``log`` fixture of ``tests/conftest.py`` or any object with ``print``, ``debug`` and ``warning``. Recording from
