@@ -220,7 +220,7 @@ def test_a_skyline_offset_row_records_the_skyline_method():
     row = fit_order_offsets(_profile(11, 1.0), _flat_edges((11,))).iloc[0]
 
     assert row["method"] == "skyline"
-    assert OFFSET_COLUMNS[-1] == "method"
+    assert "method" in OFFSET_COLUMNS
 
 
 def test_the_no_skylines_note_is_recognised_and_other_notes_are_not(tmp_path):
@@ -289,6 +289,35 @@ def test_continuum_offsets_are_rejected_with_the_halves_reason_when_the_halves_d
     assert "+0.40" in row["reason"]
     assert "+1.40" in row["reason"]
     assert "0.15" in row["reason"]
+
+
+def test_a_continuum_order_failing_only_the_halves_gate_keeps_both_half_offsets():
+    """The rejected order carries its blue and red half offsets, so a later step can use their mean (DY-2646)."""
+    rows = fit_continuum_offsets(_profile(11, 0.9), _halves(0.4, 1.4), _flat_edges((11,)), [11], 3.0, 0.3, HALVES_LIMIT)
+
+    row = rows.iloc[0]
+    assert row["status"] == "failed"
+    assert row["blueOffset"] == pytest.approx(0.4, abs=0.01)
+    assert row["redOffset"] == pytest.approx(1.4, abs=0.01)
+
+
+def test_a_continuum_order_with_an_unfitted_half_has_no_half_offsets():
+    emptyHalf = _profile(11, 0.8).iloc[:0]
+
+    rows = fit_continuum_offsets(
+        _profile(11, 0.8), (_profile(11, 0.8), emptyHalf), _flat_edges((11,)), [11], 3.0, 0.3, HALVES_LIMIT
+    )
+
+    row = rows.iloc[0]
+    assert np.isnan(row["blueOffset"])
+    assert np.isnan(row["redOffset"])
+
+
+def test_a_skyline_offset_row_has_no_half_offsets():
+    rows = fit_order_offsets(_profile(11, 0.8), _flat_edges((11,)))
+
+    assert np.isnan(rows.iloc[0]["blueOffset"])
+    assert np.isnan(rows.iloc[0]["redOffset"])
 
 
 def test_continuum_offsets_within_the_halves_limit_are_accepted():

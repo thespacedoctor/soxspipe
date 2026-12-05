@@ -126,6 +126,8 @@ OFFSET_COLUMNS = [
     "reason",
     "borrowedFrom",
     "method",
+    "blueOffset",
+    "redOffset",
 ]
 
 
@@ -399,7 +401,8 @@ def fit_order_offsets(
 
     - ``offsets`` -- dataframe sorted by order with the columns ``order``, ``offset``, ``offsetErr``,
       ``scienceWidth``, ``nBins``, ``status`` (``fitted``, ``borrowed`` or ``failed``), ``reason``,
-      ``borrowedFrom`` and ``method`` (always ``skyline`` here). An order that failed before a fit has a NaN offset
+      ``borrowedFrom``, ``method`` (always ``skyline`` here), ``blueOffset`` and ``redOffset`` (always NaN here; see
+      ``fit_continuum_offsets``). An order that failed before a fit has a NaN offset
 
     **Usage:**
 
@@ -424,6 +427,14 @@ def _half_description(row):
     if row is not None and row["status"] == STATUS_FITTED:
         return f"{row['offset']:+.2f} arcsec"
     return f"failed ({'no fit' if row is None else row['reason']})"
+
+
+def _half_offsets(fullRow, blueRow, redRow):
+    """*the two half offsets of a continuum order whose full fit passed and whose halves both fitted, else NaN*"""
+    isFitted = [row is not None and row["status"] == STATUS_FITTED for row in (fullRow, blueRow, redRow)]
+    if not all(isFitted):
+        return {"blueOffset": np.nan, "redOffset": np.nan}
+    return {"blueOffset": float(blueRow["offset"]), "redOffset": float(redRow["offset"])}
 
 
 def _halves_failure_reason(blueRow, redRow, maxHalvesDiffArcsec):
@@ -471,7 +482,8 @@ def fit_continuum_offsets(
     **Return:**
 
     - ``offsets`` -- dataframe in the layout of ``fit_order_offsets``, one row per order in ``orders``, with ``method``
-      set to ``continuum``
+      set to ``continuum``. ``blueOffset`` and ``redOffset`` hold the two half offsets of an order whose full fit
+      passed and whose halves both fitted, whether or not they agree, and NaN otherwise (DY-2646)
 
     **Usage:**
 
@@ -496,7 +508,8 @@ def fit_continuum_offsets(
         elif reason:
             reason = f"continuum edge fit: {reason}"
         status = STATUS_FITTED if row["status"] == STATUS_FITTED and not reason else STATUS_FAILED
-        rows.append({**row, "status": status, "reason": reason, "method": METHOD_CONTINUUM})
+        halfOffsets = _half_offsets(row, blueRows.get(row["order"]), redRows.get(row["order"]))
+        rows.append({**row, "status": status, "reason": reason, "method": METHOD_CONTINUUM, **halfOffsets})
     return pd.DataFrame(rows, columns=OFFSET_COLUMNS)
 
 

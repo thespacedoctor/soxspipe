@@ -1428,24 +1428,21 @@ def test_a_science_frame_that_spills_over_the_slit_edge_is_not_failed(
 def test_slit_illumination_offset_qc_names_soxs_vis_orders_by_number_and_band(log: Any) -> None:
     import pandas as pd
 
+    from soxspipe.commonutils.slit_illumination_offsets import resolved_offset
+
     recipe = object.__new__(soxs_stare)
     recipe.log = log
     recipe.arm = "VIS"
     recipe.recipeName = "soxs-stare"
     recipe.dateObs = "2024-01-02T03:04:05"
     recipe.qc = pd.DataFrame()
-    offsets = pd.DataFrame({"order": [1, 4], "offset": [0.5, -0.25], "status": ["fitted", "fitted"]})
+    resolved = {1: resolved_offset(0.5, 0.02, "measured"), 4: resolved_offset(-0.25, 0.02, "partner")}
 
-    recipe._record_slit_illumination_qcs(SimpleResult(offsets=offsets, isApplied=True))
+    recipe._record_slit_illumination_qcs(resolved, isSoxs=True)
 
     offsetRows = recipe.qc.loc[recipe.qc["qc_name"].str.startswith("SLIT ILLUM OFFSET")]
     assert offsetRows["qc_name"].tolist() == ["SLIT ILLUM OFFSET O1", "SLIT ILLUM OFFSET O4"]
     assert offsetRows["qc_comment"].tolist() == ["Slit offset of order 1 (r)", "Slit offset of order 4 (i)"]
-
-
-class SimpleResult:
-    """Minimal stand-in for the slit-illumination result the QC recorder reads."""
-
-    def __init__(self, offsets: object, isApplied: bool) -> None:
-        self.offsets = offsets
-        self.isApplied = isApplied
+    sourceRows = recipe.qc.loc[recipe.qc["qc_name"].str.endswith("SLIT ILLUM SRC")]
+    assert sourceRows["qc_name"].tolist() == ["ORD1 SLIT ILLUM SRC", "ORD4 SLIT ILLUM SRC"]
+    assert sourceRows["qc_value"].tolist() == ["measured", "partner"]

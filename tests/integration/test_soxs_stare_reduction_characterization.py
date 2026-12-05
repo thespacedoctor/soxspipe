@@ -13,6 +13,7 @@ way.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -1376,3 +1377,109 @@ def test_a_frame_whose_offsets_are_not_measured_hands_the_extractor_no_offsets_f
     # ASSERT
     assert captured["extractor"][0]["slitOffsetsArcsec"] is None
     assert recipe.slitIlluminationOffsets is None
+
+
+def _fallback_run(
+    log: Any,
+    tmpPath: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    arm: str,
+    instrument: str = "soxs",
+    result: slit_illumination_result | None = None,
+) -> tuple[soxs_stare, dict[str, Any], Path]:
+    """Run a stare reduction whose measurement fitted order 12 only; order 11's own fit failed (DY-2646)."""
+    routes = {_route(PRO_CATG=f"MASTER_FLAT_{arm}"): [str(_calibration_path(tmpPath, f"MASTER_FLAT_{arm}", FLAT_SEED))]}
+    recipe = _stare_recipe(
+        log,
+        tmpPath,
+        arm=arm,
+        extraRoutes=routes,
+        recipeSettings=_illumination_recipe_settings(ILLUMINATION_BLOCK),
+        settingsOverrides={"instrument": instrument},
+    )
+    mapPath = _write_illumination_map(tmpPath, arm=arm)
+    Path(recipe.qcDir).mkdir()
+    _stub_measurement(monkeypatch, result if result is not None else _illumination_result(failedOrders=(11,)))
+    captured = _patch_stare(
+        recipe,
+        monkeypatch,
+        tmpPath,
+        detrended=synthetic_ccd(seed=550, arm=arm, prepared=True, headerOverrides={"WIN_BINX": 1, "WIN_BINY": 1}),
+        skyResult=tuple(synthetic_ccd(seed=560 + n, prepared=True) for n in range(3)),
+    )
+    recipe.produce_product()
+    return recipe, captured, mapPath
+
+
+def _halves_result() -> slit_illumination_result:
+    """The measurement of orders 11 and 12, where order 11 is a continuum order that failed only the halves gate."""
+    base = _illumination_result(failedOrders=(11,))
+    offsets = base.offsets.copy()
+    isOrder11 = offsets["order"] == 11
+    offsets.loc[isOrder11, ["method", "blueOffset", "redOffset"]] = ["continuum", 0.7, 0.9]
+    return replace(base, offsets=offsets)
+
+
+def test_a_nir_order_rejected_by_the_halves_gate_is_masked_with_its_halves_mean_and_records_its_source(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DY-2646: the overlap mask, the Horne offsets and the QCs all read the one resolved offset of each order."""
+    # ACT
+    recipe, captured, mapPath = _fallback_run(log, tmp_path, monkeypatch, arm="NIR", result=_halves_result())
+
+    # ASSERT
+    _, slit, orderMap = _read_disp_map(mapPath, 1, 1, recipe.kw)
+    flatEdges = _illumination_result().flatEdges
+    expectedMask = overlap_exclude_mask(log, slit, orderMap, flatEdges, {11: 0.8, 12: -0.4}, 0.45)
+    excludeMask = captured["sky"][0]["excludeMask"]
+    assert excludeMask[orderMap == 11].any()
+    np.testing.assert_array_equal(excludeMask, expectedMask)
+    assert captured["extractor"][0]["slitOffsetsArcsec"] == pytest.approx({11: 0.8, 12: -0.4})
+    qcs = _illumination_qc(recipe)
+    assert qcs.loc["SLIT ILLUM OFFSET O11", "qc_value"] == 0.8
+    assert qcs.loc["SLIT ILLUM N ORDERS", "qc_value"] == 2
+    assert qcs.loc["SLIT ILLUM APPLIED", "qc_value"] == 1
+    sources = recipe.qc.set_index("qc_name")["qc_value"]
+    assert sources["ORD11 SLIT ILLUM SRC"] == "halves"
+    assert sources["ORD12 SLIT ILLUM SRC"] == "measured"
+    assert recipe.qc.set_index("qc_name").loc["ORD11 SLIT ILLUM SRC", "to_header"]
+
+
+def test_a_vis_order_with_no_partner_offset_stays_unmasked_with_source_none_and_a_warning(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ACT
+    recipe, captured, mapPath = _fallback_run(log, tmp_path, monkeypatch, arm="VIS")
+
+    # ASSERT
+    _, _, orderMap = _read_disp_map(mapPath, 1, 1, recipe.kw)
+    excludeMask = captured["sky"][0]["excludeMask"]
+    assert not excludeMask[orderMap == 11].any()
+    assert excludeMask[orderMap == 12].any()
+    assert captured["extractor"][0]["slitOffsetsArcsec"] == {12: -0.4}
+    sources = recipe.qc.set_index("qc_name")["qc_value"]
+    assert sources["ORD11 SLIT ILLUM SRC"] == "none"
+    assert "SLIT ILLUM OFFSET O11" not in sources.index
+    assert any("order 11" in text and "not masked" in text for level, text in log.messages if level == "warning")
+
+
+def test_x_shooter_stare_keeps_its_measured_offsets_only_and_writes_no_source_qc(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DY-123: X-Shooter behaviour is unchanged, so a failed order stays unmasked with no new card and no warning."""
+    # ACT
+    recipe, captured, mapPath = _fallback_run(log, tmp_path, monkeypatch, arm="NIR", instrument="xsh")
+
+    # ASSERT
+    _, _, orderMap = _read_disp_map(mapPath, 1, 1, recipe.kw)
+    assert not captured["sky"][0]["excludeMask"][orderMap == 11].any()
+    assert captured["extractor"][0]["slitOffsetsArcsec"] == {12: -0.4}
+    assert not recipe.qc["qc_name"].str.contains("SLIT ILLUM SRC").any()
+    assert not [text for level, text in log.messages if level == "warning" and "not masked" in text]

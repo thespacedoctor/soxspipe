@@ -102,6 +102,10 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
     # THE LAST FRAME (DY-2147)
     slitIlluminationFitRanges = None
 
+    # THE RESOLVED SLIT-ILLUMINATION OFFSET AND SOURCE OF EACH ORDER OF THE LAST FRAME, THE ONE RESULT THE OVERLAP MASK,
+    # THE HORNE EXTRACTION AND THE STARE 2D BUILD (DY-2647) READ (DY-2646)
+    slitIlluminationResolved = None
+
     # INITIALISATION
 
     def __init__(
@@ -1330,23 +1334,20 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         from astropy.nddata import CCDData
 
         from soxspipe.commonutils.slit_illumination import measure_slit_illumination
-        from soxspipe.commonutils.slit_illumination_mask import (
-            exclude_mask_from_result,
-            flat_fit_ranges_from_result,
-            usable_offsets,
-        )
+        from soxspipe.commonutils.slit_illumination_mask import exclude_mask_from_result, flat_fit_ranges_from_result
+        from soxspipe.commonutils.slit_illumination_offsets import applied_offsets, is_soxs, resolve_order_offsets
 
         # A RECIPE OBJECT SERVES EVERY FRAME OF A PER-FRAME RUN, SO NO FRAME KEEPS THE OFFSETS OF AN EARLIER ONE
         self.slitIlluminationOffsets = None
+        self.slitIlluminationResolved = None
         self.slitIlluminationFitRanges = {}
         illuminationSettings = self._slit_illumination_settings()
         if illuminationSettings is None:
             return None
         binx, biny = self._read_frame_binning(combined_object)
         self._check_rotator_angles(combined_object, allObjectFrames)
-        # PARTNERS ARE DELIBERATELY NOT PASSED. VIS ORDERS 2 AND 3 HAVE NO SKYLINES BELOW 557.7 NM, SO THEY ARE MEASURED
-        # FROM THE SKY-CONTINUUM EDGES (DY-1516) AND FALL BACK UNMASKED IF THAT FAILS. THE R AND I ORDERS MOVE WITH THE
-        # OPPOSITE SIGN, SO A BORROWED OFFSET WOULD BE WRONG
+        # PARTNERS ARE DELIBERATELY NOT PASSED TO THE MEASUREMENT. resolve_order_offsets GIVES AN ORDER WHOSE OWN FIT
+        # FAILS THE MEAN OF ITS HALVES, OR ON VIS THE OFFSET OF ITS PARTNER (2 WITH 3, 1 WITH 4), ELSE NONE (DY-2646)
         result = measure_slit_illumination(
             log=self.log,
             frame=combined_object,
@@ -1359,12 +1360,18 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             illuminationSettings=illuminationSettings,
             partners=None,
         )
-        self.slitIlluminationOffsets = usable_offsets(result.offsets)
+        instrument = self.settings.get("instrument", "soxs")
+        self.slitIlluminationResolved = resolve_order_offsets(
+            self.log, result.offsets, self.arm, instrument, result.maxOffsetErrArcsec
+        )
+        self.slitIlluminationOffsets = applied_offsets(self.slitIlluminationResolved)
         self.slitIlluminationFitRanges = flat_fit_ranges_from_result(result)
         self._warn_flat_fit_fallbacks(result)
-        self._record_slit_illumination_qcs(result)
+        self._record_slit_illumination_qcs(self.slitIlluminationResolved, isSoxs=is_soxs(instrument))
         self._write_slit_illumination_qc_plot(result)
-        return exclude_mask_from_result(self.log, result, twoDMap, binx, biny, self.kw)
+        return exclude_mask_from_result(
+            self.log, result, twoDMap, binx, biny, self.kw, offsetsByOrder=self.slitIlluminationOffsets
+        )
 
     def _warn_flat_fit_fallbacks(self, result: slit_illumination_result) -> None:
         """*log one message for each order whose flat-slit-gradient fit range uses a fallback offset (DY-1977)*
@@ -1452,16 +1459,19 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
                 f"{ABSROT_SPREAD_WARNING_DEGREES:.1f} degrees, so one slit offset may not fit every frame."
             )
 
-    def _record_slit_illumination_qcs(self, result):
-        """*add the ``SLIT ILLUM`` QCs: an offset for each order with a usable one, how many, and whether applied*
+    def _record_slit_illumination_qcs(self, resolved: dict[int, Any], isSoxs: bool) -> None:
+        """*add the ``SLIT ILLUM`` QCs: the offset of each order that has one, how many, whether applied, and sources*
 
-        The QCs are deliberately absent from ``qc-acceptable-ranges``, so flexure never fails a science recipe.
+        ``resolved`` is the ``{order: resolved_offset}`` of ``resolve_order_offsets``. On SOXS each order also gets an
+        ``ORD<n> SLIT ILLUM SRC`` card naming where its offset came from (DY-2646); X-Shooter gets none, so its headers
+        are unchanged. The QCs are deliberately absent from ``qc-acceptable-ranges``, so flexure never fails a science
+        recipe.
         """
-        from soxspipe.commonutils.slit_illumination_mask import usable_offsets
+        from soxspipe.commonutils.slit_illumination_offsets import applied_offsets
         from soxspipe.commonutils.toolkit import append_qc, order_label
 
         utcnow = utcnow_string()
-        offsets = usable_offsets(result.offsets)
+        offsets = applied_offsets(resolved)
         qcs = [
             (
                 f"SLIT ILLUM OFFSET O{order}",
@@ -1471,8 +1481,13 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             )
             for order, offset in offsets.items()
         ]
-        qcs.append(("SLIT ILLUM APPLIED", int(result.isApplied), "1 if the slit offsets masked the sky model", None))
-        qcs.append(("SLIT ILLUM N ORDERS", len(offsets), "Number of orders with a usable slit offset", None))
+        qcs.append(("SLIT ILLUM APPLIED", int(bool(offsets)), "1 if the slit offsets masked the sky model", None))
+        qcs.append(("SLIT ILLUM N ORDERS", len(offsets), "Number of orders with a slit offset", None))
+        if isSoxs:
+            qcs.extend(
+                (f"ORD{order} SLIT ILLUM SRC", entry.source, f"Slit offset source of order {order}", None)
+                for order, entry in resolved.items()
+            )
         for qcName, qcValue, qcComment, qcUnit in qcs:
             self.qc = append_qc(
                 self.qc,

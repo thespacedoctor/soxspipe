@@ -8,6 +8,7 @@ lit edges and m is a margin. This module is pure numpy and returns new objects w
 """
 
 import math
+from collections.abc import Mapping
 from numbers import Real
 from typing import NamedTuple
 
@@ -166,10 +167,19 @@ def flat_fit_ranges_from_result(result):
     return fitRanges
 
 
+def _offsets_by_order(offsets):
+    """*``{order: offset}`` from an offsets table (its usable rows) or from a mapping (its finite entries)*"""
+    if isinstance(offsets, Mapping):
+        return {int(order): float(offset) for order, offset in offsets.items() if math.isfinite(offset)}
+    return usable_offsets(offsets)
+
+
 def overlap_exclude_mask(log, slit, orderMap, flatEdges, offsets, marginArcsec):
     """*the pixels of each order that lie outside the range where both the science sky and the master flat are lit*
 
-    An order is masked only if it has a usable offset (fitted or borrowed) and finite flat edges. Any other order is
+    An order is masked only if it has an offset and finite flat edges. Given an offsets table, an order has an offset
+    if it is usable (fitted or borrowed); given an ``{order: offset}`` mapping, every finite entry is used (the resolved
+    offsets of ``slit_illumination_offsets``, DY-2646). Any other order is
     left unmasked, as is an order whose kept range is empty, which is logged as a warning. Only pixels that belong to
     a whole-numbered order and have a finite slit position can be excluded, so inter-order pixels never are. A pixel
     exactly on a limit of the kept range is kept.
@@ -180,7 +190,8 @@ def overlap_exclude_mask(log, slit, orderMap, flatEdges, offsets, marginArcsec):
     - ``slit`` -- the 2D map's SLIT image in arcsec, at the frame's binning
     - ``orderMap`` -- the 2D map's ORDER image, the same shape as ``slit``
     - ``flatEdges`` -- the per-order flat edges from ``slit_illumination.flat_slit_edges``
-    - ``offsets`` -- the per-order offsets from ``slit_illumination.fit_order_offsets``
+    - ``offsets`` -- the per-order offsets table from ``slit_illumination.fit_order_offsets``, or an
+      ``{order: offset}`` mapping in arcsec
     - ``marginArcsec`` -- how far inside the both-lit range the mask edges sit, in arcsec; finite and not negative
 
     **Return:**
@@ -208,7 +219,7 @@ def overlap_exclude_mask(log, slit, orderMap, flatEdges, offsets, marginArcsec):
     excludeMask = np.zeros(slit.shape, dtype=bool)
     isInOrder = in_order_pixels(orderMap, slit)
     flatByOrder = usable_flat_edges(flatEdges)
-    for order, offset in usable_offsets(offsets).items():
+    for order, offset in _offsets_by_order(offsets).items():
         if order not in flatByOrder:
             continue
         lower, upper = flatByOrder[order]
@@ -229,8 +240,12 @@ def overlap_exclude_mask(log, slit, orderMap, flatEdges, offsets, marginArcsec):
     return excludeMask
 
 
-def exclude_mask_from_result(log, result, twoDMapPath, binx, biny, kw):
+def exclude_mask_from_result(log, result, twoDMapPath, binx, biny, kw, offsetsByOrder=None):
     """*the sky-model exclusion mask for a slit-illumination measurement*
+
+    Without ``offsetsByOrder`` the usable offsets of the measurement are masked, and nothing is masked if the
+    measurement was not applied. With ``offsetsByOrder`` exactly those offsets are masked, and nothing is masked if it
+    is empty. A resolved fallback offset can exist when no order was fitted (DY-2646).
 
     **Key Arguments:**
 
@@ -240,11 +255,13 @@ def exclude_mask_from_result(log, result, twoDMapPath, binx, biny, kw):
     - ``binx`` -- binning in the x-axis
     - ``biny`` -- binning in the y-axis
     - ``kw`` -- fits keyword lookup dictionary, used to read the map's own binning
+    - ``offsetsByOrder`` -- optional ``{order: offset}`` in arcsec, from
+      ``slit_illumination_offsets.applied_offsets``. Default *None*
 
     **Return:**
 
     - ``excludeMask`` -- boolean image at the frame's binning, True for a pixel to exclude from the sky model, or
-      *None* if the measurement was not applied
+      *None* if there is no offset to mask
 
     **Usage:**
 
@@ -254,11 +271,11 @@ def exclude_mask_from_result(log, result, twoDMapPath, binx, biny, kw):
     ```
     """
     log.debug("starting the ``exclude_mask_from_result`` function")
-    if not result.isApplied:
+    offsets = result.offsets if offsetsByOrder is None else offsetsByOrder
+    hasOffsets = result.isApplied if offsetsByOrder is None else bool(offsetsByOrder)
+    if not hasOffsets:
         return None
     _, slit, orderMap = _read_disp_map(twoDMapPath, binx, biny, kw)
-    excludeMask = overlap_exclude_mask(
-        log, slit, orderMap, result.flatEdges, result.offsets, result.overlapMarginArcsec
-    )
+    excludeMask = overlap_exclude_mask(log, slit, orderMap, result.flatEdges, offsets, result.overlapMarginArcsec)
     log.debug("completed the ``exclude_mask_from_result`` function")
     return excludeMask
