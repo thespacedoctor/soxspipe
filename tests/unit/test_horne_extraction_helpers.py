@@ -3606,41 +3606,48 @@ def _top_row_legend_texts(figure: object) -> list[str]:
     return [text.get_text() for text in figure.axes[0].get_legend().get_texts()]
 
 
-def test_per_order_plot_labels_the_top_spectrum_as_optimal_extraction_when_a_trace_was_found(
+def _top_legend_panel_labels_and_figure_texts(figure: object) -> dict[str, list]:
+    return {
+        "legend": _top_row_legend_texts(figure),
+        "ylabels": [axis.get_ylabel() for axis in figure.axes],
+        "texts": list(figure.texts),
+    }
+
+
+# ONE RENDER PER CASE CARRIES THE CHECKS OF THE LEGEND, THE PANELS AND THE FIGURE TEXT, WHICH FORMER TESTS MADE ON
+# IDENTICAL RENDERS (DY-2637)
+
+
+def test_per_order_plot_with_a_trace_labels_optimal_extraction_keeps_the_boxcar_panel_and_works_with_a_plain_log(
     log: object, tmp_path: Path, monkeypatch
 ) -> None:
-    probes = probe_on_savefig(monkeypatch, _top_row_legend_texts)
+    probes = probe_on_savefig(monkeypatch, _top_legend_panel_labels_and_figure_texts)
+    # THE LOG IS NOT A NOTE COLLECTOR
     extractor = _plot_ready_extractor(log, tmp_path)
+    extractor.traceFallback = False
 
     extractor.plot_extracted_spectrum_qc([_plot_order(10)])
 
-    assert probes == [["Optimal Extraction"]]
+    assert len(probes) == 1
+    assert probes[0]["legend"] == ["Optimal Extraction"]
+    assert len(probes[0]["ylabels"]) == 4
+    assert "boxcar flux ($e^{-}$)" in probes[0]["ylabels"]
+    assert probes[0]["texts"] == []
 
 
-def test_per_order_plot_labels_the_top_spectrum_as_a_boxcar_when_no_trace_was_found(
+def test_per_order_plot_without_a_trace_labels_a_boxcar_and_drops_the_duplicate_boxcar_panel(
     log: object, tmp_path: Path, monkeypatch
 ) -> None:
-    probes = probe_on_savefig(monkeypatch, _top_row_legend_texts)
+    probes = probe_on_savefig(monkeypatch, _top_legend_panel_labels_and_figure_texts)
     extractor = _plot_ready_extractor(log, tmp_path)
     extractor.traceFallback = True
 
     extractor.plot_extracted_spectrum_qc([_plot_order(10)])
 
-    assert probes == [["Robust Boxcar Extraction (no object trace)"]]
-
-
-@pytest.mark.parametrize(("traceFallback", "expectedAxes"), [(False, 4), (True, 3)], ids=["trace-found", "fallback"])
-def test_per_order_plot_drops_the_duplicate_boxcar_panel_only_in_the_fallback(
-    log: object, tmp_path: Path, monkeypatch, traceFallback: bool, expectedAxes: int
-) -> None:
-    probes = probe_on_savefig(monkeypatch, lambda figure: [axis.get_ylabel() for axis in figure.axes])
-    extractor = _plot_ready_extractor(log, tmp_path)
-    extractor.traceFallback = traceFallback
-
-    extractor.plot_extracted_spectrum_qc([_plot_order(10)])
-
-    assert len(probes[0]) == expectedAxes
-    assert ("boxcar flux ($e^{-}$)" in probes[0]) is (not traceFallback)
+    assert len(probes) == 1
+    assert probes[0]["legend"] == ["Robust Boxcar Extraction (no object trace)"]
+    assert len(probes[0]["ylabels"]) == 3
+    assert "boxcar flux ($e^{-}$)" not in probes[0]["ylabels"]
 
 
 def test_per_order_plot_labels_other_arm_orders_by_number_only(log: object, tmp_path: Path, monkeypatch) -> None:
@@ -3669,15 +3676,6 @@ def test_per_order_plot_carries_the_slit_edge_spill_error_as_a_note(log: object,
 def test_per_order_plot_has_no_figure_text_when_nothing_was_logged(log: object, tmp_path: Path, monkeypatch) -> None:
     probes = probe_on_savefig(monkeypatch, lambda figure: list(figure.texts))
     extractor = _plot_ready_extractor(extraction_note_logger(log), tmp_path)
-
-    extractor.plot_extracted_spectrum_qc([_plot_order(10)])
-
-    assert probes == [[]]
-
-
-def test_per_order_plot_still_works_when_the_log_is_not_a_collector(log: object, tmp_path: Path, monkeypatch) -> None:
-    probes = probe_on_savefig(monkeypatch, lambda figure: list(figure.texts))
-    extractor = _plot_ready_extractor(log, tmp_path)
 
     extractor.plot_extracted_spectrum_qc([_plot_order(10)])
 
