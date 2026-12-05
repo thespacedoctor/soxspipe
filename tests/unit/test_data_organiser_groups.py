@@ -16,6 +16,7 @@ from tests.factories import raw_group_table, workspace_organiser
 pytestmark = pytest.mark.unit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+SUBPROCESS_TIMEOUT_SECONDS = 120
 
 
 def test_group_raw_frames_preserves_members_and_uses_earliest_timestamp(tmp_path, log) -> None:
@@ -96,8 +97,10 @@ rawFrames = pd.DataFrame(
         "mjd-obs": [60311.1, 60311.2],
     }
 )
+watched = ("matplotlib.pyplot", "pandas.io.formats.style")
+alreadyLoaded = {name for name in watched if name in sys.modules}
 organiser._group_raw_frames(rawFrames, ["eso seq arm"])
-heavy = [name for name in ("matplotlib.pyplot", "pandas.io.formats.style") if name in sys.modules]
+heavy = [name for name in watched if name in sys.modules and name not in alreadyLoaded]
 print(",".join(heavy))
 """
 
@@ -105,15 +108,18 @@ print(",".join(heavy))
 def test_group_raw_frames_does_not_import_pyplot_or_the_pandas_styler() -> None:
     """Group frames in a fresh interpreter, so no other test's imports hide a pyplot import."""
     # PUT THE CHECKOUT UNDER TEST FIRST, SO AN EDITABLE INSTALL OF ANOTHER CHECKOUT CANNOT BE IMPORTED INSTEAD
-    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+    env = dict(os.environ)
+    existingPath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT), existingPath] if existingPath else [str(REPO_ROOT)])
     result = subprocess.run(  # noqa: S603
         [sys.executable, "-c", GROUPING_IMPORT_PROBE],
         env=env,
         capture_output=True,
         text=True,
-        check=True,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
+    assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == ""
 
 
