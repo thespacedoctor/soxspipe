@@ -60,8 +60,8 @@ def return_an_unpicklable_result(inputDict: dict[str, Any], log: Any, **kwargs: 
 
 
 def report_start_method(inputDict: dict[str, Any], log: Any, **kwargs: Any) -> dict[str, Any]:
-    """Return the start method this worker process was created with."""
-    return {"status": "pass", "sof": inputDict["sof"], "startMethod": multiprocessing.get_start_method()}
+    """Return the start method this worker process was created with, and the keyword arguments it was given."""
+    return {"status": "pass", "sof": inputDict["sof"], "startMethod": multiprocessing.get_start_method(), **kwargs}
 
 
 def sleep_after_recording_pid(inputDict: dict[str, Any], log: Any, **kwargs: Any) -> dict[str, Any]:
@@ -150,10 +150,11 @@ def _inputs(*commands: str) -> list[dict[str, str]]:
     return [{"sof": f"/workspace/sof/{index}.sof", "command": command} for index, command in enumerate(commands)]
 
 
-def test_a_worker_killed_by_a_signal_fails_only_its_own_sof_and_the_batch_finishes(log: Any) -> None:
-    # ARRANGE: ONE WORKER RUNS THE SOFS IN TURN, SO THE CRASH FALLS ON THE THIRD AND THE LAST TWO NEVER STARTED
+def test_workers_killed_by_a_signal_fail_only_their_own_sofs_and_the_batch_finishes(log: Any) -> None:
+    # ARRANGE: ONE WORKER RUNS THE SOFS IN TURN. THE FIRST CRASH BREAKS THE POOL AT ONCE; THE SECOND FALLS AFTER A
+    # PASS IN THE NEXT POOL, AND THE LAST TWO NEVER STARTED BEFORE IT
     reducerModule = import_module("soxspipe.commonutils.reducer")
-    inputDicts = _inputs("ok", "ok", CRASH_COMMAND, "ok", "ok")
+    inputDicts = _inputs(CRASH_COMMAND, "ok", CRASH_COMMAND, "ok", "ok")
     startTime = time.monotonic()
 
     # ACT
@@ -162,50 +163,30 @@ def test_a_worker_killed_by_a_signal_fails_only_its_own_sof_and_the_batch_finish
     # ASSERT
     assert time.monotonic() - startTime < MAX_POOL_SECONDS
     assert [result["sof"] for result in results] == [inputDict["sof"] for inputDict in inputDicts]
-    assert [result["status"] for result in results] == ["pass", "pass", "fail", "pass", "pass"]
-    assert results[2]["error_message"] == reducerModule.WORKER_CRASH_MESSAGE
-    assert results[2]["qcTable"] is None
-    assert any(level == "error" and inputDicts[2]["sof"] in message for level, message in log.messages)
+    assert [result["status"] for result in results] == ["fail", "pass", "fail", "pass", "pass"]
+    for crashIndex in (0, 2):
+        assert results[crashIndex]["error_message"] == reducerModule.WORKER_CRASH_MESSAGE
+        assert results[crashIndex]["qcTable"] is None
+        assert any(level == "error" and inputDicts[crashIndex]["sof"] in message for level, message in log.messages)
 
 
-def test_two_crashes_in_one_batch_each_fail_their_own_sof(log: Any) -> None:
-    # ARRANGE
-    reducerModule = import_module("soxspipe.commonutils.reducer")
-    inputDicts = _inputs(CRASH_COMMAND, "ok", CRASH_COMMAND, "ok")
-
-    # ACT
-    results = reducerModule._run_in_spawn_pool(reduce_or_crash, inputDicts, 1, log)
-
-    # ASSERT
-    assert [result["status"] for result in results] == ["fail", "pass", "fail", "pass"]
-    assert [result["sof"] for result in results] == [inputDict["sof"] for inputDict in inputDicts]
-
-
-def test_results_keep_the_input_order_and_pass_keyword_arguments_to_the_function(log: Any) -> None:
+def test_spawned_workers_keep_the_input_order_pass_keyword_arguments_and_leave_the_global_start_method(
+    log: Any,
+) -> None:
     # ARRANGE
     reducerModule = import_module("soxspipe.commonutils.reducer")
     inputDicts = _inputs("ok", "ok", "ok", "ok", "ok", "ok")
-
-    # ACT
-    results = reducerModule._run_in_spawn_pool(reduce_or_crash, inputDicts, 3, log, recipe="mbias")
-
-    # ASSERT
-    assert [result["sof"] for result in results] == [inputDict["sof"] for inputDict in inputDicts]
-    assert {result["recipe"] for result in results} == {"mbias"}
-
-
-def test_the_workers_are_spawned_and_the_global_start_method_is_left_alone(log: Any) -> None:
-    # ARRANGE
-    reducerModule = import_module("soxspipe.commonutils.reducer")
     # FIX THE DEFAULT CONTEXT FIRST: ANY LOCK OR QUEUE MADE DURING THE CALL FIXES IT TO THE PLATFORM DEFAULT,
     # SO A BEFORE VALUE OF None WOULD MAKE THIS TEST DEPEND ON WHICH TESTS RAN EARLIER IN THE WORKER
     startMethodBefore = multiprocessing.get_start_method()
 
     # ACT
-    results = reducerModule._run_in_spawn_pool(report_start_method, _inputs("ok"), 1, log)
+    results = reducerModule._run_in_spawn_pool(report_start_method, inputDicts, 3, log, recipe="mbias")
 
     # ASSERT
-    assert results[0]["startMethod"] == "spawn"
+    assert [result["sof"] for result in results] == [inputDict["sof"] for inputDict in inputDicts]
+    assert {result["recipe"] for result in results} == {"mbias"}
+    assert {result["startMethod"] for result in results} == {"spawn"}
     assert multiprocessing.get_start_method(allow_none=True) == startMethodBefore
 
 
@@ -247,8 +228,11 @@ def test_an_empty_batch_returns_no_results_without_starting_a_pool(log: Any) -> 
     assert results == []
 
 
-def test_a_sibling_task_in_flight_when_another_worker_crashes_still_passes(tmp_path: Path, log: Any) -> None:
-    # ARRANGE: TWO WORKERS. THE CRASHER WAITS UNTIL THE SIBLING IS RUNNING, SO BOTH ARE IN FLIGHT AT THE CRASH
+def test_a_sibling_task_in_flight_when_another_worker_crashes_is_run_again_over_its_own_product_and_passes(
+    tmp_path: Path, log: Any
+) -> None:
+    # ARRANGE: TWO WORKERS. THE CRASHER WAITS UNTIL THE SIBLING IS RUNNING, SO BOTH ARE IN FLIGHT AT THE CRASH, AND
+    # THE SIBLING'S FIRST ATTEMPT MAY HAVE LEFT A PRODUCT
     reducerModule = import_module("soxspipe.commonutils.reducer")
     signalPath = str(tmp_path / "sibling-started")
     inputDicts = [
@@ -263,22 +247,7 @@ def test_a_sibling_task_in_flight_when_another_worker_crashes_still_passes(tmp_p
     assert [result["sof"] for result in results] == [inputDict["sof"] for inputDict in inputDicts]
     assert [result["status"] for result in results] == ["fail", "pass"]
     assert results[0]["error_message"] == reducerModule.WORKER_CRASH_MESSAGE
-
-
-def test_a_started_input_is_run_again_over_its_own_product_when_the_pool_breaks(tmp_path: Path, log: Any) -> None:
-    # ARRANGE: THE SIBLING WAS RUNNING WHEN THE CRASHER BROKE THE POOL, SO ITS FIRST ATTEMPT MAY HAVE LEFT A PRODUCT
-    reducerModule = import_module("soxspipe.commonutils.reducer")
-    signalPath = str(tmp_path / "sibling-started")
-    inputDicts = [
-        {"sof": "/workspace/sof/crasher.sof", "command": CRASH_COMMAND, "signalPath": signalPath},
-        {"sof": "/workspace/sof/sibling.sof", "command": SIBLING_COMMAND, "signalPath": signalPath},
-    ]
-
-    # ACT
-    results = reducerModule._run_in_spawn_pool(crash_after_sibling_starts, inputDicts, 2, log)
-
-    # ASSERT: THE RERUN OVERWRITES, SO A PRODUCT OF THE FIRST ATTEMPT IS NOT TAKEN FOR A FINISHED ONE
-    assert results[1]["status"] == "pass"
+    # THE RERUN OVERWRITES, SO A PRODUCT OF THE FIRST ATTEMPT IS NOT TAKEN FOR A FINISHED ONE
     assert results[1]["overwrite"] is True
     assert "overwrite" not in inputDicts[1]
 
@@ -327,22 +296,37 @@ def test_a_worker_that_the_pool_spawned_late_and_then_crashed_still_breaks_the_p
     ids=["product-before-dispatch", "interrupted-or-overwrite-run", "no-product-before-dispatch"],
 )
 def test_an_isolated_rerun_overwrites_only_a_product_that_the_killed_attempt_can_have_written(
-    tmp_path: Path, log: Any, extraKeys: dict[str, Any], expectedOverwrite: bool | None
+    monkeypatch: pytest.MonkeyPatch, log: Any, extraKeys: dict[str, Any], expectedOverwrite: bool | None
 ) -> None:
-    # ARRANGE: THE SIBLING WAS RUNNING WHEN THE CRASHER BROKE THE POOL
+    # ARRANGE: THE SIBLING WAS RUNNING WHEN THE CRASHER BROKE THE POOL. EACH ISOLATED ROUND RUNS IN-PROCESS: THE
+    # CRASHER CRASHES AGAIN, AND THE SIBLING PASSES WITH THE OVERWRITE CHOICE ITS ISOLATED INPUT CARRIES
     reducerModule = import_module("soxspipe.commonutils.reducer")
-    signalPath = str(tmp_path / "sibling-started")
     inputDicts = [
-        {"sof": "/workspace/sof/crasher.sof", "command": CRASH_COMMAND, "signalPath": signalPath},
-        {"sof": "/workspace/sof/sibling.sof", "command": SIBLING_COMMAND, "signalPath": signalPath, **extraKeys},
+        {"sof": "/workspace/sof/crasher.sof", "command": CRASH_COMMAND},
+        {"sof": "/workspace/sof/sibling.sof", "command": SIBLING_COMMAND, **extraKeys},
     ]
+    isolatedRounds = []
+
+    def run_isolated_round(task: Any, indexes: list[int], poolSize: int, timeout: float) -> Any:
+        isolatedRounds.append((list(indexes), poolSize))
+        (index,) = indexes
+        inputDict = task.inputDicts[index]
+        if inputDict["command"] == CRASH_COMMAND:
+            return reducerModule._round_outcome({}, [], [index])
+        result = {"status": "pass", "sof": inputDict["sof"], "overwrite": inputDict.get("overwrite")}
+        return reducerModule._round_outcome({index: result}, [], [])
+
+    monkeypatch.setattr(reducerModule, "_run_pool_round", run_isolated_round)
+    task = reducerModule._pool_task(crash_after_sibling_starts, inputDicts, log, {}, "unused-marker-directory")
 
     # ACT
-    results = reducerModule._run_in_spawn_pool(crash_after_sibling_starts, inputDicts, 2, log)
+    settled = reducerModule._settle_in_flight(task, [0, 1], time.monotonic() + TEST_POOL_TIMEOUT_SECONDS)
 
     # ASSERT: A PRODUCT THAT WAS THERE BEFORE THE BATCH IS NOT THE KILLED ATTEMPT'S, SO ITS REFUSAL STANDS
-    assert results[1]["status"] == "pass"
-    assert results[1]["overwrite"] is expectedOverwrite
+    assert isolatedRounds == [([0], 1), ([1], 1)]
+    assert settled[0]["error_message"] == reducerModule.WORKER_CRASH_MESSAGE
+    assert settled[1]["status"] == "pass"
+    assert settled[1]["overwrite"] is expectedOverwrite
 
 
 def test_the_default_pool_deadline_is_ten_hours(bounded_pool: int) -> None:

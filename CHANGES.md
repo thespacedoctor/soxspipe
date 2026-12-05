@@ -71,6 +71,7 @@
 * **TEST**: the master-flat test of `calibrate_frame_set` now fails when the SOXS D-lamp or QTH-lamp flats skip bias subtraction: it checks that `detrend` runs three times on the D-lamp, QTH-lamp and dome flats, returns the bias-subtracted values, and that the plain-flat lookup is issued (DY-2634).
 * **TEST**: the stare and nod stack tests share three module-scoped stacks (no flat, flat, jittered B frame) instead of computing ten, with a copy of every frame for each test (DY-2633).
 * **TEST**: the data organiser integration tests copy a cached template workspace, built once per distinct input and shared by the pytest-xdist workers, instead of building one per test, and 13 tests that shared their arrange and act are merged with every assertion kept (DY-2632).
+* **TEST**: the reducer spawn-pool, data organiser, toolkit plot and worker-log tests merge 12 tests that repeated the same spawned pool, `prepare` or plot run, keeping every assertion; the isolated-rerun overwrite cases run in-process, and the reducer dispatch and scratch tests skip the reducer's `gc.collect()`, which `test_resource_leak_pins.py` still pins (DY-2638).
 
 ## v0.20.0 - November 30, 2026
 

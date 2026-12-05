@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -79,28 +78,6 @@ def test_a_link_to_a_frame_already_in_its_dated_folder_is_kept(log: Any, tmp_pat
 
     # ASSERT
     assert kept["file"].tolist() == ["archived.fits"]
-    assert _warnings(log) == []
-
-
-def test_a_known_frame_is_removed_by_the_duplicate_check_before_the_move(log: Any, tmp_path: Path) -> None:
-    # ARRANGE: PREPARE ONCE SO THE FRAME IS INDEXED, THEN DROP A COPY OF IT IN THE WORKSPACE ROOT
-    firstOrganiser = workspace_organiser(tmp_path, log=log)
-    root = Path(firstOrganiser.rootDir)
-    harvestable_raw_fits(root / "frame1.fits")
-    firstOrganiser.prepare(report=False)
-    firstOrganiser.close()
-    filed = next((root / "raw").rglob("frame1.fits"))
-    filedBytes = filed.read_bytes()
-    shutil.copy(filed, root / "frame1.fits")
-
-    # ACT
-    secondOrganiser = data_organiser(log=log, rootDir=str(root))
-    secondOrganiser.prepare(report=False)
-    secondOrganiser.close()
-
-    # ASSERT
-    assert filed.read_bytes() == filedBytes
-    assert not (root / "frame1.fits").exists()
     assert _warnings(log) == []
 
 

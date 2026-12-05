@@ -144,99 +144,44 @@ def test_reused_spawned_worker_logs_each_task_once_without_duplicate_handlers(
     assert logText.count("Recipe Command: second-command") == 1
 
 
-def test_worker_log_from_a_bare_logger_has_print_level_and_queues_its_records(
+def test_worker_log_from_a_bare_logger_queues_its_records_and_leaves_the_terminal_shared_log_and_other_loggers_alone(
     tmp_path: Path,
 ) -> None:
-    """A fresh process given only a by-name logger gets the print level and sends its records to the queue."""
-    # ARRANGE
-    settings = logging_settings(tmp_path / "bare.log")
+    """A fresh process given only a by-name logger gets the print level and sends its records only to the queue.
 
-    # ACT
-    completed = _run_in_fresh_python(
-        tmp_path,
-        settings,
-        """
-        workerLog = reducer._worker_log(logging.getLogger("fundamentals.logs"), settings, logQueue)
-        workerLog.print("printed from the worker")
-        workerLog.error("errored from the worker")
-        while not logQueue.empty():
-            record = logQueue.get_nowait()
-            print("QUEUED:", record.levelname, record.getMessage())
-        """,
-    )
-
-    # ASSERT
-    assert "QUEUED: PRINT printed from the worker" in completed.stdout
-    assert "QUEUED: ERROR errored from the worker" in completed.stdout
-
-
-def test_worker_log_writes_nothing_to_its_own_terminal(
-    tmp_path: Path,
-) -> None:
-    """The parent shows the warnings and errors, so a worker with its own terminal handler would show them twice."""
-    # ARRANGE
-    settings = logging_settings(tmp_path / "quiet.log")
-
-    # ACT
-    completed = _run_in_fresh_python(
-        tmp_path,
-        settings,
-        """
-        workerLog = reducer._worker_log(logging.getLogger("fundamentals.logs"), settings, logQueue)
-        workerLog.print("printed from the worker")
-        workerLog.error("errored from the worker")
-        """,
-    )
-
-    # ASSERT
-    assert "from the worker" not in completed.stderr
-    assert "from the worker" not in completed.stdout
-
-
-def test_worker_log_leaves_the_shared_log_file_alone(
-    tmp_path: Path,
-) -> None:
-    """Only the parent opens the shared log, so a worker that logs must not touch the file."""
+    The parent shows the warnings and errors, so a worker with its own terminal handler would show them twice. Only
+    the parent opens the shared log, so the worker must not touch the file. Rebuilding must not silence loggers that
+    already exist in the worker, such as astropy's.
+    """
     # ARRANGE
     logPath = tmp_path / "shared.log"
     logPath.write_text("written by the parent\n")
 
-    # ACT
-    _run_in_fresh_python(
+    # ACT: THE DRAINED MESSAGES ARE PRINTED WITH DASHES, SO ONLY A TERMINAL HANDLER CAN PRINT "from the worker"
+    completed = _run_in_fresh_python(
         tmp_path,
         logging_settings(logPath),
         """
+        otherLog = logging.getLogger("astropy")
         workerLog = reducer._worker_log(logging.getLogger("fundamentals.logs"), settings, logQueue)
+        workerLog.print("printed from the worker")
         workerLog.error("errored from the worker")
         for handler in logging.getLogger().handlers:
             handler.flush()
+        print("OTHER DISABLED:", otherLog.disabled)
+        while not logQueue.empty():
+            record = logQueue.get_nowait()
+            print("QUEUED:", record.levelname, record.getMessage().replace(" ", "-"))
         """,
     )
 
     # ASSERT
+    assert "QUEUED: PRINT printed-from-the-worker" in completed.stdout
+    assert "QUEUED: ERROR errored-from-the-worker" in completed.stdout
+    assert "from the worker" not in completed.stderr
+    assert "from the worker" not in completed.stdout
     assert logPath.read_text() == "written by the parent\n"
     assert sorted(path.name for path in tmp_path.glob("shared.log*")) == ["shared.log"]
-
-
-def test_worker_log_leaves_other_loggers_enabled(
-    tmp_path: Path,
-) -> None:
-    """Rebuilding must not silence loggers that already exist in the worker, such as astropy's."""
-    # ARRANGE
-    settings = logging_settings(tmp_path / "others.log")
-
-    # ACT
-    completed = _run_in_fresh_python(
-        tmp_path,
-        settings,
-        """
-        otherLog = logging.getLogger("astropy")
-        reducer._worker_log(logging.getLogger("fundamentals.logs"), settings, logQueue)
-        print("OTHER DISABLED:", otherLog.disabled)
-        """,
-    )
-
-    # ASSERT
     assert "OTHER DISABLED: False" in completed.stdout
 
 

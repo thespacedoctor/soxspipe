@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
@@ -14,6 +15,15 @@ from soxspipe.recipes.base_recipe import RecipePreviouslyFailedError, RecipeProd
 from tests.factories import logging_settings
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def no_reducer_gc_collect(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip the full ``gc.collect()`` that ``run_recipe`` makes after every recipe; it costs ~0.4 s on a large heap.
+
+    These tests check recipe dispatch, not memory. ``test_resource_leak_pins.py`` pins that call.
+    """
+    monkeypatch.setattr(import_module("soxspipe.commonutils.reducer"), "gc", SimpleNamespace(collect=lambda: 0))
 
 
 class RecordingCursor:
