@@ -74,6 +74,7 @@
 * **TEST**: the reducer spawn-pool, data organiser, toolkit plot and worker-log tests merge 12 tests that repeated the same spawned pool, `prepare` or plot run, keeping every assertion; the isolated-rerun overwrite cases run in-process, and the reducer dispatch and scratch tests skip the reducer's `gc.collect()`, which `test_resource_leak_pins.py` still pins (DY-2638).
 * **TEST**: 11 extraction and sky unit tests that repeated another test's run or render are dropped or merged, with every assertion kept: the open-gate standard-star cases, the NDIT-is-one tests, three per-order plot tests, the sky-sampling interpolation test and one legacy slit-tilt case (DY-2637).
 * **TEST**: the merged-spectrum, rectified 2D panel and dispersion-map QC plot tests lay out the figure without writing the PDF, the Phase 3 writer tests write a placeholder preview in place of the rendered PNG, and 6 tests that repeated a plot or a real NIR response run merge into the tests that cover them, and the joined-keyword tests build the joined pair once per module (DY-2640).
+* **ENHANCEMENT**: the CI `tests` job timeout is back to 30 min, now that the median suite step is 19.7 min over 5 `develop` runs (DY-2632).
 
 ## v0.20.0 - November 30, 2026
 
