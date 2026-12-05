@@ -23,7 +23,7 @@ from soxspipe.commonutils.create_dispersion_map import (
 from soxspipe.commonutils.detector_lookup import detector_lookup
 from soxspipe.commonutils.toolkit import read_spectral_format
 from tests.factories import qc_table
-from tests.unit._plot_spies import image_interpolations, probe_on_savefig, table_extents
+from tests.unit._plot_spies import draw_instead_of_saving, image_interpolations, probe_on_savefig, table_extents
 
 pytestmark = pytest.mark.unit
 
@@ -1325,8 +1325,11 @@ def test_qc_plot_writes_single_pinhole_residual_product(
     flip: bool,
     log: object,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A single-pinhole solution creates the established residual QC product."""
+    """A single-pinhole solution creates the established residual QC product. The pinhole frame is embedded at
+    native resolution, so vector line markers line up with its pixels when zoomed."""
+    interpolations = probe_on_savefig(monkeypatch, image_interpolations)
     mapper = _qc_plot_mapper(log, tmp_path, debug=debug, flip=flip)
 
     result = _run_qc_plot(mapper)
@@ -1334,6 +1337,7 @@ def test_qc_plot_writes_single_pinhole_residual_product(
     assert result == "SYNTHETIC_RESIDUALS_110.pdf"
     assert (tmp_path / result).is_file()
     assert mapper.products.iloc[0]["product_label"] == "DISP_MAP_RES"
+    assert interpolations == [["none", "none"]]
 
 
 def _arc_qc_plot_mapper(log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> create_dispersion_map:
@@ -1388,22 +1392,11 @@ def _arc_qc_plot_mapper(log: object, tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 @pytest.fixture
 def savefig_table_probes(monkeypatch: pytest.MonkeyPatch):
-    """Record the interpolation of every image and the table extents of the figure each time `plt.savefig` runs."""
-    probes = probe_on_savefig(
-        monkeypatch,
-        lambda figure: {"interpolations": image_interpolations(figure), "tableExtents": table_extents(figure)},
-    )
+    """Record the table extents of the figure each time `plt.savefig` runs, without writing the PDF."""
+    draw_instead_of_saving(monkeypatch)
+    probes = probe_on_savefig(monkeypatch, lambda figure: {"tableExtents": table_extents(figure)})
     yield probes
     plt.close("all")
-
-
-def test_qc_plot_embeds_images_without_resampling(log: object, tmp_path: Path, savefig_table_probes: list) -> None:
-    """Embed the pinhole frame at native resolution so vector line markers line up with its pixels when zoomed."""
-    mapper = _qc_plot_mapper(log, tmp_path)
-
-    _run_qc_plot(mapper)
-
-    assert savefig_table_probes[0]["interpolations"] == ["none", "none"]
 
 
 @pytest.mark.parametrize("isArcFrame", [False, True])
@@ -1447,6 +1440,7 @@ def test_qc_plot_flip_only_sends_pixel_row_r_to_row_n_minus_one_minus_r(
             "fittedRows": sorted({float(r) for r in fitted.get_offsets()[:, 1]}),
         }
 
+    draw_instead_of_saving(monkeypatch)
     probes = probe_on_savefig(monkeypatch, probe)
 
     _run_qc_plot(mapper)

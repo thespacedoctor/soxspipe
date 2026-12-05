@@ -35,6 +35,22 @@ def spy_figures(monkeypatch: pytest.MonkeyPatch) -> list[Figure]:
     return figures
 
 
+def draw_instead_of_saving(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Patch `matplotlib.pyplot.savefig` and `Figure.savefig` to lay the figure out without writing a file.
+
+    The figure is still drawn, so layout code and layout warnings still run, but no PDF or PNG is rendered. Use it
+    only where no assertion reads the written file; `tests/unit/test_toolkit_characterization.py` keeps a real PDF
+    write and `tests/unit/test_phase3_preview.py` keeps a real PNG write. Call it before `probe_on_savefig`, which
+    wraps whatever `plt.savefig` is when it is called.
+
+    **Key Arguments:**
+
+    - ``monkeypatch`` -- the pytest monkeypatch fixture
+    """
+    monkeypatch.setattr(plt, "savefig", lambda *args, **kwargs: plt.gcf().draw_without_rendering())
+    monkeypatch.setattr(Figure, "savefig", lambda self, *args, **kwargs: self.draw_without_rendering())
+
+
 def quiet_show(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
     """Patch `matplotlib.pyplot.show` to a no-op recorder so `show=True` code
     paths can be exercised without a display, without clearing the figure."""
@@ -44,7 +60,7 @@ def quiet_show(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
 
 
 def probe_on_savefig(monkeypatch: pytest.MonkeyPatch, probe: Callable[[Figure], object]) -> list[object]:
-    """Patch `matplotlib.pyplot.savefig` to record `probe(figure)` for the current figure, then save as normal.
+    """Patch `matplotlib.pyplot.savefig` to record `probe(figure)` for the current figure, then call the old `savefig`.
 
     QC plot functions clear or close their figure after saving, so the figure must be probed at save time.
 

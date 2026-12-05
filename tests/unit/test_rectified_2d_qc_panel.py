@@ -44,7 +44,7 @@ from soxspipe.commonutils.rectified_2d_qc_panel import (
 )
 from soxspipe.commonutils.rectified_spectrum import RectifiedSpectrum
 from soxspipe.commonutils.rectified_spectrum_file import write_rectified_spectrum
-from tests.unit._plot_spies import probe_on_savefig, spy_figures
+from tests.unit._plot_spies import draw_instead_of_saving, probe_on_savefig, spy_figures
 from tests.unit._qc_plot_builders import call_plot_merged_spectrum_qc, stub_merged_skylines, synthetic_merged_orders
 
 pytestmark = pytest.mark.unit
@@ -181,6 +181,13 @@ def _plot(
 def close_figures() -> None:
     yield
     plt.close("all")
+
+
+@pytest.fixture(autouse=True)
+def _no_pdf_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test here reads the QC PDF, so lay the figure out without writing it. The real PDF write is pinned in
+    `tests/unit/test_toolkit_characterization.py`."""
+    draw_instead_of_saving(monkeypatch)
 
 
 def test_wavelength_edges_bracket_the_grid_centres(tmp_path: Path) -> None:
@@ -1162,21 +1169,6 @@ def test_calibrated_plot_with_a_fully_valid_2d_image_has_no_masked_entry_in_its_
     assert "masked (no data)" not in labels
 
 
-@pytest.mark.parametrize("case", ["no path", "uncalibrated file"])
-def test_calibrated_plot_without_a_2d_image_has_no_masked_entry_in_its_legend(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, case: str
-) -> None:
-    # ARRANGE
-    path = None if case == "no path" else _write_2d(tmp_path / "files", isCalibrated=False)
-
-    # ACT
-    figure = _plot(monkeypatch, tmp_path, log, rectified2dPath=path)
-
-    # ASSERT
-    labels = [text.get_text() for text in figure.axes[-1].get_legend().get_texts()]
-    assert "masked (no data)" not in labels
-
-
 def test_calibrated_plot_with_a_2d_file_has_an_image_and_no_log_flux_panel(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
 ) -> None:
@@ -1200,6 +1192,7 @@ def test_calibrated_plot_with_a_2d_file_has_an_image_and_no_log_flux_panel(
 def test_calibrated_plot_without_a_usable_2d_image_removes_the_row(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, case: str
 ) -> None:
+    """With no usable 2D image the plot loses the image row, and its legend has no masked entry."""
     # ARRANGE
     if case == "no path":
         path = None
@@ -1218,6 +1211,8 @@ def test_calibrated_plot_without_a_usable_2d_image_removes_the_row(
     assert figure.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1]
     assert [axes.get_subplotspec().rowspan.start for axes in figure.axes] == [0, 1, 2]
     assert any(level == "debug" and "2D" in message for level, message in log.messages)
+    labels = [text.get_text() for text in figure.axes[-1].get_legend().get_texts()]
+    assert "masked (no data)" not in labels
 
 
 def test_uncalibrated_plot_keeps_its_log_panel_and_ignores_the_2d_path(
