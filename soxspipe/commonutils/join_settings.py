@@ -157,10 +157,10 @@ def read_join_settings(settings: Mapping[str, Any]) -> join_settings:
     **Usage:**
 
     ```python
-    import yaml
     from soxspipe.commonutils.join_settings import read_join_settings
+    from soxspipe.commonutils.yaml_loader import load_yaml_file
 
-    joinSettings = read_join_settings(yaml.safe_load(open("soxspipe.yaml")))
+    joinSettings = read_join_settings(load_yaml_file("soxspipe.yaml"))
     ```
     """
     if SETTINGS_BLOCK not in settings:

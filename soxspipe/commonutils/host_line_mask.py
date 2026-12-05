@@ -358,9 +358,10 @@ def load_host_lines() -> tuple[tuple[str, float], ...]:
     """
     import yaml
 
+    from soxspipe.commonutils.yaml_loader import load_packaged_yaml
+
     try:
-        with HOST_LINES_FILE.open(encoding="utf-8") as stream:
-            content = yaml.safe_load(stream)
+        content = load_packaged_yaml(HOST_LINES_FILE)
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
         raise ValueError(f"{HOST_LINES_FILE.name} could not be read: {e!r}") from e
     try:

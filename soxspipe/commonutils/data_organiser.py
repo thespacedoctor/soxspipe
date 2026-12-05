@@ -262,11 +262,10 @@ def _validate_owned_path(path, owner, label):
 
 def _vlt_data_folders():
     """Return the `vlt-data-raw` and `vlt-data-reduced` folders from the packaged advanced settings."""
-    import yaml
+    from soxspipe.commonutils.yaml_loader import load_packaged_yaml
 
     settingsPath = Path(__file__).resolve().parent.parent / "advanced_settings.yaml"
-    with open(settingsPath) as stream:
-        advancedSettings = yaml.safe_load(stream)
+    advancedSettings = load_packaged_yaml(settingsPath)
     return advancedSettings["vlt-data-raw"], advancedSettings["vlt-data-reduced"]
 
 
@@ -3423,9 +3422,8 @@ class data_organiser:
 
     def _select_instrument(self, inst=False):
         """Select the instrument and set related attributes."""
-        import yaml
-
         from soxspipe.commonutils import keyword_lookup
+        from soxspipe.commonutils.yaml_loader import load_packaged_yaml
 
         if inst:
             self.instrument = inst
@@ -3452,8 +3450,7 @@ class data_organiser:
         )
 
         # YAML CONTENT TO DICTIONARY
-        with open(yamlFilePath) as stream:
-            self.sofMapLookup = yaml.safe_load(stream)
+        self.sofMapLookup = load_packaged_yaml(yamlFilePath)
 
     def _flag_files_to_ignore(self):
         """*Flag files to ignore based on settings and reduction order*"""

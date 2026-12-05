@@ -159,10 +159,9 @@ class keyword_lookup:
         )
 
         # YAML CONTENT TO DICTIONARY
-        import yaml
+        from soxspipe.commonutils.yaml_loader import load_packaged_yaml
 
-        with open(yamlFilePath) as stream:
-            kwDict = yaml.safe_load(stream)
+        kwDict = load_packaged_yaml(yamlFilePath)
 
         self.log.debug("completed the ``_select_dictionary`` method")
         return kwDict

@@ -503,7 +503,7 @@ class base_recipe:
 
         - ``advs`` -- the advanced settings, or an empty dictionary if the file cannot be found
         """
-        import yaml
+        from soxspipe.commonutils.yaml_loader import load_packaged_yaml
 
         # COLLECT ADVANCED SETTINGS IF AVAILABLE
         parentDirectory = os.path.dirname(__file__)
@@ -520,8 +520,7 @@ class base_recipe:
         if not exists:
             advs = {}
         else:
-            with open(advs) as stream:
-                advs = yaml.safe_load(stream)
+            advs = load_packaged_yaml(advs)
 
         return advs
 
