@@ -103,3 +103,43 @@ def test_excludes_only_the_slit_end_the_offset_leaves_unlit(log, tmp_path):
     assert keptSlit.min() >= -3.7 - 1e-3
     assert keptSlit.max() <= 4.7 + 1e-3
     assert not mask[~np.isfinite(scene.orderMap)].any()
+
+
+def test_given_offsets_mask_an_order_whose_own_fit_failed_even_when_the_measurement_was_not_applied(log, tmp_path):
+    """DY-2646: an order with a fallback offset is masked like a measured one, from the offsets the caller passes."""
+    # ARRANGE
+    scene = synthetic_illumination_scene(tmp_path)
+    result = _result(scene.orders, isApplied=False)
+    fallback = dict.fromkeys(scene.orders, OFFSET_ARCSEC)
+    expected = exclude_mask_from_result(log, _result(scene.orders), scene.twoDMapPath, 1, 1, kw)
+
+    # ACT
+    mask = exclude_mask_from_result(log, result, scene.twoDMapPath, 1, 1, kw, offsetsByOrder=fallback)
+
+    # ASSERT
+    assert mask.any()
+    np.testing.assert_array_equal(mask, expected)
+
+
+def test_given_offsets_leave_an_order_without_one_unmasked(log, tmp_path):
+    # ARRANGE
+    scene = synthetic_illumination_scene(tmp_path)
+    [maskedOrder, *otherOrders] = scene.orders
+
+    # ACT
+    mask = exclude_mask_from_result(
+        log, _result(scene.orders), scene.twoDMapPath, 1, 1, kw, offsetsByOrder={maskedOrder: OFFSET_ARCSEC}
+    )
+
+    # ASSERT
+    assert mask[scene.orderMap == maskedOrder].any()
+    for order in otherOrders:
+        assert not mask[scene.orderMap == order].any()
+
+
+def test_empty_given_offsets_give_no_mask(log, tmp_path):
+    scene = synthetic_illumination_scene(tmp_path)
+
+    mask = exclude_mask_from_result(log, _result(scene.orders), scene.twoDMapPath, 1, 1, kw, offsetsByOrder={})
+
+    assert mask is None
