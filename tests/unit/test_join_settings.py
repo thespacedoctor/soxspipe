@@ -20,13 +20,9 @@ PACKAGE_DIR = Path(soxspipe.__file__).parent
 BIN_MARGIN = 5
 
 
-def _shipped(fileName: str = "soxs_default_settings.yaml") -> dict:
-    return shipped_settings(fileName)
-
-
 def test_the_shipped_soxs_defaults_give_the_cut_the_windows_and_the_limits_of_the_spec() -> None:
     # ARRANGE
-    settings = _shipped()
+    settings = shipped_settings()
 
     # ACT
     join = read_join_settings(settings)
@@ -39,7 +35,7 @@ def test_the_shipped_soxs_defaults_give_the_cut_the_windows_and_the_limits_of_th
 
 def test_the_shipped_telluric_regions_are_regions_the_vis_response_fit_leaves_out() -> None:
     # ARRANGE
-    settings = _shipped()
+    settings = shipped_settings()
     responseRegions = {tuple(region) for region in settings["soxs-response"]["vis"]["telluric_regions"]}
 
     # ACT
@@ -52,7 +48,7 @@ def test_the_shipped_telluric_regions_are_regions_the_vis_response_fit_leaves_ou
 
 def test_the_scale_windows_lie_outside_the_shipped_telluric_regions() -> None:
     # ARRANGE
-    join = read_join_settings(_shipped())
+    join = read_join_settings(shipped_settings())
 
     # ACT
     overlaps = [
@@ -69,7 +65,7 @@ def test_the_scale_windows_lie_outside_the_shipped_telluric_regions() -> None:
 def test_the_shipped_scale_window_holds_the_cut_and_avoids_nir_order_24() -> None:
     # ARRANGE: THE NIR RESPONSE FIT EXTRAPOLATES OVER NIR ORDER 24 BELOW 828.5 NM, SO THE SCALE IS MEASURED ABOVE IT,
     # NEXT TO THE CUT WHERE THE JOINED SPECTRUM TAKES ITS NIR FLUX (DY-2604, DY-2608)
-    join = read_join_settings(_shipped())
+    join = read_join_settings(shipped_settings())
 
     # ACT
     (lower, upper), *others = join.scaleWindowsNm
@@ -83,7 +79,7 @@ def test_the_shipped_scale_window_holds_the_cut_and_avoids_nir_order_24() -> Non
 @pytest.mark.parametrize(("arm", "binning"), [("VIS", 1), ("VIS", 2), ("NIR", 1)])
 def test_the_shipped_scale_window_gives_each_arm_grid_the_fewest_bins_with_room_to_mask(arm: str, binning: int) -> None:
     # ARRANGE: THE STEP OF THE ARM GRID COMES FROM THE SHIPPED DETECTOR PARAMETERS, TIMES THE SPECTRAL BINNING
-    join = read_join_settings(_shipped())
+    join = read_join_settings(shipped_settings())
     detectorParams = yaml.safe_load((PACKAGE_DIR / "resources" / "soxs_detector_parameters.yaml").read_text())[arm]
     stepKms = grid_step_kms(detectorParams, binning)
 
@@ -99,7 +95,7 @@ def test_the_shipped_scale_window_gives_each_arm_grid_the_fewest_bins_with_room_
 
 def test_x_shooter_default_settings_carry_no_join_block() -> None:
     # ARRANGE
-    settings = _shipped("xsh_default_settings.yaml")
+    settings = shipped_settings("xsh_default_settings.yaml")
 
     # ACT / ASSERT
     assert "soxs-join" not in settings
@@ -107,7 +103,7 @@ def test_x_shooter_default_settings_carry_no_join_block() -> None:
 
 def test_settings_without_the_block_raise_an_error_that_names_it() -> None:
     # ARRANGE
-    settings = {key: value for key, value in _shipped().items() if key != "soxs-join"}
+    settings = {key: value for key, value in shipped_settings().items() if key != "soxs-join"}
 
     # ACT / ASSERT
     with pytest.raises(ValueError, match="soxs-join"):
@@ -116,7 +112,7 @@ def test_settings_without_the_block_raise_an_error_that_names_it() -> None:
 
 def test_a_missing_key_raises_an_error_that_names_the_key() -> None:
     # ARRANGE
-    settings = _shipped()
+    settings = shipped_settings()
     del settings["soxs-join"]["scale-windows-nm"]
 
     # ACT / ASSERT
@@ -140,7 +136,7 @@ def test_a_missing_key_raises_an_error_that_names_the_key() -> None:
 )
 def test_a_value_that_cannot_work_raises_an_error_that_names_its_key(key: str, value: object) -> None:
     # ARRANGE
-    settings = _shipped()
+    settings = shipped_settings()
     settings["soxs-join"][key] = value
 
     # ACT / ASSERT
@@ -150,7 +146,7 @@ def test_a_value_that_cannot_work_raises_an_error_that_names_its_key(key: str, v
 
 def test_a_session_yaml_from_before_the_block_gets_it_at_its_defaults_from_the_migration() -> None:
     # ARRANGE: THE SESSION SETTINGS OF A WORKSPACE PREPARED BEFORE THE JOIN
-    defaults = _shipped()
+    defaults = shipped_settings()
     session = {key: value for key, value in defaults.items() if key != "soxs-join"}
 
     # ACT
@@ -164,7 +160,7 @@ def test_a_session_yaml_from_before_the_block_gets_it_at_its_defaults_from_the_m
 @pytest.mark.parametrize("value", [2.5, "5", True])
 def test_a_count_that_is_not_a_whole_number_raises_an_error_that_names_its_key(key: str, value: object) -> None:
     # ARRANGE
-    settings = _shipped()
+    settings = shipped_settings()
     settings["soxs-join"][key] = value
 
     # ACT / ASSERT
@@ -174,7 +170,7 @@ def test_a_count_that_is_not_a_whole_number_raises_an_error_that_names_its_key(k
 
 def test_a_whole_number_written_as_a_float_is_accepted_as_a_count() -> None:
     # ARRANGE
-    settings = _shipped()
+    settings = shipped_settings()
     settings["soxs-join"]["scale-min-bins"] = 12.0
 
     # ACT
@@ -188,7 +184,7 @@ def test_a_whole_number_written_as_a_float_is_accepted_as_a_count() -> None:
 @pytest.mark.parametrize("value", [[["a", "b"]], [[795, 810, 820]], [795, 810], "795-810"])
 def test_a_range_list_with_a_malformed_range_raises_an_error_that_names_its_key(key: str, value: object) -> None:
     # ARRANGE
-    settings = _shipped()
+    settings = shipped_settings()
     settings["soxs-join"][key] = value
 
     # ACT / ASSERT
@@ -200,7 +196,7 @@ def test_a_range_list_with_a_malformed_range_raises_an_error_that_names_its_key(
 @pytest.mark.parametrize("value", [[795, float("inf")], [float("nan"), 810]])
 def test_a_range_with_a_bound_that_is_not_finite_raises_an_error_that_names_its_key(key: str, value: list) -> None:
     # ARRANGE
-    settings = _shipped()
+    settings = shipped_settings()
     settings["soxs-join"][key] = value if key == "scale-acceptable-range" else [value]
 
     # ACT / ASSERT

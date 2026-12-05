@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 import soxspipe
-from tests.factories.shipped_settings import SHIPPED_DEFAULTS_FILES, shipped_settings
+from tests.factories.shipped_settings import SHIPPED_SETTINGS_FILES, shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -44,7 +44,7 @@ def test_changing_one_result_does_not_change_the_next_call() -> None:
     assert shipped_settings(fileName) == pristine
 
 
-@pytest.mark.parametrize("fileName", ["soxs_default_settings.yaml", "xsh_default_settings.yaml"])
+@pytest.mark.parametrize("fileName", SHIPPED_SETTINGS_FILES)
 def test_each_result_equals_a_fresh_parse_of_the_shipped_file(fileName: str) -> None:
     # ARRANGE
     expected = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
@@ -54,7 +54,6 @@ def test_each_result_equals_a_fresh_parse_of_the_shipped_file(fileName: str) -> 
 
     # ASSERT
     assert settings == expected
-    assert fileName in SHIPPED_DEFAULTS_FILES
 
 
 def test_the_soxs_defaults_are_the_default_file() -> None:

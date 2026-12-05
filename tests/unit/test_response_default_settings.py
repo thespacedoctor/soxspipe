@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-import yaml
 
-import soxspipe
 from soxspipe.commonutils.response_fit import resolve_response_settings
-from tests.factories.shipped_settings import SHIPPED_DEFAULTS_FILES, shipped_settings
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
 REQUIRED_KEYS = {
     "bin_width_nm",
     "knot_spacing_nm",
@@ -46,17 +41,10 @@ CASES = [
 ]
 
 
-def _settings(fileName: str) -> dict:
-    """The shipped defaults come from the cached loader. The tracked test settings file is parsed directly."""
-    if fileName in SHIPPED_DEFAULTS_FILES:
-        return shipped_settings(fileName)
-    return yaml.safe_load((PACKAGE_DIR / fileName).read_text())
-
-
 @pytest.mark.parametrize(("fileName", "arm"), CASES)
 def test_each_arm_carries_every_response_fit_key(fileName: str, arm: str) -> None:
     # ARRANGE
-    settings = _settings(fileName)
+    settings = shipped_settings(fileName)
 
     # ACT
     armSettings = settings["soxs-response"][arm]

@@ -11,13 +11,9 @@ from tests.factories.shipped_settings import shipped_settings
 pytestmark = pytest.mark.unit
 
 
-def _settings(fileName: str) -> dict:
-    return shipped_settings(fileName)
-
-
 def test_the_soxs_nir_spatial_solution_ships_the_refitted_ramps() -> None:
     # ARRANGE
-    block = _settings("soxs_default_settings.yaml")["soxs-spat-solution"]["nir"]["wavelength-ramps"]
+    block = shipped_settings("soxs_default_settings.yaml")["soxs-spat-solution"]["nir"]["wavelength-ramps"]
     assert block["apply"] is True
 
     # ACT
@@ -29,7 +25,7 @@ def test_the_soxs_nir_spatial_solution_ships_the_refitted_ramps() -> None:
 
 def test_the_soxs_vis_spatial_solution_ships_no_ramps() -> None:
     # ACT
-    vis = _settings("soxs_default_settings.yaml")["soxs-spat-solution"]["vis"]
+    vis = shipped_settings("soxs_default_settings.yaml")["soxs-spat-solution"]["vis"]
 
     # ASSERT
     assert "wavelength-ramps" not in vis
@@ -38,7 +34,7 @@ def test_the_soxs_vis_spatial_solution_ships_no_ramps() -> None:
 @pytest.mark.parametrize("recipe", ["soxs-disp-solution", "soxs-spat-solution"])
 def test_the_x_shooter_default_settings_ship_no_ramps(recipe: str) -> None:
     # ARRANGE
-    settings = _settings("xsh_default_settings.yaml")[recipe]
+    settings = shipped_settings("xsh_default_settings.yaml")[recipe]
     blocks = [settings, *(settings[arm] for arm in ("uvb", "vis", "nir") if arm in settings)]
 
     # ACT
@@ -50,8 +46,8 @@ def test_the_x_shooter_default_settings_ship_no_ramps(recipe: str) -> None:
 
 def test_an_older_workspace_settings_file_gets_the_ramps_from_the_migration() -> None:
     # ARRANGE
-    defaults = _settings("soxs_default_settings.yaml")
-    olderSettings = _settings("soxs_default_settings.yaml")
+    defaults = shipped_settings("soxs_default_settings.yaml")
+    olderSettings = shipped_settings("soxs_default_settings.yaml")
     del olderSettings["soxs-spat-solution"]["nir"]["wavelength-ramps"]
 
     # ACT
@@ -65,8 +61,8 @@ def test_an_older_workspace_settings_file_gets_the_ramps_from_the_migration() ->
 
 def test_a_user_who_switched_the_ramps_off_keeps_them_off_after_the_migration() -> None:
     # ARRANGE
-    defaults = _settings("soxs_default_settings.yaml")
-    userSettings = _settings("soxs_default_settings.yaml")
+    defaults = shipped_settings("soxs_default_settings.yaml")
+    userSettings = shipped_settings("soxs_default_settings.yaml")
     userSettings["soxs-spat-solution"]["nir"]["wavelength-ramps"] = {"apply": False}
 
     # ACT
@@ -80,8 +76,8 @@ def test_a_user_who_switched_the_ramps_off_keeps_them_off_after_the_migration() 
 
 def test_the_migration_cannot_switch_the_ramps_back_on_when_the_user_removed_an_order_too() -> None:
     # ARRANGE
-    defaults = _settings("soxs_default_settings.yaml")
-    userSettings = _settings("soxs_default_settings.yaml")
+    defaults = shipped_settings("soxs_default_settings.yaml")
+    userSettings = shipped_settings("soxs_default_settings.yaml")
     userSettings["soxs-spat-solution"]["nir"]["wavelength-ramps"] = {
         "apply": False,
         "orders": {13: {"joint-nm": 1549.097, "slope-angstrom-per-nm": 0.040}},
