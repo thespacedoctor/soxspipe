@@ -76,10 +76,9 @@ def _instrument_key(instrument: str) -> str:
 
 def _load_registry() -> dict[str, Any]:
     """Return the packaged registry of superseded defaults and removed settings."""
-    import yaml
+    from soxspipe.commonutils.yaml_loader import load_packaged_yaml
 
-    with open(REGISTRY_PATH, encoding="utf-8") as stream:
-        return yaml.safe_load(stream)
+    return load_packaged_yaml(REGISTRY_PATH)
 
 
 def superseded_defaults(instrument: str) -> tuple[superseded_default, ...]:
@@ -378,17 +377,16 @@ def migrate_session_settings(yamlPath: str | os.PathLike[str], instrument: str, 
     migrate_session_settings("sessions/base/soxspipe.yaml", "soxs", log)
     ```
     """
-    import yaml
+    from soxspipe.commonutils.yaml_loader import load_packaged_yaml, load_yaml_file
 
     key = _instrument_key(instrument)
     # RESOLVE THE PATH, SO THE REWRITE REPLACES THE TARGET OF A SYMLINK AND NOT THE LINK
     resolvedPath = Path(yamlPath).resolve()
-    with open(resolvedPath, encoding="utf-8") as stream:
-        settings = yaml.safe_load(stream)
+    # THE SESSION YAML IS A USER FILE THAT THIS CALL REWRITES, SO IT IS NEVER CACHED
+    settings = load_yaml_file(resolvedPath)
     if not isinstance(settings, dict):
         raise ValueError(f"`{resolvedPath}` is not a mapping of settings")
-    with open(PACKAGE_DIR / f"{key}_default_settings.yaml", encoding="utf-8") as stream:
-        defaults = yaml.safe_load(stream)
+    defaults = load_packaged_yaml(PACKAGE_DIR / f"{key}_default_settings.yaml")
 
     result = apply_migration(settings, defaults, superseded_defaults(key), removed_settings(key))
     if result.changes:

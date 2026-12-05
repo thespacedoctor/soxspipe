@@ -563,12 +563,11 @@ def resolve_response_settings(recipeSettings: Any, arm: str, instrument: str) ->
     """
     from pathlib import Path
 
-    import yaml
+    from soxspipe.commonutils.yaml_loader import load_packaged_yaml
 
     packageDir = Path(__file__).resolve().parent.parent
     defaultsPath = packageDir / f"{instrument.lower()}_default_settings.yaml"
-    with open(defaultsPath) as stream:
-        defaults = yaml.safe_load(stream)["soxs-response"].get(arm.lower(), {})
+    defaults = load_packaged_yaml(defaultsPath)["soxs-response"].get(arm.lower(), {})
 
     workspace = dict((recipeSettings or {}).get(arm.lower(), {}))
     workspace.pop("poly_order", None)
