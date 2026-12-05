@@ -11,6 +11,7 @@ import soxspipe
 from soxspipe.commonutils.join_settings import read_join_settings
 from soxspipe.commonutils.log_wavelength_grid import covered_bin_range, grid_step_kms
 from soxspipe.commonutils.settings_migration import apply_migration, superseded_defaults
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -20,7 +21,7 @@ BIN_MARGIN = 5
 
 
 def _shipped(fileName: str = "soxs_default_settings.yaml") -> dict:
-    return yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+    return shipped_settings(fileName)
 
 
 def test_the_shipped_soxs_defaults_give_the_cut_the_windows_and_the_limits_of_the_spec() -> None:

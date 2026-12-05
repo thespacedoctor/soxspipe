@@ -5,9 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
 
 import soxspipe
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -22,7 +22,7 @@ CASES = [
 @pytest.mark.parametrize(("fileName", "recipe"), CASES)
 def test_each_nod_block_reduces_in_nod_mode_by_default(fileName: str, recipe: str) -> None:
     # ACT
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+    settings = shipped_settings(fileName)
 
     # ASSERT
     assert settings[recipe]["reduce-as-stare"] is False
@@ -51,7 +51,7 @@ def test_each_reduce_as_stare_key_has_an_uppercase_comment_above_it(fileName: st
 
 def test_the_xshooter_defaults_gain_no_standard_nod_block() -> None:
     # ACT
-    settings = yaml.safe_load((PACKAGE_DIR / "xsh_default_settings.yaml").read_text())
+    settings = shipped_settings("xsh_default_settings.yaml")
 
     # ASSERT
     assert "soxs-nod-std" not in settings

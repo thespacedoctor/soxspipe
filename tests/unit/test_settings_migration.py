@@ -12,7 +12,6 @@ from typing import Any
 import pytest
 import yaml
 
-import soxspipe
 from soxspipe.commonutils.settings_migration import (
     apply_migration,
     migrate_session_settings,
@@ -21,10 +20,10 @@ from soxspipe.commonutils.settings_migration import (
 )
 from soxspipe.commonutils.settings_migration import removed_setting as removal
 from soxspipe.commonutils.settings_migration import superseded_default as entry
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
 SPECTRAL_DEG_PATH = "soxs-spat-solution/nir/order-deg"
 JOIN_SCALE_WINDOWS_PATH = "soxs-join/scale-windows-nm"
 OWN_CORRECTION_PATHS = [
@@ -53,7 +52,7 @@ SLIT_END_MARGIN_DEFAULTS = {
 
 
 def _shipped_defaults(instrument: str) -> dict[str, Any]:
-    return yaml.safe_load((PACKAGE_DIR / f"{instrument}_default_settings.yaml").read_text())
+    return shipped_settings(f"{instrument}_default_settings.yaml")
 
 
 def _key(node: dict[Any, Any], part: str) -> Any:

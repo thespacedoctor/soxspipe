@@ -7,20 +7,17 @@ test: with the setting on, the sky model follows that tilt and the residual has 
 
 from __future__ import annotations
 
-import copy
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.interpolate
-import yaml
 
-import soxspipe
 from soxspipe.commonutils.detector_lookup import detector_lookup
 from soxspipe.commonutils.flat_slit_gradient import load_gradient_scales
 from soxspipe.commonutils.subtract_sky import subtract_sky
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -40,14 +37,11 @@ READ_NOISE = 8.6
 FLAT_TILT = 0.10
 SETTING_KEY = "flat-slit-gradient"
 
-DEFAULT_SETTINGS = Path(soxspipe.__file__).parent / "soxs_default_settings.yaml"
-
 
 def _sky_settings(**overrides: Any) -> dict[str, Any]:
     """The shipped SOXS NIR stare sky-subtraction settings, with the QC plot turned off."""
-    with DEFAULT_SETTINGS.open() as stream:
-        settings = yaml.safe_load(stream)
-    skySettings = copy.deepcopy(settings["soxs-stare"]["nir"]["sky-subtraction"])
+    settings = shipped_settings("soxs_default_settings.yaml")
+    skySettings = settings["soxs-stare"]["nir"]["sky-subtraction"]
     skySettings["sky_model_qc_plot"] = False
     skySettings.pop(SETTING_KEY, None)
     skySettings.update(overrides)

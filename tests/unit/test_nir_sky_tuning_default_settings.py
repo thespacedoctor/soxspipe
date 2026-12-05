@@ -9,6 +9,7 @@ import yaml
 
 import soxspipe
 from soxspipe.commonutils.nir_sky_refit import DEFAULT_SETTINGS, read_sky_tuning_settings, sky_tuning_settings
+from tests.factories.shipped_settings import SHIPPED_DEFAULTS_FILES, shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -18,6 +19,9 @@ EXTRACTION_RECIPES = ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std"
 
 
 def _settings(fileName: str) -> dict:
+    """The shipped defaults come from the cached loader. The tracked test settings file is parsed directly."""
+    if fileName in SHIPPED_DEFAULTS_FILES:
+        return shipped_settings(fileName)
     return yaml.safe_load((PACKAGE_DIR / fileName).read_text())
 
 

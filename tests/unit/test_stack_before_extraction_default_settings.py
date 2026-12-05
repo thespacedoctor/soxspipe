@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 import soxspipe
+from tests.factories.shipped_settings import SHIPPED_DEFAULTS_FILES, shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -27,22 +28,17 @@ CASES = [
 ]
 
 
+def _settings(fileName: str) -> dict:
+    """The shipped defaults come from the cached loader. The two tracked test settings files are parsed directly."""
+    if fileName in SHIPPED_DEFAULTS_FILES:
+        return shipped_settings(fileName)
+    return yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+
+
 @pytest.mark.parametrize(("fileName", "recipe"), CASES)
 def test_each_nod_and_offset_block_stacks_before_extraction_by_default(fileName, recipe):
-    # ARRANGE
-    settingsText = (PACKAGE_DIR / fileName).read_text()
-
     # ACT
-    settings = yaml.safe_load(settingsText)
-
-    # ASSERT
-    assert settings[recipe]["stack_before_extraction"] is True
-
-
-@pytest.mark.parametrize(("fileName", "recipe"), CASES)
-def test_each_stare_block_stacks_before_extraction(fileName, recipe):
-    # ACT
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+    settings = _settings(fileName)
 
     # ASSERT
     assert settings[recipe]["stack_before_extraction"] is True

@@ -2,22 +2,17 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-import yaml
 
-import soxspipe
 from soxspipe.commonutils.settings_migration import apply_migration, superseded_defaults
 from soxspipe.commonutils.wavelength_ramp import order_end_ramp, read_ramp_settings
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
-
 
 def _settings(fileName: str) -> dict:
-    return yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+    return shipped_settings(fileName)
 
 
 def test_the_soxs_nir_spatial_solution_ships_the_refitted_ramps() -> None:

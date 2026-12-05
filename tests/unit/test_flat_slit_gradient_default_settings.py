@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-import yaml
 
-import soxspipe
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
 KEY = "flat-slit-gradient"
 CASES = [
     ("soxs_default_settings.yaml", "soxs-stare", "nir", True),
@@ -28,7 +24,7 @@ NOD_AND_OFFSET_RECIPES = ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offse
 
 @pytest.mark.parametrize(("fileName", "recipe", "arm", "isOn"), CASES)
 def test_each_stare_arm_sets_the_flat_slit_gradient_explicitly(fileName, recipe, arm, isOn):
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+    settings = shipped_settings(fileName)
 
     value = settings[recipe][arm]["sky-subtraction"][KEY]
 
@@ -36,7 +32,7 @@ def test_each_stare_arm_sets_the_flat_slit_gradient_explicitly(fileName, recipe,
 
 
 def test_no_nod_or_offset_block_carries_the_key():
-    settings = yaml.safe_load((PACKAGE_DIR / "soxs_default_settings.yaml").read_text())
+    settings = shipped_settings("soxs_default_settings.yaml")
 
     for recipe in NOD_AND_OFFSET_RECIPES:
         for armSettings in settings[recipe].values():

@@ -7,14 +7,12 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-import yaml
 
-import soxspipe
+from tests.factories.shipped_settings import shipped_settings
 from tests.unit._horne_vis_scene import build_extractor, night_header, qc_by_name
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
 SETTING = "tune-wavelength-to-skylines"
 FLEXURE_SETTING = "apply-flexure-model"
 TUNING_QC = "SKY TUNING"
@@ -99,7 +97,7 @@ def test_a_value_that_is_not_true_or_false_is_rejected(log: object, tmp_path: Pa
 def _extraction_blocks() -> list[tuple[str, str]]:
     blocks = []
     for fileName in DEFAULT_SETTINGS_FILES:
-        settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+        settings = shipped_settings(fileName)
         blocks.extend((fileName, name) for name in settings if name.startswith(EXTRACTION_RECIPE_PREFIXES))
     return blocks
 
@@ -124,7 +122,7 @@ def test_the_default_settings_files_have_every_extraction_recipe_block() -> None
 @pytest.mark.parametrize(("fileName", "recipe"), _extraction_blocks())
 def test_each_extraction_recipe_block_tunes_to_skylines_by_default(fileName: str, recipe: str) -> None:
     # ACT
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+    settings = shipped_settings(fileName)
 
     # ASSERT
     assert settings[recipe][SETTING] is True
@@ -133,7 +131,7 @@ def test_each_extraction_recipe_block_tunes_to_skylines_by_default(fileName: str
 @pytest.mark.parametrize(("fileName", "recipe"), _extraction_blocks())
 def test_only_the_soxs_recipe_blocks_apply_the_flexure_model_by_default(fileName: str, recipe: str) -> None:
     # ACT
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+    settings = shipped_settings(fileName)
 
     # ASSERT: X-SHOOTER HAS NO FLEXURE MODEL, SO ITS BLOCKS CARRY NO KEY
     if fileName.startswith("soxs"):
