@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import subprocess
+import sys
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -10,6 +14,8 @@ import pytest
 from tests.factories import raw_group_table, workspace_organiser
 
 pytestmark = pytest.mark.unit
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_group_raw_frames_preserves_members_and_uses_earliest_timestamp(tmp_path, log) -> None:
@@ -70,6 +76,45 @@ def test_group_raw_frames_can_omit_member_paths_and_start_timestamp(tmp_path, lo
     assert grouped.to_dict(orient="records") == [
         {"eso seq arm": "VIS", "mjd-obs": pytest.approx(60311.15), "counts": 2}
     ]
+
+
+GROUPING_IMPORT_PROBE = """
+import sys
+
+import pandas as pd
+
+from soxspipe.commonutils.data_organiser import data_organiser
+
+organiser = object.__new__(data_organiser)
+organiser.filterKeywordsExtras = ["mjd-obs"]
+rawFrames = pd.DataFrame(
+    {
+        "eso seq arm": ["VIS", "VIS"],
+        "file": ["bias-1.fits", "bias-2.fits"],
+        "filepath": ["one", "two"],
+        "date-obs": ["2024-01-02T03:04:05", "2024-01-02T03:05:05"],
+        "mjd-obs": [60311.1, 60311.2],
+    }
+)
+organiser._group_raw_frames(rawFrames, ["eso seq arm"])
+heavy = [name for name in ("matplotlib.pyplot", "pandas.io.formats.style") if name in sys.modules]
+print(",".join(heavy))
+"""
+
+
+def test_group_raw_frames_does_not_import_pyplot_or_the_pandas_styler() -> None:
+    """Group frames in a fresh interpreter, so no other test's imports hide a pyplot import."""
+    # PUT THE CHECKOUT UNDER TEST FIRST, SO AN EDITABLE INSTALL OF ANOTHER CHECKOUT CANNOT BE IMPORTED INSTEAD
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", GROUPING_IMPORT_PROBE],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout.strip() == ""
 
 
 def test_predict_product_frames_builds_stable_reduced_fits_path(tmp_path, log) -> None:

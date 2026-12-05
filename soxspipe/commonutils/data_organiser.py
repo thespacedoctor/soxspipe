@@ -4511,7 +4511,6 @@ class data_organiser:
 
         # Group and aggregate
         rawGroups = rawFrames.groupby(filterKeywordsRaw).agg(agg_dict).rename(columns={"file": "counts"}).reset_index()
-        rawGroups.style.hide(axis="index")
 
         # Normalise timestamps to compact YYYYMMDDTHHMMSS format for SOF naming.
         if addFilepaths:
