@@ -28,9 +28,16 @@ def _kw(log: Any) -> Any:
     return keyword_lookup(log=log, settings={"instrument": "soxs"}).get
 
 
-@pytest.fixture(name="joined")
-def _joined() -> Any:
+@pytest.fixture(name="sharedJoined", scope="module")
+def _shared_joined() -> Any:
+    """The real join takes about 0.05 s, so build it once per module (once per xdist worker)."""
     return joined_pair()
+
+
+@pytest.fixture(name="joined")
+def _joined(sharedJoined: Any) -> Any:
+    # THE DATACLASS IS FROZEN BUT ITS TABLE IS A MUTABLE DATA FRAME, SO EVERY TEST GETS ITS OWN COPY OF THE TABLE
+    return replace(sharedJoined, table=sharedJoined.table.copy())
 
 
 def _build(kw: Any, joined: Any, visOverrides: dict | None = None, nirOverrides: dict | None = None) -> Any:

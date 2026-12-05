@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 from astropy.io import fits
+from matplotlib.figure import Figure
+from matplotlib.text import Text
 
 from soxspipe.commonutils.join_inputs import load_arm, sof_entry
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
@@ -44,6 +46,26 @@ DETECTORS = {
     "VIS": {"log-wavelength-step-kms": VIS_STEP_KMS},
     "NIR": {"log-wavelength-step-kms": NIR_STEP_KMS},
 }
+
+
+PREVIEW_PLACEHOLDER = b"\x89PNG placeholder"
+
+
+@pytest.fixture(autouse=True)
+def _placeholder_preview(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lay the preview figure out but write placeholder bytes in place of the rendered PNG.
+
+    These tests need the preview file to exist and to have an MD5, not its pixels. The placeholder carries every
+    text of the figure, so two previews of different products (for example a different OBJECT in the title) still
+    differ byte for byte. The real PNG render is pinned in `tests/unit/test_phase3_preview.py`.
+    """
+
+    def _draw_and_write_placeholder(self: Figure, fname: object, *args: object, **kwargs: object) -> None:
+        self.draw_without_rendering()
+        texts = "\n".join(text.get_text() for text in self.findobj(Text))
+        Path(fname).write_bytes(PREVIEW_PLACEHOLDER + texts.encode())
+
+    monkeypatch.setattr(Figure, "savefig", _draw_and_write_placeholder)
 
 
 @pytest.fixture(name="kw")

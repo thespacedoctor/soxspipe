@@ -412,17 +412,21 @@ def _build_real_nir_response(tmp_path: Path, log: object, monkeypatch: pytest.Mo
     )
 
 
-def test_get_builds_empty_qc_and_product_tables_when_none_are_passed(
+def test_get_on_a_real_nir_response_writes_its_products_with_one_frame_exposure_time(
     tmp_path: Path,
     log: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Constructing without qcTable and productsTable still yields QC rows and product rows from get()."""
-    # ARRANGE
-    import soxspipe.commonutils.phase3 as phase3
+    """One real NIR `get()` run, built without qcTable and productsTable, pins three contracts.
 
-    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **_: None)
+    - QC rows and product rows still come back, with the columns of the standard tables.
+    - The real efficiency write carries the air-wavelength UCD on its WAVE column (DY-2256).
+    - RESP and EFFICIENCY values are per frame, so their EXPTIME is one frame's, not the summed stack (DY-2356).
+    """
+    # ARRANGE: THE MERGED SPECTRUM HEADER CARRIES THE SUM OF 4 FRAMES OF 10 s
     response = _build_real_nir_response(tmp_path, log, monkeypatch)
+    response.header["EXPTIME"] = 40.0
+    response.header["TEXPTIME"] = 40.0
 
     # ACT
     qc, products, recipeError = response.get()
@@ -433,25 +437,15 @@ def test_get_builds_empty_qc_and_product_tables_when_none_are_passed(
     assert {"RESPONSE_FUNC", "RESPONSE_QC_PLOT", "EFFICIENCY"} <= set(products["product_label"])
     assert list(qc.columns) == list(qc_table().columns)
     assert list(products.columns) == list(product_table().columns)
-
-
-def test_get_writes_an_efficiency_table_whose_wavelength_is_marked_as_air(
-    tmp_path: Path,
-    log: object,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The real efficiency write carries the air-wavelength UCD on its WAVE column (DY-2256)."""
-    # ARRANGE
-    response = _build_real_nir_response(tmp_path, log, monkeypatch)
-
-    # ACT
-    response.get()
-
-    # ASSERT
     with fits.open(tmp_path / "products" / "SYNTHETIC_EFFICIENCY.fits") as hdus:
-        header = hdus[1].header
-        assert header["TTYPE1"] == "WAVE"
-        assert header["TUCD1"] == "em.wl;obs.atmos"
+        assert hdus[0].header["EXPTIME"] == pytest.approx(10.0)
+        assert hdus[1].header["TTYPE1"] == "WAVE"
+        assert hdus[1].header["TUCD1"] == "em.wl;obs.atmos"
+    respPath = products.loc[products["product_label"] == "RESPONSE_FUNC", "file_path"].iloc[0]
+    with fits.open(respPath) as hdul:
+        assert hdul[0].header["EXPTIME"] == pytest.approx(10.0)
+        assert hdul[0].header["TEXPTIME"] == pytest.approx(40.0)
+    assert response.header["EXPTIME"] == pytest.approx(40.0)
 
 
 def test_plot_response_curve_closes_only_its_own_figure(tmp_path: Path, log: object) -> None:
@@ -487,34 +481,6 @@ def test_plot_response_curve_closes_only_its_own_figure(tmp_path: Path, log: obj
     # ASSERT
     assert plt.get_fignums() == [callerFigure.number]
     plt.close(callerFigure)
-
-
-def test_resp_and_efficiency_carry_the_exposure_time_of_one_frame(
-    tmp_path: Path,
-    log: object,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """RESP and EFFICIENCY values are per frame, so their EXPTIME is one frame's, not the summed stack (DY-2356)."""
-    # ARRANGE: THE MERGED SPECTRUM HEADER CARRIES THE SUM OF 4 FRAMES OF 10 s
-    import soxspipe.commonutils.phase3 as phase3
-
-    written: dict[str, fits.Header] = {}
-    monkeypatch.setattr(phase3, "write_fits_table_to_disk", lambda **kwargs: written.update(header=kwargs["header"]))
-    response = _build_real_nir_response(tmp_path, log, monkeypatch)
-    response.header["EXPTIME"] = 40.0
-    response.header["TEXPTIME"] = 40.0
-
-    # ACT
-    _, products, recipeError = response.get()
-
-    # ASSERT
-    assert recipeError is False
-    respPath = products.loc[products["product_label"] == "RESPONSE_FUNC", "file_path"].iloc[0]
-    with fits.open(respPath) as hdul:
-        assert hdul[0].header["EXPTIME"] == pytest.approx(10.0)
-        assert hdul[0].header["TEXPTIME"] == pytest.approx(40.0)
-    assert written["header"]["EXPTIME"] == pytest.approx(10.0)
-    assert response.header["EXPTIME"] == pytest.approx(40.0)
 
 
 def test_get_raises_no_divide_warning_for_a_sample_with_zero_extracted_flux(log: object) -> None:

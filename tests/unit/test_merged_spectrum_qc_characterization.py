@@ -32,10 +32,17 @@ from soxspipe.commonutils.merged_spectrum_qc_overlays import (
     SPECTRUM_COLOUR_UNCALIBRATED,
     savgol_smooth,
 )
-from tests.unit._plot_spies import probe_on_savefig, spy_figures
+from tests.unit._plot_spies import draw_instead_of_saving, probe_on_savefig, spy_figures
 from tests.unit._qc_plot_builders import call_plot_merged_spectrum_qc, stub_merged_skylines, synthetic_merged_orders
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _no_pdf_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test here reads the QC PDF, so lay the figure out without writing it. The real PDF write is pinned in
+    `tests/unit/test_toolkit_characterization.py`."""
+    draw_instead_of_saving(monkeypatch)
 
 
 def _expected_flux_ylims(flux: np.ndarray) -> tuple[tuple[float, float], tuple[float, float]]:
@@ -424,7 +431,10 @@ def test_plot_merged_spectrum_qc_filename_suffix_reflects_nodding_sequence(
 def test_plot_merged_spectrum_qc_prints_extraction_notes_under_the_figure(
     tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch, fluxCalibrated: bool
 ) -> None:
-    probes = probe_on_savefig(monkeypatch, lambda figure: [text.get_text() for text in figure.texts])
+    """The notes are printed under the figure, and they take no axes row: an uncalibrated plot keeps its four axes."""
+    probes = probe_on_savefig(
+        monkeypatch, lambda figure: ([text.get_text() for text in figure.texts], len(figure.axes))
+    )
     stub_merged_skylines(monkeypatch)
     merged = synthetic_merged_orders()
     notes = ["[A1] WARNING: Order skipped: 12", "[B1] ERROR: spill"]
@@ -433,20 +443,7 @@ def test_plot_merged_spectrum_qc_prints_extraction_notes_under_the_figure(
         monkeypatch, tmp_path, log, merged, fluxCalibrated=fluxCalibrated, extractionNotes=notes
     )
 
-    assert probes == [notes]
-
-
-def test_plot_merged_spectrum_qc_with_notes_keeps_the_four_axes(
-    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    figures = spy_figures(monkeypatch)
-    stub_merged_skylines(monkeypatch)
-
-    call_plot_merged_spectrum_qc(
-        monkeypatch, tmp_path, log, synthetic_merged_orders(), extractionNotes=["WARNING: note"]
-    )
-
-    assert len(figures[-1].axes) == 4
+    assert probes == [(notes, 3 if fluxCalibrated else 4)]
 
 
 @pytest.mark.parametrize("notes", [None, []])
