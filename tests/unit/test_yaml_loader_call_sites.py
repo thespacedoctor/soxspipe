@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -26,13 +27,7 @@ pytestmark = pytest.mark.unit
 
 PACKAGE_DIR = Path(soxspipe.__file__).resolve().parent
 YAML_LOAD_NAMES = {"safe_load", "load", "full_load", "unsafe_load"}
-
-
-@pytest.fixture
-def fresh_cache():
-    yaml_loader.clear_packaged_yaml_cache()
-    yield
-    yaml_loader.clear_packaged_yaml_cache()
+YAML_LOADER_CLASSES = {"Loader", "SafeLoader", "CSafeLoader", "FullLoader", "UnsafeLoader", "CLoader"}
 
 
 def _cache_misses() -> int:
@@ -153,29 +148,70 @@ def test_host_lines_report_a_malformed_file_on_every_call(monkeypatch, tmp_path:
             host_line_mask.load_host_lines()
 
 
-def _yaml_load_calls(source: str) -> list[int]:
-    """Return the line numbers of the calls to a PyYAML load function in a module."""
-    return [
-        node.lineno
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr in YAML_LOAD_NAMES
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "yaml"
-    ]
+def _yaml_loader_misuse(source: str) -> list[int]:
+    """Return the line numbers where a module calls or imports a PyYAML load function or loader class."""
+    with warnings.catch_warnings():
+        # A PACKAGE DOCSTRING WITH AN INVALID ESCAPE SEQUENCE WARNS WHEN PARSED
+        warnings.simplefilter("ignore", SyntaxWarning)
+        tree = ast.parse(source)
+    yamlNames = {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name == "yaml"
+    }
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "yaml":
+            lines.extend(node.lineno for alias in node.names if alias.name in YAML_LOAD_NAMES | YAML_LOADER_CLASSES)
+        elif (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in yamlNames
+            and node.attr in YAML_LOAD_NAMES | YAML_LOADER_CLASSES
+        ):
+            lines.append(node.lineno)
+    return lines
 
 
-def test_the_ast_guard_finds_a_yaml_load_call() -> None:
-    assert _yaml_load_calls("import yaml\nx = yaml.safe_load(stream)\n") == [2]
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import yaml\nx = yaml.safe_load(stream)\n",
+        "import yaml\nx = yaml.load(stream, Loader=yaml.Loader)\n",
+        "import yaml\nx = yaml.unsafe_load(stream)\n",
+        "import yaml as y\nx = y.full_load(stream)\n",
+        "from yaml import safe_load\nx = safe_load(stream)\n",
+        "from yaml import load as read\nx = read(stream)\n",
+        "from yaml import CSafeLoader\n",
+        "from yaml import SafeLoader as Loader\n",
+        "import yaml\nLoader = yaml.CSafeLoader\n",
+    ],
+)
+def test_the_ast_guard_finds_each_way_to_reach_a_yaml_loader(source: str) -> None:
+    assert _yaml_loader_misuse(source) != []
 
 
-def test_no_module_outside_the_loader_calls_a_yaml_load_function() -> None:
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import yaml\nx = yaml.safe_dump(data)\n",
+        "import yaml\ntry:\n    pass\nexcept yaml.YAMLError:\n    pass\n",
+        "from yaml import YAMLError\n",
+        "x = other.safe_load(stream)\n",
+    ],
+)
+def test_the_ast_guard_ignores_code_that_loads_nothing(source: str) -> None:
+    assert _yaml_loader_misuse(source) == []
+
+
+def test_no_module_outside_the_loader_reaches_a_yaml_load_function() -> None:
     offenders = {
         f"{path.relative_to(PACKAGE_DIR)}:{lineNumber}"
         for path in PACKAGE_DIR.rglob("*.py")
         if path.name != "yaml_loader.py"
-        for lineNumber in _yaml_load_calls(path.read_text(encoding="utf-8"))
+        for lineNumber in _yaml_loader_misuse(path.read_text(encoding="utf-8"))
     }
 
     assert offenders == set()

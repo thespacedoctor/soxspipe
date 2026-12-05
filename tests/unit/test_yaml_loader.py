@@ -18,13 +18,6 @@ PACKAGE_DIR = Path(soxspipe.__file__).resolve().parent
 SHIPPED_YAML_FILES = sorted(PACKAGE_DIR.rglob("*.yaml"))
 
 
-@pytest.fixture
-def fresh_cache():
-    yaml_loader.clear_packaged_yaml_cache()
-    yield
-    yaml_loader.clear_packaged_yaml_cache()
-
-
 def _write(path: Path, text: str) -> Path:
     path.write_text(text, encoding="utf-8")
     return path
