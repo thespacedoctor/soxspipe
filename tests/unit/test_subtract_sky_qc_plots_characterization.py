@@ -68,10 +68,14 @@ def _assert_every_panel_follows_the_order(figure: Any, strip: pd.DataFrame) -> N
 
 
 @pytest.mark.parametrize("dispersionAxis", ["x", "y"])
-def test_every_sky_qc_panel_places_its_pixels_on_the_true_detector_rows_and_columns(
+def test_every_sky_qc_panel_places_its_pixels_on_the_true_detector_rows_and_columns_without_resampling(
     log: Any, tmp_path: Path, figures: list, capsys: pytest.CaptureFixture[str], dispersionAxis: str
 ) -> None:
-    """An order in columns 0-3 fills columns 0-3 of every panel, whichever way the arm disperses."""
+    """An order in columns 0-3 fills columns 0-3 of every panel, whichever way the arm disperses.
+
+    Every panel and flag overlay is embedded at native resolution, so vector markers line up with pixels when zoomed.
+    The same render once had a test of its own for that (DY-2637).
+    """
     outputPath = tmp_path / f"{dispersionAxis}_dispersion_plots"
     outputPath.mkdir()
     subtractor = strip_subtractor(log, outputPath, dispersionAxis=dispersionAxis, rotate=False)
@@ -85,6 +89,9 @@ def test_every_sky_qc_panel_places_its_pixels_on_the_true_detector_rows_and_colu
     [figure] = figures
     assert len(figure.axes) == 9
     _assert_every_panel_follows_the_order(figure, strip)
+    interpolations = image_interpolations(figure)
+    assert len(interpolations) == 9
+    assert set(interpolations) == {"none"}
 
 
 def test_a_y_dispersion_order_on_a_non_square_frame_renders_its_panels(log: Any, tmp_path: Path, figures: list) -> None:
@@ -337,22 +344,6 @@ def test_image_comparison_order_mask_covers_the_true_detector_pixels_of_the_orde
     subtractor.plot_image_comparison(frame, frame.copy(), frame.copy())
 
     assert _positions(~np.isnan(objectPanelValues[0])) == {(1, 7), (4, 6)}
-
-
-def test_sky_sampling_images_and_mask_overlays_are_embedded_without_resampling(
-    log: Any, tmp_path: Path, figures: list
-) -> None:
-    """Embed every panel and flag overlay at native resolution so vector markers line up with pixels when zoomed."""
-    outputPath = tmp_path / "interpolation_plots"
-    outputPath.mkdir()
-    subtractor = strip_subtractor(log, outputPath, dispersionAxis="x", rotate=False)
-
-    subtractor.plot_sky_sampling(order=11, imageMapOrderDF=order_strip(), knotLocations=np.array([502.0, 508.0]))
-
-    [figure] = figures
-    interpolations = image_interpolations(figure)
-    assert len(interpolations) == 9
-    assert set(interpolations) == {"none"}
 
 
 def test_image_comparison_images_are_embedded_without_resampling(

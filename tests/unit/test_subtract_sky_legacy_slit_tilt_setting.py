@@ -111,14 +111,14 @@ def _modelled(subtractor: subtract_sky, order: pd.DataFrame) -> pd.DataFrame:
     return fittedOrders[0].sort_index()
 
 
-@pytest.mark.parametrize("legacyValue", [True, False])
-def test_a_leftover_slit_tilt_refit_key_does_not_change_the_sky_fit(log: Any, legacyValue: bool) -> None:
-    # ARRANGE
+def test_a_leftover_slit_tilt_refit_key_does_not_change_the_sky_fit(log: Any) -> None:
+    # ARRANGE: ONE FIT WITHOUT THE KEY IS THE BASELINE FOR BOTH LEGACY VALUES (DY-2637)
     order = _twisted_order()
     withoutKey = _modelled(_bare_subtractor(log, _sky_settings()), order)
 
-    # ACT
-    withKey = _modelled(_bare_subtractor(log, _sky_settings(slit_tilt_refit=legacyValue)), order)
+    for legacyValue in (True, False):
+        # ACT
+        withKey = _modelled(_bare_subtractor(log, _sky_settings(slit_tilt_refit=legacyValue)), order)
 
-    # ASSERT
-    pd.testing.assert_frame_equal(withKey, withoutKey)
+        # ASSERT
+        pd.testing.assert_frame_equal(withKey, withoutKey, obj=f"slit_tilt_refit={legacyValue}")

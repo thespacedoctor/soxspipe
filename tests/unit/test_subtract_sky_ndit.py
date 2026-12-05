@@ -16,15 +16,6 @@ NDIT = 4
 NDIT_CARD = "ESO DET NDIT"
 
 
-@pytest.mark.parametrize("arm", ARMS)
-def test_the_subtractor_ndit_is_one_when_the_frame_has_no_ndit_card(log: Any, tmp_path: Path, arm: str) -> None:
-    # ACT
-    subtractor, _ = run_default_subtractor(log, arm, tmp_path)
-
-    # ASSERT
-    assert subtractor.ndit == 1
-
-
 def test_the_subtractor_reads_the_ndit_card_of_the_frame(log: Any, tmp_path: Path) -> None:
     # ACT
     subtractor, _ = run_default_subtractor(log, "NIR", tmp_path, {NDIT_CARD: NDIT})
@@ -34,15 +25,16 @@ def test_the_subtractor_reads_the_ndit_card_of_the_frame(log: Any, tmp_path: Pat
 
 
 @pytest.mark.parametrize("arm", ARMS)
-def test_the_products_of_an_ndit_1_frame_are_bit_identical_to_those_of_a_frame_without_the_card(
+def test_the_subtractor_ndit_is_one_without_the_card_and_an_ndit_1_frame_gives_bit_identical_products(
     log: Any, tmp_path: Path, arm: str
 ) -> None:
-    # ARRANGE
-    withoutCard = run_default_subtractor(log, arm, tmp_path / "none")[1]
+    # ARRANGE: THE RUN WITHOUT THE CARD ALSO CARRIES THE NDIT-IS-ONE CHECK (DY-2637)
+    withoutCardSubtractor, withoutCard = run_default_subtractor(log, arm, tmp_path / "none")
 
     # ACT
     withCard = run_default_subtractor(log, arm, tmp_path / "one", {NDIT_CARD: 1})[1]
 
     # ASSERT
+    assert withoutCardSubtractor.ndit == 1
     for name, values in withoutCard.items():
         np.testing.assert_array_equal(withCard[name], values, err_msg=name)

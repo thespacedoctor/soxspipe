@@ -148,11 +148,12 @@ def _object_flux_fraction_in_model(modelled: pd.DataFrame) -> float:
 
 
 @pytest.mark.parametrize("seed", [1279, 1, 2, 3])
-@pytest.mark.parametrize("isShippedGate", [False, True], ids=["open-gate", "shipped-gate"])
-def test_a_standard_star_puts_under_a_tenth_of_a_percent_of_its_flux_into_the_sky_model(
-    log: Any, seed: int, isShippedGate: bool
+def test_a_standard_star_puts_under_a_tenth_of_a_percent_of_its_flux_into_the_sky_model_at_the_shipped_gate(
+    log: Any, seed: int
 ) -> None:
-    minLeakSigma = _sky_settings()["object_wing_min_leak_sigma"] if isShippedGate else OPEN_GATE
+    # THE OPEN-GATE CHECK, ON THE SAME FIT, IS IN
+    # test_the_correction_takes_almost_no_more_than_a_standard_stars_wing_light_out_of_the_sky_model
+    minLeakSigma = _sky_settings()["object_wing_min_leak_sigma"]
     modelled = _modelled(
         _bare_subtractor(log, object_wing_min_leak_sigma=minLeakSigma),
         _order(STAR_ORDER, STANDARD_STAR_FLUX_PER_COLUMN, seed=seed),
@@ -169,6 +170,8 @@ def test_the_correction_takes_almost_no_more_than_a_standard_stars_wing_light_ou
 
     assert "object_wing_model" in modelled
     assert _object_flux_fraction_in_model(modelled) > -MAX_OVER_CORRECTION
+    # THE OPEN-GATE CASE OF THE TEST ABOVE: UNDER A TENTH OF A PERCENT OF THE STAR'S FLUX STAYS IN THE SKY MODEL
+    assert abs(_object_flux_fraction_in_model(modelled)) < MAX_OBJECT_FLUX_IN_MODEL
 
 
 def test_without_the_correction_a_bright_star_puts_more_than_a_tenth_of_a_percent_into_the_sky_model(
