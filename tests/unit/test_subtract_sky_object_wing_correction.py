@@ -151,7 +151,8 @@ def _object_flux_fraction_in_model(modelled: pd.DataFrame) -> float:
 def test_a_standard_star_puts_under_a_tenth_of_a_percent_of_its_flux_into_the_sky_model_at_the_shipped_gate(
     log: Any, seed: int
 ) -> None:
-    # THE SAME CHECK AT THE OPEN GATE IS MADE BY THE NEXT TEST, ON THE SAME FIT (DY-2637)
+    # THE OPEN-GATE CHECK, ON THE SAME FIT, IS IN
+    # test_the_correction_takes_almost_no_more_than_a_standard_stars_wing_light_out_of_the_sky_model
     minLeakSigma = _sky_settings()["object_wing_min_leak_sigma"]
     modelled = _modelled(
         _bare_subtractor(log, object_wing_min_leak_sigma=minLeakSigma),
