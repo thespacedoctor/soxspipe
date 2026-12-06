@@ -2,20 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-import yaml
 
-import soxspipe
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
-
 
 def _mflat_ranges(arm: str) -> dict[str, list[float]]:
-    settings = yaml.safe_load((PACKAGE_DIR / "soxs_default_settings.yaml").read_text())
+    settings = shipped_settings("soxs_default_settings.yaml")
     return settings["soxs-mflat"][arm]["qc-acceptable-ranges"]
 
 

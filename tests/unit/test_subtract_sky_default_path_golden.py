@@ -103,7 +103,6 @@ sky subtraction changed.
 
 from __future__ import annotations
 
-import copy
 import importlib
 from contextlib import ExitStack
 from pathlib import Path
@@ -113,14 +112,13 @@ from unittest import mock
 import numpy as np
 import pandas as pd
 import pytest
-import yaml
 from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 
-import soxspipe
 import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.subtract_sky import subtract_sky
 from tests.factories import instrument_header
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -154,15 +152,13 @@ OFF_ORDER_ERROR = 5.0
 ABSOLUTE_TOLERANCE = 1e-4
 RELATIVE_TOLERANCE = 1e-6
 
-DEFAULT_SETTINGS = Path(soxspipe.__file__).parent / "soxs_default_settings.yaml"
 subtractSkyModule = importlib.import_module("soxspipe.commonutils.subtract_sky")
 
 
 def _sky_settings(arm: str) -> dict[str, Any]:
     """The shipped SOXS stare sky-subtraction settings of the arm, with the QC plot turned off."""
-    with DEFAULT_SETTINGS.open() as stream:
-        settings = yaml.safe_load(stream)
-    skySettings = copy.deepcopy(settings["soxs-stare"][arm.lower()]["sky-subtraction"])
+    settings = shipped_settings("soxs_default_settings.yaml")
+    skySettings = settings["soxs-stare"][arm.lower()]["sky-subtraction"]
     skySettings["sky_model_qc_plot"] = False
     return skySettings
 

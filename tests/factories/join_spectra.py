@@ -2,27 +2,30 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import yaml
 
-import soxspipe
 from soxspipe.commonutils.join_settings import join_settings, read_join_settings
 from soxspipe.commonutils.log_wavelength_grid import grid_index, grid_wavelength
+from tests.factories.shipped_settings import PACKAGE_DIR, shipped_settings
 
 # THE STEPS OF THE UNBINNED SOXS ARM GRIDS (KM/S)
 VIS_STEP_KMS = 17.83
 NIR_STEP_KMS = 13.16
 
-SHIPPED_SETTINGS_PATH = Path(soxspipe.__file__).parent / "soxs_default_settings.yaml"
+SHIPPED_SETTINGS_PATH = PACKAGE_DIR / "soxs_default_settings.yaml"
 
 
+@functools.cache
 def shipped_join_settings() -> join_settings:
-    """Return the join settings that the shipped SOXS default settings give."""
-    return read_join_settings(yaml.safe_load(SHIPPED_SETTINGS_PATH.read_text()))
+    """Return the join settings that the shipped SOXS default settings give.
+
+    The result is a frozen dataclass of numbers and tuples, so every caller can share the one cached object.
+    """
+    return read_join_settings(shipped_settings("soxs_default_settings.yaml"))
 
 
 def calibrated_arm_spectrum(

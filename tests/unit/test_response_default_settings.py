@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-import yaml
 
-import soxspipe
 from soxspipe.commonutils.response_fit import resolve_response_settings
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
 REQUIRED_KEYS = {
     "bin_width_nm",
     "knot_spacing_nm",
@@ -48,7 +44,7 @@ CASES = [
 @pytest.mark.parametrize(("fileName", "arm"), CASES)
 def test_each_arm_carries_every_response_fit_key(fileName: str, arm: str) -> None:
     # ARRANGE
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+    settings = shipped_settings(fileName)
 
     # ACT
     armSettings = settings["soxs-response"][arm]
@@ -96,7 +92,7 @@ def test_a_missing_arm_block_resolves_to_the_packaged_defaults() -> None:
 @pytest.mark.parametrize("fileName", ["soxs_default_settings.yaml", "xsh_default_settings.yaml"])
 def test_the_smoothing_penalty_is_enabled_for_the_nir_arm_only(fileName: str) -> None:
     # ARRANGE
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())["soxs-response"]
+    settings = shipped_settings(fileName)["soxs-response"]
 
     # ACT
     penalty = {arm: block["smoothing_penalty"] for arm, block in settings.items()}
@@ -109,7 +105,7 @@ def test_the_smoothing_penalty_is_enabled_for_the_nir_arm_only(fileName: str) ->
 @pytest.mark.parametrize("fileName", ["soxs_default_settings.yaml", "xsh_default_settings.yaml"])
 def test_wing_growth_is_enabled_for_the_nir_arm_only(fileName: str) -> None:
     # ARRANGE
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())["soxs-response"]
+    settings = shipped_settings(fileName)["soxs-response"]
 
     # ACT
     wingReach = {arm: block["telluric_wing_max_nm"] for arm, block in settings.items()}
@@ -122,7 +118,7 @@ def test_wing_growth_is_enabled_for_the_nir_arm_only(fileName: str) -> None:
 @pytest.mark.parametrize("fileName", ["soxs_default_settings.yaml", "xsh_default_settings.yaml"])
 def test_the_nir_telluric_regions_cover_the_925_to_980_nm_water_band(fileName: str) -> None:
     # ARRANGE
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())["soxs-response"]
+    settings = shipped_settings(fileName)["soxs-response"]
 
     # ACT
     regions = settings["nir"]["telluric_regions"]

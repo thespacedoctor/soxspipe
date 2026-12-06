@@ -7,11 +7,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-import yaml
 
-import soxspipe
 from soxspipe.commonutils.detect_continuum import detect_continuum
 from soxspipe.commonutils.faint_order_map import make_pixels_at
+from tests.factories.shipped_settings import shipped_settings
 from tests.unit._continuum_vis_scene import (
     VIS_ORDER_SAMPLES,
     VIS_START_NM,
@@ -24,7 +23,6 @@ from tests.unit._continuum_vis_scene import (
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
 FAINT_QC = "N ORDERS FAINT TRACE"
 BRIGHT_AMPLITUDES = {1.0: 100.0, 2.0: 100.0, 3.0: 100.0, 4.0: 100.0}
 FLANKS = {1.0: 30.0, 2.0: 0.8, 3.0: 30.0, 4.0: 30.0}
@@ -32,7 +30,7 @@ FAINT_U_AMPLITUDES = BRIGHT_AMPLITUDES | {2.0: 0.5}
 
 
 def _stare_block(isOn: bool) -> dict:
-    settings = yaml.safe_load((PACKAGE_DIR / "soxs_default_settings.yaml").read_text())
+    settings = shipped_settings("soxs_default_settings.yaml")
     return dict(settings["soxs-stare"]["vis"]["detect-continuum"]) | {"faint-order-trace": isOn}
 
 

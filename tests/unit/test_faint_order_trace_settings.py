@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-import yaml
 
-import soxspipe
 from soxspipe.commonutils.faint_order_trace import FAINT_TRACE_DEFAULTS, faint_trace_settings
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
 ON_RECIPES = ("soxs-stare", "soxs-nod", "soxs-offset")
 OFF_RECIPES = ("soxs-stare-std", "soxs-nod-std", "soxs-offset-std", "soxs-order-centres")
 
 
 def _shipped_block(recipe: str, arm: str) -> dict:
-    settings = yaml.safe_load((PACKAGE_DIR / "soxs_default_settings.yaml").read_text())
+    settings = shipped_settings("soxs_default_settings.yaml")
     return settings[recipe][arm]["detect-continuum"]
 
 

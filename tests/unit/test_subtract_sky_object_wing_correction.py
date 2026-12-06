@@ -7,7 +7,6 @@ the clipping flags of the fitted pixels. The last tests run ``subtract`` itself 
 
 from __future__ import annotations
 
-import copy
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,14 +15,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
-import yaml
 from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 
-import soxspipe
 import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.subtract_sky import subtract_sky
 from tests.factories import instrument_header
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -56,14 +54,11 @@ MAX_OVER_CORRECTION = 0.0002
 # THE CORRECTION ITSELF, AND THE GATE IS TESTED WITH THE WING MODEL (tests/unit/test_object_wing_model.py)
 OPEN_GATE = 0.0
 
-DEFAULT_SETTINGS = Path(soxspipe.__file__).parent / "soxs_default_settings.yaml"
-
 
 def _sky_settings(**overrides: Any) -> dict[str, Any]:
     """The shipped SOXS VIS stare-std sky-subtraction settings, with the QC plot turned off."""
-    with DEFAULT_SETTINGS.open() as stream:
-        settings = yaml.safe_load(stream)
-    skySettings = copy.deepcopy(settings["soxs-stare-std"]["vis"]["sky-subtraction"])
+    settings = shipped_settings("soxs_default_settings.yaml")
+    skySettings = settings["soxs-stare-std"]["vis"]["sky-subtraction"]
     skySettings["sky_model_qc_plot"] = False
     skySettings.update(overrides)
     return skySettings

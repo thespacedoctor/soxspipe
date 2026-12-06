@@ -2,23 +2,15 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-import yaml
 
-import soxspipe
 from soxspipe.commonutils.nir_sky_refit import DEFAULT_SETTINGS, read_sky_tuning_settings, sky_tuning_settings
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
 OWN_CORRECTION_ORDERS = [10, 11, 12]
 EXTRACTION_RECIPES = ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
-
-
-def _settings(fileName: str) -> dict:
-    return yaml.safe_load((PACKAGE_DIR / fileName).read_text())
 
 
 def _blocks(node) -> list:
@@ -34,7 +26,7 @@ def _blocks(node) -> list:
 @pytest.mark.parametrize("recipe", EXTRACTION_RECIPES)
 def test_every_soxs_nir_extraction_recipe_ships_the_default_sky_tuning_block(recipe):
     # ARRANGE
-    nirSettings = _settings("soxs_default_settings.yaml")[recipe]["nir"]
+    nirSettings = shipped_settings("soxs_default_settings.yaml")[recipe]["nir"]
 
     # ACT
     block = nirSettings["sky-tuning"]
@@ -47,7 +39,7 @@ def test_every_soxs_nir_extraction_recipe_ships_the_default_sky_tuning_block(rec
 @pytest.mark.parametrize("recipe", EXTRACTION_RECIPES)
 def test_every_soxs_nir_extraction_recipe_keeps_orders_10_to_12_on_their_own_pixel_correction(recipe):
     # ARRANGE
-    block = _settings("soxs_default_settings.yaml")[recipe]["nir"]["sky-tuning"]
+    block = shipped_settings("soxs_default_settings.yaml")[recipe]["nir"]["sky-tuning"]
 
     # ACT
     ownCorrectionOrders = block["own-correction-orders"]
@@ -69,7 +61,7 @@ def test_the_code_default_keeps_orders_10_to_12_on_their_own_pixel_correction():
 @pytest.mark.parametrize("recipe", EXTRACTION_RECIPES)
 def test_no_soxs_vis_arm_carries_a_sky_tuning_block(recipe):
     # ARRANGE
-    settings = _settings("soxs_default_settings.yaml")[recipe]
+    settings = shipped_settings("soxs_default_settings.yaml")[recipe]
 
     # ACT
     blocks = _blocks(settings["vis"])
@@ -80,7 +72,7 @@ def test_no_soxs_vis_arm_carries_a_sky_tuning_block(recipe):
 
 def test_the_soxs_default_settings_carry_exactly_one_block_per_extraction_recipe():
     # ACT
-    blocks = _blocks(_settings("soxs_default_settings.yaml"))
+    blocks = _blocks(shipped_settings("soxs_default_settings.yaml"))
 
     # ASSERT
     assert len(blocks) == len(EXTRACTION_RECIPES)
@@ -89,7 +81,7 @@ def test_the_soxs_default_settings_carry_exactly_one_block_per_extraction_recipe
 @pytest.mark.parametrize("fileName", ["xsh_default_settings.yaml", "test_settings_xsh.yaml"])
 def test_xshooter_settings_carry_no_sky_tuning_block(fileName):
     # ACT
-    blocks = _blocks(_settings(fileName))
+    blocks = _blocks(shipped_settings(fileName))
 
     # ASSERT
     assert blocks == []

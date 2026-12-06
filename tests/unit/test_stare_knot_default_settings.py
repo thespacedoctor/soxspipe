@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
-import yaml
 
-import soxspipe
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
-PACKAGE_DIR = Path(soxspipe.__file__).parent
 REMOVED_KEY = "starting_points_per_knot"
 MINIMUM_KEY = "min_points_per_knot"
 # (FILE, RECIPE, ARM, MINIMUM POINTS PER KNOT)
@@ -30,7 +26,7 @@ CASES = [
 def test_each_stare_arm_ships_its_minimum_knot_spacing_and_no_starting_grid(
     fileName: str, recipe: str, arm: str, minimum: int
 ) -> None:
-    settings = yaml.safe_load((PACKAGE_DIR / fileName).read_text())
+    settings = shipped_settings(fileName)
 
     skySettings = settings[recipe][arm]["sky-subtraction"]
 

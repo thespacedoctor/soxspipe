@@ -7,7 +7,6 @@ spline is fitted without the line pixels. The skyline catalogue is the one exter
 
 from __future__ import annotations
 
-import copy
 import math
 from pathlib import Path
 from typing import Any
@@ -15,12 +14,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
-import yaml
 
-import soxspipe
 import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.nod_host_contamination import host_feature
 from soxspipe.commonutils.subtract_sky import subtract_sky
+from tests.factories.shipped_settings import shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -42,14 +40,11 @@ MAX_MODEL_EXCESS = 4.0
 # AND MUST SIT AT LEAST THIS FAR ABOVE IT WHEN THE LINE IS IN THE FIT
 MIN_UNMASKED_EXCESS = 15.0
 
-DEFAULT_SETTINGS = Path(soxspipe.__file__).parent / "soxs_default_settings.yaml"
-
 
 def _sky_settings(**overrides: Any) -> dict[str, Any]:
     """The shipped SOXS VIS stare sky-subtraction settings, with the QC plot and the wing correction off."""
-    with DEFAULT_SETTINGS.open() as stream:
-        settings = yaml.safe_load(stream)
-    skySettings = copy.deepcopy(settings["soxs-stare"]["vis"]["sky-subtraction"])
+    settings = shipped_settings("soxs_default_settings.yaml")
+    skySettings = settings["soxs-stare"]["vis"]["sky-subtraction"]
     skySettings["sky_model_qc_plot"] = False
     skySettings["object_wing_correction"] = False
     skySettings.update(overrides)
@@ -343,8 +338,7 @@ def test_a_host_line_switch_that_is_not_true_or_false_raises(log: Any) -> None:
 
 
 def test_the_shipped_defaults_keep_the_mask_on_in_stare_and_stare_std_for_both_arms() -> None:
-    with DEFAULT_SETTINGS.open() as stream:
-        settings = yaml.safe_load(stream)
+    settings = shipped_settings("soxs_default_settings.yaml")
 
     for recipe in ("soxs-stare", "soxs-stare-std"):
         for arm in ("vis", "nir"):
