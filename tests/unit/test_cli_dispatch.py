@@ -1094,15 +1094,24 @@ def test_usage_accepts_no_stack_on_stare_nod_offset_and_reduce(argv: list[str]) 
 @pytest.mark.parametrize(
     "argv",
     [
+        # ONLY THE STACKING RECIPES TAKE `--no-stack`
         ["mbias", "frames", "--no-stack"],
         ["mdark", "frames", "--no-stack"],
         ["mflat", "frames", "--no-stack"],
         ["prep", "--no-stack"],
         ["list", "ob", "--no-stack"],
+        # ONLY THE NODDING COMMANDS TAKE `--stare`. THE REDUCER FOLLOWS THE SETTINGS KEY INSTEAD
+        ["stare", "frames", "--stare"],
+        ["stare_std", "frames", "--stare"],
+        ["offset", "frames", "--stare"],
+        ["reduce", "all", "--stare"],
+        ["reduce", "sof", "my.sof", "--stare"],
+        ["mbias", "frames", "--stare"],
+        ["prep", "--stare"],
     ],
 )
-def test_usage_rejects_no_stack_on_other_commands(argv: list[str]) -> None:
-    """Only the stacking recipes take `--no-stack`."""
+def test_usage_rejects_no_stack_or_stare_on_a_command_that_does_not_take_it(argv: list[str]) -> None:
+    """`--no-stack` and `--stare` are refused on every command that does not take them."""
     clUtils = import_module("soxspipe.cl_utils")
 
     with pytest.raises(SystemExit):
@@ -1232,26 +1241,6 @@ def test_usage_accepts_stare_on_nod_and_nod_std(argv: list[str]) -> None:
     parsed = clUtils.parse_command_line(argv)
 
     assert parsed["--stare"] is True
-
-
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["stare", "frames", "--stare"],
-        ["stare_std", "frames", "--stare"],
-        ["offset", "frames", "--stare"],
-        ["reduce", "all", "--stare"],
-        ["reduce", "sof", "my.sof", "--stare"],
-        ["mbias", "frames", "--stare"],
-        ["prep", "--stare"],
-    ],
-)
-def test_usage_rejects_stare_on_other_commands(argv: list[str]) -> None:
-    """Only the nodding commands take `--stare`. The reducer follows the settings key instead."""
-    clUtils = import_module("soxspipe.cl_utils")
-
-    with pytest.raises(SystemExit):
-        clUtils.parse_command_line(argv)
 
 
 def test_usage_leaves_stare_off_by_default() -> None:

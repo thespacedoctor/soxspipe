@@ -146,10 +146,11 @@ def test_a_consumer_product_outside_the_reduced_directory_is_not_deleted(chain_w
     outsideFile = tmp_path / "outside" / "SSOL.fits"
     outsideFile.parent.mkdir(parents=True)
     outsideFile.write_text("precious")
-    organiser.conn.execute(
+    cursor = organiser.conn.execute(
         "UPDATE product_frames SET filepath = ? WHERE sof = ? AND filepath LIKE '%SSOL_10_0S_SOXS.fits'",
         ("../outside/SSOL.fits", SPAT_SOLUTION),
     )
+    assert cursor.rowcount == 1
 
     # ACT
     _late_prepare(organiser, raw_flat_run_table(SECOND_HALF))
@@ -186,4 +187,4 @@ def test_a_prepare_with_no_late_frame_leaves_every_status_and_product_alone(chai
 
     # ASSERT
     assert [_status_row(organiser, sof) for sof in sofs] == [{PASSED}] * len(sofs)
-    assert all(path.exists() for path in products)
+    assert products and all(path.exists() for path in products)
