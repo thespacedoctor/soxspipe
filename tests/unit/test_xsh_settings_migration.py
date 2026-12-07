@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from pathlib import Path
 from typing import Any
 
@@ -94,7 +93,7 @@ def test_the_removed_knot_setting_is_still_deleted_from_an_xshooter_workspace(lo
     yamlPath = _workspace_yaml_before_dy2668(tmp_path)
     settings = yaml.safe_load(yamlPath.read_text())
     settings["soxs-stare"]["uvb"]["sky-subtraction"]["starting_points_per_knot"] = 5
-    yamlPath.write_text(yaml.safe_dump(copy.deepcopy(settings), sort_keys=False, default_flow_style=None))
+    yamlPath.write_text(yaml.safe_dump(settings, sort_keys=False, default_flow_style=None))
 
     # ACT
     migrate_session_settings(yamlPath, "xsh", log)

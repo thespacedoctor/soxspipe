@@ -21,7 +21,10 @@ SKIPPED_SECTION = "qc-acceptable-ranges"
 # KEYS ONE FILE HOLDS AND THE OTHER NEED NOT. A PATTERN MATCHES THE DOTTED KEY WITH THE ARM LEFT OUT
 SOXS_ONLY_ALLOWED = {
     "nir-max-detector-temp-k": "THE DATA ORGANISER READS IT FOR SOXS ONLY (`ESO INS TEMP217 VAL`)",
-    "soxs-*.sky-tuning.*": "THE NIR GLOBAL SKY-LINE FIT RUNS FOR SOXS NIR ONLY, WITH SOXS ORDER NUMBERS",
+    "soxs-*.sky-tuning.*": (
+        "THE NIR GLOBAL SKY-LINE FIT RUNS FOR SOXS NIR ONLY, WITH SOXS ORDER NUMBERS. OPENING THE SOXS-ONLY GATE IN "
+        "horne_extraction.py IS CODE WORK FOR A FOLLOW-UP TICKET"
+    ),
     "soxs-spat-solution.wavelength-ramps.*": "THE RAMPS ARE FITTED TO THE RED ENDS OF SOXS NIR ORDERS 13 AND 14",
 }
 XSH_ONLY_ALLOWED = {
@@ -58,7 +61,8 @@ def keys_by_arm(settings: Mapping[str, Any]) -> dict[str, frozenset[str]]:
 
 
 def is_allowed(key: str, allowed: Mapping[str, str]) -> bool:
-    return any(fnmatch.fnmatch(key, pattern) for pattern in allowed)
+    """Return whether the dotted key, with its arm left out, matches a pattern of the allow-list."""
+    return any(fnmatch.fnmatchcase(key, pattern) for pattern in allowed)
 
 
 def drift(soxs: Mapping[str, Any], xsh: Mapping[str, Any]) -> list[str]:
@@ -91,6 +95,24 @@ def test_the_packaged_defaults_of_the_two_instruments_hold_the_same_keys() -> No
 
     # ASSERT
     assert problems == []
+
+
+@pytest.mark.parametrize(
+    ("fileName", "allowed"),
+    [
+        ("soxs_default_settings.yaml", SOXS_ONLY_ALLOWED),
+        ("xsh_default_settings.yaml", XSH_ONLY_ALLOWED),
+    ],
+)
+def test_every_allow_list_pattern_still_matches_a_key_of_its_file(fileName: str, allowed: Mapping[str, str]) -> None:
+    # ARRANGE
+    keys = keys_by_arm(shipped_settings(fileName))
+
+    # ACT
+    stale = [pattern for pattern in allowed if not any(fnmatch.fnmatchcase(key, pattern) for key in keys)]
+
+    # ASSERT
+    assert stale == []
 
 
 def test_a_key_added_to_the_soxs_defaults_only_is_reported() -> None:
