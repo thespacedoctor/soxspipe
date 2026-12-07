@@ -12,6 +12,7 @@ Date Created
 import logging
 import os
 import re
+from collections.abc import Callable, Iterable
 from os import path
 
 from ccdproc import ImageFileCollection
@@ -26,10 +27,18 @@ from soxspipe.commonutils.workspace_paths import path_under_root, session_reduce
 SOF_FITS_PATH = re.compile(r"(.*?\.(?i:fits)(?:\.Z)?)(?=\s|$)")
 
 
-def _present_keywords(kw, aliases):
+def _present_keywords(kw: Callable[[str], str], aliases: Iterable[str]) -> list[str]:
     """*the FITS Header keywords of the aliases that the instrument has a card for, in the order of the aliases*
 
-    An alias that no instrument declares raises a ``LookupError``.
+    **Key Arguments:**
+
+    - ``kw`` -- the keyword lookup of the instrument
+    - ``aliases`` -- the keyword aliases
+
+    **Return:**
+
+    - ``keywords`` -- the FITS Header keywords of the aliases that are not absent. An alias that no instrument
+      declares raises a ``LookupError``
     """
     keywords = []
     for alias in aliases:

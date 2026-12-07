@@ -11,6 +11,7 @@ Date Created
 
 ################# GLOBAL IMPORTS ####################
 import os
+from collections.abc import Callable
 
 os.environ["TERM"] = "vt100"
 
@@ -21,6 +22,25 @@ class AbsentKeywordError(LookupError):
     The keyword file of the instrument lists the alias with the value `null`. It is a ``LookupError``, so a reader that
     treats an unknown alias as optional treats an absent one the same way.
     """
+
+
+def optional_keyword(kw: Callable[[str], str], alias: str) -> str | None:
+    """*the FITS Header keyword of an alias, or None when the instrument has no card for it*
+
+    **Key Arguments:**
+
+    - ``kw`` -- the keyword lookup of the instrument
+    - ``alias`` -- the keyword alias
+
+    **Return:**
+
+    - ``keyword`` -- the FITS Header keyword, or *None* for an absent alias. An alias that no instrument declares
+      raises a ``LookupError``
+    """
+    try:
+        return kw(alias)
+    except AbsentKeywordError:
+        return None
 
 
 class keyword_lookup:

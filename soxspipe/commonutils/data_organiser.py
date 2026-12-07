@@ -17,7 +17,7 @@ import sqlite3
 import stat
 import sys
 import traceback
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -4713,7 +4713,7 @@ def _drop_prepared_frames(summary: "Table", log: "logging.Logger") -> "Table":
     return summary
 
 
-def _harvest_keyword_columns(kw, aliases, log):
+def _harvest_keyword_columns(kw: Callable[[str], str], aliases: Iterable[str], log: "logging.Logger") -> list[str]:
     """*the lower-case header keywords to harvest for a list of keyword aliases*
 
     **Key Arguments:**

@@ -94,8 +94,11 @@ def test_the_absent_keyword_error_is_a_lookup_error(log: Any) -> None:
     kw = keyword_lookup(log=log, settings={"instrument": "xsh"}).get
 
     # ACT
-    with pytest.raises(LookupError):
+    with pytest.raises(LookupError) as raised:
         kw("CP_TEMP_C")
+
+    # ASSERT
+    assert isinstance(raised.value, AbsentKeywordError)
 
 
 def test_looking_up_an_alias_that_no_instrument_declares_is_not_an_absent_keyword_error(log: Any) -> None:
