@@ -13,7 +13,7 @@ import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from soxspipe.commonutils.instrument_identifier import XSH_INSTRUMENT, instrument_identifier
+from soxspipe.commonutils.instrument_identifier import XSH_INSTRUMENT
 from soxspipe.commonutils.response_basis import (
     RESPONSE_BASIS,
     RESPONSE_BASIS_COMMENT,
@@ -174,7 +174,7 @@ class response_function:
         self.settings = settings
         self.stdExtractionPath = stdExtractionPath
         self.recipeSettings = settings["soxs-response"]
-        self.instrument = instrument_identifier(self.settings["instrument"])
+        self.instrument = self.settings["instrument"].lower()
         self.qc = _table_or_empty(qcTable, QC_COLUMNS)
         self.products = _table_or_empty(productsTable, PRODUCT_COLUMNS)
         self.recipeName = recipeName

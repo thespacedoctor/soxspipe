@@ -24,7 +24,12 @@ from soxspipe.commonutils.dispersion_map_to_pixel_arrays import (
     dispersion_map_to_pixel_arrays,
 )
 from soxspipe.commonutils.figure_guard import closes_its_figures
-from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, XSH_INSTRUMENT, instrument_identifier
+from soxspipe.commonutils.instrument_identifier import (
+    SOXS_INSTRUMENT,
+    XSH_INSTRUMENT,
+    instrument_identifier,
+    settings_instrument,
+)
 from soxspipe.commonutils.polynomials import (
     chebyshev_order_xy_polynomials,
 )
@@ -1592,7 +1597,7 @@ def get_calibrations_path(log, settings):
     # GENERATE PATH TO STATIC CALIBRATION DATA
     # KEPT AS `in` PLUS INDEXING: FOR A NON-DICT `settings` (E.G. THE `False` DEFAULT ELSEWHERE IN THIS
     # MODULE), `.get` WOULD RAISE AttributeError WHERE THIS RAISES TypeError
-    instrument = instrument_identifier(settings["instrument"]) if "instrument" in settings else SOXS_INSTRUMENT  # noqa: SIM401
+    instrument = settings_instrument(settings)
     calibrationRootPath = os.path.dirname(os.path.dirname(__file__)) + "/resources/static_calibrations/" + instrument
 
     log.debug("completed the ``get_calibrations_path`` function")

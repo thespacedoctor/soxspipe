@@ -9,6 +9,7 @@ from soxspipe.commonutils.instrument_identifier import (
     XSH_INSTRUMENT,
     instrument_identifier,
     settings_instrument,
+    settings_with_identifier,
 )
 
 pytestmark = pytest.mark.unit
@@ -77,3 +78,33 @@ def test_a_settings_instrument_that_is_unknown_raises() -> None:
     # ACT / ASSERT
     with pytest.raises(ValueError, match="unknown instrument"):
         settings_instrument({"instrument": "other"})
+
+
+def test_a_settings_instrument_read_from_a_value_that_is_not_a_mapping_raises_a_type_error() -> None:
+    # ACT / ASSERT
+    with pytest.raises(TypeError):
+        settings_instrument(False)
+
+
+def test_settings_with_identifier_returns_a_copy_that_holds_the_lowercase_identifier() -> None:
+    # ARRANGE
+    settings = {"instrument": "SOXS", "workspace-root-dir": "/work"}
+
+    # ACT
+    normalised = settings_with_identifier(settings)
+
+    # ASSERT
+    assert normalised == {"instrument": "soxs", "workspace-root-dir": "/work"}
+    assert settings["instrument"] == "SOXS"
+
+
+@pytest.mark.parametrize("settings", [{}, {"workspace-root-dir": "/work"}, False, None])
+def test_settings_with_identifier_leaves_settings_with_no_instrument_as_they_are(settings: object) -> None:
+    # ACT / ASSERT
+    assert settings_with_identifier(settings) is settings
+
+
+def test_settings_with_identifier_refuses_an_unknown_instrument() -> None:
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="unknown instrument 'other'"):
+        settings_with_identifier({"instrument": "other"})

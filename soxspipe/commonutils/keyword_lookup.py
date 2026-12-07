@@ -12,7 +12,7 @@ Date Created
 ################# GLOBAL IMPORTS ####################
 import os
 
-from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier, settings_instrument
 
 os.environ["TERM"] = "vt100"
 
@@ -82,8 +82,8 @@ class keyword_lookup:
         # FOLDER
         if instrument:
             self.instrument = instrument_identifier(instrument)
-        elif settings and "instrument" in settings:
-            self.instrument = instrument_identifier(settings["instrument"])
+        elif settings:
+            self.instrument = settings_instrument(settings)
         else:
             self.instrument = SOXS_INSTRUMENT
         self.kwDict = self._select_dictionary()

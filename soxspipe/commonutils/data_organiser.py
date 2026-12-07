@@ -28,7 +28,7 @@ from soxspipe.commonutils.calibration_matching import has_calibration_matches_ta
 from soxspipe.commonutils.calibration_recovery import delete_pending_stale_files, requeue_fallback_dependents
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
-from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier, settings_with_identifier
 from soxspipe.commonutils.interrupted_run import (
     INTERRUPTED_MESSAGE,
     ensure_interrupted_runs_table,
@@ -817,6 +817,7 @@ class data_organiser:
             quitIfRunning=False,
         )
         arguments, self.settings, replacedLog, dbConn = su.setup()
+        self.settings = settings_with_identifier(self.settings)
 
         self.log.debug("completed the ``_load_session_settings`` method")
         return

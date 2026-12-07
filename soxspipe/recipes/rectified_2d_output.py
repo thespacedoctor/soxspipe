@@ -159,11 +159,11 @@ class rectified_2d_output:
 
         - ``offsets`` -- ``{order: offset}`` in arcsec, or *None* when the frame has no measurement or is not SOXS
         """
-        from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
+        from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
         from soxspipe.commonutils.slit_illumination_offsets import SOURCE_NONE, applied_offsets
 
         resolved = self.slitIlluminationResolved
-        if resolved is None or settings_instrument(self.settings) != SOXS_INSTRUMENT:
+        if resolved is None or self.settings.get("instrument", SOXS_INSTRUMENT) != SOXS_INSTRUMENT:
             return None
         for order, entry in sorted(resolved.items()):
             if entry.source == SOURCE_NONE:

@@ -1333,7 +1333,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         """
         from astropy.nddata import CCDData
 
-        from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
+        from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
         from soxspipe.commonutils.slit_illumination import measure_slit_illumination
         from soxspipe.commonutils.slit_illumination_mask import exclude_mask_from_result, flat_fit_ranges_from_result
         from soxspipe.commonutils.slit_illumination_offsets import applied_offsets, resolve_order_offsets
@@ -1361,7 +1361,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             illuminationSettings=illuminationSettings,
             partners=None,
         )
-        instrument = settings_instrument(self.settings)
+        instrument = self.settings.get("instrument", SOXS_INSTRUMENT)
         self.slitIlluminationResolved = resolve_order_offsets(
             self.log, result.offsets, self.arm, instrument, result.maxOffsetErrArcsec
         )

@@ -15,7 +15,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.background_flux import background_counts
-from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN, no_data_mask
 from soxspipe.commonutils.spectrum_columns import (
     BACKGROUND_COLUMN,
@@ -395,7 +395,8 @@ class flux_calibration:
         from soxspipe.commonutils.response_basis import counts_per_unbinned_pixel, dispersion_binning
 
         flux_calibration = None
-        isSoxs = (settings_instrument(self.settings) if self.settings else SOXS_INSTRUMENT) == SOXS_INSTRUMENT
+        instrument = self.settings.get("instrument", SOXS_INSTRUMENT) if self.settings else SOXS_INSTRUMENT
+        isSoxs = instrument == SOXS_INSTRUMENT
         errorName = _require_spectrum_columns(self.extractedSpectrum, isSoxs)
 
         self.log.debug("completed the ``calibrate`` method")

@@ -23,7 +23,7 @@ from soxspipe.commonutils.instrument_identifier import (
     SOXS_INSTRUMENT,
     XSH_INSTRUMENT,
     instrument_identifier,
-    settings_instrument,
+    settings_with_identifier,
 )
 from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, write_interrupted_marker
 from soxspipe.commonutils.recovered_pending import write_recovered_pending
@@ -224,7 +224,7 @@ class base_recipe:
         self.productNameMarker = productNameMarker
         # Merge before any constructor work reads settings.  Keep the merge
         # non-mutating so callers can safely reuse their input dictionary.
-        settings = {**self._advanced_settings(), **settings}
+        settings = settings_with_identifier({**self._advanced_settings(), **settings})
         self.settings = settings
         self.debug = debug
         self.workspaceRootPath = self._absolute_path(self.settings["workspace-root-dir"])
@@ -1352,7 +1352,7 @@ class base_recipe:
         # MIXED GAIN SPEEDS IS BAD
         # HIERARCH ESO DET OUT1 CONAD - Electrons/ADU
         # CONAD IS REALLY GAIN AND HAS UNIT OF Electrons/ADU
-        if instrument_identifier(self.settings["instrument"]) == XSH_INSTRUMENT:
+        if self.settings["instrument"] == XSH_INSTRUMENT:
             gain = self.inputFrames.values(keyword=kw("CONAD"), unique=True)
         else:
             mask = self.inputFrames.summary[kw("PRO_CATG")] != f"RESP_TAB_{self.arm}"
@@ -1507,7 +1507,7 @@ class base_recipe:
         from soxspipe.commonutils.read_noise import SOURCE_MASTER_BIAS, SOURCE_MASTER_DARK, resolve_read_noise
 
         arm = self.arm.upper()
-        if arm == "NIR" and settings_instrument(self.settings) == SOXS_INSTRUMENT:
+        if arm == "NIR" and self.settings.get("instrument", SOXS_INSTRUMENT) == SOXS_INSTRUMENT:
             self._apply_ndsamples_read_noise()
             return
         if arm in ("UVB", "VIS"):
@@ -3043,7 +3043,7 @@ class base_recipe:
         """
         from soxspipe.commonutils.read_noise import DARK_RON_TABLE_TOLERANCE, table_read_noise
 
-        if self.arm != "NIR" or settings_instrument(self.settings) != SOXS_INSTRUMENT:
+        if self.arm != "NIR" or self.settings.get("instrument", SOXS_INSTRUMENT) != SOXS_INSTRUMENT:
             return
 
         ndsamples = header.get(self.kw("DET_NDSAMPLES"))

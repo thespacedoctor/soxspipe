@@ -21,7 +21,7 @@ from .base_util import base_util
 from .extraction_notes import extraction_note_logger, format_extraction_notes
 from .figure_guard import closes_its_figures
 from .filenamer import filenamer
-from .instrument_identifier import SOXS_INSTRUMENT, instrument_identifier, settings_instrument
+from .instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
 from .on_target_frames import with_frame_accounting
 from .qual_bits import QUAL_COLUMN, QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE, SLICE_QUAL_COLUMN
 from .sky_shift_error import (
@@ -477,7 +477,9 @@ class horne_extraction(base_util):
         # CARD TAKES THE INSTRUMENT OF THE SETTINGS
         headerInstrument = self.skySubtractedFrame.header.get(self.kw("INSTRUME"))
         self.inst = (
-            settings_instrument(self.settings) if headerInstrument is None else instrument_identifier(headerInstrument)
+            self.settings.get("instrument", SOXS_INSTRUMENT)
+            if headerInstrument is None
+            else instrument_identifier(headerInstrument)
         )
         self.nirSkyTuning = self._read_nir_sky_tuning()
 
