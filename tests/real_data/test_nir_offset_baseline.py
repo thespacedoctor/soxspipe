@@ -52,7 +52,9 @@ The log-lambda grid (DY-2348) moved them: the row count rose from 20592 to 21366
 (0.85 nm of its 1.0 nm band, moved with the row count), the median step fell from 0.06 nm to 0.055798 nm and the SNR
 median rose from 150.1 to 181.5 (+20.9%). The step of a log grid grows with wavelength, so its band is 1e-4 nm, as for
 stare. The blue end and the detected fraction stayed inside their bands. The fluxcal median reads 1.27327e-14 against
-8.27272e-15 (+53.9%) and is not re-recorded: the ticket records no such move, so it stays red until the cause is known.
+8.27272e-15 (+53.9%) and is re-recorded. Gate runs of every develop merge from ebc8b486 (DY-2484) onward read
+1.279e-14 to 1.273e-14, so the 8.27272e-15 centre was never a CI value; the move came with the log-lambda grid and the
+count columns (DY-2348, DY-2350), as DY-2484 noted, and DY-2485 moved it a further -0.5%.
 """
 
 from __future__ import annotations
@@ -155,7 +157,7 @@ def test_nir_offset_reduction_matches_approved_baseline(reduced_workspace: Path)
     assert fluxcalRows == pytest.approx(21_366, abs=25)
     assert fluxcalRows == mergedRows
     # abs=0: WITH rel ALONE pytest.approx KEEPS AN ABSOLUTE TOLERANCE OF 1e-12, WHICH PASSES ANY FLUX NEAR 1e-15
-    assert fluxcalMedian == pytest.approx(8.27272e-15, rel=0.05, abs=0)
+    assert fluxcalMedian == pytest.approx(1.27327e-14, rel=0.05, abs=0)
     # EVERY ORDER MUST BE PRESENT: A MISSING ORDER IS A FAILURE, NOT DRIFT
     assert nOrders == 15
     assert detectedFraction == pytest.approx(0.985, abs=0.02)
