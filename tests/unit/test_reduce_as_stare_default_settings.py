@@ -16,6 +16,7 @@ CASES = [
     ("soxs_default_settings.yaml", "soxs-nod"),
     ("soxs_default_settings.yaml", "soxs-nod-std"),
     ("xsh_default_settings.yaml", "soxs-nod"),
+    ("xsh_default_settings.yaml", "soxs-nod-std"),
 ]
 
 
@@ -47,11 +48,3 @@ def test_each_reduce_as_stare_key_has_an_uppercase_comment_above_it(fileName: st
     assert comment
     assert comment == comment.upper()
     assert "STARE" in comment
-
-
-def test_the_xshooter_defaults_gain_no_standard_nod_block() -> None:
-    # ACT
-    settings = shipped_settings("xsh_default_settings.yaml")
-
-    # ASSERT
-    assert "soxs-nod-std" not in settings

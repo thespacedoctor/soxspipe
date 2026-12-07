@@ -93,12 +93,12 @@ def test_the_shipped_scale_window_gives_each_arm_grid_the_fewest_bins_with_room_
     assert binCount >= BIN_MARGIN * join.minBins
 
 
-def test_x_shooter_default_settings_carry_no_join_block() -> None:
+def test_x_shooter_default_settings_carry_the_join_block_with_the_same_keys() -> None:
     # ARRANGE
-    settings = shipped_settings("xsh_default_settings.yaml")
+    xshSettings = shipped_settings("xsh_default_settings.yaml")
 
     # ACT / ASSERT
-    assert "soxs-join" not in settings
+    assert set(xshSettings["soxs-join"]) == set(shipped_settings()["soxs-join"])
 
 
 def test_settings_without_the_block_raise_an_error_that_names_it() -> None:
