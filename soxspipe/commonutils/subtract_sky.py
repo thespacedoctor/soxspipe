@@ -2552,9 +2552,9 @@ class subtract_sky:
         final spline, with the residual clip's rule (``_flag_residual_outliers``), on the high side only. The local
         median residual and scatter of a tested pixel are interpolated in wavelength from those of the fitted pixels.
         The flux is taken without the object-wing model when the order has one, the flux the final spline was fitted
-        to. The tested pixels are those of ``_prefit_clipped_candidates``. The step does not refit: the sky model is
-        unchanged. Pixels that fail get ``flagged_prefit_clipped_high``, which ``_mask_high_sky_fit_outliers`` writes
-        to the mask.
+        to. The tested pixels are those of ``_prefit_clipped_candidates``, which keeps the order's own object out
+        (``_order_object_centre``, DY-2651). The step does not refit: the sky model is unchanged. Pixels that fail get
+        ``flagged_prefit_clipped_high``, which ``_mask_high_sky_fit_outliers`` writes to the mask.
 
         **Key Arguments:**
 
@@ -2573,7 +2573,10 @@ class subtract_sky:
             return isFlagged
 
         wavelength = imageMapOrder["wavelength"].to_numpy(dtype=float)
-        isCandidate = self._prefit_clipped_candidates(imageMapOrder, wavelength)
+        model = _evaluate_sky_spline(wavelength, tck)
+        ratio = imageMapOrder["slit_normalisation_ratio"].to_numpy(dtype=float)
+        objectCentre = self._order_object_centre(imageMapOrder, model, ratio)
+        isCandidate = self._prefit_clipped_candidates(imageMapOrder, wavelength, objectCentre)
         isFitted = ~imageMapOrder["flagged_all_clipped"].to_numpy(dtype=bool)
         if not isCandidate.any() or not isFitted.any():
             return isFlagged
@@ -2583,8 +2586,6 @@ class subtract_sky:
         )
         # THE RESIDUAL CLIP'S OWN LIMIT; NO SETTING OF ITS OWN (DY-2622)
         sigma = self.recipeSettings["sky-subtraction"]["bspline_fitting_residual_clipping_sigma"]
-        model = _evaluate_sky_spline(wavelength, tck)
-        ratio = imageMapOrder["slit_normalisation_ratio"].to_numpy(dtype=float)
         # AFTER THE OBJECT-WING REFIT THE FINAL SPLINE IS FITTED TO THE FLUX MINUS THE WING MODEL, WHILE THE flux
         # COLUMN HOLDS THE REAL FLUX: THE WINGS ARE TAKEN OFF SO THEY ARE NOT MISTAKEN FOR AN EXCESS ABOVE THE SKY
         residual = (imageMapOrder["flux"].to_numpy(dtype=float) - wings) / ratio - model
@@ -2608,18 +2609,54 @@ class subtract_sky:
         )
         return isFlagged
 
-    def _prefit_clipped_candidates(self, imageMapOrder, wavelength):
+    def _order_object_centre(self, imageMapOrder, model, ratio):
+        """*the slit position of the object in this order: the peak of its median profile above the sky (DY-2651)*
+
+        The object slit ranges come from all orders together, but the object sits at a different slit position in
+        each order, so the order's own centre is found here. The profile is the flux, object wings included, minus
+        the final sky model, over the pixels that are not edge-clipped or bad.
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- the fitted order dataframe
+        - ``model`` -- the final sky spline at every pixel
+        - ``ratio`` -- the slit normalisation ratio of every pixel
+
+        **Return:**
+
+        - ``centre`` -- the slit position in arcsec of the brightest profile bin. NaN when no bin has enough pixels
+        """
+        import numpy as np
+
+        from soxspipe.commonutils.object_wing_model import profile_peak
+
+        slitPosition = imageMapOrder["slit_position"].to_numpy(dtype=float)
+        residual = imageMapOrder["flux"].to_numpy(dtype=float) / ratio - model
+        isUsable = (
+            ~imageMapOrder["flagged_edge_clipped"].to_numpy(dtype=bool)
+            & ~imageMapOrder["flagged_bad_pixel_clipped"].to_numpy(dtype=bool)
+            & np.isfinite(slitPosition)
+            & np.isfinite(residual)
+        )
+        if not isUsable.any():
+            return float("nan")
+        return profile_peak(slitPosition[isUsable], residual[isUsable])
+
+    def _prefit_clipped_candidates(self, imageMapOrder, wavelength, objectCentre):
         """*the pixels the pre-fit clip removed that ``_flag_prefit_clipped_outliers`` tests (DY-2622)*
 
         Only pixels outside every object slit range that ``clip_object_slit_positions`` found are tested, because the
         object flag also holds the object trace. With no object range found (or no aggressive masking), nothing is
-        tested, since an undetected object may sit anywhere. Pixels in a host-line window, edge-clipped and bad pixels,
-        pixels with no slit position, and pixels the residual clip already flagged are not tested.
+        tested, since an undetected object may sit anywhere. The ranges come from all orders together, so pixels
+        within ``FAR_SLIT_ARCSEC`` of the order's own object centre, where the object-wing model allows object light,
+        are not tested either; with no centre, nothing is tested (DY-2651). Pixels in a host-line window, edge-clipped
+        and bad pixels, pixels with no slit position, and pixels the residual clip already flagged are not tested.
 
         **Key Arguments:**
 
         - ``imageMapOrder`` -- the fitted order dataframe with the component clipping flags
         - ``wavelength`` -- the wavelength of each row, as a numpy array
+        - ``objectCentre`` -- the order's object centre in arcsec, from ``_order_object_centre``
 
         **Return:**
 
@@ -2628,9 +2665,13 @@ class subtract_sky:
         import numpy as np
 
         from soxspipe.commonutils.host_line_mask import host_line_pixel_mask
+        from soxspipe.commonutils.object_wing_model import FAR_SLIT_ARCSEC
 
         slitPosition = imageMapOrder["slit_position"].to_numpy(dtype=float)
-        isInObject = np.zeros(slitPosition.shape, dtype=bool)
+        if np.isnan(objectCentre):
+            return np.zeros(slitPosition.shape, dtype=bool)
+        # A NAN SLIT POSITION COMPARES FALSE HERE AND IS DROPPED BY THE isfinite TERM BELOW
+        isInObject = np.abs(slitPosition - objectCentre) <= FAR_SLIT_ARCSEC
         for lower, upper in self.objectSlitRanges:
             isInObject |= (slitPosition >= lower) & (slitPosition <= upper)
         return (

@@ -27,8 +27,9 @@ pytestmark = pytest.mark.unit
 CLIPPING_SIGMA = 10
 COSMIC_RAY_COUNT = 30
 COSMIC_RAY_EXCESS = 3000.0
-# COSMIC RAYS ARE PUT THIS FAR FROM THE OBJECT CENTRE, AND AWAY FROM THE ORDER ENDS
-COSMIC_RAY_MIN_OFFSET_ARCSEC = 2.5
+# COSMIC RAYS ARE PUT THIS FAR FROM THE OBJECT CENTRE, OUTSIDE THE OBJECT GUARD OF FAR_SLIT_ARCSEC (DY-2651), AND AWAY
+# FROM THE ORDER ENDS
+COSMIC_RAY_MIN_OFFSET_ARCSEC = 3.5
 END_MARGIN_COLUMNS = 50
 CONTINUUM_LIMIT = CONTINUUM + 1.0
 # THE BRIGHT OBJECT OF THE OBJECT-GUARD TESTS: ITS CORE AND WINGS STAND FAR ABOVE THE CLIP; ONLY THE GUARD SAVES THEM
@@ -95,11 +96,21 @@ def _order_with_halo_and_cosmic_rays() -> tuple[pd.DataFrame, np.ndarray]:
     return order, rays
 
 
-def _reduce(log: Any, order: pd.DataFrame, wingCorrection: bool = False) -> tuple[pd.DataFrame, Any, Any]:
-    """Clip, mask the object, fit the sky and write the order to the sky model and sky-subtracted frames."""
+def _reduce(
+    log: Any,
+    order: pd.DataFrame,
+    wingCorrection: bool = False,
+    objectSlitRanges: tuple[tuple[float, float], ...] | None = None,
+) -> tuple[pd.DataFrame, Any, Any]:
+    """Clip, mask the object, fit the sky and write the order to the sky model and sky-subtracted frames.
+
+    ``objectSlitRanges`` replaces the ranges the object search found, as if another order had set them.
+    """
     subtractor = _pipeline_subtractor(log, wingCorrection)
     clipped = subtractor.get_over_sampled_sky_from_order(order.copy())
     masked = subtractor.clip_object_slit_positions([clipped], aggressive=True)
+    if objectSlitRanges is not None:
+        subtractor.objectSlitRanges = objectSlitRanges
     fitted, _, _ = subtractor._fit_sky_to_orders(masked)
     model, subtracted, residuals = subtractor.create_placeholder_images()
     model, subtracted, residuals = subtractor.add_data_to_placeholder_images(fitted[0], model, subtracted, residuals)
@@ -139,6 +150,35 @@ def test_object_trace_and_wing_pixels_removed_by_the_pre_fit_clip_stay_unmasked(
     assert isWing.sum() > 0
     for rows in (fitted.loc[isCore], fitted.loc[isWing]):
         assert not subtracted.mask[rows["y"].to_numpy(), rows["x"].to_numpy()].any()
+
+
+@pytest.mark.parametrize("wingCorrection", [False, True])
+def test_object_pixels_outside_a_range_set_by_other_orders_stay_unmasked(log: Any, wingCorrection: bool) -> None:
+    """The object ranges come from all orders together, and the object moves along the slit from order to order.
+
+    Here the range covers only the upper half of this order's bright object, as for VIS order r of CD-32 5613
+    (DY-2651). The core below the range and its wings stay unmasked; the rays far from the object are still masked.
+    """
+    # ARRANGE
+    order, rays = _order_with_cosmic_rays(objectAmplitude=BRIGHT_OBJECT_AMPLITUDE)
+    rangeOffByOneOrder = ((OBJECT_CENTRE, OBJECT_CENTRE + 2.5),)
+
+    # ACT
+    fitted, _, subtracted = _reduce(log, order, wingCorrection, objectSlitRanges=rangeOffByOneOrder)
+
+    # ASSERT
+    offset = (fitted["slit_position"] - OBJECT_CENTRE).abs()
+    isPrefitClipped = fitted["flagged_object_clipped"] & ~fitted["flagged_bad_pixel_clipped"]
+    isObjectBelowRange = isPrefitClipped & (fitted["slit_position"] < OBJECT_CENTRE) & (offset < 3 * OBJECT_WIDTH)
+    assert isObjectBelowRange.sum() > 0
+    assert (fitted.loc[isObjectBelowRange, "flux"] - fitted.loc[isObjectBelowRange, "sky_model"]).max() > (
+        COSMIC_RAY_EXCESS / 10
+    )
+    rows = fitted.loc[isObjectBelowRange]
+    assert not subtracted.mask[rows["y"].to_numpy(), rows["x"].to_numpy()].any()
+    rayRows = fitted.loc[rays]
+    assert rayRows["flagged_prefit_clipped_high"].all()
+    assert subtracted.mask[rayRows["y"].to_numpy(), rayRows["x"].to_numpy()].all()
 
 
 def test_pixels_removed_by_the_pre_fit_clip_near_the_sky_model_stay_unmasked(log: Any) -> None:

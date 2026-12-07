@@ -94,6 +94,13 @@ sky-subtracted and ``ERRS`` arrays of both arms are the stored arrays, and re-ru
 6.1e-05 e-, which is float32 rounding. Each cosmic ray left unmasked lies in an object slit range (found from the
 pooled orders, so it covers the sky order too) or in the clipped slit edges, which the new test leaves out.
 
+DY-2651 re-recorded both mask arrays only, because the pre-fit-clip test of DY-2622 now also leaves out every pixel
+within 3 arcsec (``FAR_SLIT_ARCSEC``) of the order's own object centre, the peak of the order's median profile above
+the final sky model. The NIR mask loses 66 pixels (157 to 91) and the VIS mask 72 (139 to 67), and no pixel joined
+either mask. In the star order the pixels that left lie within 3 arcsec of the star (centre 0.4 arcsec). The sky order
+has no object, so its profile peak is a noise bin, and the rays within 3 arcsec of it left the mask too (NIR -5.3 to
+-1.1 arcsec, VIS -4.1 to -0.4 arcsec). The model, sky-subtracted and ``ERRS`` arrays of both arms are the stored arrays.
+
 The file pins the default sky subtraction. To re-record it, run ``record_golden(path, log, workDir)`` with ``soxspipe``
 imported from a checkout of the commit that is the new reference and this module imported from its file path. ``log`` is
 the ``log`` fixture of ``tests/conftest.py`` or any object with ``print``, ``debug`` and ``warning``. Recording from
