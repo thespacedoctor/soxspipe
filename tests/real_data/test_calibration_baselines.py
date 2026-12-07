@@ -158,6 +158,22 @@ old centre, the ratio and the new centre of each:
 The NIR nod standard `EFF MEDIAN` and `SNR MEDIAN`, and the NIR spatial solution 2025-05-14 `XY RES MEDIAN`, already
 fail on develop for earlier merges (DY-2348, DY-2376): the same local run of develop reads 0.1073, 130.91 and 0.13164
 against the old 0.1181, 98.73 and 0.13957. The scaling leaves those failures as they are; they stay with DY-2376.
+
+The two nod standards and their response curves were re-recorded on 2026-12-07 from six bit-identical CI runs
+(47777729058, 47777732985, 47777737047, 47777742765, 47777747025 and 47777751337) of develop d3d39027 (DY-2376). Every
+other value in this file stayed inside its band and was left as it is, the provisional DY-2484 centres included: CI
+confirms them to 2.7% or less for a level (the 2025-11-28 DSOL `XY RES MEDIAN` reads 0.2377 against 0.24433) and to
+0.016 or less for a fraction (the 2025-05-14 SSOL `GOODLINES FRAC` reads 0.623433 against 0.6075). What moved, against
+the old centres:
+
+- VIS standard `SNR MEDIAN` 292.84 to 347.83 (+18.8%), and NIR standard `SNR MEDIAN` 98.76 to 130.83 (+32.5%). The
+  log-lambda grid (DY-2348) gives bins that share pixels, so the variance of the overlap-weighted mean is lower.
+- NIR standard `EFF MEDIAN` 0.1181 to 0.1073 (-9.1%), and VIS 0.1406 to 0.1368 (-2.7%). The curve did not move: the log
+  grid samples J, where the efficiency is low, with more bins (DY-2348).
+- VIS response: median +0.81%, 450 nm +0.52%, 520 nm +0.41% and 750 nm +5.3% (DY-2485, up to +5%).
+- NIR response: median -3.1%, 1050 nm -0.4%, 1250 nm -0.5%, 1650 nm +9.4% and the extrapolated 2020 nm point +17.8%
+  (DY-2485; develop 51219be6 gave +10% at 1650 nm and +21% at 2020 nm. The DY-2507 centres of 2026-12-02 and DY-2609
+  sit on top). Against the centres from before DY-2507 the 1650 nm point is +10.2% and the 2020 nm point +18.6%.
 """
 
 from __future__ import annotations
@@ -439,10 +455,12 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-nod-std",
         sofName="20250901T030144_VIS_1X1_1_NOD_STD_FLUX_SLIT5_0_300_0S_SOXS.sof",
         values={
-            "EFF MEDIAN": level(0.1406),
+            # 0.1406 UNTIL 2026-12-07 (DY-2348)
+            "EFF MEDIAN": level(0.1368),
             # 167.53 UNTIL 2026-10-16; 207.34 IN CI RUNS 38915352201 AND 38915356992 AND ON develop
-            # ITSELF (38918109330), SO THE MOVE PREDATES DY-1612. 292.84 SINCE 2026-10-21 (DY-1674)
-            "SNR MEDIAN": level(292.84),
+            # ITSELF (38918109330), SO THE MOVE PREDATES DY-1612. 292.84 FROM 2026-10-21 (DY-1674)
+            # UNTIL 2026-12-07 (DY-2348)
+            "SNR MEDIAN": level(347.83),
             "N ORDERS": count(4),
         },
     ),
@@ -450,9 +468,10 @@ QC_BASELINES: tuple[QcBaseline, ...] = (
         recipe="soxs-nod-std",
         sofName="20251128T030328_NIR_3_NOD_STD_FLUX_SLIT5_0_150_0S_SOXS.sof",
         values={
-            "EFF MEDIAN": level(0.1181),
-            # 70.14 UNTIL 2026-11-20 (DY-2194, DY-2317, DY-2322); 99.22 UNTIL DY-2341
-            "SNR MEDIAN": level(98.76),
+            # 0.1181 UNTIL 2026-12-07 (DY-2348)
+            "EFF MEDIAN": level(0.1073),
+            # 70.14 UNTIL 2026-11-20 (DY-2194, DY-2317, DY-2322); 99.22 UNTIL DY-2341; 98.76 UNTIL 2026-12-07 (DY-2348)
+            "SNR MEDIAN": level(130.83),
             "N ORDERS": count(15),
         },
     ),
@@ -463,11 +482,13 @@ RESPONSE_BASELINES: tuple[ResponseBaseline, ...] = (
         sofName="20250901T030144_VIS_1X1_1_NOD_STD_FLUX_SLIT5_0_300_0S_SOXS.sof",
         gridStart=400.0,
         gridStop=800.0,
-        median=level(6.631187603114011e-16),
+        # MEDIAN 6.631187603114011e-16 AND POINTS 2.535990712539509e-16, 4.413322319722507e-16 AND
+        # 1.007297831677685e-15 UNTIL 2026-12-07 (DY-2485)
+        median=level(6.684857206433013e-16),
         points={
-            450.0: level(2.535990712539509e-16),
-            520.0: level(4.413322319722507e-16),
-            750.0: level(1.007297831677685e-15),
+            450.0: level(2.5492726691308057e-16),
+            520.0: level(4.4316138587361354e-16),
+            750.0: level(1.0603251493936871e-15),
         },
     ),
     ResponseBaseline(
@@ -475,15 +496,16 @@ RESPONSE_BASELINES: tuple[ResponseBaseline, ...] = (
         gridStart=1000.0,
         gridStop=1800.0,
         # MEDIAN 2.36021e-16 AND POINTS 2.95881e-16, 2.81404e-16, 1.83182e-16, 1.00908e-16
-        # UNTIL 2026-12-02 (DY-2507)
-        median=level(2.37073e-16),
+        # UNTIL 2026-12-02 (DY-2507); MEDIAN 2.37073e-16 AND POINTS 2.95982e-16, 2.81456e-16, 1.84528e-16,
+        # 1.01645e-16 UNTIL 2026-12-07 (DY-2485)
+        median=level(2.298003366436396e-16),
         points={
-            1050.0: level(2.95982e-16),
-            1250.0: level(2.81456e-16),
-            1650.0: level(1.84528e-16),
+            1050.0: level(2.94830639058082e-16),
+            1250.0: level(2.800637844534572e-16),
+            1650.0: level(2.018577302045564e-16),
             # EXTRAPOLATED, MASKED-REGION GUARD: 2020 NM LIES INSIDE A DY-1647 K-BAND TELLURIC
             # MASK, SO NO DATA CONSTRAIN THE CURVE HERE (DY-1712)
-            2020.0: level(1.01645e-16),
+            2020.0: level(1.1972989508083107e-16),
         },
     ),
 )

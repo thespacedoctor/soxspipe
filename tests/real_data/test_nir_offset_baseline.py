@@ -45,6 +45,14 @@ old centre, the ratio and the new centre of each:
 
 The row count, both wavelength ends and the wave step did not move. The row count, the wave step, the SNR median and
 the fluxcal median already fail on develop (DY-2348, DY-2350) and still fail here; they stay with DY-2376.
+
+The row count, the red end, the wave step and the SNR median were re-recorded on 2026-12-07 from six bit-identical CI
+runs (47777729058, 47777732985, 47777737047, 47777742765, 47777747025 and 47777751337) of develop d3d39027 (DY-2376).
+The log-lambda grid (DY-2348) moved them: the row count rose from 20592 to 21366, the red end from 2030.76 to 2031.61 nm
+(0.85 nm of its 1.0 nm band, moved with the row count), the median step fell from 0.06 nm to 0.055798 nm and the SNR
+median rose from 150.1 to 181.5 (+20.9%). The step of a log grid grows with wavelength, so its band is 1e-4 nm, as for
+stare. The blue end and the detected fraction stayed inside their bands. The fluxcal median reads 1.27327e-14 against
+8.27272e-15 (+53.9%) and is not re-recorded: the ticket records no such move, so it stays red until the cause is known.
 """
 
 from __future__ import annotations
@@ -131,16 +139,20 @@ def test_nir_offset_reduction_matches_approved_baseline(reduced_workspace: Path)
     assert productNames == expected_products
     assert dateObs == "2025-05-14T04:03:11.8311"
 
-    # THE MERGED GRID RUNS FROM THE BLUEST TO THE REDDEST EXTRACTED SAMPLE IN
-    # 0.06 NM STEPS, SO THE ROW COUNT FOLLOWS THE RED END. ±25 ROWS IS ±1.5 NM
-    # OF SPECTRAL COVERAGE
-    assert mergedRows == pytest.approx(20_592, abs=25)
+    # THE MERGED GRID RUNS FROM THE BLUEST TO THE REDDEST EXTRACTED SAMPLE ON THE LOG-LAMBDA
+    # GRID, IN STEPS OF ABOUT 0.056 NM, SO THE ROW COUNT FOLLOWS THE RED END. ±25 ROWS IS
+    # ±1.4 NM OF SPECTRAL COVERAGE. 20592 UNTIL 2026-12-07 (DY-2348)
+    assert mergedRows == pytest.approx(21_366, abs=25)
     # THE BLUE END IS PINNED BY THE ORDER LAYOUT, SO IT IS HELD TO TWO GRID STEPS
     assert waveMin == pytest.approx(795.3, abs=0.12)
-    assert waveMax == pytest.approx(2030.76, abs=1.0)
-    assert waveStep == pytest.approx(0.06, abs=1e-6)
-    assert snrMedian == pytest.approx(150.1, abs=2.0)
-    assert fluxcalRows == pytest.approx(20_592, abs=25)
+    # 2030.76 UNTIL 2026-12-07 (DY-2348)
+    assert waveMax == pytest.approx(2031.61, abs=1.0)
+    # THE STEP OF THE LOG-LAMBDA GRID GROWS WITH WAVELENGTH, SO ITS MEDIAN FOLLOWS THE ENDS OF THE SPECTRUM.
+    # 0.06 NM UNTIL 2026-12-07 (DY-2348)
+    assert waveStep == pytest.approx(0.055798, abs=1e-4)
+    # 150.1 UNTIL 2026-12-07 (DY-2348)
+    assert snrMedian == pytest.approx(181.5, abs=2.0)
+    assert fluxcalRows == pytest.approx(21_366, abs=25)
     assert fluxcalRows == mergedRows
     # abs=0: WITH rel ALONE pytest.approx KEEPS AN ABSOLUTE TOLERANCE OF 1e-12, WHICH PASSES ANY FLUX NEAR 1e-15
     assert fluxcalMedian == pytest.approx(8.27272e-15, rel=0.05, abs=0)
