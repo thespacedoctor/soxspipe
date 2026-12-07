@@ -130,7 +130,7 @@ def test_an_order_with_no_offset_is_rectified_unshifted(log, opposite_slit_map) 
     assert peaks[11] == pytest.approx(0.0, abs=1e-6)
 
 
-def test_order_slit_shifts_need_a_fixed_slit_centre(log, opposite_slit_map) -> None:
+def test_order_slit_shifts_need_a_fixed_slit_centre(log) -> None:
     # ACT / ASSERT: A GRID CENTRED ON THE OBJECT TRACE ALREADY FOLLOWS THE SLIT IMAGE, SO IT TAKES NO SHIFT
     with pytest.raises(ValueError, match="orderSlitShiftsArcsec needs fixedSlitCentreArcsec"):
         image_transformer(
