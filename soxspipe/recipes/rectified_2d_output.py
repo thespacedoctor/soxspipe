@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from soxspipe.commonutils.nir_sky_refit import order_sky_correction
     from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction, RectifiedMergedSet
     from soxspipe.commonutils.rectified_spectrum import RectifiedOrder
+    from soxspipe.commonutils.slit_illumination_offsets import resolved_offset
     from soxspipe.commonutils.stack_counts import StackCounts
 
 
@@ -73,6 +74,7 @@ class rectifying_host(Protocol):
     barycentricCorrection: barycentric_correction | None
     orderLevelFactors: Mapping[int, float] | None
     rectified2dPath: str | None
+    slitIlluminationResolved: Mapping[int, resolved_offset] | None
 
     def _is_science_spectrum(self) -> bool: ...
 
@@ -143,6 +145,32 @@ class rectified_2d_output:
     # THE PATH OF THE SKY-SUBTRACTED 2D FILE THE LAST WRITE RECORDED, OR None WHEN IT WROTE NONE. THE QC PLOT DRAWS IT.
     # THE PATH IS RECORDED, NEVER FOUND ON DISK, SO A FILE OF AN EARLIER RUN IS NOT PICKED UP
     rectified2dPath = None
+    # {ORDER: resolved_offset} OF THE SLIT-ILLUMINATION MEASUREMENT OF THE FRAME BEING EXTRACTED, OR None WHEN THE
+    # RECIPE MEASURED NONE. ONLY THE STARE RECIPE MEASURES IT (DY-2646); THE NOD AND OFFSET RECIPES KEEP None (DY-2649)
+    slitIlluminationResolved = None
+
+    def _rectified_slit_offsets(self: rectifying_host) -> dict[int, float] | None:
+        """*the slit-illumination offset of each order, by which the 2D build shifts that order along the slit*
+
+        Only a SOXS frame is shifted: X-Shooter behaviour is unchanged (DY-123). An order whose offset could be neither
+        measured nor borrowed (source ``none``) is not shifted, and a warning says so (DY-2647).
+
+        **Return:**
+
+        - ``offsets`` -- ``{order: offset}`` in arcsec, or *None* when the frame has no measurement or is not SOXS
+        """
+        from soxspipe.commonutils.slit_illumination_offsets import SOURCE_NONE, applied_offsets, is_soxs
+
+        resolved = self.slitIlluminationResolved
+        if resolved is None or not is_soxs(self.settings.get("instrument", "soxs")):
+            return None
+        for order, entry in sorted(resolved.items()):
+            if entry.source == SOURCE_NONE:
+                self.log.warning(
+                    f"order {order}: there is no slit-illumination offset, so the rectified 2D spectrum places this "
+                    "order with no slit shift and its trace may not line up with the neighbouring orders"
+                )
+        return applied_offsets(resolved)
 
     def _rectified_2d_wanted(self: rectifying_host) -> bool:
         """*whether the recipe makes a 2D spectrum: a SOXS science spectrum, with no ``--no-stack`` request*
@@ -160,7 +188,7 @@ class rectified_2d_output:
         stackCounts: StackCounts | None = None,
         unsubtractedFrame: CCDData | None = None,
     ) -> RectifiedExtraction | None:
-        """*rectify the extracted frame on the full slit, with the sky shifts of the extraction*
+        """*rectify the extracted frame on the full slit, with the sky shifts and slit offsets of the extraction*
 
         **Key Arguments:**
 
@@ -201,6 +229,7 @@ class rectified_2d_output:
             frame,
             extractor.skyShiftsNm,
             extractor.skyCorrections,
+            slitOffsetsArcsec=self._rectified_slit_offsets(),
         )
         skySubtracted, noSkySub = _rectify_frames(transformer, frame, unsubtractedFrame, stackCounts)
         return RectifiedExtraction(skySubtracted, noSkySub, stepKms, transformer.slitGridStepArcsec)

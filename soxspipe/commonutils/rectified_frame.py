@@ -119,11 +119,17 @@ def build_full_slit_transformer(
     frame: CCDData,
     skyShiftsNm: Mapping[int | str, float] | None,
     skyCorrections: Mapping[int, order_sky_correction] | None,
+    slitOffsetsArcsec: Mapping[int, float] | None = None,
 ) -> image_transformer:
     """*the full-slit transformer of a frame, with the sky shifts the extraction applied to its wavelengths*
 
     The slit grid is the arm's (``slit-step-arcsec`` of the detector parameters) and is centred on the slit, so every
     frame of the arm shares it. Reading ``transformer.slitGridStepArcsec`` gives the step to write into the WCS.
+
+    Spatial flexure shifts the slit image of the frame along the slit by an offset that differs from order to order,
+    and the slit runs in opposite directions in some orders. Each order is therefore rectified on the slit position of
+    the SLIT map minus that order's offset, so every order shares one slit coordinate and the object does not jump
+    along the slit at an order join (DY-2647). A positive offset means the slit image sits toward +SLIT.
 
     **Key Arguments:**
 
@@ -135,6 +141,8 @@ def build_full_slit_transformer(
     - ``frame`` -- a frame of the detector geometry, which gives the binning and the arm
     - ``skyShiftsNm`` -- ``{order: shift (nm)}`` the extraction's skyline tuning applied, or *None*
     - ``skyCorrections`` -- ``{order: correction}`` of the NIR global sky fit, or *None*
+    - ``slitOffsetsArcsec`` -- ``{order: offset}`` in arcsec, the slit-illumination offset of each order (see
+      ``slit_illumination_offsets.applied_offsets``), or *None*. An order with no offset is not shifted. Default *None*
 
     **Return:**
 
@@ -159,6 +167,7 @@ def build_full_slit_transformer(
         associatedFrame=frame,
         fixedSlitCentreArcsec=SLIT_CENTRE_ARCSEC,
         fullSlit=True,
+        orderSlitShiftsArcsec=slitOffsetsArcsec,
     )
     transformer.apply_wavelength_shifts(shiftsNm=skyShiftsNm, corrections=skyCorrections)
     return transformer

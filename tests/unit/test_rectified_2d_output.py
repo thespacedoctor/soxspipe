@@ -21,7 +21,13 @@ from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.barycentric_correction import barycentric_correction
 from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT, COUNTS_UNIT
 from soxspipe.commonutils.qual_bits import QUAL_NO_DATA, QUAL_STACK_REJECTED
-from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction
+from soxspipe.commonutils.rectified_frame import (
+    RectifiedCalibration,
+    RectifiedExtraction,
+    build_full_slit_transformer,
+    rectify_orders,
+)
+from soxspipe.commonutils.slit_illumination_offsets import NO_OFFSET, SOURCE_MEASURED, resolved_offset
 from soxspipe.commonutils.stack_counts import StackCounts
 from soxspipe.recipes.rectified_2d_output import rectified_2d_output
 from tests.factories import pipeline_settings
@@ -30,6 +36,7 @@ from tests.unit._full_slit_scene import (
     DETECTOR_COLUMNS,
     DETECTOR_PARAMS,
     DETECTOR_ROWS,
+    frame_arrays,
     install_synthetic_map,
 )
 
@@ -583,3 +590,81 @@ def test_the_order_level_factors_of_the_response_scale_the_sky_subtracted_orders
     np.testing.assert_allclose(scaled.skySubtracted.variance[red], 4.0 * plain.skySubtracted.variance[red])
     np.testing.assert_allclose(scaled.skySubtracted.flux[blue], plain.skySubtracted.flux[blue])
     np.testing.assert_allclose(scaled.noSkySub.flux, plain.noSkySub.flux)
+
+
+def _ramp_frame() -> CCDData:
+    """Return a frame whose flux rises along the slit, so a shift of the slit grid changes the rectified flux."""
+    flux, _, _ = frame_arrays()
+    shape = (DETECTOR_ROWS, DETECTOR_COLUMNS)
+    return CCDData(
+        flux,
+        unit=u.electron,
+        mask=np.zeros(shape, dtype=bool),
+        uncertainty=StdDevUncertainty(np.full(shape, 2.0), unit=u.electron),
+        meta=fits.Header(),
+    )
+
+
+def _direct_rectification(log: Any, slitOffsetsArcsec: dict[int, float] | None) -> dict[int, Any]:
+    """Return the orders of the ramp frame rectified by the builder itself, with the given offsets."""
+    extractor = _extractor()
+    transformer = build_full_slit_transformer(
+        log,
+        {},
+        extractor.orderPixelTable,
+        extractor.twoDMapPath,
+        extractor.dispersionMap,
+        _ramp_frame(),
+        extractor.skyShiftsNm,
+        extractor.skyCorrections,
+        slitOffsetsArcsec=slitOffsetsArcsec,
+    )
+    return rectify_orders(transformer, _ramp_frame())
+
+
+def _resolved_offsets() -> dict[int, Any]:
+    """Return the resolved slit-illumination offsets of a stare frame: order 10 measured, order 11 none."""
+    return {10: resolved_offset(1.0, 0.05, SOURCE_MEASURED), 11: NO_OFFSET}
+
+
+def test_a_soxs_stare_rectifies_each_order_on_its_resolved_slit_illumination_offset(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE: THE STARE RECIPE RESOLVED AN OFFSET FOR ORDER 10 AND NONE FOR ORDER 11 (DY-2647)
+    recipe = _Recipe(tmp_path, log)
+    recipe.slitIlluminationResolved = _resolved_offsets()
+
+    # ACT
+    kept = recipe._rectify_extraction(_extractor(), _ramp_frame())
+
+    # ASSERT: ORDER 10 IS SHIFTED BY ITS OFFSET, ORDER 11 IS NOT, AND THE ORDER WITH NO OFFSET IS WARNED ABOUT
+    expected = _direct_rectification(log, {10: 1.0})
+    unshifted = _direct_rectification(log, None)
+    np.testing.assert_allclose(kept.skySubtracted[10].flux, expected[10].flux)
+    assert not np.allclose(kept.skySubtracted[10].flux, unshifted[10].flux, equal_nan=True)
+    np.testing.assert_allclose(kept.skySubtracted[11].flux, unshifted[11].flux)
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert any("order 11" in message and "2D" in message for message in warnings)
+    assert not any("order 10" in message for message in warnings)
+
+
+@pytest.mark.parametrize(
+    ("instrument", "hasMeasurement"),
+    [("xsh", True), ("soxs", False)],
+    ids=["xshooter-unchanged", "no-measurement"],
+)
+def test_xshooter_and_a_run_with_no_slit_illumination_measurement_rectify_with_no_shift(
+    tmp_path, log, synthetic_map, instrument: str, hasMeasurement: bool
+) -> None:
+    # ARRANGE: X-SHOOTER BEHAVIOUR STAYS AS IT IS (DY-123), AND A RUN THAT DID NOT MEASURE THE OFFSETS HAS NONE
+    recipe = _Recipe(tmp_path, log)
+    recipe.settings = {**recipe.settings, "instrument": instrument}
+    recipe.slitIlluminationResolved = _resolved_offsets() if hasMeasurement else None
+
+    # ACT
+    kept = recipe._rectify_extraction(_extractor(), _ramp_frame())
+
+    # ASSERT
+    unshifted = _direct_rectification(log, None)
+    for order in (10, 11):
+        np.testing.assert_allclose(kept.skySubtracted[order].flux, unshifted[order].flux)
