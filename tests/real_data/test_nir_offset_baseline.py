@@ -44,17 +44,17 @@ old centre, the ratio and the new centre of each:
 - samples det frac: 0.984 x 1.001021 = 0.985
 
 The row count, both wavelength ends and the wave step did not move. The row count, the wave step, the SNR median and
-the fluxcal median already fail on develop (DY-2348, DY-2350) and still fail here; they stay with DY-2376.
+the fluxcal median already fail on develop (DY-2348, DY-2350) and still fail here; DY-2376 re-records them below.
 
-The row count, the red end, the wave step and the SNR median were re-recorded on 2026-12-07 from six bit-identical CI
-runs (47777729058, 47777732985, 47777737047, 47777742765, 47777747025 and 47777751337) of develop d3d39027 (DY-2376).
-The log-lambda grid (DY-2348) moved them: the row count rose from 20592 to 21366, the red end from 2030.76 to 2031.61 nm
-(0.85 nm of its 1.0 nm band, moved with the row count), the median step fell from 0.06 nm to 0.055798 nm and the SNR
-median rose from 150.1 to 181.5 (+20.9%). The step of a log grid grows with wavelength, so its band is 1e-4 nm, as for
-stare. The blue end and the detected fraction stayed inside their bands. The fluxcal median reads 1.27327e-14 against
-8.27272e-15 (+53.9%) and is re-recorded. Gate runs of every develop merge from ebc8b486 (DY-2484) onward read
-1.279e-14 to 1.273e-14, so the 8.27272e-15 centre was never a CI value; the move came with the log-lambda grid and the
-count columns (DY-2348, DY-2350), as DY-2484 noted, and DY-2485 moved it a further -0.5%.
+The row count, the red end, the wave step, the SNR median and the fluxcal median were re-recorded on 2026-12-07 from six
+bit-identical CI runs (47777729058, 47777732985, 47777737047, 47777742765, 47777747025 and 47777751337) of develop
+d3d39027 (DY-2376). The log-lambda grid (DY-2348) moved them: the row count rose from 20592 to 21366, the red end from
+2030.76 to 2031.61 nm (0.85 nm of its 1.0 nm band, moved with the row count), the median step fell from 0.06 nm to
+0.055798 nm and the SNR median rose from 150.1 to 181.5 (+20.9%). The step of a log grid grows with wavelength, so its
+band is 1e-4 nm, as for stare. The blue end and the detected fraction stayed inside their bands. The fluxcal median rose
+from 8.27272e-15 to 1.27327e-14 (+53.9%). Gate runs of every develop merge from ebc8b486 (DY-2484) onward read 1.279e-14
+to 1.273e-14, so the 8.27272e-15 centre was never a CI value; the move came with the log-lambda grid and the count
+columns (DY-2348, DY-2350), as DY-2484 noted, and DY-2485 moved it a further -0.5%.
 """
 
 from __future__ import annotations
@@ -157,6 +157,7 @@ def test_nir_offset_reduction_matches_approved_baseline(reduced_workspace: Path)
     assert fluxcalRows == pytest.approx(21_366, abs=25)
     assert fluxcalRows == mergedRows
     # abs=0: WITH rel ALONE pytest.approx KEEPS AN ABSOLUTE TOLERANCE OF 1e-12, WHICH PASSES ANY FLUX NEAR 1e-15
+    # 8.27272e-15 UNTIL 2026-12-07 (DY-2348, DY-2350)
     assert fluxcalMedian == pytest.approx(1.27327e-14, rel=0.05, abs=0)
     # EVERY ORDER MUST BE PRESENT: A MISSING ORDER IS A FAILURE, NOT DRIFT
     assert nOrders == 15

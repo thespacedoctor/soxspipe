@@ -157,7 +157,7 @@ old centre, the ratio and the new centre of each:
 
 The NIR nod standard `EFF MEDIAN` and `SNR MEDIAN`, and the NIR spatial solution 2025-05-14 `XY RES MEDIAN`, already
 fail on develop for earlier merges (DY-2348, DY-2376): the same local run of develop reads 0.1073, 130.91 and 0.13164
-against the old 0.1181, 98.73 and 0.13957. The scaling leaves those failures as they are; they stay with DY-2376.
+against the old 0.1181, 98.73 and 0.13957. The scaling leaves those failures as they are; DY-2376 re-records them below.
 
 The two nod standards and their response curves were re-recorded on 2026-12-07 from six bit-identical CI runs
 (47777729058, 47777732985, 47777737047, 47777742765, 47777747025 and 47777751337) of develop d3d39027 (DY-2376). Every
@@ -173,7 +173,7 @@ the old centres:
 - VIS response: median +0.81%, 450 nm +0.52%, 520 nm +0.41% and 750 nm +5.3% (DY-2485, up to +5%).
 - NIR response: median -3.1%, 1050 nm -0.4%, 1250 nm -0.5%, 1650 nm +9.4% and the extrapolated 2020 nm point +17.8%
   (DY-2485; develop 51219be6 gave +10% at 1650 nm and +21% at 2020 nm. The DY-2507 centres of 2026-12-02 and DY-2609
-  sit on top). Against the centres from before DY-2507 the 1650 nm point is +10.2% and the 2020 nm point +18.6%.
+  sit on top). Against the centres from before DY-2507 the 1650 nm point is +10.2% and the 2020 nm point +18.7%.
 """
 
 from __future__ import annotations

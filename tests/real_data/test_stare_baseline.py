@@ -125,8 +125,9 @@ Six bit-identical CI runs of develop d3d39027 (47777729058, 47777732985, 4777773
 to 0.01% or better, and the fluxcal median reads 5.78908e-15 against 5.78305e-15 (+0.10%). They were left as they are.
 The VIS stare did not report in those runs: its recipe logs an error note, `The object spills over the slit edge in
 order(s) 1 (r, 538.1-674.9 nm, 21% of slices)`, so the product folder also holds `_SPECTRUM_ERROR.log` and the product
-assertion failed before the reduction was measured. The test now reports every value before it asserts the product set,
-so the next run records the VIS values. The VIS centres above are still the local ones, awaiting that run.
+assertion failed before the reduction was measured (DY-2651). The test now reports every value before it asserts the
+product set, so the next run records the VIS values. The VIS centres above are still the local ones, awaiting the
+DY-2651 fix.
 """
 
 from __future__ import annotations
