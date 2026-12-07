@@ -119,6 +119,15 @@ Mac and CI that the earlier re-records measured at up to 5%. DY-2376 re-records 
 is the median of the log-lambda grid (DY-2326), where the old centres held the 0.02 nm and 0.06 nm grids. The
 spectrum table now also holds `BGFLUX` and `QUAL`, and the product folder also holds the `_2D` and `_2D_NOSKYSUB`
 files (DY-2367).
+
+Six bit-identical CI runs of develop d3d39027 (47777729058, 47777732985, 47777737047, 47777742765, 47777747025 and
+47777751337, 2026-12-07) confirm the NIR centres: the row count, the SNR median, the sky levels and the wave ends agree
+to 0.01% or better, and the fluxcal median reads 5.78908e-15 against 5.78305e-15 (+0.10%). They were left as they are.
+The VIS stare did not report in those runs: its recipe logs an error note, `The object spills over the slit edge in
+order(s) 1 (r, 538.1-674.9 nm, 21% of slices)`, so the product folder also holds `_SPECTRUM_ERROR.log` and the product
+assertion failed before the reduction was measured (DY-2651). The test now reports every value before it asserts the
+product set, so the next run records the VIS values. The VIS centres above are still the local ones, awaiting the
+DY-2651 fix.
 """
 
 from __future__ import annotations
@@ -296,6 +305,12 @@ def _measure_stare_reduction(
 def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, baseline: StareBaseline) -> None:
     stem = baseline.stem
     product_directory = _stare_product_directory(reduced_workspace, stem)
+    measured = _measure_stare_reduction(reduced_workspace, product_directory, baseline)
+    # EVERY VALUE IS REPORTED BEFORE THE FIRST ASSERTION ON THE PRODUCTS OR THE BANDS, SO A FAILING RUN STILL
+    # RECORDS ALL OF THEM FOR THE NEXT RE-RECORD
+    for label, value in measured.items():
+        report(label, value)
+
     expected_products = {
         f"{stem}_SPECTRUM.fits",
         f"{stem}_SPECTRUM.log",
@@ -313,12 +328,6 @@ def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, base
         path.name for path in product_directory.iterdir() if path.name.startswith((stem, baseline.objtraceStem))
     }
     assert found_products == expected_products, f"unexpected or missing products: {found_products ^ expected_products}"
-
-    measured = _measure_stare_reduction(reduced_workspace, product_directory, baseline)
-    # EVERY VALUE IS REPORTED BEFORE THE FIRST BAND ASSERTION, SO A FAILING RUN STILL
-    # RECORDS ALL OF THEM FOR THE NEXT RE-RECORD
-    for label, value in measured.items():
-        report(label, value)
 
     assert measured["merged rows"] == pytest.approx(baseline.rows, abs=baseline.rowsAbs)
     # THE BLUE END IS PINNED BY THE ORDER LAYOUT, SO IT IS HELD TO TWO GRID STEPS
