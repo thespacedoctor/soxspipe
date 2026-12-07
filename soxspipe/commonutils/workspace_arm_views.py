@@ -35,11 +35,13 @@ CCD_SORT_KEYS = ("binning", "rospeed")
 # TEMPLATE HAS ALWAYS HAD IT THIS WAY AND THE VIEWS ARE KEPT AS THEY WERE
 FINAL_SORT_KEY = "'mjd-obs'"
 
+CREATE_VIEW = "CREATE VIEW "
+
 DPR_TYPE_STD = "\"eso dpr type\" = 'STD,FLUX'"
 DPR_CATG_SCIENCE = "\"eso dpr catg\" = 'SCIENCE'"
 
 
-class _RecipeViews(NamedTuple):
+class _recipe_views(NamedTuple):
     """*the raw and product views of one recipe, for the arms that have them*"""
 
     stage: int
@@ -54,69 +56,68 @@ class _RecipeViews(NamedTuple):
     isProductSortedByBinning: bool = True
 
 
-def _tech(technique: str, operator: str = "=") -> str:
+def _dpr_tech_condition(technique: str, operator: str = "=") -> str:
     return f"\"eso dpr tech\" {operator} '{technique}'"
 
 
-_ALL = ARMS
 _RECIPE_VIEWS = (
-    _RecipeViews(1, "mbias", "mbias", CCD_ARMS, "\"eso dpr type\" = 'BIAS'", CCD_ARMS),
-    _RecipeViews(2, "mdark", "mdark", NIR_ARMS, "\"eso dpr type\" = 'DARK'", NIR_ARMS),
-    _RecipeViews(
+    _recipe_views(1, "mbias", "mbias", CCD_ARMS, "\"eso dpr type\" = 'BIAS'", CCD_ARMS),
+    _recipe_views(2, "mdark", "mdark", NIR_ARMS, "\"eso dpr type\" = 'DARK'", NIR_ARMS),
+    _recipe_views(
         3,
         "dsol",
         "disp_solution",
-        _ALL,
-        f"\"eso dpr type\" = 'LAMP,WAVE' and {_tech('ECHELLE,PINHOLE')}",
-        _ALL,
+        ARMS,
+        f"\"eso dpr type\" = 'LAMP,WAVE' and {_dpr_tech_condition('ECHELLE,PINHOLE')}",
+        ARMS,
     ),
-    _RecipeViews(
+    _recipe_views(
         4,
         "order_centre",
         "order_centres",
-        _ALL,
-        f"\"eso dpr type\" = 'LAMP,FLAT' and {_tech('ECHELLE,PINHOLE')}",
-        _ALL,
+        ARMS,
+        f"\"eso dpr type\" = 'LAMP,FLAT' and {_dpr_tech_condition('ECHELLE,PINHOLE')}",
+        ARMS,
     ),
-    _RecipeViews(
+    _recipe_views(
         5,
         "mflat",
         "mflat",
-        _ALL,
-        f"\"eso dpr type\" = 'LAMP,FLAT' and {_tech('ECHELLE,PINHOLE', '!=')}",
+        ARMS,
+        f"\"eso dpr type\" = 'LAMP,FLAT' and {_dpr_tech_condition('ECHELLE,PINHOLE', '!=')}",
         NIR_ARMS,
         rawKeys=("slitmask",),
         productKeys=("slitmask",),
     ),
-    _RecipeViews(
+    _recipe_views(
         6,
         "ssol",
         "spat_solution",
-        _ALL,
-        f"\"eso dpr type\" = 'LAMP,WAVE' and {_tech('ECHELLE,MULTI-PINHOLE')}",
-        _ALL,
+        ARMS,
+        f"\"eso dpr type\" = 'LAMP,WAVE' and {_dpr_tech_condition('ECHELLE,MULTI-PINHOLE')}",
+        ARMS,
     ),
     *(
-        _RecipeViews(
+        _recipe_views(
             7,
             f"{mode}_std",
             f"{mode}_std",
-            _ALL,
-            f"{DPR_TYPE_STD} and {_tech(f'ECHELLE,SLIT,{technique}')}",
-            _ALL,
+            ARMS,
+            f"{DPR_TYPE_STD} and {_dpr_tech_condition(f'ECHELLE,SLIT,{technique}')}",
+            ARMS,
             productKeys=("slitmask",),
             isRawSortedByBinning=False,
         )
         for mode, technique in (("nod", "NODDING"), ("offset", "OFFSET"), ("stare", "STARE"))
     ),
     *(
-        _RecipeViews(
+        _recipe_views(
             stage,
             f"{mode}_science",
             f"{mode}_obj",
-            _ALL,
-            f"{DPR_CATG_SCIENCE} and {_tech(f'ECHELLE,SLIT,{technique}')}",
-            _ALL,
+            ARMS,
+            f"{DPR_CATG_SCIENCE} and {_dpr_tech_condition(f'ECHELLE,SLIT,{technique}')}",
+            ARMS,
             isRawSortedByBinning=False,
             isProductSortedByBinning=False,
         )
@@ -128,7 +129,7 @@ _RECIPE_VIEWS = (
 def _view_sql(name: str, table: str, condition: str, keys: tuple[str, ...]) -> str:
     """*the `CREATE VIEW` statement of one view of ``table``, sorted by ``keys`` and then by the final sort key*"""
     sortKeys = ", ".join((*keys, FINAL_SORT_KEY))
-    return f"CREATE VIEW `{name}` as \nselect * from {table} where {condition} order by {sortKeys}"
+    return f"{CREATE_VIEW}`{name}` as \nselect * from {table} where {condition} order by {sortKeys}"
 
 
 def arm_view_sql(arm: str) -> dict[str, str]:
@@ -145,6 +146,11 @@ def arm_view_sql(arm: str) -> dict[str, str]:
     **Raises:**
 
     - ``ValueError`` -- when ``arm`` is not one of `ARMS`
+
+    **Usage:**
+
+        views = arm_view_sql("UVB")
+        views["raw_01_uvb_mbias"]
     """
     if arm not in ARMS:
         raise ValueError(f"no workspace views for the arm `{arm}`; the arms are {', '.join(ARMS)}")
@@ -166,6 +172,26 @@ def arm_view_sql(arm: str) -> dict[str, str]:
     return views
 
 
+def _create_view_if_missing(statement: str) -> str:
+    """*change a `CREATE VIEW` statement so that it leaves a view that already exists as it is*
+
+    **Key Arguments:**
+
+    - ``statement`` -- a `CREATE VIEW` statement
+
+    **Return:**
+
+    - ``statement`` -- the same statement with `IF NOT EXISTS`
+
+    **Raises:**
+
+    - ``ValueError`` -- when ``statement`` does not start with `CREATE VIEW `
+    """
+    if not statement.startswith(CREATE_VIEW):
+        raise ValueError(f"not a `CREATE VIEW` statement: {statement[:60]}")
+    return CREATE_VIEW + "IF NOT EXISTS " + statement.removeprefix(CREATE_VIEW)
+
+
 def ensure_arm_views(cursor: sqlite3.Cursor) -> None:
     """*create the raw and product views of every arm that the workspace database does not have*
 
@@ -175,7 +201,11 @@ def ensure_arm_views(cursor: sqlite3.Cursor) -> None:
     **Key Arguments:**
 
     - ``cursor`` -- a cursor on the workspace database
+
+    **Usage:**
+
+        ensure_arm_views(conn.cursor())
     """
     for arm in ARMS:
         for statement in arm_view_sql(arm).values():
-            cursor.execute(statement.replace("CREATE VIEW", "CREATE VIEW IF NOT EXISTS", 1))
+            cursor.execute(_create_view_if_missing(statement))

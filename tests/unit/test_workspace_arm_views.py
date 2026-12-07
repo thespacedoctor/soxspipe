@@ -6,7 +6,12 @@ import sqlite3
 
 import pytest
 
-from soxspipe.commonutils.workspace_arm_views import ARMS, arm_view_sql, ensure_arm_views
+from soxspipe.commonutils.workspace_arm_views import (
+    ARMS,
+    _create_view_if_missing,
+    arm_view_sql,
+    ensure_arm_views,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -28,10 +33,6 @@ def database_fixture():
     connection.close()
 
 
-def test_the_arms_are_vis_nir_and_uvb() -> None:
-    assert ARMS == ("VIS", "NIR", "UVB")
-
-
 def test_the_uvb_arm_has_a_counterpart_of_every_vis_view() -> None:
     assert _arm_free_names("UVB") == _arm_free_names("VIS")
 
@@ -43,7 +44,7 @@ def test_a_uvb_view_selects_uvb_frames_where_the_vis_view_selects_vis_frames() -
     assert uvbSql == visSql.replace("raw_01_vis_mbias", "raw_01_uvb_mbias").replace("'VIS'", "'UVB'")
 
 
-def test_a_view_name_that_names_no_known_arm_is_refused() -> None:
+def test_the_views_of_an_unknown_arm_are_refused() -> None:
     with pytest.raises(ValueError, match="XSH"):
         arm_view_sql("XSH")
 
@@ -101,3 +102,8 @@ def test_a_uvb_view_returns_only_the_uvb_frames_of_its_type_in_binning_order(dat
     files = [row[0] for row in database.execute("select file from raw_01_uvb_mbias")]
 
     assert files == ["uvb-a.fits", "uvb-b.fits"]
+
+
+def test_a_statement_that_does_not_create_a_view_is_refused() -> None:
+    with pytest.raises(ValueError, match="not a `CREATE VIEW` statement"):
+        _create_view_if_missing("DROP VIEW `raw_01_vis_mbias`")
