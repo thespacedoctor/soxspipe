@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from soxspipe.commonutils import detector_lookup, keyword_lookup
 from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
 from soxspipe.commonutils.toolkit import quicklook_image, twoD_disp_map_image_to_dataframe
 from soxspipe.commonutils.wavelength_keywords import slit_width_arcsec
 
@@ -3967,7 +3968,7 @@ class subtract_sky:
             arm = self.arm.upper()
             if arm in defaultArms:
                 return True
-            return arm in soxsOnlyArms and str(self.settings.get("instrument", "soxs")).lower() == "soxs"
+            return arm in soxsOnlyArms and settings_instrument(self.settings) == SOXS_INSTRUMENT
         isOn = skySettings[key]
         if not isinstance(isOn, (bool, np.bool_)):
             raise ValueError(f"the sky-subtraction setting `{key}` must be true or false, not {isOn!r}")

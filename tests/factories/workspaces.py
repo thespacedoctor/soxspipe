@@ -62,7 +62,7 @@ def stub_prepare_inputs(organiser: data_organiser, patch: Any, syncRawFrames: Ca
     """
     patch.setattr(organiser, "_fits_files_exist", lambda: True)
     patch.setattr(organiser, "_move_misc_files", lambda: None)
-    patch.setattr(organiser, "_sync_raw_frames", syncRawFrames or (lambda: organiser._select_instrument(inst="SOXS")))
+    patch.setattr(organiser, "_sync_raw_frames", syncRawFrames or (lambda: organiser._select_instrument(inst="soxs")))
     patch.setattr(organiser, "get_incomplete_sets_report", lambda: (None, None))
 
 

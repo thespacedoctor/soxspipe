@@ -10,7 +10,7 @@ from tests.factories import raw_flat_run_table, raw_frame_table, workspace_organ
 
 pytestmark = pytest.mark.integration
 
-INSTRUMENT = "SOXS"
+INSTRUMENT = "soxs"
 MFLAT = "20240102T060411_VIS_1X1_FAST_MFLAT_1_0_10_0S_SOXS.sof"
 
 

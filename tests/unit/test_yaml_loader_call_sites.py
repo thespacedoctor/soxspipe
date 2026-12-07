@@ -60,9 +60,9 @@ def test_detector_and_keyword_lookups_parse_their_file_once(log: object, fresh_c
 
 def test_each_organiser_gets_its_own_sof_map_lookup(tmp_path: Path, log: object, fresh_cache) -> None:
     first = workspace_organiser(tmp_path / "one", log=log)
-    first._select_instrument(inst="SOXS")
+    first._select_instrument(inst="soxs")
     second = workspace_organiser(tmp_path / "two", log=log)
-    second._select_instrument(inst="SOXS")
+    second._select_instrument(inst="soxs")
     pristine = copy.deepcopy(second.sofMapLookup)
 
     first.sofMapLookup["added by one organiser"] = True

@@ -1025,11 +1025,11 @@ def test_the_fallback_count_is_a_header_qc_and_the_shifts_get_one_pdf_product(
 @pytest.mark.parametrize(
     ("instrument", "arm", "perOrder"),
     [
-        ("SOXS", "VIS", True),
-        ("SOXS", "NIR", False),
-        ("XSH", "UVB", False),
-        ("XSH", "VIS", False),
-        ("XSH", "NIR", False),
+        ("soxs", "VIS", True),
+        ("soxs", "NIR", False),
+        ("xsh", "UVB", False),
+        ("xsh", "VIS", False),
+        ("xsh", "NIR", False),
     ],
 )
 def test_only_soxs_vis_gets_a_shift_for_every_order(

@@ -40,7 +40,7 @@ def _stddev_for(yValues: np.ndarray) -> np.ndarray:
 def _trace_sampler(log: object, monkeypatch: pytest.MonkeyPatch) -> detect_continuum:
     detector = object.__new__(detect_continuum)
     detector.log = log
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.arm = "NIR"
     detector.axisA = "x"
     detector.axisB = "y"

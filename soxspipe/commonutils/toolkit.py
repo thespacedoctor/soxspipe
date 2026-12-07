@@ -24,6 +24,7 @@ from soxspipe.commonutils.dispersion_map_to_pixel_arrays import (
     dispersion_map_to_pixel_arrays,
 )
 from soxspipe.commonutils.figure_guard import closes_its_figures
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, XSH_INSTRUMENT, instrument_identifier
 from soxspipe.commonutils.polynomials import (
     chebyshev_order_xy_polynomials,
 )
@@ -311,8 +312,7 @@ def quicklook_image(
 
     frame = _quicklook_frame_array(CCDObject, ext)
 
-    if inst is False:
-        inst = _quicklook_instrument(log, CCDObject)
+    inst = _quicklook_instrument(log, CCDObject) if inst is False else instrument_identifier(inst)
 
     # THE OVERLAYS NEED THE KEYWORD LOOKUP AND ARM, WHICH ONLY `settings` PROVIDES. A COSMETIC OVERLAY MUST NOT ABORT A
     # REDUCTION, SO SKIP IT AND WARN INSTEAD OF RAISING
@@ -509,7 +509,7 @@ def _draw_detector_image(fig, ax2, rotatedImg, vmin, vmax, palette, mean, surfac
         # plt.colorbar()
     if title:
         fig.suptitle(title, fontsize=20)
-    if inst == "XSHOOTER":
+    if inst == XSH_INSTRUMENT:
         ax2.invert_yaxis()
     # cbar.ticklabel_format(useOffset=False)
     _label_detector_axes(inst)
@@ -548,7 +548,7 @@ def _quicklook_frame_array(CCDObject, ext):
 
 
 def _quicklook_instrument(log, CCDObject):
-    """*read the instrument name from the frame header, falling back to XSHOOTER*
+    """*read the instrument identifier from the frame header, falling back to X-Shooter*
 
     **Key Arguments:**
 
@@ -557,13 +557,13 @@ def _quicklook_instrument(log, CCDObject):
 
     **Return:**
 
-    - ``inst`` -- the instrument name
+    - ``inst`` -- the instrument identifier
     """
     try:
-        inst = CCDObject.header["INSTRUME"]
+        inst = instrument_identifier(CCDObject.header["INSTRUME"])
     except (KeyError, AttributeError) as e:
         log.debug(f"quicklook_image: `inst = CCDObject.header['INSTRUME']` failed, continuing: {e}")
-        inst = "XSHOOTER"
+        inst = XSH_INSTRUMENT
     return inst
 
 
@@ -581,12 +581,7 @@ def _rotate_for_display(frame, inst):
     """
     import numpy as np
 
-    if inst == "SOXS":
-        rotatedImg = np.flipud(frame)
-    elif inst == "XSHOOTER":
-        rotatedImg = np.rot90(frame, 1)
-    else:
-        rotatedImg = frame
+    rotatedImg = np.flipud(frame) if inst == SOXS_INSTRUMENT else np.rot90(frame, 1)
     return np.flipud(rotatedImg)
 
 
@@ -599,7 +594,7 @@ def _label_detector_axes(inst):
     """
     import matplotlib.pyplot as plt
 
-    if inst == "SOXS":
+    if inst == SOXS_INSTRUMENT:
         plt.xlabel("x-axis", fontsize=16)
         plt.ylabel("y-axis", fontsize=16)
     else:
@@ -636,7 +631,7 @@ def _draw_surface_plot(rotatedImg, frame, inst, vmin, vmax):
 
     fig = plt.figure(figsize=(20, 8))
     ax = fig.add_subplot(121, projection="3d")
-    if inst == "XSHOOTER":
+    if inst == XSH_INSTRUMENT:
         plt.gca().invert_yaxis()
     ax.set_box_aspect(aspect=(2, 1, 1))
     # REMOVE GRAY PANES AND AXIS GRID
@@ -664,7 +659,7 @@ def _draw_surface_plot(rotatedImg, frame, inst, vmin, vmax):
         vmax=vmax,
     )
 
-    if inst == "SOXS":
+    if inst == SOXS_INSTRUMENT:
         ax.azim = 70
     else:
         ax.azim = -120
@@ -674,7 +669,7 @@ def _draw_surface_plot(rotatedImg, frame, inst, vmin, vmax):
     ax.set_ylim(0, rotatedImg.shape[0])
     ax.set_zlim(vmin, min(np.nanmax(frame), vmax * 1.2))
 
-    if inst == "SOXS":
+    if inst == SOXS_INSTRUMENT:
         ax.invert_yaxis()
     backgroundColour = "white"
     fig.set_facecolor(backgroundColour)
@@ -701,7 +696,7 @@ def _draw_dispersion_grid_lines(ax2, gridLinePixelTable, inst):
     """
     for lineIndex in range(int(gridLinePixelTable["line"].max())):
         mask = gridLinePixelTable["line"] == lineIndex
-        if inst == "SOXS":
+        if inst == SOXS_INSTRUMENT:
             ax2.plot(
                 gridLinePixelTable.loc[mask]["fit_x"],
                 gridLinePixelTable.loc[mask]["fit_y"],
@@ -1597,7 +1592,7 @@ def get_calibrations_path(log, settings):
     # GENERATE PATH TO STATIC CALIBRATION DATA
     # KEPT AS `in` PLUS INDEXING: FOR A NON-DICT `settings` (E.G. THE `False` DEFAULT ELSEWHERE IN THIS
     # MODULE), `.get` WOULD RAISE AttributeError WHERE THIS RAISES TypeError
-    instrument = settings["instrument"] if "instrument" in settings else "soxs"  # noqa: SIM401
+    instrument = instrument_identifier(settings["instrument"]) if "instrument" in settings else SOXS_INSTRUMENT  # noqa: SIM401
     calibrationRootPath = os.path.dirname(os.path.dirname(__file__)) + "/resources/static_calibrations/" + instrument
 
     log.debug("completed the ``get_calibrations_path`` function")

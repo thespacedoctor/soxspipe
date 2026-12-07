@@ -12,6 +12,8 @@ Date Created
 ################# GLOBAL IMPORTS ####################
 import os
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
+
 os.environ["TERM"] = "vt100"
 
 
@@ -51,9 +53,9 @@ class detector_lookup:
         # SELECT THE INSTRUMENT AND READ THE KEYWORD DICTIONARY IN RESOURCES
         # FOLDER
         if "instrument" in settings:
-            self.instrument = settings["instrument"]
+            self.instrument = instrument_identifier(settings["instrument"])
         else:
-            self.instrument = "soxs"
+            self.instrument = SOXS_INSTRUMENT
         self.dectDict = self._select_dictionary()
 
         return

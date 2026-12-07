@@ -107,7 +107,7 @@ def _stub_basics(
     imageTech: list[str],
     imageCat: list[str],
     arm: str,
-    inst: str = "SOXS",
+    inst: str = "soxs",
     calls: list[str] | None = None,
 ) -> None:
     """Replace the inherited basic verification with the classifications it returns.

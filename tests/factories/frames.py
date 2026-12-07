@@ -37,6 +37,8 @@ _KEYWORDS = {
     },
 }
 
+# THE INSTRUME HEADER VALUE OF EACH INSTRUMENT IDENTIFIER
+_INSTRUME_VALUES = {"soxs": "SOXS", "xsh": "XSHOOTER"}
 _BINNING_CARDS = {"soxs": "ESO DET BINY", "xsh": "ESO DET WIN1 BINY"}
 
 
@@ -56,7 +58,7 @@ def instrument_header(
         "DPR_TECH": "IMAGE",
         "DPR_TYPE": "BIAS",
         "EXPTIME": 0.0,
-        "INSTRUME": normalizedInstrument.upper(),
+        "INSTRUME": _INSTRUME_VALUES[normalizedInstrument],
         "OBJECT": "SYNTHETIC TARGET",
         "OBS_ID": 42,
         "SEQ_ARM": arm.upper(),

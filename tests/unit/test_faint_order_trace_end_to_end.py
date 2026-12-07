@@ -54,7 +54,7 @@ def _run(log: object, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, amplitude
     tmp_path.mkdir(parents=True, exist_ok=True)
     detector = object.__new__(detect_continuum)
     detector.log = log
-    detector.inst, detector.arm, detector.recipeName = "SOXS", "VIS", "soxs-stare"
+    detector.inst, detector.arm, detector.recipeName = "soxs", "VIS", "soxs-stare"
     detector.axisA, detector.axisB = "x", "y"
     detector.sliceAxis, detector.sliceAntiAxis = "x", "y"
     detector.detectorParams = {"dispersion-axis": "x"}

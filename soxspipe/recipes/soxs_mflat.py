@@ -17,6 +17,7 @@ from types import MappingProxyType
 from typing import Any
 
 from soxspipe.commonutils import detect_order_edges, subtract_background
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.toolkit import (
     append_product,
     append_qc,
@@ -208,14 +209,14 @@ class soxs_mflat(base_recipe):
             error = self._uvb_vis_input_frame_error(imageTypes, imageCat)
 
         # UV-VIS NEEDS BOTH D AND Q-LAMPS
-        if not error and self.inst.upper() != "SOXS":
-            if "LAMP,QFLAT" in imageTypes or "LAMP,DFLAT" in imageTypes:
-                if "LAMP,QFLAT" in imageTypes and "LAMP,DFLAT" in imageTypes:
-                    pass
-                else:
-                    for i in imageTypes:
-                        if "LAMP" in i:
-                            error = f'Only "{i}" image types found. Please include both D2 and QTH lamp flats'
+        hasEitherLamp = "LAMP,QFLAT" in imageTypes or "LAMP,DFLAT" in imageTypes
+        if not error and self.inst != SOXS_INSTRUMENT and hasEitherLamp:
+            if "LAMP,QFLAT" in imageTypes and "LAMP,DFLAT" in imageTypes:
+                pass
+            else:
+                for i in imageTypes:
+                    if "LAMP" in i:
+                        error = f'Only "{i}" image types found. Please include both D2 and QTH lamp flats'
 
         # LOOK FOR ORDER TABLE
         if not error:
@@ -394,7 +395,7 @@ class soxs_mflat(base_recipe):
             if len(cf) == 0:
                 continue
 
-            if tag and self.inst.upper() != "SOXS":
+            if tag and self.inst != SOXS_INSTRUMENT:
                 filterDict = {kw("PRO_CATG"): f"ORDER_TAB_{arm}", kw("OBJECT"): fk}
             else:
                 filterDict = {kw("PRO_CATG"): f"ORDER_TAB_{arm}"}
@@ -772,7 +773,7 @@ class soxs_mflat(base_recipe):
         darkCollection = self._find_dark_collection(kw)
 
         # FIND THE FLAT FRAMES
-        if self.arm.upper() == "NIR" or (self.inst.upper() != "SOXS" and self.arm.upper() == "VIS"):
+        if self.arm.upper() == "NIR" or (self.inst != SOXS_INSTRUMENT and self.arm.upper() == "VIS"):
             filter_list = [
                 {kw("DPR_TYPE"): "FLAT,LAMP", kw("DPR_TECH"): "ECHELLE,SLIT"},
                 {kw("DPR_TYPE"): "LAMP,FLAT", kw("DPR_TECH"): "ECHELLE,SLIT"},
@@ -785,7 +786,7 @@ class soxs_mflat(base_recipe):
             filterDict = {kw("DPR_TYPE"): "JUNK_DO_NOT_MATCH"}
             flatCollection = self.inputFrames.filter(**filterDict)
 
-        if self.inst.upper() == "SOXS":
+        if self.inst == SOXS_INSTRUMENT:
             filterDict = {kw("LAMP2"): "Deut_Lamp", kw("DPR_TECH"): "ECHELLE,SLIT"}
             dflatCollection = self.inputFrames.filter(**filterDict)
             filterDict = {kw("LAMP1"): "Qth_Lamp", kw("DPR_TECH"): "ECHELLE,SLIT"}
@@ -921,7 +922,7 @@ class soxs_mflat(base_recipe):
         darkCollection = self.inputFrames.filter(**filterDict)
 
         if len(darkCollection.files) == 0:
-            if self.inst.upper() == "SOXS":
+            if self.inst == SOXS_INSTRUMENT:
                 filterDict = {kw("DPR_TYPE"): "FLAT,LAMP", kw("DPR_TECH"): "IMAGE"}
             else:
                 filterDict = {kw("DPR_TYPE"): "LAMP,FLAT", kw("DPR_TECH"): "IMAGE"}

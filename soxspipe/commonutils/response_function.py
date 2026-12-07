@@ -13,6 +13,7 @@ import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.instrument_identifier import XSH_INSTRUMENT, instrument_identifier
 from soxspipe.commonutils.response_basis import (
     RESPONSE_BASIS,
     RESPONSE_BASIS_COMMENT,
@@ -173,7 +174,7 @@ class response_function:
         self.settings = settings
         self.stdExtractionPath = stdExtractionPath
         self.recipeSettings = settings["soxs-response"]
-        self.instrument = self.settings["instrument"].lower()
+        self.instrument = instrument_identifier(self.settings["instrument"])
         self.qc = _table_or_empty(qcTable, QC_COLUMNS)
         self.products = _table_or_empty(productsTable, PRODUCT_COLUMNS)
         self.recipeName = recipeName
@@ -343,7 +344,7 @@ class response_function:
             h = 6.63 * 10**-27  # PLANCK'S CONSTANT IN ERG·S
 
             # TELESCOPE AREA BASED ON THE INSTRUMENT
-            if self.instrument == "xsh":
+            if self.instrument == XSH_INSTRUMENT:  # noqa: SIM108
                 # VLT TELESCOPE AREA (IN CM²)
                 area = 400 * 400 * 3.14
             else:

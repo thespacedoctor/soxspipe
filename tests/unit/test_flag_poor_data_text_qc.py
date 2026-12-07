@@ -25,7 +25,7 @@ def test_flag_poor_data_range_checks_numeric_qcs_beside_a_text_qc(log: Any) -> N
             {"soxspipe_recipe": "soxs-stare", "qc_name": "UG SHIFT SOURCE", "qc_value": "model", "qc_order": None},
         ]
     )
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorTemp = 82.5
     recipe.cptemp = 11.2
     recipe.recipeSettings = {"qc-acceptable-ranges": {"DETECTOR-TEMP": [70.0, 80.0]}}

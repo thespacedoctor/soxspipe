@@ -109,7 +109,7 @@ def _report(recipe: base_recipe) -> pd.DataFrame:
     """Run the real `report_output` on the stub recipe."""
     recipe.verbose = False
     recipe.conn = None
-    recipe.inst = "XSHOOTER"
+    recipe.inst = "xsh"
     recipe.dateObs = "2024-01-02T03:04:05.000"
     return recipe.report_output()
 

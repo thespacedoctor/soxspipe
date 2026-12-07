@@ -21,7 +21,7 @@ from tests.factories.workspaces import stub_prepare_inputs, thaw_prepared
 
 pytestmark = pytest.mark.integration
 
-INSTRUMENT = "SOXS"
+INSTRUMENT = "soxs"
 
 MBIAS_ONE = "20240102T030405_VIS_1X1_FAST_MBIAS_SOXS.sof"
 MBIAS_TWO = "20240103T030405_VIS_1X1_FAST_MBIAS_SOXS.sof"

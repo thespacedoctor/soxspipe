@@ -51,6 +51,7 @@ from soxspipe.commonutils.dispersion_map_to_pixel_arrays import (
 )
 from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
 from soxspipe.commonutils.pinhole_set_offsets import (
     OFFSET_SET_CLIP_SIGMA,
     OFFSET_SET_MIN_SIGMA,
@@ -490,7 +491,7 @@ class create_dispersion_map:
         # EXTRACT HEADER METADATA
         self.arm = self.pinholeFrame.header[kw("SEQ_ARM")]
         self.dateObs = self.pinholeFrame.header[kw("DATE_OBS")]
-        self.inst = self.pinholeFrame.header[kw("INSTRUME")]
+        self.inst = instrument_identifier(self.pinholeFrame.header[kw("INSTRUME")])
         self.exptime = self.pinholeFrame.header[kw("EXPTIME")]
 
         # DETERMINE CALIBRATION LAMP TYPE
@@ -863,7 +864,7 @@ class create_dispersion_map:
 
         # CHECK IF SHIFT IS SIGNIFICANT (> 0.4 PIXELS)
         if abs(centreATop - centreABottom) > 0.4:
-            if self.inst.upper() == "SOXS":
+            if self.inst == SOXS_INSTRUMENT:
                 # BOTH SOXS ARMS: VIS GROUPS BY ORDER (DY-1618), NIR ON A 3x3 DETECTOR GRID (DY-1717)
                 shift = self._soxs_pinhole_shift(orderPixelTable, mask, order_num, centreABottom, centreATop)
             else:
@@ -1426,7 +1427,7 @@ class create_dispersion_map:
                     orderPixelTable = self._calculate_position_differences(orderPixelTable)
 
                     # STEP 5: APPLY SHIFT CORRECTIONS ORDER-BY-ORDER
-                    if self.arm.upper() == "VIS" and self.inst.upper() == "SOXS":
+                    if self.arm.upper() == "VIS" and self.inst == SOXS_INSTRUMENT:
                         # VIS ARM OF SOXS: GROUP BY SHIFT GROUPS
                         orderPixelTable["shift_group"] = orderPixelTable["order"]
                     else:
@@ -1636,7 +1637,7 @@ class create_dispersion_map:
                 .agg(lambda x: x.mode().iloc[0] if not x.mode().empty else 0)
                 .reset_index(name="pinhole count")
             )
-            if self.inst.upper() == "SOXS":
+            if self.inst == SOXS_INSTRUMENT:
                 # REMOVE ORDER = 10
                 modeCounts = modeCounts[~modeCounts["order"].isin([10, 11, 12])]
 
@@ -1827,7 +1828,7 @@ class create_dispersion_map:
         """*Apply coordinate system transformations (FITS to Python indexing)*"""
         # PHOTUTILS: BOTTOM LEFT PIXEL CENTER IS (0,0)
         # FITS WCS: BOTTOM LEFT PIXEL CENTER IS (1,1)
-        if self.inst != "SOXS":
+        if self.inst != SOXS_INSTRUMENT:
             df["detector_x"] -= 1.0
             df["detector_y"] -= 1.0
         elif self.arm in ["NIR", "VIS"]:

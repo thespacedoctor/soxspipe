@@ -16,9 +16,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from soxspipe.commonutils.instrument_identifier import instrument_identifier
+
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = PACKAGE_DIR / "resources" / "settings_migrations.yaml"
-INSTRUMENTS = ("soxs", "xsh")
 PATH_SEPARATOR = "/"
 SUPERSEDED_KIND = "superseded"
 # THE KIND OF A DELETED KEY, AND THE `new` VALUE LOGGED FOR IT
@@ -68,10 +69,7 @@ class migration_result(NamedTuple):
 
 def _instrument_key(instrument: str) -> str:
     """Return `soxs` or `xsh` for an instrument name as the data organiser spells it."""
-    key = str(instrument).lower()
-    if key not in INSTRUMENTS:
-        raise ValueError(f"unknown instrument `{instrument}`: expected one of {INSTRUMENTS}")
-    return key
+    return instrument_identifier(instrument)
 
 
 def _load_registry() -> dict[str, Any]:

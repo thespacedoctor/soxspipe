@@ -886,7 +886,7 @@ def test_get_detects_and_shifts_lines_before_fitting(log: object) -> None:
     mapper.products = pd.DataFrame()
     mapper.dateObs = "2025-01-02T03:04:05"
     mapper.arm = "VIS"
-    mapper.inst = "SOXS"
+    mapper.inst = "soxs"
     mapper.debug = False
 
     lines = pd.DataFrame(
@@ -962,7 +962,7 @@ def test_get_bootstraps_a_spatial_map_then_writes_its_image_product(log: object)
     mapper.qc = pd.DataFrame()
     mapper.products = pd.DataFrame()
     mapper.dateObs = "2025-01-02T03:04:05"
-    mapper.inst = "SOXS"
+    mapper.inst = "soxs"
 
     mapWrites: list[str] = []
     mapper._initialize_recipe_settings = lambda: (True, False, 1, 1, 1)
@@ -1156,7 +1156,7 @@ def test_predicted_line_list_loads_cleans_and_selects_the_mid_slit(
     mapper = object.__new__(create_dispersion_map)
     mapper.log = log
     mapper.arm = "VIS"
-    mapper.inst = "SOXS"
+    mapper.inst = "soxs"
     mapper.firstGuessMap = False
     mapper.settings = {"instrument": "soxs"}
     mapper.kw = lambda name: name

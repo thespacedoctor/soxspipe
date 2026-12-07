@@ -11,7 +11,6 @@ from soxspipe.commonutils.spectrum_columns import (
     calibrated_flux_column_name,
     error_column_name,
     error_counts,
-    is_soxs_instrument,
     require_error_column,
     variance_counts,
 )
@@ -73,15 +72,6 @@ def test_the_calibrated_flux_column_is_flux_for_soxs_and_flux_calibrated_for_xsh
     assert (
         calibrated_flux_column_name(Table(names=["WAVE", "FLUX_CALIBRATED", "VARIANCE"]).colnames) == "FLUX_CALIBRATED"
     )
-
-
-@pytest.mark.parametrize(
-    ("instrument", "isSoxs"),
-    [("SOXS", True), ("soxs", True), ("Soxs", True), ("XSHOOTER", False), ("xsh", False), ("", False), (None, False)],
-)
-def test_the_instrument_name_selects_the_soxs_layout_without_regard_to_case(instrument: object, isSoxs: bool) -> None:
-    # ACT / ASSERT
-    assert is_soxs_instrument(instrument) is isSoxs
 
 
 @pytest.mark.parametrize(

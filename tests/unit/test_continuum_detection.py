@@ -161,7 +161,7 @@ def test_get_returns_no_solution_after_exhausting_polynomial_retries(
     )
     detector.coeff_dict = {}
     detector.recipeName = "soxs-order-centres"
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.dateObs = "2021-01-01T00:00:00"
     detector.settings = {"tune-pipeline": False}
     detector.qc = pd.DataFrame({"qc_name": []})
@@ -198,7 +198,7 @@ def test_get_records_fitted_trace_qc_product_and_order_table(
     )
     detector.coeff_dict = {}
     detector.recipeName = "soxs-order-centres"
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.dateObs = "2024-01-02T00:00:00"
     detector.settings = {"tune-pipeline": False}
     detector.qc = pd.DataFrame({"qc_name": []})
@@ -267,7 +267,7 @@ def test_get_reports_when_the_fitted_trace_is_extrapolated_across_a_sample_free_
     )
     detector.coeff_dict = {}
     detector.recipeName = "soxs-stare"
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.dateObs = "2024-01-02T00:00:00"
     detector.settings = {"tune-pipeline": False}
     detector.qc = pd.DataFrame({"qc_name": []})
@@ -456,7 +456,7 @@ def test_sample_trace_records_detection_qc_for_analytic_trace(
 ) -> None:
     """The public sampler records a fully detected analytic object trace."""
     detector = _detector(log)
-    detector.inst = "XSH"
+    detector.inst = "xsh"
     detector.recipeName = "soxs-stare"
     detector.traceFrame = CCDData(np.ones((32, 32)), unit=u.electron)
     detector.kw = lambda key: {"DPR_TYPE": "DPR TYPE", "WIN_BINX": "BINX", "WIN_BINY": "BINY"}[key]
@@ -509,7 +509,7 @@ def test_sample_trace_keeps_soxs_vis_order_groups_separate_until_fitted(
 ) -> None:
     """The SOXS VIS sampler fits its two order pairs before recombining them."""
     detector = _detector(log)
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.arm = "VIS"
     detector.recipeName = "soxs-mflat"
     detector.traceFrame = CCDData(np.ones((32, 32)), unit=u.electron)
