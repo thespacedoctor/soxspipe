@@ -214,6 +214,7 @@ def test_near_slit_edge_summary_records_the_orders_logs_one_error_and_adds_the_q
     cleaned = extractor._summarise_near_slit_edge(extractions)
 
     assert [o[0] for o in extractor.nearSlitEdgeOrders] == [1, 4]
+    assert len(cleaned) == len(extractions)
     assert all("nearSlitEdge" not in e.columns for e in cleaned)
     errors = [message for level, message in log.messages if level == "error"]
     assert len(errors) == 1

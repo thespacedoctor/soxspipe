@@ -502,9 +502,18 @@ def test_asking_for_the_kept_extraction_before_the_block_has_ended_is_refused(tm
 def test_an_extraction_outside_a_request_is_not_kept(tmp_path, log, synthetic_map) -> None:
     # ARRANGE
     recipe = _Recipe(tmp_path, log)
+    rectified = []
+    recipe._rectify_extraction = lambda *args: rectified.append(args)
 
-    # ACT, ASSERT: NOTHING TO KEEP IT ON, AND NO ERROR
+    # ACT: NOTHING TO KEEP IT ON, AND NO ERROR
     recipe._keep_requested_extraction(_extractor(), _frame())
+
+    # ASSERT: THE EXTRACTION IS NOT RECTIFIED, AND THE NEXT REQUEST STARTS EMPTY
+    assert rectified == []
+    assert recipe._rectify_request is None
+    with recipe._rectifying_extractions(None) as kept:
+        pass
+    assert kept() == ()
 
 
 def test_a_second_extraction_inside_one_request_fails_loudly(tmp_path, log, synthetic_map) -> None:
