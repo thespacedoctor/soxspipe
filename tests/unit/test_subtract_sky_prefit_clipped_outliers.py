@@ -9,6 +9,8 @@ import pandas as pd
 import pytest
 from astropy.nddata import CCDData
 
+from soxspipe.commonutils import object_wing_model
+from soxspipe.commonutils.object_wing_model import FAR_SLIT_ARCSEC
 from soxspipe.commonutils.subtract_sky import subtract_sky
 from tests.unit.test_subtract_sky_bspline_characterization import _subtractor as _fit_subtractor
 from tests.unit.test_subtract_sky_restore_skyline_cores import (
@@ -29,7 +31,7 @@ COSMIC_RAY_COUNT = 30
 COSMIC_RAY_EXCESS = 3000.0
 # COSMIC RAYS ARE PUT THIS FAR FROM THE OBJECT CENTRE, OUTSIDE THE OBJECT GUARD OF FAR_SLIT_ARCSEC (DY-2651), AND AWAY
 # FROM THE ORDER ENDS
-COSMIC_RAY_MIN_OFFSET_ARCSEC = 3.5
+COSMIC_RAY_MIN_OFFSET_ARCSEC = FAR_SLIT_ARCSEC + 0.5
 END_MARGIN_COLUMNS = 50
 CONTINUUM_LIMIT = CONTINUUM + 1.0
 # THE BRIGHT OBJECT OF THE OBJECT-GUARD TESTS: ITS CORE AND WINGS STAND FAR ABOVE THE CLIP; ONLY THE GUARD SAVES THEM
@@ -169,7 +171,9 @@ def test_object_pixels_outside_a_range_set_by_other_orders_stay_unmasked(log: An
     # ASSERT
     offset = (fitted["slit_position"] - OBJECT_CENTRE).abs()
     isPrefitClipped = fitted["flagged_object_clipped"] & ~fitted["flagged_bad_pixel_clipped"]
-    isObjectBelowRange = isPrefitClipped & (fitted["slit_position"] < OBJECT_CENTRE) & (offset < 3 * OBJECT_WIDTH)
+    isObjectBelowRange = (
+        isPrefitClipped & (fitted["slit_position"] < OBJECT_CENTRE) & (offset < WING_HIGH_SIGMA * OBJECT_WIDTH)
+    )
     assert isObjectBelowRange.sum() > 0
     assert (fitted.loc[isObjectBelowRange, "flux"] - fitted.loc[isObjectBelowRange, "sky_model"]).max() > (
         COSMIC_RAY_EXCESS / 10
@@ -302,3 +306,17 @@ def test_nothing_is_tested_when_aggressive_masking_finds_no_object_range(log: An
     assert subtractor.objectSlitRanges == ()
     assert fitted[0].loc[rays, "flagged_object_clipped"].all()
     assert not fitted[0]["flagged_prefit_clipped_high"].any()
+
+
+def test_nothing_is_tested_when_the_order_has_no_object_centre(log: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no centre for the order's own object, the object may sit anywhere in it, so nothing is tested (DY-2651)."""
+    # ARRANGE
+    order, rays = _order_with_cosmic_rays()
+    monkeypatch.setattr(object_wing_model, "profile_peak", lambda *_: float("nan"))
+
+    # ACT
+    fitted, _, _ = _reduce(log, order)
+
+    # ASSERT
+    assert fitted.loc[rays, "flagged_object_clipped"].all()
+    assert not fitted["flagged_prefit_clipped_high"].any()
