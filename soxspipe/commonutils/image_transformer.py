@@ -87,6 +87,9 @@ class image_transformer(base_util):
     - ``slitStepArcsec`` -- the width (arcsec) of one slit row of the full-slit grid. Default *None* takes the arm's
       ``slit-step-arcsec`` from the detector parameters (the median plate scale per unbinned pixel, the same for every
       frame), and raises ``ValueError`` if the arm has none (X-Shooter has none). Only valid with ``fullSlit``
+    - ``orderSlitShiftsArcsec`` -- ``{order: shift}`` in arcsec added to ``fixedSlitCentreArcsec`` in each order, so
+      the grid of an order is centred on the slit position where that order's slit image sits (DY-2647). An order
+      with no shift is centred on ``fixedSlitCentreArcsec``. Needs ``fixedSlitCentreArcsec``. Default *None*
 
     **Return:**
 
@@ -142,8 +145,11 @@ class image_transformer(base_util):
         fixedSlitCentreArcsec: float | None = None,
         fullSlit: bool = False,
         slitStepArcsec: float | None = None,
+        orderSlitShiftsArcsec: Mapping[int, float] | None = None,
     ) -> None:
         self._check_slit_grid_options(slitHalfLength, fixedSlitCentreArcsec, fullSlit, slitStepArcsec)
+        if orderSlitShiftsArcsec and fixedSlitCentreArcsec is None:
+            raise ValueError("orderSlitShiftsArcsec needs fixedSlitCentreArcsec: a trace-centred grid is not shifted")
         super().__init__(
             log, settings, associatedFrame=associatedFrame, dispersionMap=dispersionMap, twoDMapPath=twoDMapPath
         )
@@ -153,6 +159,9 @@ class image_transformer(base_util):
         self.twoDMapPath = twoDMapPath
         self.slitHalfLength = slitHalfLength
         self.fixedSlitCentreArcsec = fixedSlitCentreArcsec
+        self.orderSlitShiftsArcsec = {
+            int(order): float(shift) for order, shift in (orderSlitShiftsArcsec or {}).items()
+        }
         self.fullSlit = fullSlit
         self.slitGridStepArcsec, self.slitGridRows = self._full_slit_grid(slitStepArcsec)
 
@@ -766,9 +775,10 @@ class image_transformer(base_util):
         """
         import numpy as np
 
-        # A FIXED CENTRE IS A DELIBERATE CHOICE, NOT A FALLBACK
+        # A FIXED CENTRE IS A DELIBERATE CHOICE, NOT A FALLBACK. AN ORDER'S SHIFT MOVES ITS GRID TO WHERE ITS SLIT
+        # IMAGE SITS
         if self.fixedSlitCentreArcsec is not None:
-            return np.array([globalSlitCentreArcsec]), False
+            return np.array([globalSlitCentreArcsec + self.orderSlitShiftsArcsec.get(int(order), 0.0)]), False
 
         # FIT THIS ORDER'S OWN TRACE POINTS: SLIT POSITION AS A POLYNOMIAL FUNCTION OF WAVELENGTH
         orderMask = self.orderPixelTable["order"] == order
