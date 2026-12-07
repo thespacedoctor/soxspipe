@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from tests.factories.shipped_settings import shipped_settings
+from tests.factories.shipped_settings import flatten, shipped_settings
 
 pytestmark = pytest.mark.unit
 
@@ -27,19 +27,18 @@ SOXS_ONLY_ALLOWED = {
     ),
     "soxs-spat-solution.wavelength-ramps.*": "THE RAMPS ARE FITTED TO THE RED ENDS OF SOXS NIR ORDERS 13 AND 14",
 }
+# EACH STANDARD OR OFFSET SECTION COPIES AN X-SHOOTER SCIENCE SECTION, WITH THE ARMS AND KEYS THAT SOXS GIVES THE RECIPE
+# (tests/unit/test_xsh_std_offset_settings.py CHECKS THEM EXACTLY). A KEY THAT SOXS SETS FOR ONE ARM ONLY IS THEREFORE
+# NOT NEEDED FOR THE OTHER ARMS HERE, WHICH THE ARM CHECK BELOW WOULD DEMAND
+COPIED_SECTIONS = {
+    "soxs-stare-std": "soxs-stare",
+    "soxs-nod-std": "soxs-nod",
+    "soxs-offset": "soxs-nod",
+    "soxs-offset-std": "soxs-offset",
+}
 XSH_ONLY_ALLOWED = {
     "soxs-mflat.scale-d2-to-qth": "THE UVB D2 LAMP FLAT IS SCALED TO THE QTH FLAT, WHICH SOXS HAS NO D2 LAMP FOR",
 }
-
-
-def flatten(node: Any, path: tuple[str, ...] = ()) -> dict[tuple[str, ...], Any]:
-    """Return every leaf of a nested mapping, keyed by its path."""
-    if not isinstance(node, Mapping) or not node:
-        return {path: node}
-    leaves: dict[tuple[str, ...], Any] = {}
-    for key, value in node.items():
-        leaves.update(flatten(value, (*path, str(key))))
-    return leaves
 
 
 def keys_by_arm(settings: Mapping[str, Any]) -> dict[str, frozenset[str]]:
@@ -74,7 +73,7 @@ def drift(soxs: Mapping[str, Any], xsh: Mapping[str, Any]) -> list[str]:
             continue
         if key not in xshKeys:
             problems.append(f"{key}: in the SOXS defaults, not in the X-Shooter defaults")
-        elif arms and xshKeys[key] != XSH_ARMS:
+        elif arms and xshKeys[key] != XSH_ARMS and key.split(".")[0] not in COPIED_SECTIONS:
             missing = sorted(XSH_ARMS - xshKeys[key])
             problems.append(f"{key}: the X-Shooter defaults lack the arms {missing}")
         elif not arms and xshKeys[key]:

@@ -4,18 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from tests.factories.shipped_settings import shipped_settings
-from tests.unit.test_xsh_settings_parity import flatten
+from tests.factories.shipped_settings import flatten, shipped_settings
+from tests.unit.test_xsh_settings_parity import COPIED_SECTIONS, SKIPPED_SECTION, SOXS_ONLY_ALLOWED, is_allowed
 
 pytestmark = pytest.mark.unit
 
-# SECTION -> THE X-SHOOTER SECTION IT COPIES
-COPIED_SECTIONS = {
-    "soxs-stare-std": "soxs-stare",
-    "soxs-nod-std": "soxs-nod",
-    "soxs-offset": "soxs-nod",
-    "soxs-offset-std": "soxs-offset",
-}
 # THE KEYS THAT ONLY A STANDARD OR OFFSET SECTION HOLDS, AND THEIR X-SHOOTER VALUE
 STANDARD_ONLY_KEYS = {"slit-end-margin-arcsec": None}
 
@@ -24,13 +17,47 @@ STANDARD_ONLY_KEYS = {"slit-end-margin-arcsec": None}
 def test_every_key_a_section_shares_with_its_science_section_has_the_same_value(section: str, science: str) -> None:
     # ARRANGE
     xsh = shipped_settings("xsh_default_settings.yaml")
-    copy, original = flatten(xsh[section]), flatten(xsh[science])
+    copiedSettings, sourceSettings = flatten(xsh[section]), flatten(xsh[science])
 
     # ACT
-    different = sorted(".".join(path) for path in copy.keys() & original.keys() if copy[path] != original[path])
+    different = sorted(
+        ".".join(path)
+        for path in copiedSettings.keys() & sourceSettings.keys()
+        if copiedSettings[path] != sourceSettings[path]
+    )
 
     # ASSERT
     assert different == []
+
+
+def comparable_paths(section: str, settings: dict) -> set[tuple[str, ...]]:
+    """Return the key paths of a section that the SOXS and X-Shooter files must share.
+
+    The UVB arm (SOXS has none), the QC ranges and the allow-listed keys are left out.
+    """
+    return {
+        path
+        for path in flatten(settings[section])
+        if path[0] != "uvb"
+        and SKIPPED_SECTION not in path
+        and not is_allowed(
+            ".".join((section, *(part for part in path if part not in ("vis", "nir")))), SOXS_ONLY_ALLOWED
+        )
+    }
+
+
+@pytest.mark.parametrize("section", COPIED_SECTIONS)
+def test_a_copied_section_holds_exactly_the_soxs_keys_of_its_recipe(section: str) -> None:
+    # ARRANGE
+    soxs = shipped_settings("soxs_default_settings.yaml")
+    xsh = shipped_settings("xsh_default_settings.yaml")
+
+    # ACT
+    soxsPaths, xshPaths = comparable_paths(section, soxs), comparable_paths(section, xsh)
+
+    # ASSERT
+    assert sorted(".".join(path) for path in xshPaths - soxsPaths) == []
+    assert sorted(".".join(path) for path in soxsPaths - xshPaths) == []
 
 
 @pytest.mark.parametrize("section", ["soxs-stare-std", "soxs-nod-std"])
