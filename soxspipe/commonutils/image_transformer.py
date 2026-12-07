@@ -125,6 +125,8 @@ class image_transformer(base_util):
 
     # NO FIXED SLIT CENTRE BY DEFAULT: EACH ORDER'S CENTRE IS FITTED TO ITS OWN OBJECT-TRACE POINTS
     fixedSlitCentreArcsec = None
+    # NO PER-ORDER SHIFT OF THE FIXED SLIT CENTRE BY DEFAULT (DY-2647)
+    orderSlitShiftsArcsec = None
 
     # THE APERTURE GRID (slitHalfLength DETECTOR-PIXEL ROWS) BY DEFAULT; fullSlit SWITCHES TO THE FIXED FULL-SLIT GRID,
     # WHOSE ROW WIDTH (ARCSEC) AND ROW COUNT ARE SET IN __init__. THE APERTURE GRID HAS NEITHER
@@ -778,7 +780,8 @@ class image_transformer(base_util):
         # A FIXED CENTRE IS A DELIBERATE CHOICE, NOT A FALLBACK. AN ORDER'S SHIFT MOVES ITS GRID TO WHERE ITS SLIT
         # IMAGE SITS
         if self.fixedSlitCentreArcsec is not None:
-            return np.array([globalSlitCentreArcsec + self.orderSlitShiftsArcsec.get(int(order), 0.0)]), False
+            shift = (self.orderSlitShiftsArcsec or {}).get(int(order), 0.0)
+            return np.array([globalSlitCentreArcsec + shift]), False
 
         # FIT THIS ORDER'S OWN TRACE POINTS: SLIT POSITION AS A POLYNOMIAL FUNCTION OF WAVELENGTH
         orderMask = self.orderPixelTable["order"] == order
