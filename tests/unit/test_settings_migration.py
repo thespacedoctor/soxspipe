@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 import yaml
 
+from soxspipe.commonutils import settings_migration
 from soxspipe.commonutils.settings_migration import (
     apply_migration,
     migrate_session_settings,
@@ -348,6 +349,8 @@ def test_every_registry_path_exists_in_the_current_defaults(instrument: str) -> 
     registry = superseded_defaults(instrument)
 
     # ASSERT
+    if not registry:
+        pytest.skip(f"the {instrument} registry is empty, so there is no path to check")
     for item in registry:
         assert _value_at(defaults, item.path) is not None, item.path
 
@@ -362,6 +365,8 @@ def test_the_last_registry_value_of_each_path_is_the_current_default(instrument:
     latest = {item.path: item.new for item in registry}
 
     # ASSERT
+    if not latest:
+        pytest.skip(f"the {instrument} registry is empty, so there is no value to check")
     for path, new in latest.items():
         assert _value_at(defaults, path) == new, path
 
@@ -434,7 +439,25 @@ def test_the_soxs_registry_lowers_the_nir_spatial_solution_detection_threshold_f
     assert _value_at(_shipped_defaults("soxs"), NIR_SSOL_DETECTION_PATH) == 3
 
 
-def test_the_xsh_registry_may_be_empty() -> None:
+def test_the_xsh_registry_is_read_from_its_own_section_in_any_letter_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ARRANGE
+    # THE PACKAGED XSH SECTION IS EMPTY TODAY, SO A REGISTRY WITH ONE ENTRY PER INSTRUMENT SHOWS WHICH SECTION IS READ
+    registry = {
+        "soxs": [{"path": "soxs/setting", "old": 1, "new": 2, "ticket": "DY-1"}],
+        "xsh": [{"path": "xsh/setting", "old": 3, "new": 4, "ticket": "DY-2"}],
+        "removed": {"soxs": [], "xsh": []},
+    }
+    monkeypatch.setattr(settings_migration, "_load_registry", lambda: registry)
+
+    # ACT
+    entries = superseded_defaults("xsh")
+
+    # ASSERT
+    assert entries == (entry("xsh/setting", 3, 4, "DY-2"),)
+    assert superseded_defaults("XSH") == entries
+
+
+def test_the_packaged_xsh_registry_may_be_empty() -> None:
     # ACT
     registry = superseded_defaults("xsh")
 

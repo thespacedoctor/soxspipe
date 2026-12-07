@@ -215,12 +215,21 @@ def test_the_whole_catalogue_is_searched_for_skylines_not_only_the_strong_lines(
 
 
 def test_the_catalogue_is_not_read_when_the_mask_is_switched_off(log: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(*args: Any, **kwargs: Any) -> pd.DataFrame:
-        raise AssertionError("the skyline catalogue was read")
+    # ARRANGE
+    # `_mask_host_lines` CATCHES EVERY EXCEPTION, SO A RAISING READER WOULD BE SWALLOWED: RECORD THE CALLS INSTEAD
+    calls = []
 
-    monkeypatch.setattr(toolkit, "get_skylines_dataframe", fail)
+    def record(*args: Any, **kwargs: Any) -> pd.DataFrame:
+        calls.append(kwargs)
+        return pd.DataFrame({"WAVELENGTH": [640.0]})
 
+    monkeypatch.setattr(toolkit, "get_skylines_dataframe", record)
+
+    # ACT
     _fit(_subtractor(log, **{"host-line-mask": False}), _order(hasHost=False))
+
+    # ASSERT
+    assert calls == []
 
 
 def test_the_merged_windows_of_the_frame_are_kept_for_the_qc(log: Any, no_catalogue_skylines: None) -> None:

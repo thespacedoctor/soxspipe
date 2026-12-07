@@ -3436,6 +3436,7 @@ def test_slit_edge_summary_records_spilled_orders_logs_one_error_and_adds_the_qc
     assert [o[0] for o in extractor.slitEdgeOrders] == [11, 13]
     assert extractor.slitEdgeOrders[0] == (11, 538.04, 547.04, pytest.approx(0.9))
     assert extractor.slitEdgeOrders[1][3] == pytest.approx(1.0)
+    assert len(cleaned) == len(extractions)
     assert all("slitEdgeTruncated" not in e.columns for e in cleaned)
     errors = [message for level, message in log.messages if level == "error"]
     assert len(errors) == 1

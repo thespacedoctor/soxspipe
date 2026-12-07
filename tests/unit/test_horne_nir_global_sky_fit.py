@@ -332,9 +332,20 @@ def test_the_seed_is_the_shift_of_the_line_rich_orders_not_of_an_aliased_one(log
     assert min(true_shift_px(o) for o in ORDERS) - 0.2 <= seed <= max(true_shift_px(o) for o in ORDERS) + 0.2
 
 
-def test_the_match_tolerance_scales_with_the_arc_rms(log, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("arcRmsPx", "isHeaderReadable", "expectedNm"),
+    [
+        pytest.param(0.2, True, 2.5 * 0.2 * 0.05, id="scales-with-the-arc-rms"),
+        pytest.param(None, True, MAX_TIGHT_TOLERANCE_NM, id="cap-without-an-arc-rms-card"),
+        pytest.param(0.2, False, MAX_TIGHT_TOLERANCE_NM, id="cap-for-an-unreadable-arc-header"),
+        pytest.param(5.0, True, MAX_TIGHT_TOLERANCE_NM, id="cap-for-a-large-arc-rms"),
+    ],
+)
+def test_the_match_tolerance_of_every_line(log, tmp_path, monkeypatch, arcRmsPx, isHeaderReadable, expectedNm):
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, arcRmsPx=0.2)
+    extractor = build_extractor(log, tmp_path, arcRmsPx=arcRmsPx)
+    if not isHeaderReadable:
+        extractor._dispersion_map_header = lambda: None
     calls = _spy_global_fit(monkeypatch)
 
     # ACT
@@ -342,19 +353,8 @@ def test_the_match_tolerance_scales_with_the_arc_rms(log, tmp_path, monkeypatch)
 
     # ASSERT
     tolerances = [line.toleranceNm for line in calls[0]["orderLines"].values()]
-    assert tolerances == pytest.approx([2.5 * 0.2 * 0.05] * len(tolerances))
-
-
-def test_the_match_tolerance_is_the_cap_without_an_arc_rms_card(log, tmp_path, monkeypatch):
-    # ARRANGE
-    extractor = build_extractor(log, tmp_path, arcRmsPx=None)
-    calls = _spy_global_fit(monkeypatch)
-
-    # ACT
-    _tune(extractor, build_orders())
-
-    # ASSERT
-    assert {line.toleranceNm for line in calls[0]["orderLines"].values()} == {MAX_TIGHT_TOLERANCE_NM}
+    assert tolerances
+    assert tolerances == pytest.approx([expectedNm] * len(tolerances))
 
 
 def test_an_order_with_a_faint_sky_gives_no_lines_but_still_takes_the_model_shift(log, tmp_path, monkeypatch):
@@ -532,19 +532,6 @@ def test_an_order_with_a_single_wavelength_is_left_unshifted(log, tmp_path):
     assert ORDERS[-1] not in extractor.skyCorrections
 
 
-def test_an_unreadable_arc_header_gives_the_capped_tolerance(log, tmp_path, monkeypatch):
-    # ARRANGE
-    extractor = build_extractor(log, tmp_path)
-    extractor._dispersion_map_header = lambda: None
-    calls = _spy_global_fit(monkeypatch)
-
-    # ACT
-    _tune(extractor, build_orders())
-
-    # ASSERT
-    assert {line.toleranceNm for line in calls[0]["orderLines"].values()} == {MAX_TIGHT_TOLERANCE_NM}
-
-
 def test_an_order_with_no_detectable_peaks_supplies_no_lines(log, tmp_path, monkeypatch):
     # ARRANGE
     quiet = ORDERS[-1]
@@ -716,18 +703,6 @@ def test_the_arc_rms_is_read_along_the_dispersion_direction_of_the_map(log, tmp_
 
     # ASSERT
     assert arcRms == pytest.approx(0.189)
-
-
-def test_a_large_arc_rms_is_still_capped(log, tmp_path, monkeypatch):
-    # ARRANGE
-    extractor = build_extractor(log, tmp_path, arcRmsPx=5.0)
-    calls = _spy_global_fit(monkeypatch)
-
-    # ACT
-    _tune(extractor, build_orders())
-
-    # ASSERT
-    assert {line.toleranceNm for line in calls[0]["orderLines"].values()} == {MAX_TIGHT_TOLERANCE_NM}
 
 
 # AN ORDER WITH TOO FEW LINES KEEPS ITS OWN SEED

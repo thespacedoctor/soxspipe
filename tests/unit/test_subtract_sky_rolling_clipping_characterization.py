@@ -377,6 +377,8 @@ def test_a_start_below_the_floor_is_not_clamped_and_does_not_retry(log: Any) -> 
     _clip(subtractor, pixels, sigma=1.2, iterations=10)
 
     assert sum(entry.startswith("iteration 1 ") for entry in iterations) == 1
+    # ONE CLIPPING PASS PER ITERATION, AND THIS SCENE CONVERGES AFTER 5 OF THE 10 ALLOWED
+    assert len(passes) == len(iterations) == 5
     assert all(_pass_used_exactly(limits, 1.2) for limits in passes)
     assert _messages(log, "warning") == [("warning", FLOOR_WARNING)]
 
