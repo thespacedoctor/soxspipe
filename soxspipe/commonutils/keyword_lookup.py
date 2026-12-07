@@ -15,6 +15,14 @@ import os
 os.environ["TERM"] = "vt100"
 
 
+class AbsentKeywordError(LookupError):
+    """*raised for an alias that the instrument has no FITS Header card for*
+
+    The keyword file of the instrument lists the alias with the value `null`. It is a ``LookupError``, so a reader that
+    treats an unknown alias as optional treats an absent one the same way.
+    """
+
+
 class keyword_lookup:
     """
     *The worker class for the keyword_lookup module*
@@ -60,6 +68,9 @@ class keyword_lookup:
     ```
 
     If a tag is not in the list of FITS Header keyword aliases in the configuration file a `LookupError` will be raised.
+
+    An alias that the instrument has no card for is listed with the value `null`. Looking it up raises
+    `AbsentKeywordError`, a `LookupError`, so code that reads such an alias catches it and carries on without it.
     """
 
     # INITIALISATION
@@ -124,6 +135,8 @@ class keyword_lookup:
         for t in tag:
             if t not in self.kwDict:
                 raise LookupError(f"{t} is not in the list of known FITS Header keyword aliases")
+            if self.kwDict[t] is None:
+                raise AbsentKeywordError(f"{t} is not a FITS Header keyword of the {self.instrument} instrument")
             keywords.append(self.kwDict[t] + index)
 
         # RETURNING A SINGLE KEYWORD?

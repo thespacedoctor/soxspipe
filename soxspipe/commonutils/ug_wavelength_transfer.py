@@ -20,6 +20,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
+from soxspipe.commonutils.keyword_lookup import AbsentKeywordError
 from soxspipe.commonutils.slit_illumination_qc import (
     CALIBRATION_ROTATOR_PARK_ANGLE_DEGREES,
     read_rotator_angle,
@@ -353,7 +354,11 @@ def exposure_window(header, kw):
     """
     # ``read_rotator_angle`` READS ANY FINITE NUMBER FROM A HEADER, NOT ONLY AN ANGLE
     start = read_rotator_angle(header, kw("MJDOBS"))
-    duration = read_rotator_angle(header, kw("SEQ_EXPTIME"))
+    try:
+        duration = read_rotator_angle(header, kw("SEQ_EXPTIME"))
+    except AbsentKeywordError:
+        # X-SHOOTER HAS NO SEQUENCE TIME CARD, SO EXPTIME IS THE DURATION
+        duration = None
     if duration is None:
         duration = read_rotator_angle(header, kw("EXPTIME"))
     if start is None or duration is None or duration < 0:

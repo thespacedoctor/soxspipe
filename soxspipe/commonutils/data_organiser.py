@@ -35,6 +35,7 @@ from soxspipe.commonutils.interrupted_run import (
     prune_interrupted_runs,
     write_interrupted_marker,
 )
+from soxspipe.commonutils.keyword_lookup import AbsentKeywordError
 from soxspipe.commonutils.late_frame_rejoin import (
     collect_sof_name_pins,
     find_consumer_sofs,
@@ -1557,12 +1558,7 @@ class data_organiser:
         # KEYWORD LOOKUP OBJECT - LOOKUP KEYWORD FROM DICTIONARY IN RESOURCES
         # FOLDER
         self.kw = keyword_lookup(log=self.log, instrument=self.instrument).get
-        self.keywords = ["file"]
-        for k in self.keyword_lookups:
-            try:
-                self.keywords.append(self.kw(k).lower())
-            except Exception:
-                self.log.warning(f"Keyword '{k}' not found in lookup table.")
+        self.keywords = ["file", *_harvest_keyword_columns(self.kw, self.keyword_lookups, self.log)]
 
         # TOP-LEVEL COLLECTION
         if recursive:
@@ -4715,6 +4711,33 @@ def _drop_prepared_frames(summary: "Table", log: "logging.Logger") -> "Table":
     summary = summary[~isPrepared]
     summary.remove_column(markerColumn)
     return summary
+
+
+def _harvest_keyword_columns(kw, aliases, log):
+    """*the lower-case header keywords to harvest for a list of keyword aliases*
+
+    **Key Arguments:**
+
+    - ``kw`` -- the keyword lookup of the instrument
+    - ``aliases`` -- the keyword aliases to harvest
+    - ``log`` -- logger
+
+    **Return:**
+
+    - ``columns`` -- the lower-case FITS Header keywords, in the order of the aliases
+
+    An alias that the instrument has no card for is left out. An alias that no instrument declares is left out with a
+    warning.
+    """
+    columns = []
+    for alias in aliases:
+        try:
+            columns.append(kw(alias).lower())
+        except AbsentKeywordError:
+            log.debug(f"Keyword '{alias}' is not a card of this instrument.")
+        except Exception:
+            log.warning(f"Keyword '{alias}' not found in lookup table.")
+    return columns
 
 
 def _harvest_fits_headers(batch, log, pathToDirectory, keywords, filterKeys, instrument, kw):

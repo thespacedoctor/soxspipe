@@ -18,12 +18,26 @@ from ccdproc import ImageFileCollection
 
 from soxspipe.commonutils.fits_frame_names import is_fits_frame
 from soxspipe.commonutils.fits_headers import read_header
-from soxspipe.commonutils.keyword_lookup import keyword_lookup
+from soxspipe.commonutils.keyword_lookup import AbsentKeywordError, keyword_lookup
 from soxspipe.commonutils.workspace_paths import path_under_root, session_reduced_path
 
 # A SOF LINE IS A FRAME PATH THEN ITS TAG; THE PATH MAY END IN .fits (ANY CASE) OR .fits.Z. THE MATCH ENDS AT
 # THE FIRST SUCH SUFFIX FOLLOWED BY WHITESPACE, SO A TRAILING COMMENT NAMING ANOTHER FRAME IS IGNORED
 SOF_FITS_PATH = re.compile(r"(.*?\.(?i:fits)(?:\.Z)?)(?=\s|$)")
+
+
+def _present_keywords(kw, aliases):
+    """*the FITS Header keywords of the aliases that the instrument has a card for, in the order of the aliases*
+
+    An alias that no instrument declares raises a ``LookupError``.
+    """
+    keywords = []
+    for alias in aliases:
+        try:
+            keywords.append(kw(alias))
+        except AbsentKeywordError:
+            continue
+    return keywords
 
 
 class ImageFileCollection(ImageFileCollection):
@@ -347,10 +361,7 @@ class set_of_files:
             # BUILD A NEW LIST -- NEVER MUTATE THE SETTINGS DICT'S OWN LIST (DY-73)
             keys = keys + self.settings["summary-keys"]["nodding_extras"]
 
-        keys = kw(keys)
-        self.keys = []
-        self.keys[:] = list(keys)
-        self.keys.append("file")
+        self.keys = [*_present_keywords(kw, keys), "file"]
         # INITIAL ACTIONS
         # FIX RELATIVE HOME PATHS
         if isinstance(self.inputFrames, str):
