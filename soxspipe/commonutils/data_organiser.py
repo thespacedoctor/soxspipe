@@ -778,15 +778,18 @@ class data_organiser:
 
         The text is a package resource that links to the product pages of the documentation. A README that matches it
         is not rewritten, so a new release's text reaches an old workspace, and an edit is replaced. A README that is
-        a symbolic link is left alone. A folder that cannot be written (a read-only VLT folder, say) logs a warning,
-        and the caller carries on.
+        a symbolic link, or anything else that is not a regular file, is left alone. A folder that cannot be written
+        (a read-only VLT folder, say) logs a warning, and the caller carries on. A `reduced` link to an external VLT
+        folder is written through on purpose.
 
         **Key Arguments:**
 
         - ``reducedDir`` -- the `reduced` folder to write the README into, which is skipped when it does not exist
         """
         readmePath = reducedDir / "README.md"
-        if not reducedDir.is_dir() or readmePath.is_symlink():
+        if not reducedDir.is_dir():
+            return
+        if os.path.lexists(readmePath) and (readmePath.is_symlink() or not readmePath.is_file()):
             return
 
         resourcePath = Path(os.path.dirname(os.path.dirname(__file__))) / "resources" / REDUCED_README_RESOURCE

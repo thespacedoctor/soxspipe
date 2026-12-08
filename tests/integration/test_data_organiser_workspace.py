@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+import stat
 from pathlib import Path
 
 import pandas as pd
@@ -639,25 +640,21 @@ def test_prepare_restores_a_readme_that_differs_from_the_packaged_text(tmp_path,
 
 
 def test_prepare_does_not_rewrite_a_readme_that_matches_the_packaged_text(tmp_path, log, monkeypatch) -> None:
-    """A README that is already current is left alone."""
-    organiser, _ = _prepared_workspace(tmp_path, log, monkeypatch)
+    """A README that is already current keeps its inode and its modification time."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
     organiser.prepare(report=False)
-    copyfile = shutil.copyfile
-    copiedNames = []
-
-    def record_copies(source, destination, **kwargs):
-        copiedNames.append(Path(destination).name)
-        return copyfile(source, destination, **kwargs)
-
-    monkeypatch.setattr(shutil, "copyfile", record_copies)
+    readmePath = rootPath / "reduced" / "README.md"
+    os.utime(readmePath, ns=(1_000_000_000, 1_000_000_000))
+    before = readmePath.stat()
 
     organiser.prepare(report=False)
 
-    assert "README.md" not in copiedNames
+    after = readmePath.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
 
 def test_prepare_leaves_a_readme_that_is_a_symbolic_link_alone(tmp_path, log, monkeypatch) -> None:
-    """A README that links elsewhere is not written through."""
+    """A README that links elsewhere is not written through, and stays a link."""
     organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
     organiser.prepare(report=False)
     readmePath = rootPath / "reduced" / "README.md"
@@ -668,7 +665,66 @@ def test_prepare_leaves_a_readme_that_is_a_symbolic_link_alone(tmp_path, log, mo
 
     organiser.prepare(report=False)
 
+    assert readmePath.is_symlink()
     assert target.read_text() == "elsewhere\n"
+
+
+def test_prepare_leaves_a_dangling_readme_symbolic_link_alone(tmp_path, log, monkeypatch) -> None:
+    """A README link whose target is missing is not written through, so its target is not created."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    readmePath = rootPath / "reduced" / "README.md"
+    readmePath.unlink()
+    target = tmp_path / "missing.md"
+    readmePath.symlink_to(target)
+
+    organiser.prepare(report=False)
+
+    assert readmePath.is_symlink()
+    assert not target.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no named pipes")
+def test_prepare_does_not_open_a_readme_that_is_not_a_regular_file(tmp_path, log, monkeypatch) -> None:
+    """A named pipe at the README path is skipped without a warning."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    readmePath = rootPath / "reduced" / "README.md"
+    readmePath.unlink()
+    os.mkfifo(readmePath)
+
+    organiser.prepare(report=False)
+
+    assert stat.S_ISFIFO(readmePath.lstat().st_mode)
+    assert [message for level, message in log.messages if level == "warning" and "README" in message] == []
+
+
+def test_a_dangling_reduced_link_is_skipped_without_an_error(tmp_path, log) -> None:
+    """A `reduced` link whose folder is missing gets no README, and nothing is raised."""
+    organiser = workspace_organiser(tmp_path, log=log)
+    reducedLink = tmp_path / "reduced"
+    reducedLink.symlink_to(tmp_path / "missing-folder")
+
+    organiser._write_reduced_readme(reducedLink)
+
+    assert not (tmp_path / "missing-folder").exists()
+    assert [level for level, _ in log.messages if level == "warning"] == []
+
+
+def test_a_session_made_by_session_create_keeps_its_one_readme_through_prepare(tmp_path, log, monkeypatch) -> None:
+    """`session_create` writes the README, and a later `prepare` finds it current."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+
+    organiser.session_create(sessionId="science", regroup=False)
+
+    sessionReduced = rootPath / "sessions" / "science" / "reduced"
+    readmePath = sessionReduced / "README.md"
+    assert readmePath.is_file()
+    os.utime(readmePath, ns=(1_000_000_000, 1_000_000_000))
+    organiser.prepare(report=False)
+    assert [path.name for path in sessionReduced.iterdir()] == ["README.md"]
+    assert readmePath.stat().st_mtime_ns == 1_000_000_000
 
 
 def test_a_new_session_gets_the_readme_in_its_reduced_folder(tmp_path, log) -> None:
