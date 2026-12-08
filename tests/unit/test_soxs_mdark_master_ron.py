@@ -1,8 +1,10 @@
-"""The X-Shooter NIR master dark's `QC MASTER RON` is its pixel-to-pixel noise, not its spatial spread (DY-2672).
+"""The NIR master dark's `QC MASTER RON` is its pixel-to-pixel noise, not its spatial spread (DY-2672, DY-2691).
 
-The X-Shooter NIR darks carry a smooth, large dark signal (a gradient of about 200 e- across the frame), so the
-standard deviation of the stacked frame measured that signal and not the read noise. `soxs_mdark` now measures
-X-Shooter NIR from the differences of neighbouring pixels and leaves SOXS on the standard deviation.
+The X-Shooter NIR darks carry a smooth, large dark signal (a gradient of about 200 e- across the frame), and a real
+SOXS NIR master dark carries a gradient too (49 e- by standard deviation against 6.4 to 6.8 e- of pixel noise), so the
+standard deviation of the stacked frame measured that signal and not the read noise. `soxs_mdark` measures a NIR
+frame, of either instrument, from the differences of neighbouring pixels. SOXS UVB and VIS and X-Shooter UVB and VIS
+stay on the standard deviation.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ pytestmark = pytest.mark.unit
 
 SHAPE = (256, 256)
 TRUE_SIGMA = 8.0
-# A GRADIENT OF 200 e- ACROSS THE FRAME, LIKE THE X-SHOOTER NIR DARK SIGNAL
+# A GRADIENT OF 200 e- ACROSS THE FRAME, LIKE THE X-SHOOTER NIR DARK SIGNAL AND THE GRADIENT OF A SOXS NIR MASTER DARK
 GRADIENT_AMPLITUDE = 200.0
 # A 256 x 256 FRAME GIVES A NEIGHBOUR-DIFFERENCE MAD SIGMA PRECISE TO ABOUT 1%, SO 5% IS SAFE FOR A SEEDED DRAW
 SIGMA_TOLERANCE = 0.05
@@ -94,36 +96,49 @@ def test_xsh_nir_master_ron_records_no_value_without_unmasked_pairs(log: Any, sh
     assert masterRon is np.ma.masked
 
 
-def test_upper_case_soxs_setting_keeps_the_masked_standard_deviation(log: Any) -> None:
+@pytest.mark.parametrize("instrument", ["soxs", "SOXS"])
+def test_soxs_nir_master_ron_ignores_a_smooth_dark_signal(log: Any, instrument: str) -> None:
     # ARRANGE
-    recipe = _recipe(log, "SOXS")
+    recipe = _recipe(log, instrument)
     frame = _frame()
-    expected = np.std(np.ma.array(frame.data, mask=frame.mask))
 
     # ACT
     masterRon = recipe._measure_master_ron(frame)
 
     # ASSERT
-    assert masterRon == expected
+    assert masterRon == pytest.approx(TRUE_SIGMA, rel=SIGMA_TOLERANCE)
+    assert masterRon < np.std(frame.data) / 5
 
 
-def test_soxs_nir_master_ron_is_still_the_masked_standard_deviation(log: Any) -> None:
+def test_soxs_nir_master_ron_leaves_out_pairs_with_a_masked_pixel(log: Any) -> None:
     # ARRANGE
     recipe = _recipe(log, "soxs")
     frame = _frame(isMasked=True, hotPixels=5)
-    expected = np.std(np.ma.array(frame.data, mask=frame.mask))
 
     # ACT
     masterRon = recipe._measure_master_ron(frame)
 
     # ASSERT
-    assert masterRon == expected
+    assert masterRon == pytest.approx(TRUE_SIGMA, rel=SIGMA_TOLERANCE)
 
 
-@pytest.mark.parametrize("arm", ["UVB", "VIS"])
-def test_xsh_uvb_and_vis_master_ron_is_still_the_masked_standard_deviation(log: Any, arm: str) -> None:
+def test_soxs_nir_master_ron_records_no_value_without_unmasked_pairs(log: Any) -> None:
     # ARRANGE
-    recipe = _recipe(log, "xsh", arm=arm)
+    recipe = _recipe(log, "soxs")
+    frame = CCDData(np.ones(SHAPE, dtype=np.float32), unit=u.electron, mask=np.ones(SHAPE, dtype=bool))
+
+    # ACT
+    masterRon = recipe._measure_master_ron(frame)
+
+    # ASSERT
+    assert masterRon is np.ma.masked
+
+
+@pytest.mark.parametrize("instrument", ["soxs", "xsh"])
+@pytest.mark.parametrize("arm", ["UVB", "VIS"])
+def test_uvb_and_vis_master_ron_is_still_the_masked_standard_deviation(log: Any, instrument: str, arm: str) -> None:
+    # ARRANGE
+    recipe = _recipe(log, instrument, arm=arm)
     frame = _frame()
     expected = np.std(np.ma.array(frame.data, mask=frame.mask))
 

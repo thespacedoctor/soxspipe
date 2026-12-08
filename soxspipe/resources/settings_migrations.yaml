@@ -128,6 +128,9 @@ xsh: []
 
 removed:
   soxs:
+    # THE SOXS MASTER DARK RANGES MOVED INTO THE vis AND nir BLOCKS, AND NO CODE READS THE RECIPE-LEVEL BLOCK ANY MORE
+    - path: soxs-mdark/qc-acceptable-ranges
+      ticket: DY-2691
     - path: soxs-stare/vis/sky-subtraction/starting_points_per_knot
       ticket: DY-2505
     - path: soxs-stare/nir/sky-subtraction/starting_points_per_knot
