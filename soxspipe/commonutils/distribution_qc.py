@@ -11,8 +11,12 @@ Date Created
 
 ################# GLOBAL IMPORTS ####################
 
+import os
+
 HISTOGRAM_HALF_WIDTH_SIGMA = 5
 HISTOGRAM_BINS = 100
+# MOST BINS A HISTOGRAM IS WIDENED TO, SO A VERY HOT PIXEL CANNOT MAKE THE PLOT UNREADABLY LARGE
+HISTOGRAM_MAX_BINS = 1000
 # HALF-WIDTH (e-) OF THE HISTOGRAM RANGE WHEN EVERY PLOTTED PIXEL HAS THE SAME VALUE
 HISTOGRAM_FLAT_HALF_WIDTH = 0.5
 RAW_SERIES_COLOUR = "C0"
@@ -99,6 +103,12 @@ def histogram_bin_edges(rawPixels, masterPixels, centre, frameRon):
     **Return:**
 
     - ``binEdges`` -- `HISTOGRAM_BINS + 1` strictly increasing bin edges
+
+    **Usage:**
+
+    ```python
+    binEdges = histogram_bin_edges(rawPixels, masterPixels, rawMean, frameRon)
+    ```
     """
     import numpy as np
 
@@ -114,14 +124,134 @@ def histogram_bin_edges(rawPixels, masterPixels, centre, frameRon):
     return np.linspace(low, high, HISTOGRAM_BINS + 1)
 
 
+def cover_pixels(binEdges, *pixelSamples):
+    """*widen histogram bin edges to hold every plotted pixel, keeping the bin width where the bin limit allows*
+
+    The edges are returned unchanged if every pixel already lies inside them. A tail of outlying pixels adds bins
+    of the same width as the core bins, up to `HISTOGRAM_MAX_BINS`; past that limit the bins widen.
+
+    **Key Arguments:**
+
+    - ``binEdges`` -- the strictly increasing bin edges of the core of the distribution
+    - ``pixelSamples`` -- the plotted pixel value arrays, each with at least one pixel
+
+    **Return:**
+
+    - ``binEdges`` -- evenly spaced edges that run from at most the lowest to at least the highest pixel
+
+    **Usage:**
+
+    ```python
+    binEdges = cover_pixels(coreEdges, rawPixels, masterPixels)
+    ```
+    """
+    import numpy as np
+
+    low = min(binEdges[0], *(float(np.min(pixels)) for pixels in pixelSamples))
+    high = max(binEdges[-1], *(float(np.max(pixels)) for pixels in pixelSamples))
+    if low == binEdges[0] and high == binEdges[-1]:
+        return binEdges
+
+    coreBinWidth = binEdges[1] - binEdges[0]
+    binCount = int(np.clip(np.ceil((high - low) / coreBinWidth), HISTOGRAM_BINS, HISTOGRAM_MAX_BINS))
+    return np.linspace(low, high, binCount + 1)
+
+
 def format_statistic(value):
     """*return a statistic to two decimal places, or a dash if it was not measured*
 
     **Key Arguments:**
 
     - ``value`` -- the statistic, or *None*
+
+    **Return:**
+
+    - ``cell`` -- the statistic as a string with two decimal places, or a dash for *None*
+
+    **Usage:**
+
+    ```python
+    cell = format_statistic(rawRon)
+    ```
     """
     return STATS_TABLE_NOT_APPLICABLE if value is None else f"{value:.2f}"
+
+
+def pixel_summary(rawPixels, masterPixels, kind):
+    """*return the mean and median of the plotted raw-frame and master pixels*
+
+    **Key Arguments:**
+
+    - ``rawPixels`` -- the plotted raw-frame pixel values (e-)
+    - ``masterPixels`` -- the plotted master-frame pixel values (e-)
+    - ``kind`` -- the frame type, `bias` or `dark`, used in the error message and the master's name
+
+    **Return:**
+
+    - ``summary`` -- dictionary with the keys `rawMean`, `rawMedian`, `masterMean` and `masterMedian`
+
+    Raises `ValueError` if either sample has no finite, unmasked pixels. A frame with every pixel masked is
+    unusable, so the recipe stops rather than writing a plot of NaN values.
+
+    **Usage:**
+
+    ```python
+    summary = pixel_summary(rawPixels, masterPixels, "dark")
+    ```
+    """
+    import numpy as np
+
+    require_pixels((("raw frame", rawPixels), (f"master {kind}", masterPixels)), kind)
+
+    return {
+        "rawMean": float(np.mean(rawPixels)),
+        "rawMedian": float(np.median(rawPixels)),
+        "masterMean": float(np.mean(masterPixels)),
+        "masterMedian": float(np.median(masterPixels)),
+    }
+
+
+def stats_table(*rows):
+    """*return the statistics table for the plot: the column headers and the rows*
+
+    **Key Arguments:**
+
+    - ``rows`` -- the table rows, each a list of cell strings. See `stats_row`
+
+    **Return:**
+
+    - ``statsTable`` -- dictionary with the keys `columns` and `rows`
+
+    **Usage:**
+
+    ```python
+    statsTable = stats_table(stats_row("raw frame", rawMean, rawMedian, frameRon))
+    ```
+    """
+    return {"columns": list(STATS_TABLE_COLUMNS), "rows": [list(row) for row in rows]}
+
+
+def stats_row(label, mean=None, median=None, ron=None):
+    """*return one row of the statistics table, with a dash for each statistic that is not given*
+
+    **Key Arguments:**
+
+    - ``label`` -- the label in the first column
+    - ``mean`` -- the mean (e-). Default *None*
+    - ``median`` -- the median (e-). Default *None*
+    - ``ron`` -- the RON (e-). Default *None*
+
+    **Return:**
+
+    - ``row`` -- the label and three cell strings
+
+    **Usage:**
+
+    ```python
+    row = stats_row("RAW RON (QC)", ron=rawRon)
+    ```
+    """
+    return [label, format_statistic(mean), format_statistic(median), format_statistic(ron)]
 
 
 def _style_stats_table(table):
@@ -143,7 +273,7 @@ def _style_stats_table(table):
             cell.PAD = STATS_TABLE_LABEL_PAD
 
 
-def draw_distribution(ax, series, binEdges, statsTable, title, limits=(), limitsLabel=None):
+def draw_distribution(ax, rawPixels, masterPixels, summary, kind, arm, limits=(), limitsLabel=None):
     """*draw the filled raw and master histograms, their mean and median lines, and the statistics table onto `ax`*
 
     Each histogram is a translucent fill in the series colour with no outline. The statistics table sits below the
@@ -152,10 +282,12 @@ def draw_distribution(ax, series, binEdges, statsTable, title, limits=(), limits
     **Key Arguments:**
 
     - ``ax`` -- the matplotlib axes to draw on
-    - ``series`` -- one (label, pixels, mean, median, colour) tuple for each histogram
-    - ``binEdges`` -- the histogram bin edges
-    - ``statsTable`` -- the dictionary with the table `columns` and `rows`
-    - ``title`` -- the title of the plot
+    - ``rawPixels`` -- the plotted raw-frame pixel values (e-)
+    - ``masterPixels`` -- the plotted master-frame pixel values (e-)
+    - ``summary`` -- the plot summary, with the keys `rawMean`, `rawMedian`, `masterMean`, `masterMedian`,
+      `binEdges` and `statsTable`
+    - ``kind`` -- the frame type, `bias` or `dark`, used in the legend and the title
+    - ``arm`` -- the arm name, used in the title
     - ``limits`` -- flux values to mark with a vertical dashed grey line, such as clipping limits. Default none
     - ``limitsLabel`` -- the one legend entry for all of the `limits` lines. Default *None*, for no entry
 
@@ -163,13 +295,17 @@ def draw_distribution(ax, series, binEdges, statsTable, title, limits=(), limits
 
     ```python
     fig, ax = plt.subplots()
-    draw_distribution(ax, series, summary["binEdges"], summary["statsTable"], "VIS bias pixel-flux distribution")
+    draw_distribution(ax, rawPixels, masterPixels, summary, "bias", "VIS")
     ```
     """
+    series = (
+        ("raw frame (earliest by MJD-OBS)", rawPixels, summary["rawMean"], summary["rawMedian"], RAW_SERIES_COLOUR),
+        (f"master {kind}", masterPixels, summary["masterMean"], summary["masterMedian"], MASTER_SERIES_COLOUR),
+    )
     for label, pixels, mean, median, colour in series:
         ax.hist(
             pixels,
-            bins=binEdges,
+            bins=summary["binEdges"],
             histtype="stepfilled",
             color=colour,
             alpha=HISTOGRAM_FILL_ALPHA,
@@ -191,12 +327,12 @@ def draw_distribution(ax, series, binEdges, statsTable, title, limits=(), limits
     ax.set_yscale("log")
     ax.set_xlabel("flux (e-)")
     ax.set_ylabel("pixel count")
-    ax.set_title(title, fontsize=9)
+    ax.set_title(f"{arm} {kind} pixel-flux distribution (solid: mean, dotted: median)", fontsize=9)
     ax.legend(fontsize=8, loc="upper right")
 
     table = ax.table(
-        cellText=statsTable["rows"],
-        colLabels=statsTable["columns"],
+        cellText=summary["statsTable"]["rows"],
+        colLabels=summary["statsTable"]["columns"],
         cellLoc="right",
         colLoc="right",
         bbox=STATS_TABLE_BBOX,
@@ -226,5 +362,43 @@ def save_distribution_plot(filePath, draw):
         save_qc_plot(filePath, dpi=None, figure=fig)
     finally:
         plt.close(fig)
+
+    return filePath
+
+
+def register_distribution_plot(recipe, productPath, kind, draw):
+    """*save the distribution plot in the QC directory and register it as a QC product of the recipe*
+
+    **Key Arguments:**
+
+    - ``recipe`` -- the recipe, which supplies `qcDir`, `arm` and `add_product`
+    - ``productPath`` -- the path of the master product, used to name the plot
+    - ``kind`` -- the frame type, `bias` or `dark`, used in the file name, the product label and the description
+    - ``draw`` -- a function that takes the matplotlib axes and draws the plot onto them
+
+    **Return:**
+
+    - ``filePath`` -- the path to the PDF plot
+
+    **Usage:**
+
+    ```python
+    filePath = register_distribution_plot(self, productPath, "dark", lambda ax: draw(ax))
+    ```
+    """
+    from soxspipe.commonutils.toolkit import utcnow_string
+
+    filename = os.path.basename(productPath).replace(".fits", f"_{kind.upper()}_DISTRIBUTION_QC_PLOT.pdf")
+    filePath = save_distribution_plot(os.path.join(recipe.qcDir, filename), draw)
+
+    recipe.add_product(
+        productLabel=f"{kind.upper()}_DISTRIBUTION_QC_PLOT",
+        fileName=filename,
+        filePath=filePath,
+        productDesc=f"{recipe.arm} raw vs master {kind} pixel-flux distribution",
+        reductionDateUtc=utcnow_string(),
+        fileType="PDF",
+        label="QC",
+    )
 
     return filePath

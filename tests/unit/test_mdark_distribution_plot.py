@@ -11,6 +11,7 @@ import pytest
 from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 
+from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.recipes.soxs_mdark import soxs_mdark
 from tests.factories import instrument_header, product_table, qc_table
 
@@ -18,6 +19,7 @@ pytestmark = pytest.mark.unit
 
 # THE MODULE, NOT THE CLASS THE PACKAGE RE-EXPORTS UNDER THE SAME NAME
 mdarkModule = import_module("soxspipe.recipes.soxs_mdark")
+distributionModule = import_module("soxspipe.commonutils.distribution_qc")
 
 SHAPE = (40, 40)
 DARK_LEVEL = 20.0
@@ -27,7 +29,7 @@ HOT_PIXEL_POSITIONS = [(5, 7), (20, 30), (33, 2)]
 FRAME_COUNT = 3
 
 
-def _dark_frame(seed: int, *, hotPixels: bool = True) -> CCDData:
+def _dark_frame(seed: int, *, hotPixels: bool = True, instrument: str = "soxs", arm: str = "VIS") -> CCDData:
     """Return a raw dark frame with Gaussian noise and, optionally, a few hot pixels."""
     rng = np.random.default_rng(seed)
     data = rng.normal(loc=DARK_LEVEL, scale=FRAME_RON, size=SHAPE).astype(np.float32)
@@ -37,7 +39,7 @@ def _dark_frame(seed: int, *, hotPixels: bool = True) -> CCDData:
     return CCDData(
         data,
         unit=u.electron,
-        meta=instrument_header(),
+        meta=instrument_header(instrument=instrument, arm=arm),
         mask=np.zeros(SHAPE, dtype=bool),
         uncertainty=StdDevUncertainty(np.full(SHAPE, FRAME_RON), unit=u.electron),
     )
@@ -55,17 +57,33 @@ class _Frames:
         return self._frames
 
 
-def _recipe(log: object, tmp_path: Path, frames: list[CCDData] | None = None) -> soxs_mdark:
+def _recipe(
+    log: object,
+    tmp_path: Path,
+    frames: list[CCDData] | None = None,
+    *,
+    instrument: str = "soxs",
+    arm: str = "VIS",
+) -> soxs_mdark:
     """Return the minimal mutable state the dark stack and the QC plot read."""
     recipe = soxs_mdark.__new__(soxs_mdark)
     recipe.log = log
-    recipe.arm = "VIS"
+    recipe.arm = arm
+    recipe.kw = keyword_lookup(log=log, settings={"instrument": instrument}).get
+    recipe.imageType = "DARK"
+    recipe.debug = False
+    recipe.verbose = False
     recipe.recipeName = "soxs-mdark"
     recipe.dateObs = "2024-01-02T03:04:05"
     recipe.qcDir = str(tmp_path)
     recipe.qc = qc_table().iloc[0:0].copy()
     recipe.products = product_table().iloc[0:0].copy()
-    recipe.recipeSettings = {"frame-clipping-sigma": 3, "frame-clipping-iterations": 3}
+    recipe.recipeSettings = {
+        "frame-clipping-sigma": 3,
+        "frame-clipping-iterations": 3,
+        "stacked-clipping-sigma": 5,
+        "stacked-clipping-iterations": 3,
+    }
     if frames is not None:
         recipe.inputFrames = _Frames(frames)
     return recipe
@@ -123,7 +141,7 @@ def test_summary_edges_span_five_frame_rons_around_the_frame_level_when_no_pixel
     binEdges = summary["binEdges"]
     assert binEdges[0] == pytest.approx(DARK_LEVEL - 5 * FRAME_RON)
     assert binEdges[-1] == pytest.approx(DARK_LEVEL + 5 * FRAME_RON)
-    assert len(binEdges) == mdarkModule.HISTOGRAM_BINS + 1
+    assert len(binEdges) == distributionModule.HISTOGRAM_BINS + 1
 
 
 def test_summary_edges_reach_the_hot_pixel_tail() -> None:
@@ -152,7 +170,7 @@ def test_summary_keeps_the_core_resolved_when_the_tail_is_extreme() -> None:
 
     # ASSERT
     binEdges = summary["binEdges"]
-    assert len(binEdges) - 1 <= mdarkModule.DARK_HISTOGRAM_MAX_BINS
+    assert len(binEdges) - 1 <= distributionModule.HISTOGRAM_MAX_BINS
     assert binEdges[-1] >= 1e7
 
 
@@ -446,3 +464,46 @@ def test_draw_adds_the_stats_table_below_the_axes() -> None:
         assert "dark" in ax.get_title()
     finally:
         plt.close(fig)
+
+
+@pytest.mark.parametrize(
+    ("instrument", "arm"),
+    [("soxs", "VIS"), ("soxs", "NIR"), ("xsh", "UVB")],
+    ids=["soxs-vis", "soxs-nir", "xshooter-uvb"],
+)
+def test_a_synthetic_dark_set_with_hot_pixels_is_combined_plotted_and_registered(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, instrument: str, arm: str
+) -> None:
+    """The real combination of a dark set feeds the plot, which is written, registered and reaches the hot pixels."""
+    # ARRANGE
+    frames = [_dark_frame(seed, instrument=instrument, arm=arm) for seed in range(FRAME_COUNT)]
+    recipe = _recipe(log, tmp_path, frames, instrument=instrument, arm=arm)
+    summaries = []
+    realSummary = mdarkModule.dark_distribution_summary
+
+    def recording_summary(**kwargs: object) -> dict[str, object]:
+        summary = realSummary(**kwargs)
+        summaries.append(summary)
+        return summary
+
+    monkeypatch.setattr(mdarkModule, "dark_distribution_summary", recording_summary)
+
+    # ACT
+    master, medianFlux, _meanFrameRon, masterRon, rawFrameSample = recipe._combine_dark_frames()
+    filePath = recipe.plot_dark_distribution_qc(
+        rawFrameSample=rawFrameSample,
+        masterFrame=master,
+        rawRon=None,
+        masterRon=masterRon,
+        masterMedianFluxLevel=medianFlux,
+        productPath="/products/MASTER_DARK.fits",
+    )
+
+    # ASSERT
+    assert Path(filePath).read_bytes().startswith(b"%PDF")
+    row = recipe.products.iloc[0]
+    assert (row["file_type"], row["label"], row["file_path"]) == ("PDF", "QC", filePath)
+    assert row["product_desc"] == f"{arm} raw vs master dark pixel-flux distribution"
+    binEdges = summaries[0]["binEdges"]
+    assert binEdges[0] <= rawFrameSample["pixels"].min()
+    assert binEdges[-1] >= HOT_PIXEL_FLUX

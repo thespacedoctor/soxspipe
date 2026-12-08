@@ -17,15 +17,12 @@ import sys
 from soxspipe.commonutils.distribution_qc import (
     HISTOGRAM_BINS,
     HISTOGRAM_FLAT_HALF_WIDTH,
-    MASTER_SERIES_COLOUR,
-    RAW_SERIES_COLOUR,
-    STATS_TABLE_COLUMNS,
-    STATS_TABLE_NOT_APPLICABLE,
     draw_distribution,
-    format_statistic,
     histogram_bin_edges,
-    require_pixels,
-    save_distribution_plot,
+    pixel_summary,
+    register_distribution_plot,
+    stats_row,
+    stats_table,
 )
 from soxspipe.commonutils.distribution_qc import finite_unmasked_pixels as _finite_unmasked_pixels
 from soxspipe.commonutils.toolkit import generic_quality_checks, utcnow_string
@@ -118,33 +115,16 @@ def bias_distribution_summary(
     summary = bias_distribution_summary(rawPixels, frameRon, masterPixels, rawRon, masterRon)
     ```
     """
-    import numpy as np
-
-    require_pixels((("raw frame", rawPixels), ("master bias", masterPixels)), "bias")
-
-    rawMean = float(np.mean(rawPixels))
-    rawMedian = float(np.median(rawPixels))
-    masterMean = float(np.mean(masterPixels))
-    masterMedian = float(np.median(masterPixels))
-    binEdges = histogram_bin_edges(rawPixels, masterPixels, rawMean, frameRon)
-    rawRonCell = format_statistic(rawRon)
-
-    statsTable = {
-        "columns": list(STATS_TABLE_COLUMNS),
-        "rows": [
-            ["raw frame", f"{rawMean:.2f}", f"{rawMedian:.2f}", f"{frameRon:.2f}"],
-            ["master bias", f"{masterMean:.2f}", f"{masterMedian:.2f}", f"{masterRon:.2f}"],
-            ["RAW RON (QC)", STATS_TABLE_NOT_APPLICABLE, STATS_TABLE_NOT_APPLICABLE, rawRonCell],
-        ],
-    }
+    summary = pixel_summary(rawPixels, masterPixels, "bias")
 
     return {
-        "rawMean": rawMean,
-        "rawMedian": rawMedian,
-        "masterMean": masterMean,
-        "masterMedian": masterMedian,
-        "binEdges": binEdges,
-        "statsTable": statsTable,
+        **summary,
+        "binEdges": histogram_bin_edges(rawPixels, masterPixels, summary["rawMean"], frameRon),
+        "statsTable": stats_table(
+            stats_row("raw frame", summary["rawMean"], summary["rawMedian"], frameRon),
+            stats_row("master bias", summary["masterMean"], summary["masterMedian"], masterRon),
+            stats_row("RAW RON (QC)", ron=rawRon),
+        ),
     }
 
 
@@ -166,17 +146,7 @@ def _draw_bias_distribution(ax, rawPixels, masterPixels, summary, arm):
     _draw_bias_distribution(ax, rawPixels, masterPixels, summary, "VIS")
     ```
     """
-    series = (
-        ("raw frame (earliest by MJD-OBS)", rawPixels, summary["rawMean"], summary["rawMedian"], RAW_SERIES_COLOUR),
-        ("master bias", masterPixels, summary["masterMean"], summary["masterMedian"], MASTER_SERIES_COLOUR),
-    )
-    draw_distribution(
-        ax,
-        series,
-        summary["binEdges"],
-        summary["statsTable"],
-        f"{arm} bias pixel-flux distribution (solid: mean, dotted: median)",
-    )
+    draw_distribution(ax, rawPixels, masterPixels, summary, "bias", arm)
 
 
 class soxs_mbias(base_recipe):
@@ -545,22 +515,11 @@ class soxs_mbias(base_recipe):
             masterRon=masterRon,
         )
 
-        filename = os.path.basename(productPath).replace(".fits", "_BIAS_DISTRIBUTION_QC_PLOT.pdf")
-        filePath = os.path.join(self.qcDir, filename)
-
-        save_distribution_plot(
-            filePath,
+        filePath = register_distribution_plot(
+            self,
+            productPath,
+            "bias",
             lambda ax: _draw_bias_distribution(ax, rawFrameSample["pixels"], masterPixels, summary, self.arm),
-        )
-
-        self.add_product(
-            productLabel="BIAS_DISTRIBUTION_QC_PLOT",
-            fileName=filename,
-            filePath=filePath,
-            productDesc=f"{self.arm} raw vs master bias pixel-flux distribution",
-            reductionDateUtc=utcnow_string(),
-            fileType="PDF",
-            label="QC",
         )
 
         self.log.debug("completed the ``plot_bias_distribution_qc`` method")

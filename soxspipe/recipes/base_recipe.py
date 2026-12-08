@@ -3362,13 +3362,13 @@ class base_recipe:
         from astropy.stats import sigma_clip
 
         # UNPACK SETTINGS
-        clipping_lower_sigma = self.recipeSettings["frame-clipping-sigma"]
-        clipping_iteration_count = self.recipeSettings["frame-clipping-iterations"]
+        clippingLowerSigma = self.recipeSettings["frame-clipping-sigma"]
+        clippingIterationCount = self.recipeSettings["frame-clipping-iterations"]
 
         return sigma_clip(
             data.astype(np.float32),
-            sigma=clipping_lower_sigma,
-            maxiters=clipping_iteration_count,
+            sigma=clippingLowerSigma,
+            maxiters=clippingIterationCount,
             cenfunc="mean",
             stdfunc="std",
             return_bounds=True,

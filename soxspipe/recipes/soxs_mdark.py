@@ -15,53 +15,20 @@ import os
 import sys
 
 from soxspipe.commonutils.distribution_qc import (
-    HISTOGRAM_BINS,
-    MASTER_SERIES_COLOUR,
-    RAW_SERIES_COLOUR,
-    STATS_TABLE_COLUMNS,
-    STATS_TABLE_NOT_APPLICABLE,
+    cover_pixels,
     draw_distribution,
     finite_unmasked_pixels,
-    format_statistic,
     histogram_bin_edges,
-    require_pixels,
-    save_distribution_plot,
+    pixel_summary,
+    register_distribution_plot,
+    stats_row,
+    stats_table,
 )
 from soxspipe.commonutils.toolkit import append_product, generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
 
 os.environ["TERM"] = "vt100"
-
-# MOST BINS A HISTOGRAM IS WIDENED TO, SO A VERY HOT PIXEL CANNOT MAKE THE PLOT UNREADABLY LARGE
-DARK_HISTOGRAM_MAX_BINS = 1000
-
-
-def _cover_pixels(binEdges, *pixelSamples):
-    """*widen histogram bin edges to hold every plotted pixel, keeping the bin width where the bin limit allows*
-
-    The edges are returned unchanged if every pixel already lies inside them. A hot-pixel tail adds bins of the
-    same width as the core bins, up to `DARK_HISTOGRAM_MAX_BINS`; past that limit the bins widen.
-
-    **Key Arguments:**
-
-    - ``binEdges`` -- the strictly increasing bin edges of the core of the distribution
-    - ``pixelSamples`` -- the plotted pixel value arrays, each with at least one pixel
-
-    **Return:**
-
-    - ``binEdges`` -- evenly spaced edges that run from at most the lowest to at least the highest pixel
-    """
-    import numpy as np
-
-    low = min(binEdges[0], *(float(np.min(pixels)) for pixels in pixelSamples))
-    high = max(binEdges[-1], *(float(np.max(pixels)) for pixels in pixelSamples))
-    if low == binEdges[0] and high == binEdges[-1]:
-        return binEdges
-
-    coreBinWidth = binEdges[1] - binEdges[0]
-    binCount = int(np.clip(np.ceil((high - low) / coreBinWidth), HISTOGRAM_BINS, DARK_HISTOGRAM_MAX_BINS))
-    return np.linspace(low, high, binCount + 1)
 
 
 def dark_distribution_summary(
@@ -102,34 +69,18 @@ def dark_distribution_summary(
     summary = dark_distribution_summary(rawPixels, frameRon, frameLevel, masterPixels, rawRon, masterRon, medianFlux)
     ```
     """
-    import numpy as np
-
-    require_pixels((("raw frame", rawPixels), ("master dark", masterPixels)), "dark")
-
-    rawMean = float(np.mean(rawPixels))
-    rawMedian = float(np.median(rawPixels))
-    masterMean = float(np.mean(masterPixels))
-    masterMedian = float(np.median(masterPixels))
+    summary = pixel_summary(rawPixels, masterPixels, "dark")
     coreEdges = histogram_bin_edges(rawPixels, masterPixels, frameLevel, frameRon)
-    notApplicable = STATS_TABLE_NOT_APPLICABLE
-
-    statsTable = {
-        "columns": list(STATS_TABLE_COLUMNS),
-        "rows": [
-            ["raw frame", format_statistic(rawMean), format_statistic(rawMedian), format_statistic(frameRon)],
-            ["master dark", format_statistic(masterMean), format_statistic(masterMedian), format_statistic(masterRon)],
-            ["RAW RON (QC)", notApplicable, notApplicable, format_statistic(rawRon)],
-            ["MDARK MEDIAN (QC)", notApplicable, format_statistic(masterMedianFlux), notApplicable],
-        ],
-    }
 
     return {
-        "rawMean": rawMean,
-        "rawMedian": rawMedian,
-        "masterMean": masterMean,
-        "masterMedian": masterMedian,
-        "binEdges": _cover_pixels(coreEdges, rawPixels, masterPixels),
-        "statsTable": statsTable,
+        **summary,
+        "binEdges": cover_pixels(coreEdges, rawPixels, masterPixels),
+        "statsTable": stats_table(
+            stats_row("raw frame", summary["rawMean"], summary["rawMedian"], frameRon),
+            stats_row("master dark", summary["masterMean"], summary["masterMedian"], masterRon),
+            stats_row("RAW RON (QC)", ron=rawRon),
+            stats_row("MDARK MEDIAN (QC)", median=masterMedianFlux),
+        ),
     }
 
 
@@ -154,16 +105,13 @@ def _draw_dark_distribution(ax, rawPixels, masterPixels, summary, arm, clipLimit
     _draw_dark_distribution(ax, rawPixels, masterPixels, summary, "VIS", (lower, upper), 3)
     ```
     """
-    series = (
-        ("raw frame (earliest by MJD-OBS)", rawPixels, summary["rawMean"], summary["rawMedian"], RAW_SERIES_COLOUR),
-        ("master dark", masterPixels, summary["masterMean"], summary["masterMedian"], MASTER_SERIES_COLOUR),
-    )
     draw_distribution(
         ax,
-        series,
-        summary["binEdges"],
-        summary["statsTable"],
-        f"{arm} dark pixel-flux distribution (solid: mean, dotted: median)",
+        rawPixels,
+        masterPixels,
+        summary,
+        "dark",
+        arm,
         limits=clipLimits,
         limitsLabel=f"frame clip limits ({clipSigma} sigma, masked beyond)",
     )
@@ -592,11 +540,10 @@ class soxs_mdark(base_recipe):
             masterMedianFlux=masterMedianFluxLevel,
         )
 
-        filename = os.path.basename(productPath).replace(".fits", "_DARK_DISTRIBUTION_QC_PLOT.pdf")
-        filePath = os.path.join(self.qcDir, filename)
-
-        save_distribution_plot(
-            filePath,
+        filePath = register_distribution_plot(
+            self,
+            productPath,
+            "dark",
             lambda ax: _draw_dark_distribution(
                 ax,
                 rawPixels,
@@ -606,16 +553,6 @@ class soxs_mdark(base_recipe):
                 rawFrameSample["clipLimits"],
                 self.recipeSettings["frame-clipping-sigma"],
             ),
-        )
-
-        self.add_product(
-            productLabel="DARK_DISTRIBUTION_QC_PLOT",
-            fileName=filename,
-            filePath=filePath,
-            productDesc=f"{self.arm} raw vs master dark pixel-flux distribution",
-            reductionDateUtc=utcnow_string(),
-            fileType="PDF",
-            label="QC",
         )
 
         self.log.debug("completed the ``plot_dark_distribution_qc`` method")
