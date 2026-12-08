@@ -625,22 +625,67 @@ def test_prepare_writes_a_readme_in_the_reduced_folder_that_links_to_the_product
     assert [path.name for path in (rootPath / "reduced").iterdir()] == ["README.md"]
 
 
-def test_prepare_leaves_a_readme_that_the_user_edited_untouched(tmp_path, log, monkeypatch) -> None:
-    """A later `prep` never overwrites the README."""
+def test_prepare_restores_a_readme_that_differs_from_the_packaged_text(tmp_path, log, monkeypatch) -> None:
+    """A later `prep` replaces an edited or outdated README with the packaged text."""
     organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
     organiser.prepare(report=False)
     readmePath = rootPath / "reduced" / "README.md"
+    packagedText = readmePath.read_text()
     readmePath.write_text("my own notes\n")
 
     organiser.prepare(report=False)
 
-    assert readmePath.read_text() == "my own notes\n"
+    assert readmePath.read_text() == packagedText
 
 
-def test_prepare_carries_on_when_the_readme_cannot_be_written(tmp_path, log, monkeypatch) -> None:
+def test_prepare_does_not_rewrite_a_readme_that_matches_the_packaged_text(tmp_path, log, monkeypatch) -> None:
+    """A README that is already current is left alone."""
+    organiser, _ = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    copyfile = shutil.copyfile
+    copiedNames = []
+
+    def record_copies(source, destination, **kwargs):
+        copiedNames.append(Path(destination).name)
+        return copyfile(source, destination, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfile", record_copies)
+
+    organiser.prepare(report=False)
+
+    assert "README.md" not in copiedNames
+
+
+def test_prepare_leaves_a_readme_that_is_a_symbolic_link_alone(tmp_path, log, monkeypatch) -> None:
+    """A README that links elsewhere is not written through."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    readmePath = rootPath / "reduced" / "README.md"
+    readmePath.unlink()
+    target = tmp_path / "elsewhere.md"
+    target.write_text("elsewhere\n")
+    readmePath.symlink_to(target)
+
+    organiser.prepare(report=False)
+
+    assert target.read_text() == "elsewhere\n"
+
+
+def test_a_new_session_gets_the_readme_in_its_reduced_folder(tmp_path, log) -> None:
+    """The README is there from the first moment of a session, before any later `prep`."""
+    organiser = workspace_organiser(tmp_path, log=log)
+    organiser.vlt = False
+    organiser.sessionPath = str(Path(organiser.sessionsDir) / "science")
+    os.makedirs(organiser.sessionPath)
+
+    organiser._make_session_directories()
+
+    assert (Path(organiser.sessionPath) / "reduced" / "README.md").is_file()
+
+
+def test_prepare_carries_on_and_warns_when_the_readme_cannot_be_written(tmp_path, log, monkeypatch) -> None:
     """A `reduced/` folder that refuses the README (a read-only VLT folder, say) does not stop `prep`."""
     organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
-
     copyfile = shutil.copyfile
 
     def refuse_the_readme(source, destination, **kwargs):
@@ -654,6 +699,7 @@ def test_prepare_carries_on_when_the_readme_cannot_be_written(tmp_path, log, mon
 
     assert not (rootPath / "reduced" / "README.md").exists()
     assert (rootPath / "sessions" / "base" / "soxspipe.yaml").is_file()
+    assert any("README" in message and "read-only" in message for level, message in log.messages if level == "warning")
 
 
 def test_prepare_report_describes_the_completed_isolated_workspace(tmp_path, log, monkeypatch, capsys) -> None:

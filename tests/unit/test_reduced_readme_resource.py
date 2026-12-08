@@ -50,3 +50,11 @@ def test_the_readme_links_to_the_page_of_every_recipe_that_writes_products() -> 
 
     # ASSERT
     assert unlinked == []
+
+
+def test_the_readme_resource_starts_by_saying_that_prep_overwrites_edits() -> None:
+    # ACT
+    firstLine = README.read_text().splitlines()[0]
+
+    # ASSERT
+    assert "overwrite" in firstLine or "replaces" in firstLine

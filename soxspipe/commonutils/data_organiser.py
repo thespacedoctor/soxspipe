@@ -742,7 +742,7 @@ class data_organiser:
         # OTHERWISE USE CURRENT SESSION
         self._select_session()
 
-        self._write_reduced_readme()
+        self._write_reduced_readme(Path(self.rootDir) / "reduced")
 
         # BRING THE SESSION YAML UP TO DATE WITH THE CURRENT DEFAULTS BEFORE ANYTHING READS IT
         self._migrate_session_settings()
@@ -773,20 +773,27 @@ class data_organiser:
         self.log.debug("completed the ``prepare`` method")
         return
 
-    def _write_reduced_readme(self) -> None:
-        """*write the README of the reduced-products folder, unless the folder already holds a `README.md`*
+    def _write_reduced_readme(self, reducedDir: Path) -> None:
+        """*write the README of a reduced-products folder when it is missing or differs from the packaged text*
 
-        The text is a package resource that links to the product pages of the documentation. A file the user has
-        edited is never overwritten. A folder that cannot be written (a read-only VLT folder, say) logs a warning, and
-        `prepare` carries on.
+        The text is a package resource that links to the product pages of the documentation. A README that matches it
+        is not rewritten, so a new release's text reaches an old workspace, and an edit is replaced. A README that is
+        a symbolic link is left alone. A folder that cannot be written (a read-only VLT folder, say) logs a warning,
+        and the caller carries on.
+
+        **Key Arguments:**
+
+        - ``reducedDir`` -- the `reduced` folder to write the README into, which is skipped when it does not exist
         """
-        reducedDir = Path(self.rootDir) / "reduced"
         readmePath = reducedDir / "README.md"
-        if not reducedDir.is_dir() or os.path.lexists(readmePath):
+        if not reducedDir.is_dir() or readmePath.is_symlink():
             return
 
+        resourcePath = Path(os.path.dirname(os.path.dirname(__file__))) / "resources" / REDUCED_README_RESOURCE
         try:
-            shutil.copyfile(Path(__file__).resolve().parent.parent / "resources" / REDUCED_README_RESOURCE, readmePath)
+            if readmePath.is_file() and readmePath.read_bytes() == resourcePath.read_bytes():
+                return
+            shutil.copyfile(resourcePath, readmePath)
         except OSError as e:
             self.log.warning(f"could not write the README of the reduced folder `{readmePath}`: {e}")
 
@@ -2211,7 +2218,7 @@ class data_organiser:
         return sessionId
 
     def _make_session_directories(self):
-        """*make the `sof`, `qc` and `reduced` directories of the session at `self.sessionPath`*"""
+        """*make the `sof`, `qc` and `reduced` directories of the session at `self.sessionPath`, with the README*"""
         if self.vlt:
             dest = self.sessionPath + "/reduced"
             try:
@@ -2223,6 +2230,8 @@ class data_organiser:
         for f in folders:
             if not os.path.exists(self.sessionPath + f"/{f}"):
                 os.makedirs(self.sessionPath + f"/{f}")
+
+        self._write_reduced_readme(Path(self.sessionPath) / "reduced")
 
     def _group_every_raw_frame(self):
         """*group every raw frame in the workspace into SOFs for the active session*

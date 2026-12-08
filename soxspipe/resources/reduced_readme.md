@@ -1,3 +1,5 @@
+*`soxspipe` writes this file each time it prepares the workspace, and overwrites any edit you make to it.*
+
 # Reduced data
 
 This folder holds the products of the `soxspipe` recipes for this workspace.
@@ -10,9 +12,6 @@ reduced/
         <recipe>/
             <product files>
 ```
-
-`soxspipe` wrote this file once, when you prepared the workspace.
-It does not change this file again, so you can edit it.
 
 ## Where to read about the products
 
