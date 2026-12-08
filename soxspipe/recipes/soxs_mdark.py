@@ -24,9 +24,13 @@ from soxspipe.commonutils.distribution_qc import (
     stats_row,
     stats_table,
 )
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
 from soxspipe.commonutils.toolkit import append_product, generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
+
+# SCALES A MEDIAN ABSOLUTE DEVIATION TO A GAUSSIAN STANDARD DEVIATION
+MAD_TO_SIGMA = 1.4826
 
 os.environ["TERM"] = "vt100"
 
@@ -365,8 +369,7 @@ class soxs_mdark(base_recipe):
             post_stack_clipping=True,
         )
 
-        maskedDataArray = np.ma.array(combined_noise.data, mask=combined_noise.mask)
-        masterRon = np.std(maskedDataArray)
+        masterRon = self._measure_master_ron(combined_noise)
 
         # FILL MASKED PIXELS WITH 0
         combined_noise.data = (
@@ -399,6 +402,37 @@ class soxs_mdark(base_recipe):
             "pixels": finite_unmasked_pixels(rawFrame.data, badPixelMask),
             "clipLimits": (float(lower), float(upper)),
         }
+
+    def _measure_master_ron(self, combinedNoise):
+        """*measure the read noise (e-) of the stacked, mean-subtracted dark frame*
+
+        SOXS and the X-Shooter UVB and VIS arms use the standard deviation of the unmasked pixels. An X-Shooter NIR
+        dark carries a smooth dark signal of about 200 e- across the frame, which that standard deviation would
+        measure as noise (130 e- against a raw read noise of 14 e-), so X-Shooter NIR uses the MAD sigma of the
+        differences between neighbouring pixels along a row, divided by the square root of two. The smooth signal
+        cancels in the differences, and a pair with a masked pixel is left out.
+
+        **Key Arguments:**
+
+        - ``combinedNoise`` -- the stacked master dark frame, with its bad-pixel mask
+
+        **Return:**
+
+        - ``masterRon`` -- the read noise (e-) of the stacked frame, or ``numpy.ma.masked`` (no QC row) when an
+          X-Shooter NIR frame has fewer than two unmasked neighbouring pairs, as the standard deviation of a fully
+          masked frame gives
+        """
+        import numpy as np
+
+        maskedDataArray = np.ma.array(combinedNoise.data, mask=combinedNoise.mask)
+        if self.arm != "NIR" or settings_instrument(self.settings) == SOXS_INSTRUMENT:
+            return np.std(maskedDataArray)
+
+        differences = np.diff(maskedDataArray, axis=1).compressed()
+        if differences.size < 2:
+            return np.ma.masked
+        madSigma = MAD_TO_SIGMA * np.median(np.abs(differences - np.median(differences)))
+        return float(madSigma / np.sqrt(2))
 
     def _record_dark_quality_checks(self, frame, masterMedianFluxLevel, meanFrameRon, masterRon):
         """*measure the master dark's quality checks and add them to the QC table*
