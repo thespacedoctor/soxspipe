@@ -134,7 +134,7 @@ def test_a_negative_err_value_is_a_failure(tmp_path: Path, log: object) -> None:
     assert _mentions(failures, "ERR", "negative")
 
 
-@pytest.mark.parametrize("value", [4, 16, -1])
+@pytest.mark.parametrize("value", [4, 32, -1])
 def test_a_qual_value_with_a_bit_that_a_2d_file_does_not_use_is_a_failure(
     tmp_path: Path, log: object, value: int
 ) -> None:
@@ -147,6 +147,19 @@ def test_a_qual_value_with_a_bit_that_a_2d_file_does_not_use_is_a_failure(
 
     # ASSERT
     assert _mentions(failures, "QUAL", "bit")
+
+
+@pytest.mark.parametrize("value", [1, 2, 8, 16, 2 | 16 | 8])
+def test_a_qual_value_made_of_the_bits_a_2d_file_uses_is_accepted(tmp_path: Path, log: object, value: int) -> None:
+    # ARRANGE: BITS 1, 2, 8 AND 16 (THE RESIDUAL CLIP REJECT, DY-2626)
+    def add_bits(hdus: fits.HDUList) -> None:
+        hdus["QUAL"].data[2, 3] = value
+
+    # ACT
+    failures = _failures(tmp_path, log, add_bits)
+
+    # ASSERT
+    assert not _mentions(failures, "QUAL", "bit")
 
 
 def test_a_qual_image_that_is_not_integer_is_a_failure(tmp_path: Path, log: object) -> None:
