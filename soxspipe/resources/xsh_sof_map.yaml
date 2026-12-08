@@ -1,112 +1,521 @@
-# SOXSPIPE SET OF FILES SETUP
+# SOXSPIPE SET OF FILES SETUP FOR X-SHOOTER
+# THE ENTRIES ARE THE RULES OF THE v0.14.1 `typeMapXSH`, WRITTEN IN THE FORMAT OF `soxs_sof_map.yaml`, WITH ONE ENTRY FOR
+# EVERY ENTRY OF THAT FILE AND THE ENTRIES THE UVB, THE FORMAT CHECK AND THE 2009 `SHOOT` FRAMES NEED (DY-2670).
+# A FRAME TYPE OF X-SHOOTER IS GROUPED BY ITS `eso dpr type`; A NULL `eso dpr tech` MEANS ANY TECHNIQUE.
+# THE CALIBRATIONS OF THE UVB ARE THOSE OF THE VIS. THE ORDER OF THE ENTRIES IS THE ORDER THE RECIPES RUN IN.
 bias_frame:
   recipe: mbias
-  eso dpr tech: 
-  eso dpr type: 
+  eso dpr tech:
+  eso dpr type:
     BIAS:
-  products: 
+  products:
     - fits image:
         eso pro type: REDUCED
         eso pro tech: IMAGE
         eso pro catg: MASTER_BIAS
-# dark_frame: 
-#   recipe: mdark
-#   eso dpr tech: 
-#   eso dpr type: 
-#     DARK:
-#   products: 
-#     - fits image:
-#         eso pro type: REDUCED
-#         eso pro tech: IMAGE
-#         eso pro catg: MASTER_DARK
-# single_pinhole_arc:
-#   recipe: disp_sol
-#   eso dpr tech: ["ECHELLE,PINHOLE", "IMAGE"]
-#   eso dpr type: 
-#     LAMP,WAVE:
-#   products: 
-# order_centre_trace:
-#   recipe: order_centres
-#   eso dpr tech: ["ECHELLE,PINHOLE", "IMAGE"]
-#   eso dpr type: 
-#     LAMP,FLAT:
-#   products: 
-# flat_frame:
-#   recipe: mflat
-#   eso dpr tech: ["ECHELLE,SLIT", "IMAGE"]
-#   eso dpr type:
-#     LAMP,FLAT:
-#   products: 
-#     - fits image:
-#         eso pro type: REDUCED
-#         eso pro tech: IMAGE
-#         eso pro catg: MASTER_FLAT
-# multi_pinhole_arc:
-#   recipe: spat_sol
-#   eso dpr tech: ["ECHELLE,MULTI-PINHOLE", "IMAGE"]
-#   eso dpr type: 
-#     LAMP,WAVE:
-#   products: 
-# flux_standard_stare:
-#   recipe: stare
-#   eso dpr tech: ["ECHELLE,SLIT,STARE"]
-#   eso dpr type: 
-#     STD,FLUX:
-#     STD:
-#   products: 
-# telluric_standard_stare:
-#   recipe: stare
-#   eso dpr tech: ["ECHELLE,SLIT,STARE"]
-#   eso dpr type: 
-#     STD,TELLURIC:
-#     STD,SKY:
-#   products: 
-# flux_standard_nodding:
-#   recipe: nod
-#   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
-#   eso dpr type: 
-#     STD,FLUX:
-#     STD:
-#   products: 
-# telluric_standard_nodding:
-#   recipe: nod
-#   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
-#   eso dpr type: 
-#     STD,TELLURIC:
-#     STD,SKY:
-#   products: 
-# flux_standard_offset:
-#   recipe: offset
-#   eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
-#   eso dpr type: 
-#     STD,FLUX:
-#     STD:
-#   products:
-# telluric_standard_offset:
-#   recipe: offset
-#   eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
-#   eso dpr type: 
-#     STD,TELLURIC:
-#     STD,SKY:
-#   products: 
-# science_stare:
-#   recipe: stare
-#   eso dpr tech: ["ECHELLE,SLIT,STARE"]
-#   eso dpr type: 
-#     OBJECT:
-#     OBJECT,ASYNC:
-#   products: 
-# science_nodding:
-#   recipe: nod
-#   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
-#   eso dpr type: 
-#     OBJECT:
-#     OBJECT,ASYNC:
-#   products: 
-# science_offset:
-#   recipe: offset
-#   eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
-#   eso dpr type: 
-#     OBJECT:
-#     OBJECT,ASYNC:
-#   products: 
+dark_frame:
+  recipe: mdark
+  eso dpr tech:
+  eso dpr type:
+    DARK:
+  products:
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: IMAGE
+        eso pro catg: MASTER_DARK
+# `lamp,fmtchk`: THE FORMAT CHECK MAKES THE FIRST-GUESS DISPERSION SOLUTION, WHATEVER ITS TECHNIQUE
+format_check_arc:
+  recipe: disp_solution
+  eso dpr tech:
+  eso dpr type:
+    LAMP,FMTCHK:
+  calibrations:
+    UVB:
+      - mbias
+    VIS:
+      - mbias
+    NIR:
+      - mdark
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,PINHOLE
+        eso pro catg: DISP_TAB
+        replace:
+          - from: DISP_SOLUTION
+            to: DSOL
+# `lamp,wave` AND `wave,lamp` WITH THE SINGLE-PINHOLE TECHNIQUE
+single_pinhole_arc:
+  recipe: disp_solution
+  eso dpr tech: ["ECHELLE,PINHOLE", "IMAGE"]
+  eso dpr type:
+    LAMP,WAVE:
+    WAVE,LAMP:
+  calibrations:
+    UVB:
+      - mbias
+    VIS:
+      - mbias
+    NIR:
+      - mdark
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,PINHOLE
+        eso pro catg: DISP_TAB
+        replace:
+          - from: DISP_SOLUTION
+            to: DSOL
+# `lamp,orderdef`, `lamp,dorderdef` AND `lamp,qorderdef`. THE UVB HAS ONE FOR EACH OF ITS D2 AND QTH LAMPS
+order_definition:
+  recipe: order_centres
+  eso dpr tech:
+  eso dpr type:
+    LAMP,ORDERDEF:
+    LAMP,DORDERDEF:
+    LAMP,QORDERDEF:
+  calibrations:
+    UVB:
+      - mbias
+      - disp_solution
+    VIS:
+      - mbias
+      - disp_solution
+    NIR:
+      - mdark
+      - disp_solution
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,PINHOLE
+        eso pro catg: ORDER_TAB
+# THE PINHOLE FRAMES OF `flat,lamp`
+order_centre_trace:
+  recipe: order_centres
+  eso dpr tech: ["ECHELLE,PINHOLE", "IMAGE"]
+  eso dpr type:
+    FLAT,LAMP:
+  calibrations:
+    UVB:
+      - mbias
+      - disp_solution
+    VIS:
+      - mbias
+      - disp_solution
+    NIR:
+      - mdark
+      - disp_solution
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,PINHOLE
+        eso pro catg: ORDER_TAB
+# `lamp,flat`, `lamp,dflat`, `lamp,qflat` AND THE DOME FLATS (`flat,dome` IN v0.14.1). THE UVB HAS ONE FOR EACH OF ITS D2 AND QTH LAMPS
+flat_frame:
+  recipe: mflat
+  eso dpr tech:
+  eso dpr type:
+    LAMP,FLAT:
+    LAMP,DFLAT:
+    LAMP,QFLAT:
+    DOME,FLAT:
+  calibrations:
+    UVB:
+      - mbias
+      - order_centres
+    VIS:
+      - mbias
+      - order_centres
+    NIR:
+      - mdark
+      - order_centres
+  products:
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: IMAGE
+        eso pro catg: MASTER_FLAT
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT
+        eso pro catg: ORDER_TAB
+        replace:
+          - from: MFLAT
+            to: OLOC
+# THE SLIT FRAMES OF `flat,lamp`
+slit_flat_frame:
+  recipe: mflat
+  eso dpr tech: ["ECHELLE,SLIT", "IMAGE"]
+  eso dpr type:
+    FLAT,LAMP:
+  calibrations:
+    UVB:
+      - mbias
+      - order_centres
+    VIS:
+      - mbias
+      - order_centres
+    NIR:
+      - mdark
+      - order_centres
+  products:
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: IMAGE
+        eso pro catg: MASTER_FLAT
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT
+        eso pro catg: ORDER_TAB
+        replace:
+          - from: MFLAT
+            to: OLOC
+# THE MULTI-PINHOLE FRAMES OF `lamp,wave` AND `wave,lamp`
+multi_pinhole_arc:
+  recipe: spat_solution
+  eso dpr tech: ["ECHELLE,MULTI-PINHOLE", "IMAGE"]
+  eso dpr type:
+    LAMP,WAVE:
+    WAVE,LAMP:
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,MULTI-PINHOLE
+        eso pro catg: DISP_TAB
+        replace:
+          - from: SPAT_SOLUTION
+            to: SSOL
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: IMAGE
+        eso pro catg: DISP_IMAGE
+        replace:
+          - from: SPAT_SOLUTION
+            to: SSOL
+          - from: .fits
+            to: _IMAGE.fits
+  calibrations:
+    UVB:
+      - mbias
+      - disp_solution
+      - mflat
+    VIS:
+      - mbias
+      - disp_solution
+      - mflat
+    NIR:
+      - mdark
+      - disp_solution
+      - mflat
+flux_standard_stare:
+  recipe: stare_std
+  eso dpr tech: ["ECHELLE,SLIT,STARE"]
+  eso dpr type:
+    STD,FLUX:
+    STD:
+  calibrations:
+    UVB:
+      - mbias
+      - mflat
+      - spat_solution
+    VIS:
+      - mbias
+      - mflat
+      - spat_solution
+    NIR:
+      - mdark
+      - mflat
+      - spat_solution
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,STARE
+        eso pro catg: SCI_SLIT_FLUX
+        replace:
+          - from: .fits
+            to: _SPECTRUM.fits
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,STARE
+        eso pro catg: RESP_TAB
+        replace:
+          - from: .fits
+            to: _RESP.fits
+telluric_standard_stare:
+  recipe: stare_std
+  eso dpr tech: ["ECHELLE,SLIT,STARE"]
+  eso dpr type:
+    STD,TELLURIC:
+    STD,SKY:
+  calibrations:
+    UVB:
+      - mbias
+      - mflat
+      - spat_solution
+    VIS:
+      - mbias
+      - mflat
+      - spat_solution
+    NIR:
+      - mdark
+      - mflat
+      - spat_solution
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,STARE
+        eso pro catg: SCI_SLIT_FLUX
+        replace:
+          - from: .fits
+            to: _SPECTRUM.fits
+flux_standard_nodding:
+  recipe: nod_std
+  eso dpr tech: ["ECHELLE,SLIT,NODDING"]
+  eso dpr type:
+    STD,FLUX:
+    STD:
+  calibrations:
+    UVB:
+      - mbias
+      - mflat
+      - spat_solution
+    VIS:
+      - mbias
+      - mflat
+      - spat_solution
+    NIR:
+      - mflat
+      - spat_solution
+  # THE NIR DARK IS OPTIONAL: NOD MODE IGNORES IT (NO SUBTRACTION, AND NO READ NOISE FROM IT, AS A-B REMOVES THE DARK),
+  # AND THE STARE MODE OF A NOD SOF (--stare, reduce-as-stare) NEEDS IT (DY-2335).
+  # THE SOF STAYS COMPLETE AND REDUCIBLE IN NOD MODE WHEN NO MATCHING MASTER DARK EXISTS
+  optional calibrations:
+    NIR:
+      - mdark
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,NODDING
+        eso pro catg: SCI_SLIT_FLUX
+        replace:
+          - from: .fits
+            to: _SPECTRUM.fits
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,NODDING
+        eso pro catg: RESP_TAB
+        replace:
+          - from: .fits
+            to: _RESP.fits
+telluric_standard_nodding:
+  recipe: nod_std
+  eso dpr tech: ["ECHELLE,SLIT,NODDING"]
+  eso dpr type:
+    STD,TELLURIC:
+    STD,SKY:
+  calibrations:
+    UVB:
+      - mbias
+      - mflat
+      - spat_solution
+    VIS:
+      - mbias
+      - mflat
+      - spat_solution
+    NIR:
+      - mflat
+      - spat_solution
+  # THE NIR DARK IS OPTIONAL: NOD MODE IGNORES IT (NO SUBTRACTION, AND NO READ NOISE FROM IT, AS A-B REMOVES THE DARK),
+  # AND THE STARE MODE OF A NOD SOF (--stare, reduce-as-stare) NEEDS IT (DY-2335).
+  # THE SOF STAYS COMPLETE AND REDUCIBLE IN NOD MODE WHEN NO MATCHING MASTER DARK EXISTS
+  optional calibrations:
+    NIR:
+      - mdark
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,NODDING
+        eso pro catg: SCI_SLIT_FLUX
+        replace:
+          - from: .fits
+            to: _SPECTRUM.fits
+flux_standard_offset:
+  recipe: offset_std
+  eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
+  eso dpr type:
+    STD,FLUX:
+    STD:
+  calibrations:
+    UVB:
+      - mbias
+      - mflat
+      - spat_solution
+    VIS:
+      - mbias
+      - mflat
+      - spat_solution
+    NIR:
+      - mflat
+      - spat_solution
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,OFFSET
+        eso pro catg: SCI_SLIT_FLUX
+        replace:
+          - from: .fits
+            to: _SPECTRUM.fits
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,OFFSET
+        eso pro catg: RESP_TAB
+        replace:
+          - from: .fits
+            to: _RESP.fits
+telluric_standard_offset:
+  recipe: offset_std
+  eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
+  eso dpr type:
+    STD,TELLURIC:
+    STD,SKY:
+  calibrations:
+    UVB:
+      - mbias
+      - mflat
+      - spat_solution
+    VIS:
+      - mbias
+      - mflat
+      - spat_solution
+    NIR:
+      - mflat
+      - spat_solution
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,OFFSET
+        eso pro catg: SCI_SLIT_FLUX
+        replace:
+          - from: .fits
+            to: _SPECTRUM.fits
+science_stare:
+  recipe: stare_obj
+  eso dpr tech: ["ECHELLE,SLIT,STARE"]
+  eso dpr type:
+    OBJECT:
+    OBJECT,ASYNC:
+  calibrations:
+    UVB:
+      - mbias
+      - mflat
+      - spat_solution
+      - std_flux
+    VIS:
+      - mbias
+      - mflat
+      - spat_solution
+      - std_flux
+    NIR:
+      - mdark
+      - mflat
+      - spat_solution
+      - std_flux
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,STARE
+        eso pro catg: SCI_SLIT_FLUX
+        replace:
+          - from: .fits
+            to: _SPECTRUM.fits
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,STARE
+        eso pro catg: SCI_SLIT_FLUX_2D
+        replace:
+          - from: .fits
+            to: _2D.fits
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,STARE
+        eso pro catg: SCI_SLIT_FLUX_2D_NOSKYSUB
+        replace:
+          - from: .fits
+            to: _2D_NOSKYSUB.fits
+science_nodding:
+  recipe: nod_obj
+  eso dpr tech: ["ECHELLE,SLIT,NODDING"]
+  eso dpr type:
+    OBJECT:
+    OBJECT,ASYNC:
+  calibrations:
+    UVB:
+      - mbias
+      - mflat
+      - spat_solution
+      - std_flux
+    VIS:
+      - mbias
+      - mflat
+      - spat_solution
+      - std_flux
+    NIR:
+      - mflat
+      - spat_solution
+      - std_flux
+  # THE NIR DARK IS OPTIONAL: NOD MODE IGNORES IT (NO SUBTRACTION, AND NO READ NOISE FROM IT, AS A-B REMOVES THE DARK),
+  # AND THE STARE MODE OF A NOD SOF (--stare, reduce-as-stare) NEEDS IT (DY-2335).
+  # THE SOF STAYS COMPLETE AND REDUCIBLE IN NOD MODE WHEN NO MATCHING MASTER DARK EXISTS
+  optional calibrations:
+    NIR:
+      - mdark
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,NODDING
+        eso pro catg: SCI_SLIT_FLUX
+        replace:
+          - from: .fits
+            to: _SPECTRUM.fits
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,NODDING
+        eso pro catg: SCI_SLIT_FLUX_2D
+        replace:
+          - from: .fits
+            to: _2D.fits
+science_offset:
+  recipe: offset_obj
+  eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
+  eso dpr type:
+    OBJECT:
+    OBJECT,ASYNC:
+  calibrations:
+    UVB:
+      - mbias
+      - mflat
+      - spat_solution
+      - std_flux
+    VIS:
+      - mbias
+      - mflat
+      - spat_solution
+      - std_flux
+    NIR:
+      - mflat
+      - spat_solution
+      - std_flux
+  products:
+    - fits table:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,OFFSET
+        eso pro catg: SCI_SLIT_FLUX
+        replace:
+          - from: .fits
+            to: _SPECTRUM.fits
+    - fits image:
+        eso pro type: REDUCED
+        eso pro tech: ECHELLE,SLIT,OFFSET
+        eso pro catg: SCI_SLIT_FLUX_2D
+        replace:
+          - from: .fits
+            to: _2D.fits
