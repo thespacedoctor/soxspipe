@@ -1281,8 +1281,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         self.dispMap = dispMap
 
         # FIND THE 2D MAP IMAGE
-        filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
-        twoDMap = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
+        twoDMap = self._locate_dispersion_image(kw, arm)
 
         # FIND THE RESPONSE FUNCTION, IF PRESENT. AN OLD-BASIS RESP FAILS HERE, NOT AFTER THE EXTRACTION
         responseFunctionPath = self._locate_response_product(kw, arm)
