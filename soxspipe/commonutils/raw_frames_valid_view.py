@@ -41,20 +41,6 @@ _SOXS_COMPLETENESS_RULE = (
 )
 
 
-_VIEW_NAME_MARK = "<view name>"
-_XSH_VALUES_MARK = "<xsh values>"
-_SOXS_RULE_MARK = "<soxs rule>"
-_VIEW_TEMPLATE = """CREATE VIEW <view name> as SELECT
-	*
-FROM
-	raw_frames
-WHERE
-	"ignore" = 0 and simulation = 0
-	and  (UPPER(TRIM(instrume)) in (<xsh values>) or <soxs rule>)
-	and file not in ("SOXS.2026-01-11T02:55:15.959.fits","SOXS.2026-01-11T03:00:49.770.fits")
-	order by "eso tpl start", "eso tpl expno" asc"""
-
-
 def raw_frames_valid_sql() -> str:
     """*the `CREATE VIEW` statement of `raw_frames_valid`*
 
@@ -69,10 +55,13 @@ def raw_frames_valid_sql() -> str:
     ```
     """
     xshValues = ",".join(f"'{value}'" for value in XSH_HEADER_VALUES)
+    # ONLY MODULE CONSTANTS ARE INTERPOLATED
     return (
-        _VIEW_TEMPLATE.replace(_XSH_VALUES_MARK, xshValues)
-        .replace(_VIEW_NAME_MARK, VIEW_NAME)
-        .replace(_SOXS_RULE_MARK, _SOXS_COMPLETENESS_RULE)
+        f"CREATE VIEW {VIEW_NAME} as SELECT\n\t*\nFROM\n\traw_frames\nWHERE\n"  # noqa: S608
+        '\t"ignore" = 0 and simulation = 0\n'
+        f"\tand  (UPPER(TRIM(instrume)) in ({xshValues}) or {_SOXS_COMPLETENESS_RULE})\n"
+        '\tand file not in ("SOXS.2026-01-11T02:55:15.959.fits","SOXS.2026-01-11T03:00:49.770.fits")\n'
+        '\torder by "eso tpl start", "eso tpl expno" asc'
     )
 
 

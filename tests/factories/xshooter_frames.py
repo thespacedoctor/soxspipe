@@ -222,3 +222,26 @@ def incomplete_template_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
         _Template("VIS", "LAMP,FLAT", "ECHELLE,SLIT", 4, slit=slit, lamp="VIS_FF", nexp=5),
     ]
     return _night_frames(templates, rawInstrument)
+
+
+def partial_bias_template_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
+    """Return two partial VIS bias templates of one setup and night (DY-2671).
+
+    Each template has 2 exposures and a `NEXP` of its own (6 and 8), and each is its own observation block, so no
+    template reaches the minimum of 3 alone. Together they are one group of 4.
+    """
+    templates = [
+        _Template("VIS", "BIAS", "IMAGE", 2, slit="--", exptime=0.0, nexp=6),
+        _Template("VIS", "BIAS", "IMAGE", 2, slit="--", exptime=0.0, nexp=8),
+    ]
+    return _night_frames(templates, rawInstrument)
+
+
+def repeated_object_template_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
+    """Return two stare templates of one object, setup and night that are separate observation blocks (DY-2671)."""
+    slit = _SLIT_ARMS["VIS"]
+    templates = [
+        _Template("VIS", "OBJECT", STARE_TECH, 1, slit=slit, objectName="AT2020xnd", nexp=3),
+        _Template("VIS", "OBJECT", STARE_TECH, 1, slit=slit, objectName="AT2020xnd", nexp=5),
+    ]
+    return _night_frames(templates, rawInstrument)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
@@ -38,7 +39,7 @@ SOXS_FRAME_SHAPES = [
 
 
 @pytest.fixture(name="database")
-def database_fixture():
+def database_fixture() -> Iterator[sqlite3.Connection]:
     connection = sqlite3.connect(":memory:")
     connection.execute(f"create table raw_frames ({COLUMNS})")
     yield connection
@@ -68,7 +69,9 @@ def _valid_files(database: sqlite3.Connection) -> list[str]:
 
 
 @pytest.mark.parametrize("rawInstrument", ["XSHOOTER", "SHOOT", "shoot"])
-def test_the_view_admits_an_x_shooter_frame_of_an_incomplete_template(database, rawInstrument) -> None:
+def test_the_view_admits_an_x_shooter_frame_of_an_incomplete_template(
+    database: sqlite3.Connection, rawInstrument: str
+) -> None:
     # ARRANGE
     database.execute(raw_frames_valid_sql())
     _add_frame(database, "incomplete.fits", instrume=rawInstrument, set_size=2)
@@ -80,7 +83,7 @@ def test_the_view_admits_an_x_shooter_frame_of_an_incomplete_template(database, 
     assert valid == ["incomplete.fits"]
 
 
-def test_the_view_drops_a_soxs_frame_of_an_incomplete_template(database) -> None:
+def test_the_view_drops_a_soxs_frame_of_an_incomplete_template(database: sqlite3.Connection) -> None:
     # ARRANGE
     database.execute(raw_frames_valid_sql())
     _add_frame(database, "incomplete.fits", instrume="SOXS", set_size=2, **{"eso tpl nexp": 3})
@@ -92,7 +95,7 @@ def test_the_view_drops_a_soxs_frame_of_an_incomplete_template(database) -> None
     assert valid == []
 
 
-def test_the_view_admits_a_soxs_frame_of_a_complete_template(database) -> None:
+def test_the_view_admits_a_soxs_frame_of_a_complete_template(database: sqlite3.Connection) -> None:
     # ARRANGE
     database.execute(raw_frames_valid_sql())
     _add_frame(database, "complete.fits", instrume="SOXS", set_size=3, **{"eso tpl nexp": 3})
@@ -105,7 +108,7 @@ def test_the_view_admits_a_soxs_frame_of_a_complete_template(database) -> None:
 
 
 @pytest.mark.parametrize("column", ["ignore", "simulation"])
-def test_the_view_drops_an_ignored_or_simulated_x_shooter_frame(database, column) -> None:
+def test_the_view_drops_an_ignored_or_simulated_x_shooter_frame(database: sqlite3.Connection, column: str) -> None:
     # ARRANGE
     database.execute(raw_frames_valid_sql())
     _add_frame(database, "flagged.fits", **{column: 1})
@@ -117,7 +120,7 @@ def test_the_view_drops_an_ignored_or_simulated_x_shooter_frame(database, column
     assert valid == []
 
 
-def test_the_view_selects_the_same_soxs_frames_as_the_view_before_dy_2671(database) -> None:
+def test_the_view_selects_the_same_soxs_frames_as_the_view_before_dy_2671(database: sqlite3.Connection) -> None:
     # ARRANGE
     for index, (dprType, dprTech, setSize, nexp) in enumerate(SOXS_FRAME_SHAPES):
         _add_frame(
@@ -140,7 +143,7 @@ def test_the_view_selects_the_same_soxs_frames_as_the_view_before_dy_2671(databa
     assert current == legacy
 
 
-def test_ensure_replaces_the_view_of_an_older_workspace(database) -> None:
+def test_ensure_replaces_the_view_of_an_older_workspace(database: sqlite3.Connection) -> None:
     # ARRANGE
     database.execute(LEGACY_SQL)
     _add_frame(database, "incomplete.fits", set_size=2)
@@ -153,7 +156,7 @@ def test_ensure_replaces_the_view_of_an_older_workspace(database) -> None:
     assert _valid_files(database) == ["incomplete.fits"]
 
 
-def test_ensure_creates_the_view_when_the_database_has_none(database) -> None:
+def test_ensure_creates_the_view_when_the_database_has_none(database: sqlite3.Connection) -> None:
     # ARRANGE
     _add_frame(database, "incomplete.fits", set_size=2)
 
@@ -164,7 +167,7 @@ def test_ensure_creates_the_view_when_the_database_has_none(database) -> None:
     assert _valid_files(database) == ["incomplete.fits"]
 
 
-def test_ensure_leaves_a_current_view_as_it_is(database) -> None:
+def test_ensure_leaves_a_current_view_as_it_is(database: sqlite3.Connection) -> None:
     # ARRANGE
     ensure_raw_frames_valid_view(database.cursor())
     storedBefore = database.execute("select rowid, sql from sqlite_master where name = 'raw_frames_valid'").fetchall()
