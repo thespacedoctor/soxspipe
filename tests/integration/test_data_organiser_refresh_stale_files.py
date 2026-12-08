@@ -249,6 +249,36 @@ def test_a_dependent_whose_own_frames_did_not_change_is_reset_only_as_a_consumer
     assert not any(path.exists() for path in stareProducts)
 
 
+def test_a_kill_after_the_refresh_commits_still_rewrites_the_sof_files_from_the_recovered_calibration(
+    k4x_refreshable_workspace: data_organiser, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: A CALIBRATION RECOVERED. THE REFRESH COMMITS ITS PENDING ROWS, THEN THE PROCESS DIES BEFORE IT DELETES
+    # ANY FILE, SO THE STANDARD'S SOF FILE STILL NAMES THE FALLBACK CALIBRATION
+    organiser = k4x_refreshable_workspace
+    nearest, standard, stare, stale = _fall_back_then_recover(organiser)
+    fallbackStamp = _sof(organiser, "spat_solution", 1).split("_SPAT")[0]
+    for path in stale:
+        _write_fits(path)
+    _record_recovery(organiser, nearest)
+    sofPath = Path(organiser.rootDir) / "sessions" / SESSION / "sof" / standard
+    with monkeypatch.context() as patch:
+        _kill_before_the_stale_files_are_deleted(patch)
+        with pytest.raises(_Killed):
+            organiser.prepare(refresh=True, report=False)
+    assert fallbackStamp in sofPath.read_text()
+
+    # ACT: THE NEXT RUN IS A PLAIN SOF BUILD, AS THE START OF `reduce` DOES
+    _refresh(organiser, failure=None)
+
+    # ASSERT: NO STALE PRODUCT IS LEFT, AND THE SOF FILE NAMES THE RECOVERED CALIBRATION
+    assert not any(path.exists() for path in stale)
+    assert pending_stale_files(organiser.conn, SESSION) == []
+    sofText = sofPath.read_text()
+    assert nearest.split("_SPAT")[0] + "_SSOL_" in sofText
+    assert fallbackStamp not in sofText
+    assert [_status_row(organiser, sof) for sof in (standard, stare)] == [{(None, None, None, 1)}] * 2
+
+
 def test_a_refresh_where_no_calibration_match_changed_records_and_deletes_nothing(
     k4x_refreshable_workspace: data_organiser, capsys: pytest.CaptureFixture[str]
 ) -> None:

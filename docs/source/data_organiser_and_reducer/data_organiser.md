@@ -125,7 +125,7 @@ A SOF counts as changed when its frames differ from the frames it held in the ba
 1. The SOF's status is not restored, so the SOF is queued to run again.
 2. The SOF's product file and its `_ERROR.log` file are recorded in the `stale_files_pending` table, and then deleted. The recipe can then run.
 3. Every SOF that used a product of the changed SOF as an input, at every level, has its status cleared. The DO records and deletes its product files in the same way, even when its own frames did not change.
-4. The DO writes the SOF files of these SOFs again, so they name the calibrations that the SOFs match now.
+4. The DO records the old SOF files of these SOFs in `stale_files_pending` with the products, deletes them, and writes them again, so they name the calibrations that the SOFs match now. A SOF file that exists is never overwritten, so the old file must go first. If the process stops after the commit, the next SOF build deletes the recorded files and writes the SOF files again.
 5. The DO prints a line that names the SOFs that use other calibrations, and a second line that names the SOFs built from them.
 
 A refresh that changes no match records and deletes no file. If the process stops before the files are deleted, `soxspipe reduce` deletes them when it starts, before it runs any recipe.

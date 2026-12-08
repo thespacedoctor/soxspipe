@@ -124,6 +124,25 @@ def test_recorded_stale_files_are_deleted_and_their_rows_dropped(connection, red
     assert _recorded(connection) == []
 
 
+def test_a_recorded_sof_file_in_the_sof_directory_is_deleted_and_its_row_dropped(
+    connection, reduced, tmp_path, log
+) -> None:
+    # ARRANGE: THE WORKSPACE `sof` LINK POINTS AT THE CURRENT SESSION'S SOF DIRECTORY, A SIBLING OF `reduced`
+    sofDirectory = tmp_path / "sessions" / SESSION / "sof"
+    sofDirectory.mkdir()
+    (tmp_path / "sof").symlink_to(sofDirectory)
+    sofFile = _stale(sofDirectory, "standard.sof")
+    write_stale_files_pending(connection.cursor(), SESSION, [sofFile.resolve()])
+
+    # ACT
+    undeleted = delete_pending_stale_files(connection, SESSION, tmp_path, _validate_owned_path, log)
+
+    # ASSERT
+    assert undeleted == []
+    assert not sofFile.exists()
+    assert _recorded(connection) == []
+
+
 def test_a_file_that_cannot_be_deleted_keeps_its_row_and_is_reported(connection, reduced, tmp_path, log) -> None:
     # ARRANGE: A DIRECTORY CANNOT BE UNLINKED, SO IT STANDS IN FOR A FILE ON A READ-ONLY DISK
     stuck = reduced / "product.fits"

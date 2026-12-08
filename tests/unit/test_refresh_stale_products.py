@@ -119,3 +119,43 @@ def test_refuses_to_write_inside_an_open_transaction(connection, workspace) -> N
         _record(connection, workspace, [STANDARD])
     assert pending_stale_files(connection, SESSION) == []
     assert connection.execute("SELECT status FROM product_frames WHERE sof = ?", (STARE,)).fetchone() == ("pass",)
+
+
+def test_records_the_sof_files_of_the_changed_sofs_and_the_consumers_when_given_the_sof_directory(
+    connection, workspace
+) -> None:
+    # ARRANGE: THE WORKSPACE `sof` LINK POINTS AT THE SESSION'S SOF DIRECTORY
+    sofDirectory = workspace / "sessions" / SESSION / "sof"
+    sofDirectory.mkdir()
+    (workspace / "sof").symlink_to(sofDirectory)
+    for sof in (STANDARD, STARE):
+        (sofDirectory / sof).write_text("old")
+
+    # ACT
+    record_stale_products_of_changed_sofs(
+        connection, SESSION, [STANDARD], workspace, _validate_owned_path, logging.getLogger(__name__), sofDirectory
+    )
+
+    # ASSERT
+    recorded = {Path(staleFile.filepath).name for staleFile in pending_stale_files(connection, SESSION)}
+    assert {STANDARD, STARE} <= recorded
+
+
+def test_leaves_out_a_sof_file_that_is_a_symlink(connection, workspace) -> None:
+    # ARRANGE
+    sofDirectory = workspace / "sessions" / SESSION / "sof"
+    sofDirectory.mkdir()
+    (workspace / "sof").symlink_to(sofDirectory)
+    elsewhere = workspace / "notes.txt"
+    elsewhere.write_text("keep")
+    (sofDirectory / STANDARD).symlink_to(elsewhere)
+
+    # ACT
+    record_stale_products_of_changed_sofs(
+        connection, SESSION, [STANDARD], workspace, _validate_owned_path, logging.getLogger(__name__), sofDirectory
+    )
+
+    # ASSERT
+    recorded = {Path(staleFile.filepath).name for staleFile in pending_stale_files(connection, SESSION)}
+    assert STANDARD not in recorded
+    assert elsewhere.exists()

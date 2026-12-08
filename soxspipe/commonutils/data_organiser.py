@@ -3052,8 +3052,8 @@ class data_organiser:
         the SOFs built from it. Their old products stay on disk, so the recipe would refuse to run over them. They
         are written into `stale_files_pending`, with the status of the dependents cleared, in one transaction. They
         are deleted after the commit, and a kill before the delete leaves them recorded for the next SOF build. The
-        SOF files of the changed SOFs and the dependents are written again from the SOF map, so they name the
-        calibrations the SOFs match now (DY-2644).
+        SOF files of the changed SOFs and the dependents are recorded and deleted with them, and written again from
+        the SOF map, so they name the calibrations the SOFs match now (DY-2644).
 
         **Key Arguments:**
 
@@ -3061,12 +3061,18 @@ class data_organiser:
         """
         if not changedSofs:
             return
+        # THE OLD SOF FILES ARE RECORDED WITH THE PRODUCTS, BECAUSE A SOF FILE THAT EXISTS IS KEPT AND WOULD STILL NAME
+        # THE CALIBRATION THE SOF WAS BUILT ON. A KILL AFTER THE COMMIT LEAVES THEM RECORDED FOR THE NEXT SOF BUILD
         consumers = record_stale_products_of_changed_sofs(
-            self.conn, self.sessionId, changedSofs, self.rootDir, _validate_owned_path, self.log
+            self.conn,
+            self.sessionId,
+            changedSofs,
+            self.rootDir,
+            _validate_owned_path,
+            self.log,
+            sofDirectory=Path(self.sessionPath) / "sof",
         )
         delete_pending_stale_files(self.conn, self.sessionId, self.rootDir, _validate_owned_path, self.log)
-        # A SOF FILE THAT EXISTS IS KEPT, SO THE OLD ONE STILL NAMES THE CALIBRATION THE SOF WAS BUILT ON
-        self._delete_sof_files(Path(self.sessionPath) / "sof", [*sorted(changedSofs), *consumers])
         self._write_sof_files()
         print(
             f"{len(changedSofs)} SOF(S) USE OTHER CALIBRATIONS THAN BEFORE THE REFRESH AND WILL BE REDUCED AGAIN: "

@@ -42,13 +42,17 @@ def record_stale_products_of_changed_sofs(
     workspaceRoot: str | os.PathLike,
     validateOwnedPath: Callable[[Path, Path, str], Path],
     log: logging.Logger,
+    sofDirectory: str | os.PathLike | None = None,
 ) -> list[str]:
     """*record the products of the SOFs whose calibration match changed, and of the SOFs built from them, as stale*
 
     The consumers of the changed SOFs are found in the session's SOF map, at every level. Their `status` and
     `status_<id>` are cleared, so they are reduced again, and their products and `_ERROR.log` files are written into
-    `stale_files_pending` with the products of the changed SOFs, in one transaction. Nothing is deleted from disk:
-    the caller runs `delete_pending_stale_files` after this returns. Does nothing when no SOF changed.
+    `stale_files_pending` with the products of the changed SOFs, in one transaction. With ``sofDirectory`` the SOF
+    files of the changed SOFs and the consumers are recorded there too, so a process killed after the commit still
+    deletes them and the next SOF build writes them again from the SOF map: a SOF file that exists is never
+    overwritten, so one left behind would keep naming the old calibrations. Nothing is deleted from disk: the caller
+    runs `delete_pending_stale_files` after this returns. Does nothing when no SOF changed.
 
     **Key Arguments:**
 
@@ -58,6 +62,8 @@ def record_stale_products_of_changed_sofs(
     - ``workspaceRoot`` -- the workspace root; no file outside its `reduced` directory is recorded
     - ``validateOwnedPath`` -- `data_organiser._validate_owned_path`, passed in to avoid a circular import
     - ``log`` -- logger
+    - ``sofDirectory`` -- the session's `sof` directory, whose files for the changed SOFs and the consumers are
+      recorded as stale. Default *None*, which records none
 
     **Return:**
 
@@ -74,8 +80,32 @@ def record_stale_products_of_changed_sofs(
     consumers = sorted(find_consumer_sofs(connection, sofMapTable, changed, log))
     affected = [*changed, *consumers]
     stalePaths = stale_product_paths(connection, affected, workspaceRoot, validateOwnedPath, log)
+    if sofDirectory is not None:
+        stalePaths += _sof_file_paths(Path(sofDirectory), affected, Path(workspaceRoot) / "sof", validateOwnedPath, log)
     with write_transaction(connection):
         clear_session_status(connection, sofMapTable, consumers)
         with closing(connection.cursor()) as cursor:
             write_stale_files_pending(cursor, sessionId, stalePaths)
     return consumers
+
+
+def _sof_file_paths(
+    sofDirectory: Path,
+    sofs: list[str],
+    sofRoot: Path,
+    validateOwnedPath: Callable[[Path, Path, str], Path],
+    log: logging.Logger,
+) -> list[Path]:
+    """*list the validated paths of the SOF files of ``sofs``, leaving out a name that is not a plain file name or a
+    path that is a symlink or outside the workspace `sof` directory (each is logged as a warning)*"""
+    paths: list[Path] = []
+    for sof in sofs:
+        candidate = sofDirectory / sof
+        if Path(sof).name != sof or candidate.is_symlink():
+            log.warning(f"refresh_stale_products: the SOF file `{sof}` is not a plain file and was not recorded")
+            continue
+        try:
+            paths.append(validateOwnedPath(candidate, sofRoot, "stale SOF path"))
+        except (OSError, ValueError) as error:
+            log.warning(f"refresh_stale_products: `{candidate}` is not a safe path and was not recorded: {error}")
+    return paths
