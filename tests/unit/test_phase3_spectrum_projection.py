@@ -435,6 +435,35 @@ def test_uncalibrated_boxcar_counts_are_copied_into_flux_boxcar_in_counts() -> N
     assert _column_cards(projection)["FLUX_BOXCAR"] == ("E", "count", "phot.count", "")
 
 
+def test_an_uncalibrated_nan_boxcar_flux_alone_is_zeroed_without_flagging_the_flux() -> None:
+    # ARRANGE
+    spectrum = _with_bins(
+        _uncalibrated_spectrum(hasSky=False).assign(FLUX_BOXCAR_COUNTS=BOXCAR_COUNTS), [5], FLUX_BOXCAR_COUNTS=np.nan
+    )
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=False)
+
+    # ASSERT
+    assert _row(projection, "FLUX_BOXCAR")[5] == 0.0
+    assert _row(projection, "FLUX")[5] == 100.0
+    assert _row(projection, "QUAL")[5] == 0
+
+
+def test_an_uncalibrated_no_data_bin_has_zero_flux_and_zero_boxcar_flux() -> None:
+    # ARRANGE
+    spectrum = _with_bins(
+        _uncalibrated_spectrum(hasSky=False).assign(FLUX_BOXCAR_COUNTS=BOXCAR_COUNTS), [4], QUAL=QUAL_NO_DATA
+    )
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=False)
+
+    # ASSERT
+    assert _row(projection, "FLUX")[4] == 0.0
+    assert _row(projection, "FLUX_BOXCAR")[4] == 0.0
+
+
 def test_uncalibrated_flux_and_err_are_in_counts() -> None:
     # ARRANGE
     spectrum = _uncalibrated_spectrum(hasSky=False)

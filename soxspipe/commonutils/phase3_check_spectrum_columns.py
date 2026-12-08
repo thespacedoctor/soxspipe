@@ -3,8 +3,8 @@
 *the checks of the spectrum columns that the SOXS layout adds to the standard, and of the keywords that describe them*
 
 The standard fixes ``WAVE``, ``FLUX`` and ``ERR`` and leaves the other columns to the data provider. A SOXS spectrum has
-the layout that DY-2293 settled: ``QUAL``, ``BGFLUX`` (stare), ``FLUX_BOXCAR``, ``FLUX_COUNTS``, ``ERR_COUNTS`` and
-``EXPOSURE`` (joined), each with a unit, a UCD, a UType and a format, and a flux in physical units or, with
+the layout that DY-2293 settled: ``QUAL``, ``BGFLUX`` (stare), ``FLUX_COUNTS``, ``ERR_COUNTS``, ``EXPOSURE`` (joined)
+and ``FLUX_BOXCAR``, each with a unit, a UCD, a UType and a format, and a flux in physical units or, with
 ``FLUXCAL`` set to ``UNCALIBRATED``, in counts. The expected values below are written out here and not read from the
 writer, so a wrong writer cannot pass its own check. The enum values of the standard that the package already names,
 such as ``FLUXCAL_ABSOLUTE`` and ``FLUXCAL_UNCALIBRATED``, are the exception: they are imported. The checks of the range
