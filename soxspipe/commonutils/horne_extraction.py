@@ -49,7 +49,7 @@ from .sky_shift_error import (
     uncertainty_of_untuned_order_nm,
 )
 from .spectrum_ascii import ascii_spectrum_path, write_ascii_spectrum
-from .spectrum_columns import ERR_COUNTS_COLUMN
+from .spectrum_columns import ERR_COUNTS_COLUMN, FLUX_BOXCAR_COUNTS_COLUMN
 from .spectrum_names import SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
 from .wavelength_keywords import with_merged_spectrum_cards
 
@@ -3289,7 +3289,7 @@ class horne_extraction(base_util):
 
         - ``merged_orders`` -- the merged spectrum, with the quantity columns ``WAVE``, ``FLUX_COUNTS``,
           ``ERR_COUNTS`` (the square root of the variance, in electrons), ``SKY_COUNTS`` (if carried), ``SNR`` and, for
-          the not-flattened spectrum, ``FLUX_DENSITY_COUNTS``
+          the not-flattened spectrum, ``FLUX_DENSITY_COUNTS``, and last the robust boxcar ``FLUX_BOXCAR_COUNTS``
         - ``orderJoins`` -- the wavelength (nm) of each join after it was snapped to a bin edge, keyed
           ``"<red order>-<blue order>"``
         """
@@ -3297,7 +3297,13 @@ class horne_extraction(base_util):
         import numpy as np
         import pandas as pd
 
-        from soxspipe.commonutils.log_grid_merge import DENSITY_KEY, FLUX_KEY, SKY_KEY, merge_orders_on_log_grid
+        from soxspipe.commonutils.log_grid_merge import (
+            BOXCAR_KEY,
+            DENSITY_KEY,
+            FLUX_KEY,
+            SKY_KEY,
+            merge_orders_on_log_grid,
+        )
         from soxspipe.commonutils.log_wavelength_grid import grid_step_kms
         from soxspipe.commonutils.response_basis import dispersion_binning
         from soxspipe.commonutils.toolkit import order_join_key
@@ -3338,6 +3344,9 @@ class horne_extraction(base_util):
         mergedOrders[QUAL_COLUMN] = np.where(merged.hasData, merged.flags, QUAL_NO_DATA).astype(np.int32)
         if self.notFlattened:
             mergedOrders["FLUX_DENSITY_COUNTS"] = merged.values[DENSITY_KEY].astype(np.float32) * u.electron / u.nm
+        # THE ROBUST BOXCAR SUM IS RESAMPLED WITH THE SAME WEIGHTS AS THE FLUX. IT HAS NO ERROR COLUMN, AND IT COMES
+        # AFTER EVERY OLDER COLUMN SO THEY KEEP THEIR PLACES (DY-1339)
+        mergedOrders[FLUX_BOXCAR_COUNTS_COLUMN] = merged.values[BOXCAR_KEY].astype(np.float32) * u.electron
 
         snappedJoins = {order_join_key(r, b): j for (r, b), j in zip(orderPairs, merged.joinWavelengths, strict=True)}
         return mergedOrders, snappedJoins
@@ -3360,7 +3369,7 @@ class horne_extraction(base_util):
         """
         import numpy as np
 
-        from soxspipe.commonutils.log_grid_merge import DENSITY_KEY, FLUX_KEY, SKY_KEY, OrderPixels
+        from soxspipe.commonutils.log_grid_merge import BOXCAR_KEY, DENSITY_KEY, FLUX_KEY, SKY_KEY, OrderPixels
 
         orders = []
         for order in orderSequence:
@@ -3368,7 +3377,7 @@ class horne_extraction(base_util):
             rows = sortedOrdersDF.loc[isOrder]
             flux = rows["extractedFluxOptimal"].to_numpy(dtype=float)
             pixelScale = rows["pixelScaleNm"].to_numpy(dtype=float)
-            values = {FLUX_KEY: flux}
+            values = {FLUX_KEY: flux, BOXCAR_KEY: rows["extractedFluxBoxcarRobust"].to_numpy(dtype=float)}
             if self.carrySkyCounts:
                 values[SKY_KEY] = rows["skyFlux"].to_numpy(dtype=float)
             if self.notFlattened:

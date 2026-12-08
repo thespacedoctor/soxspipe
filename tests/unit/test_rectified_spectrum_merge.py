@@ -519,6 +519,7 @@ def test_the_2d_merge_cuts_at_the_joins_the_real_1d_merge_chooses_and_snaps(log:
                     "wavelengthMean": order.wavelength,
                     "pixelScaleNm": 0.05,
                     "extractedFluxOptimal": order.flux[1],
+                    "extractedFluxBoxcarRobust": order.flux[1],
                     "varianceSpectrum": order.variance[1],
                     "skyFlux": 1.5,
                 }

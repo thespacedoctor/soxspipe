@@ -38,7 +38,7 @@ from soxspipe.commonutils.toolkit import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import NEAR_SLIT_EDGE_STANDARD_MESSAGE, SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
+from .extraction_stacking import extraction_stacking, slit_edge_failure
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -1033,8 +1033,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         self.dispMap = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
 
         # FIND THE 2D MAP IMAGE
-        filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
-        self.twoDMap = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
+        self.twoDMap = self._locate_dispersion_image(kw, arm)
 
         # CHECK IF FLUX CALIBRATION IS REQUESTED. AN OLD-BASIS RESP FAILS HERE, NOT AFTER THE EXTRACTION
         responseFunctionPath = self._locate_response_product(kw, arm)
@@ -1373,11 +1372,7 @@ class soxs_nod(extraction_stacking, base_recipe):
                 orderJoinRatios=joinRatios,
             )
             self.qc, self.products, forceFailure = response.get()
-            forceFailure = forceFailure or self.slitEdgeSpill or self.nearSlitEdge
-            if self.slitEdgeSpill:
-                self.log.error(SLIT_EDGE_STANDARD_MESSAGE)
-            if self.nearSlitEdge:
-                self.log.error(NEAR_SLIT_EDGE_STANDARD_MESSAGE)
+            forceFailure = slit_edge_failure(self.log, forceFailure, self.slitEdgeSpill, self.nearSlitEdge)
 
         return StackedAbPair(stackedSpectrum, orderJoins, forceFailure, rectified)
 
