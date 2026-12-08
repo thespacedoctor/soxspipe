@@ -413,6 +413,31 @@ def _session_status_columns(connection: sqlite3.Connection, sofMapTable: str) ->
     return [column for column in status_columns(connection) if column in wanted]
 
 
+def _update_product_rows(connection: sqlite3.Connection, assignments: str, sofs: Sequence[str]) -> None:
+    """*run `UPDATE product_frames SET <assignments>` for the rows of ``sofs``, in chunks of bound values*"""
+    for chunk in _chunks(sofs):
+        # COLUMN NAMES CANNOT BE BOUND; EACH IS CHECKED BY validate_sql_identifier IN status_columns
+        connection.execute(
+            f"UPDATE product_frames SET {assignments} WHERE sof IN ({_placeholders(len(chunk))});",  # noqa: S608
+            tuple(chunk),
+        )
+
+
+def clear_session_status(connection: sqlite3.Connection, sofMapTable: str, sofs: Sequence[str]) -> None:
+    """*clear `status` and the `status_<id>` of the session that owns ``sofMapTable`` for the rows of ``sofs``*
+
+    The `status_<id>` columns of the other sessions, and every other column, are kept.
+
+    **Key Arguments:**
+
+    - ``connection`` -- open connection to the workspace database
+    - ``sofMapTable`` -- the current session's `sof_map_<id>` table
+    - ``sofs`` -- the SOF names whose status is cleared
+    """
+    assignments = ", ".join(f"{column} = NULL" for column in _session_status_columns(connection, sofMapTable))
+    _update_product_rows(connection, assignments, sofs)
+
+
 def _clear_product_state(connection: sqlite3.Connection, sofMapTable: str, sofs: Sequence[str]) -> None:
     """*mark the products of ``sofs`` incomplete and clear `set_first_file`, `status` and this session's `status_<id>`*
 
@@ -422,12 +447,7 @@ def _clear_product_state(connection: sqlite3.Connection, sofMapTable: str, sofs:
         ["complete = 0", "set_first_file = NULL"]
         + [f"{column} = NULL" for column in _session_status_columns(connection, sofMapTable)]
     )
-    for chunk in _chunks(sofs):
-        # COLUMN NAMES CANNOT BE BOUND; EACH IS CHECKED BY validate_sql_identifier IN status_columns
-        connection.execute(
-            f"UPDATE product_frames SET {assignments} WHERE sof IN ({_placeholders(len(chunk))});",  # noqa: S608
-            tuple(chunk),
-        )
+    _update_product_rows(connection, assignments, sofs)
 
 
 def _stale_candidates(

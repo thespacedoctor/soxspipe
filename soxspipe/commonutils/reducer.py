@@ -189,6 +189,7 @@ class reducer:
         # A RECIPE KILLED DURING AN EARLIER RUN LEAVES ITS SCRATCH FRAMES BEHIND
         clear_workspace_scratch(self.log, self.workspaceDirectory)
 
+        # THE SOF BUILD OF THIS REFRESH DELETES THE PENDING STALE FILES FIRST, SO NO SOF IS SKIPPED OVER ONE (DY-2643)
         do = data_organiser(log=self.log, rootDir=self.workspaceDirectory)
         do.session_refresh(failure=None)
         do.close()
