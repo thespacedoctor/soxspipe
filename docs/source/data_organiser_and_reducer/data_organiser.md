@@ -116,6 +116,17 @@ The DO does not add a late frame to a set in these cases:
 - A rejoined set that is still not in the session's `sof_map` when the run ends (for example, while a calibration is missing) loses its old name, because the name is held in memory. A later `prep` names the set after its earliest frame. Once the set is in a session's `sof_map`, the session and every session created or switched to later keep its name.
 - `soxspipe prep --refresh` rebuilds the database and groups all frames again. It does not keep the old SOF names in this way.
 
+#### A refresh after a calibration changed
+
+`soxspipe prep --refresh` can run after a calibration passed its QC and before the DO queued the SOFs that were built without it. The refresh groups the frames again and matches every SOF to its calibrations. A SOF that was reduced before the refresh and now holds other frames has a changed calibration match. The DO treats it as stale in the same `prep` run:
+
+1. The SOF's status is not restored, so the SOF is queued to run again.
+2. The SOF's product file and its `_ERROR.log` file are recorded in the `stale_files_pending` table, and then deleted. The recipe does not refuse to run over the old product.
+3. Every SOF that used a product of the changed SOF as an input, at every level, has its status reset to NULL. The DO records and deletes its product files in the same way.
+4. The DO prints a line that names the SOFs that use other calibrations, and a second line that names the SOFs built from them.
+
+A refresh that changes no calibration match records and deletes no file. If the process stops before the files are deleted, `soxspipe reduce` deletes them when it starts, before it runs any recipe.
+
 ### How calibrations are matched
 
 Each product SOF that is not yet complete needs calibration products from earlier recipes in the cascade. The DO picks them with one rule per calibration type, defined in `CALIBRATION_RULES` in `soxspipe/commonutils/calibration_matching.py`. This section is for users who want to know why a SOF lists a given calibration.

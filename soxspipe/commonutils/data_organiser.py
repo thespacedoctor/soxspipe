@@ -63,6 +63,7 @@ from soxspipe.commonutils.missing_calibrations import (
 )
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
 from soxspipe.commonutils.recovered_pending import prune_recovered_pending
+from soxspipe.commonutils.refresh_stale_products import record_stale_products_of_changed_sofs
 from soxspipe.commonutils.session_status_restore import (
     classify_session_sofs,
     format_session_summary,
@@ -3038,10 +3039,37 @@ class data_organiser:
                 break
         else:
             self.log.debug("_converge_session_statuses: stopped at the pass limit with SOFs still differing")
+        self._retire_products_of_changed_sofs(candidates.get(self.sessionId, frozenset()))
         return {
             sessionId: (restored, changed + len(candidates[sessionId]), dropped)
             for sessionId, (restored, changed, dropped) in counts.items()
         }
+
+    def _retire_products_of_changed_sofs(self, changedSofs):
+        """*record the products of the current session's SOFs whose calibration match changed as stale, and delete them*
+
+        A SOF that was reduced before the refresh and now holds other frames is queued to be built again, and so are
+        the SOFs built from it. Their old products stay on disk, so the recipe would refuse to run over them. They
+        are written into `stale_files_pending`, with the status of the dependents cleared, in one transaction. They
+        are deleted after the commit, and a kill before the delete leaves them recorded for the next SOF build
+        (DY-2644).
+
+        **Key Arguments:**
+
+        - ``changedSofs`` -- the current session's SOF names that still differ from the backup after the last pass
+        """
+        if not changedSofs:
+            return
+        consumers = record_stale_products_of_changed_sofs(
+            self.conn, self.sessionId, changedSofs, self.rootDir, _validate_owned_path, self.log
+        )
+        delete_pending_stale_files(self.conn, self.sessionId, self.rootDir, _validate_owned_path, self.log)
+        print(
+            f"{len(changedSofs)} SOF(S) USE OTHER CALIBRATIONS THAN BEFORE THE REFRESH AND WILL BE REDUCED AGAIN: "
+            f"{', '.join(sorted(changedSofs))}"
+        )
+        if consumers:
+            print(format_requeue_summary(consumers))
 
     @staticmethod
     def _add_pass_counts(counts, results):

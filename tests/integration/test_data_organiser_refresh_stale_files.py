@@ -27,10 +27,13 @@ from tests.integration.test_data_organiser_interrupted_calibration import (
     _fall_back_then_recover,
     _kill_before_the_stale_files_are_deleted,
     _Killed,
+    _product_paths,
     _record_recovery,
     _refresh,
+    _seed_status,
     _sof,
     _status_row,
+    _touch,
     _warnings,
     k4x_workspace,  # noqa: F401  (THE FIXTURE THE WRAPPER BELOW BUILDS ON)
 )
@@ -182,3 +185,67 @@ def test_a_backup_that_cannot_be_read_is_warned_about_and_the_refresh_completes(
     assert any("pending stale-file rows" in message and "unable to open" in message for message in _warnings(organiser))
     assert "WARNING: could not restore the pending stale-file rows" in capsys.readouterr().out
     assert _status_row(organiser, standard)
+
+
+def _recover_then_refresh_before_the_requeue(
+    organiser: data_organiser, capsys: pytest.CaptureFixture[str]
+) -> tuple[str, str, list[Path]]:
+    """Leave the state of DY-2644: a calibration recovered, and a `prep --refresh` runs before any requeue.
+
+    Return the standard and the stare, which were built on the fallback, and their stale products, all whole FITS files.
+    """
+    nearest, standard, stare, stale = _fall_back_then_recover(organiser)
+    for path in stale:
+        _write_fits(path)
+    _record_recovery(organiser, nearest)
+    assert pending_stale_files(organiser.conn, SESSION) == []
+    organiser.prepare(refresh=True, report=False)
+    capsys.readouterr()
+    return standard, stare, stale
+
+
+def test_a_refresh_before_the_requeue_deletes_the_product_built_on_the_old_calibration(
+    k4x_refreshable_workspace: data_organiser, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ARRANGE + ACT: THE STANDARD AND THE STARE WERE BUILT ON THE FALLBACK; THE REFRESH MATCHES THEM TO THE RECOVERY
+    organiser = k4x_refreshable_workspace
+    standard, stare, stale = _recover_then_refresh_before_the_requeue(organiser, capsys)
+
+    # ASSERT: THE OLD PRODUCTS ARE GONE, SO THE STANDARD'S RECIPE DOES NOT REFUSE TO REBUILD IT
+    assert not any(path.exists() for path in stale)
+    assert pending_stale_files(organiser.conn, SESSION) == []
+    assert not _rebuild(organiser, standard, monkeypatch).exists()
+
+
+def test_a_refresh_before_the_requeue_resets_the_dependents_of_the_changed_sof(
+    k4x_refreshable_workspace: data_organiser, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ARRANGE + ACT
+    organiser = k4x_refreshable_workspace
+    standard, stare, _ = _recover_then_refresh_before_the_requeue(organiser, capsys)
+
+    # ASSERT: THE STARE KEEPS NO `pass` ON PRODUCTS BUILT FROM THE OLD STANDARD
+    assert [_status_row(organiser, sof) for sof in (standard, stare)] == [{(None, None, None, 1)}] * 2
+
+
+def test_a_refresh_where_no_calibration_match_changed_records_and_deletes_nothing(
+    k4x_refreshable_workspace: data_organiser, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ARRANGE: THE STANDARD AND THE STARE ARE REDUCED ON THE CALIBRATIONS THAT A REFRESH MATCHES THEM TO AGAIN
+    organiser = k4x_refreshable_workspace
+    standard, stare = _sof(organiser, "stare_std"), _sof(organiser, "stare_obj")
+    products = [path for sof in (standard, stare) for path in _product_paths(organiser, sof)]
+    for sof in (standard, stare):
+        _seed_status(organiser, SESSION, sof, "pass")
+    for path in products:
+        _touch(path)
+        _write_fits(path)
+
+    # ACT
+    organiser.prepare(refresh=True, report=False)
+
+    # ASSERT: THEIR STATUSES ARE RESTORED, SO NOTHING IS STALE
+    assert capsys.readouterr().out.count("REDUCED AGAIN") == 0
+    assert all(path.exists() for path in products)
+    assert pending_stale_files(organiser.conn, SESSION) == []
+    assert [_status_row(organiser, sof) for sof in (standard, stare)] == [{(None, "pass", None, 1)}] * 2
