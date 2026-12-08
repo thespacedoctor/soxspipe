@@ -80,14 +80,15 @@ def synthetic_map(log: object, monkeypatch: pytest.MonkeyPatch) -> None:
     install_synthetic_map(monkeypatch, lambda: DETECTOR_PARAMS)
 
 
-def _extractor() -> SimpleNamespace:
-    """Return what the recipe reads from the extractor: the trace table, the map paths and the sky shifts."""
+def _extractor(clipRejectMask: np.ndarray | None = None) -> SimpleNamespace:
+    """Return what the recipe reads from the extractor: the trace table, the map paths, the sky shifts and the clip."""
     return SimpleNamespace(
         orderPixelTable=pd.DataFrame({"order": [10, 11]}),
         twoDMapPath="map.fits",
         dispersionMap="coefficients.fits",
         skyShiftsNm={10: 0.125},
         skyCorrections=None,
+        clipRejectMask=clipRejectMask,
     )
 
 
@@ -152,6 +153,30 @@ def test_a_science_stack_keeps_the_rectified_orders_of_the_frame_with_and_withou
     assert sorted(kept.noSkySub) == [10, 11]
     assert kept.slitStepArcsec == 0.4
     assert kept.stepKms == LOG_STEP_KMS
+
+
+def test_the_clip_rejects_of_the_extractor_reach_the_cells_of_both_rectified_frames(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE: THE EXTRACTOR'S RESIDUAL CLIP REJECTED THE PIXEL AT DETECTOR ROW 18, COLUMN 10
+    clipRejects = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
+    clipRejects[18, 10] = True
+    recipe = _Recipe(tmp_path, log)
+
+    # ACT
+    kept = recipe._rectify_extraction(_extractor(clipRejects), _frame(), unsubtractedFrame=_frame(9.0))
+
+    # ASSERT: BOTH FRAMES FLAG THE SAME CELLS, BECAUSE THE EXTRACTION LEFT THE SAME PIXELS OUT
+    assert kept.skySubtracted[10].clipRejected.any()
+    np.testing.assert_array_equal(kept.skySubtracted[10].clipRejected, kept.noSkySub[10].clipRejected)
+
+
+def test_an_extractor_with_no_clip_rejects_flags_no_cell(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE, ACT
+    kept = _Recipe(tmp_path, log)._rectify_extraction(_extractor(), _frame())
+
+    # ASSERT
+    assert kept.skySubtracted[10].clipRejected is None
 
 
 def test_a_frame_with_no_unsubtracted_version_keeps_the_sky_subtracted_orders_only(

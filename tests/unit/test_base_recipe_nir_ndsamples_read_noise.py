@@ -353,7 +353,7 @@ def test_a_master_dark_far_from_the_table_value_raises_no_nominal_disagreement_m
 def test_an_xsh_nir_recipe_ignores_the_ndsamples_table(
     tmp_path: Path, log: Any, recipeClass: type[base_recipe]
 ) -> None:
-    # ARRANGE: X-SHOOTER FRAMES CARRY NO TABLE; THE DARK STILL SETS THE STARE READ NOISE AND THE NOD KEEPS THE NOMINAL
+    # ARRANGE: THESE DETECTOR PARAMETERS HOLD NO TABLE; THE DARK SETS THE STARE READ NOISE AND THE NOD KEEPS THE NOMINAL
     xshSettings = {"instrument": "xsh"}
     _write_scene(tmp_path, _raw(DARK_NDSAMPLES), _dark(**{"ESO QC RAW RON": 9.0}))
     kw = keyword_lookup(log=log, settings=xshSettings).get

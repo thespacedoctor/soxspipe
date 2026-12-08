@@ -12,8 +12,8 @@ import pytest
 from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 
-from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
-from soxspipe.commonutils.rectified_frame import merge_extracted_orders, rectify_orders
+from soxspipe.commonutils.qual_bits import QUAL_CLIP_REJECTED, QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
+from soxspipe.commonutils.rectified_frame import CLIP_REJECT_IMAGE, merge_extracted_orders, rectify_orders
 from soxspipe.commonutils.stack_counts import StackCounts
 from tests.factories.stacks import unclipped_counts
 from tests.unit._full_slit_scene import (
@@ -57,9 +57,17 @@ def _frame(flux: float = COUNTS, mask: np.ndarray | None = None) -> CCDData:
     )
 
 
-def _rectify_and_merge(transformer, frame: CCDData, joins, stackCounts: StackCounts | None = None, orderNumbers=None):
+def _rectify_and_merge(
+    transformer,
+    frame: CCDData,
+    joins,
+    stackCounts: StackCounts | None = None,
+    orderNumbers=None,
+    clipRejects: np.ndarray | None = None,
+):
     """Rectify a frame and merge its orders at the given joins, as a recipe does in two steps."""
-    return merge_extracted_orders(rectify_orders(transformer, frame, stackCounts), joins, STEP_KMS, orderNumbers)
+    orders = rectify_orders(transformer, frame, stackCounts, clipRejects)
+    return merge_extracted_orders(orders, joins, STEP_KMS, orderNumbers)
 
 
 def _bin_of(merged: object, wavelength: float) -> int:
@@ -101,6 +109,72 @@ def test_a_bad_pixel_sets_the_masked_pixel_bit_of_the_cells_it_falls_in_and_no_o
     assert flagged.any()
     assert abs(merged.wavelength[merged.wavelength < 550.0][np.argwhere(flagged)[:, 1]] - 501.0).max() < 0.2
     assert not ((merged.qual & QUAL_STACK_REJECTED) > 0).any()
+
+
+def test_a_clip_reject_in_a_detector_pixel_sets_bit_16_in_the_cells_it_falls_in_and_not_bit_2(
+    full_slit_transformer,
+) -> None:
+    # ARRANGE: THE RESIDUAL CLIP REJECTED THE PIXEL AT DETECTOR ROW 18 (THE SLIT CENTRE), COLUMN 10 (501.0 NM IN
+    # ORDER 10)
+    clipRejects = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
+    clipRejects[18, 10] = True
+    transformer = full_slit_transformer()
+
+    # ACT
+    merged = _rectify_and_merge(transformer, _frame(), JOINS, clipRejects=clipRejects)
+
+    # ASSERT: THE CELLS OF ORDER 10 AROUND THE PIXEL CARRY BIT 16, AND NOTHING ELSE DOES
+    inOrder10 = merged.wavelength < 550.0
+    flagged = ((merged.qual & QUAL_CLIP_REJECTED) > 0)[:, inOrder10]
+    assert flagged.any()
+    assert abs(merged.wavelength[inOrder10][np.argwhere(flagged)[:, 1]] - 501.0).max() < 0.2
+    # THE PIXEL IS ON THE SLIT CENTRE, SO IT FALLS HALF IN THE ROW BELOW IT AND HALF IN THE ROW ABOVE (0.5 ARCSEC ROWS)
+    assert sorted(set(np.argwhere(flagged)[:, 0])) == [SLIT_ROWS // 2 - 1, SLIT_ROWS // 2]
+    assert not ((merged.qual & QUAL_MASKED_PIXEL) > 0).any()
+
+
+def test_no_clip_rejects_set_no_bit_16(full_slit_transformer) -> None:
+    # ARRANGE
+    transformer = full_slit_transformer()
+
+    # ACT
+    merged = _rectify_and_merge(transformer, _frame(), JOINS)
+
+    # ASSERT
+    assert not ((merged.qual & QUAL_CLIP_REJECTED) > 0).any()
+
+
+def test_the_clip_rejects_of_one_frame_do_not_carry_over_to_the_next_frame_on_the_same_transformer(
+    full_slit_transformer,
+) -> None:
+    # ARRANGE: THE TRANSFORMER KEEPS WHAT IT CACHED FOR THE FIRST FRAME
+    clipRejects = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
+    clipRejects[18, 10] = True
+    transformer = full_slit_transformer()
+    _rectify_and_merge(transformer, _frame(), JOINS, clipRejects=clipRejects)
+
+    # ACT
+    merged = _rectify_and_merge(transformer, _frame(), JOINS)
+
+    # ASSERT
+    assert not ((merged.qual & QUAL_CLIP_REJECTED) > 0).any()
+
+
+def test_the_clip_reject_image_of_an_earlier_frame_is_not_kept_for_a_frame_with_no_clip_rejects(
+    full_slit_transformer,
+) -> None:
+    # ARRANGE: THE TRANSFORMER KEEPS THE CLIP-REJECT IMAGE OF THE FIRST FRAME UNLESS THE NEXT FRAME REPLACES IT
+    clipRejects = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
+    clipRejects[18, 10] = True
+    transformer = full_slit_transformer()
+    rectify_orders(transformer, _frame(), None, clipRejects)
+
+    # ACT
+    rectify_orders(transformer, _frame(), None)
+
+    # ASSERT: THE IMAGE IS GONE, NOT ZEROED, SO NO RESAMPLING PASS WAS SPENT ON IT
+    for image in transformer.get_order_rectified():
+        assert CLIP_REJECT_IMAGE not in image
 
 
 FRAMES = 4

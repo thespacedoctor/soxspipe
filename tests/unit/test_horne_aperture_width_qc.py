@@ -17,6 +17,7 @@ from soxspipe.commonutils.background_flux import APERTURE_WIDTH_QC_NAME, apertur
 from soxspipe.commonutils.horne_extraction import extract_single_order
 from tests.factories import pipeline_settings, qc_row, response_product_fits, soxs_merge_extractor
 from tests.factories.flux_calibration import KEYWORDS, bare_flux_calibration
+from tests.factories.transformer_stubs import ClipRejectMappingStub
 from tests.unit.test_horne_extraction_helpers import _configure_synthetic_orchestration
 
 pytestmark = pytest.mark.unit
@@ -44,7 +45,7 @@ def _extract(
     extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
     skyImages = [{"fluxSky": np.full((rows, 3), FLAT_SKY)} for rows in rowCounts]
 
-    class SkyTransformer:
+    class SkyTransformer(ClipRejectMappingStub):
         def __init__(self, **kwargs: object) -> None:
             pass
 
@@ -137,7 +138,7 @@ def test_a_flat_sky_flows_from_the_extraction_to_bgflux_as_the_sky_times_the_ape
         axisB="x",
         hornePolyOrder=0,
         boxcarOnly=True,
-    )
+    ).extractions
     merged, _ = soxs_merge_extractor(log, "NIR").merge_extracted_orders(orders)
     qc = qc_row(
         recipeName="soxs-stare", name=APERTURE_WIDTH_QC_NAME, value=APERTURE_ROWS, unit="px", comment="aperture"

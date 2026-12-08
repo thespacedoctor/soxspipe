@@ -37,10 +37,18 @@ soxs-mdark:
     # MASTER DARK FRAME CLIPPING PARAMETERS. 
     frame-clipping-sigma: 3 
     frame-clipping-iterations: 3
-    qc-acceptable-ranges:
-        mdark-median: [-15, 50]
-        raw-ron: [0,30]
-        detector-temp: [0,50]
+    vis:
+        qc-acceptable-ranges:
+            mdark-median: [-15, 50]
+            raw-ron: [0,30]
+            detector-temp: [0,50]
+    nir:
+        qc-acceptable-ranges:
+            # THE NIR PIXEL NOISE OF THE MASTER DARK, FROM THE COLUMN DIFFERENCES (DY-2691)
+            master-ron: [0,15]
+            mdark-median: [-15, 50]
+            raw-ron: [0,30]
+            detector-temp: [0,50]
 
 
 soxs-disp-solution:

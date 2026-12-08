@@ -130,7 +130,7 @@ def _extract(log: object, centreRow: int, rowArcsec: float, marginArcsec: float 
         axisB="x",
         hornePolyOrder=0,
         slitEndMarginArcsec=marginArcsec,
-    )
+    ).extractions
     assert result is not None
     return result
 
@@ -331,7 +331,7 @@ def test_a_boxcar_extraction_with_a_margin_flags_no_slice_as_near_the_slit_end(l
         hornePolyOrder=0,
         boxcarOnly=True,
         slitEndMarginArcsec=1.2,
-    )
+    ).extractions
 
     # ASSERT
     assert result is not None

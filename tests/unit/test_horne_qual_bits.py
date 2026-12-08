@@ -211,3 +211,12 @@ def test_the_bit_values_are_the_ones_the_phase_3_spec_fixes() -> None:
 
     # ASSERT
     assert (qual_bits.QUAL_NO_DATA, qual_bits.QUAL_MASKED_PIXEL, qual_bits.QUAL_SLIT_EDGE) == (1, 2, 4)
+
+
+def test_the_residual_clip_bit_is_16_and_does_not_overlap_the_other_bits() -> None:
+    # ARRANGE
+    from soxspipe.commonutils import qual_bits
+
+    # ASSERT: BIT 8 IS THE STACK REJECT, SO THE CLIP REJECT TAKES THE NEXT FREE BIT
+    assert qual_bits.QUAL_CLIP_REJECTED == 16
+    assert qual_bits.QUAL_STACK_REJECTED == 8

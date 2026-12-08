@@ -43,7 +43,7 @@ def test_compute_extractions_drops_a_slice_whose_profile_pixels_are_masked() -> 
     images["mask"][1:, 1] = True
 
     # ACT
-    result = compute_extractions(slices, images, order=24, minimumProfileFraction=THRESHOLD)
+    result, _ = compute_extractions(slices, images, order=24, minimumProfileFraction=THRESHOLD)
 
     # ASSERT
     np.testing.assert_array_equal(result["wavelengthMean"], [500.0, 502.0])
@@ -56,7 +56,7 @@ def test_compute_extractions_keeps_a_normal_slice_and_a_slice_with_one_masked_pr
     images["mask"][2, 1] = True
 
     # ACT
-    result = compute_extractions(slices, images, order=24, minimumProfileFraction=THRESHOLD)
+    result, _ = compute_extractions(slices, images, order=24, minimumProfileFraction=THRESHOLD)
 
     # ASSERT
     np.testing.assert_array_equal(result["wavelengthMean"], [500.0, 501.0, 502.0])
@@ -70,7 +70,7 @@ def test_compute_extractions_keeps_every_slice_when_the_threshold_is_zero() -> N
     images["mask"][1:, 1] = True
 
     # ACT
-    result = compute_extractions(slices, images, order=24, minimumProfileFraction=0.0)
+    result, _ = compute_extractions(slices, images, order=24, minimumProfileFraction=0.0)
 
     # ASSERT
     np.testing.assert_array_equal(result["wavelengthMean"], [500.0, 501.0, 502.0])
@@ -84,7 +84,7 @@ def test_compute_extractions_drops_a_low_profile_slice_at_the_default_threshold(
     images["mask"][1:, 1] = True
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, _ = compute_extractions(slices, images, order=24)
 
     # ASSERT
     np.testing.assert_array_equal(result["wavelengthMean"], [500.0, 502.0])
@@ -110,7 +110,7 @@ def test_compute_extractions_raises_no_runtime_warning_for_masked_pixels_with_ze
     import warnings
 
     slices, images = _three_slices()
-    expected = compute_extractions(slices, images, order=24, minimumProfileFraction=THRESHOLD)
+    expected, _ = compute_extractions(slices, images, order=24, minimumProfileFraction=THRESHOLD)
     images["fluxRaw"][0, 0] = np.nan
     images["variance"][0, 0] = np.nan
     images["variance"][0, 2] = 0.0
@@ -120,7 +120,7 @@ def test_compute_extractions_raises_no_runtime_warning_for_masked_pixels_with_ze
     # ACT
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
-        result = compute_extractions(slices, images, order=24, minimumProfileFraction=THRESHOLD)
+        result, _ = compute_extractions(slices, images, order=24, minimumProfileFraction=THRESHOLD)
 
     # ASSERT
     np.testing.assert_array_equal(result["wavelengthMean"], expected["wavelengthMean"])
