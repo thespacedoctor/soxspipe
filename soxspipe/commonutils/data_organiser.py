@@ -110,6 +110,9 @@ FLUX_STANDARD_RECIPES = ("nod_std", "stare_std")
 FLUX_STANDARD_DPR_TYPES = ("STD,FLUX", "STD")
 FLUX_STANDARD_MARK = " (flux standard)"
 
+# THE PACKAGE RESOURCE THAT `prepare` COPIES INTO THE REDUCED-PRODUCTS FOLDER (DY-1329)
+REDUCED_README_RESOURCE = "reduced_readme.md"
+
 
 def _fits_entries(pathToDirectory: str, skipNames: frozenset[str] = frozenset()) -> list[os.DirEntry]:
     """*list the FITS entries of a directory in sorted name order*
@@ -731,6 +734,8 @@ class data_organiser:
         # OTHERWISE USE CURRENT SESSION
         self._select_session()
 
+        self._write_reduced_readme()
+
         # BRING THE SESSION YAML UP TO DATE WITH THE CURRENT DEFAULTS BEFORE ANYTHING READS IT
         self._migrate_session_settings()
 
@@ -759,6 +764,23 @@ class data_organiser:
 
         self.log.debug("completed the ``prepare`` method")
         return
+
+    def _write_reduced_readme(self) -> None:
+        """*write the README of the reduced-products folder, unless the folder already holds a `README.md`*
+
+        The text is a package resource that links to the product pages of the documentation. A file the user has
+        edited is never overwritten. A folder that cannot be written (a read-only VLT folder, say) logs a warning, and
+        `prepare` carries on.
+        """
+        reducedDir = Path(self.rootDir) / "reduced"
+        readmePath = reducedDir / "README.md"
+        if not reducedDir.is_dir() or os.path.lexists(readmePath):
+            return
+
+        try:
+            shutil.copyfile(Path(__file__).resolve().parent.parent / "resources" / REDUCED_README_RESOURCE, readmePath)
+        except OSError as e:
+            self.log.warning(f"could not write the README of the reduced folder `{readmePath}`: {e}")
 
     def _migrate_session_settings(self) -> None:
         """*bring the `soxspipe.yaml` of the active session up to date with the current default settings*

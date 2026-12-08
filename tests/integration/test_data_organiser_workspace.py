@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -599,6 +600,60 @@ def test_prepare_indexes_a_raw_frame_and_creates_a_base_session(tmp_path, log, m
     assert indexedFrames.to_dict("records") == [{"file": "bias.fits", "filepath": "./raw/2024-01-02/bias.fits"}]
     assert (rootPath / "sessions" / "base" / "soxspipe.yaml").is_file()
     assert (rootPath / "sof").is_symlink()
+
+
+def _prepared_workspace(tmp_path, log, monkeypatch):
+    """Return the organiser and root path of a workspace with one raw frame, as `soxspipe prep` runs in it."""
+    organiser = workspace_organiser(tmp_path, log=log)
+    rootPath = Path(organiser.rootDir)
+    harvestable_raw_fits(rootPath / "bias.fits")
+    monkeypatch.chdir(rootPath)
+    return organiser, rootPath
+
+
+def test_prepare_writes_a_readme_in_the_reduced_folder_that_links_to_the_product_pages(
+    tmp_path, log, monkeypatch
+) -> None:
+    """A fresh workspace gets one README at the top of `reduced/`, and none in the folders below it."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+
+    organiser.prepare(report=False)
+
+    readme = (rootPath / "reduced" / "README.md").read_text()
+    assert "https://soxspipe.readthedocs.io/en/main/recipes/soxs_mbias.html" in readme
+    assert "https://soxspipe.readthedocs.io/en/main/recipes/soxs_stare.html" in readme
+    assert [path.name for path in (rootPath / "reduced").iterdir()] == ["README.md"]
+
+
+def test_prepare_leaves_a_readme_that_the_user_edited_untouched(tmp_path, log, monkeypatch) -> None:
+    """A later `prep` never overwrites the README."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    readmePath = rootPath / "reduced" / "README.md"
+    readmePath.write_text("my own notes\n")
+
+    organiser.prepare(report=False)
+
+    assert readmePath.read_text() == "my own notes\n"
+
+
+def test_prepare_carries_on_when_the_readme_cannot_be_written(tmp_path, log, monkeypatch) -> None:
+    """A `reduced/` folder that refuses the README (a read-only VLT folder, say) does not stop `prep`."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+
+    copyfile = shutil.copyfile
+
+    def refuse_the_readme(source, destination, **kwargs):
+        if Path(destination).name == "README.md":
+            raise PermissionError("read-only")
+        return copyfile(source, destination, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfile", refuse_the_readme)
+
+    organiser.prepare(report=False)
+
+    assert not (rootPath / "reduced" / "README.md").exists()
+    assert (rootPath / "sessions" / "base" / "soxspipe.yaml").is_file()
 
 
 def test_prepare_report_describes_the_completed_isolated_workspace(tmp_path, log, monkeypatch, capsys) -> None:
