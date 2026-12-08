@@ -294,6 +294,30 @@ def log() -> RecordingLogger:
     return RecordingLogger()
 
 
+@pytest.fixture
+def colour_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unset NO_COLOR, so a colour test does not depend on the environment of the run."""
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+
+@pytest.fixture
+def file_logger(tmp_path: Path) -> Iterator[tuple[logging.Logger, Path]]:
+    """Return a logger with a file handler and the path of the file, with the `print` level that soxspipe adds."""
+    from fundamentals.logs import addLoggingLevel
+
+    addLoggingLevel("PRINT", logging.INFO + 5)
+    logger = logging.getLogger(f"file-logger-{tmp_path.name}")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    filePath = tmp_path / "soxspipe.log"
+    fileHandler = logging.FileHandler(filePath, encoding="utf-8")
+    fileHandler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(fileHandler)
+    yield logger, filePath
+    fileHandler.close()
+    logger.handlers.clear()
+
+
 @pytest.fixture(autouse=True)
 def detach_recipe_handlers_from_the_warnings_logger() -> Iterator[None]:
     """Fail a test that leaves a recipe log handler on the process-wide ``py.warnings`` logger.

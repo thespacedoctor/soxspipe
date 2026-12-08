@@ -14,29 +14,25 @@ Date Created
 import os
 import sys
 
+from soxspipe.commonutils.distribution_qc import (
+    HISTOGRAM_BINS,
+    HISTOGRAM_FLAT_HALF_WIDTH,
+    draw_distribution,
+    histogram_bin_edges,
+    pixel_summary,
+    register_distribution_plot,
+    stats_row,
+    stats_table,
+)
+from soxspipe.commonutils.distribution_qc import finite_unmasked_pixels as _finite_unmasked_pixels
 from soxspipe.commonutils.toolkit import generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
 
 os.environ["TERM"] = "vt100"
 
-BIAS_HISTOGRAM_HALF_WIDTH_SIGMA = 5
-BIAS_HISTOGRAM_BINS = 100
-# HALF-WIDTH (e-) OF THE HISTOGRAM RANGE WHEN EVERY PLOTTED PIXEL HAS THE SAME VALUE
-BIAS_HISTOGRAM_FLAT_HALF_WIDTH = 0.5
-RAW_SERIES_COLOUR = "C0"
-MASTER_SERIES_COLOUR = "C1"
-# OPACITY OF THE FILLED HISTOGRAMS, LOW ENOUGH FOR THE OVERLAP OF THE TWO SERIES TO SHOW
-HISTOGRAM_FILL_ALPHA = 0.4
-STATS_TABLE_FONT_SIZE = 7
-STATS_TABLE_EDGE_COLOUR = "0.8"
-STATS_TABLE_EDGE_WIDTH = 0.4
-# LEFT PADDING OF THE LABEL COLUMN, AS A FRACTION OF THE CELL WIDTH
-STATS_TABLE_LABEL_PAD = 0.04
-# TABLE POSITION IN AXES COORDINATES (LEFT, BOTTOM, WIDTH, HEIGHT): BELOW THE AXES AND THE X-AXIS LABEL
-STATS_TABLE_BBOX = (0.0, -0.45, 1.0, 0.28)
-STATS_TABLE_COLUMNS = ("", "mean (e-)", "median (e-)", "RON (e-)")
-STATS_TABLE_NOT_APPLICABLE = "\u2014"
+BIAS_HISTOGRAM_BINS = HISTOGRAM_BINS
+BIAS_HISTOGRAM_FLAT_HALF_WIDTH = HISTOGRAM_FLAT_HALF_WIDTH
 
 
 def _is_usable_ron(ron):
@@ -59,65 +55,6 @@ def _is_usable_ron(ron):
     import numpy as np
 
     return ron is not None and bool(np.isfinite(ron)) and ron > 0
-
-
-def _finite_unmasked_pixels(data, *masks):
-    """*return the finite pixel values that no mask flags*
-
-    **Key Arguments:**
-
-    - ``data`` -- the pixel array
-    - ``masks`` -- any number of boolean masks the same shape as `data` (`True` = exclude). `None` masks are skipped
-
-    **Return:**
-
-    - ``pixels`` -- 1D array of the finite, unmasked pixel values
-
-    **Usage:**
-
-    ```python
-    pixels = _finite_unmasked_pixels(frame.data, frame.mask, badPixelMask)
-    ```
-    """
-    import numpy as np
-
-    data = np.asarray(data)
-    keep = np.isfinite(data)
-    for mask in masks:
-        if mask is not None:
-            keep &= ~np.asarray(mask, dtype=bool)
-
-    return data[keep]
-
-
-def _histogram_bin_edges(rawPixels, masterPixels, centre, frameRon):
-    """*return the bias histogram bin edges: the centre plus or minus five frame RONs*
-
-    If the frame RON is zero or not finite, the edges span the range of all plotted pixels instead.
-
-    **Key Arguments:**
-
-    - ``rawPixels`` -- the plotted raw-frame pixel values
-    - ``masterPixels`` -- the plotted master-bias pixel values
-    - ``centre`` -- the bias level to centre the histogram on
-    - ``frameRon`` -- the RON of the plotted raw frame
-
-    **Return:**
-
-    - ``binEdges`` -- `BIAS_HISTOGRAM_BINS + 1` strictly increasing bin edges
-    """
-    import numpy as np
-
-    if np.isfinite(frameRon) and frameRon > 0:
-        low = centre - BIAS_HISTOGRAM_HALF_WIDTH_SIGMA * frameRon
-        high = centre + BIAS_HISTOGRAM_HALF_WIDTH_SIGMA * frameRon
-    else:
-        allPixels = np.concatenate([rawPixels, masterPixels])
-        low, high = float(np.min(allPixels)), float(np.max(allPixels))
-        if low == high:
-            low, high = low - BIAS_HISTOGRAM_FLAT_HALF_WIDTH, high + BIAS_HISTOGRAM_FLAT_HALF_WIDTH
-
-    return np.linspace(low, high, BIAS_HISTOGRAM_BINS + 1)
 
 
 def _unclipped_raw_pixels(noiseFrame, badPixelMask, meanLevel):
@@ -178,62 +115,21 @@ def bias_distribution_summary(
     summary = bias_distribution_summary(rawPixels, frameRon, masterPixels, rawRon, masterRon)
     ```
     """
-    import numpy as np
-
-    for name, pixels in (("raw frame", rawPixels), ("master bias", masterPixels)):
-        if len(pixels) == 0:
-            raise ValueError(f"The {name} has no finite, unmasked pixels to plot in the bias distribution QC plot")
-
-    rawMean = float(np.mean(rawPixels))
-    rawMedian = float(np.median(rawPixels))
-    masterMean = float(np.mean(masterPixels))
-    masterMedian = float(np.median(masterPixels))
-    binEdges = _histogram_bin_edges(rawPixels, masterPixels, rawMean, frameRon)
-    rawRonCell = STATS_TABLE_NOT_APPLICABLE if rawRon is None else f"{rawRon:.2f}"
-
-    statsTable = {
-        "columns": list(STATS_TABLE_COLUMNS),
-        "rows": [
-            ["raw frame", f"{rawMean:.2f}", f"{rawMedian:.2f}", f"{frameRon:.2f}"],
-            ["master bias", f"{masterMean:.2f}", f"{masterMedian:.2f}", f"{masterRon:.2f}"],
-            ["RAW RON (QC)", STATS_TABLE_NOT_APPLICABLE, STATS_TABLE_NOT_APPLICABLE, rawRonCell],
-        ],
-    }
+    summary = pixel_summary(rawPixels, masterPixels, "bias")
 
     return {
-        "rawMean": rawMean,
-        "rawMedian": rawMedian,
-        "masterMean": masterMean,
-        "masterMedian": masterMedian,
-        "binEdges": binEdges,
-        "statsTable": statsTable,
+        **summary,
+        "binEdges": histogram_bin_edges(rawPixels, masterPixels, summary["rawMean"], frameRon),
+        "statsTable": stats_table(
+            stats_row("raw frame", summary["rawMean"], summary["rawMedian"], frameRon),
+            stats_row("master bias", summary["masterMean"], summary["masterMedian"], masterRon),
+            stats_row("RAW RON (QC)", ron=rawRon),
+        ),
     }
-
-
-def _style_stats_table(table):
-    """*apply the house style to the statistics table: thin grey edges, a bold header and a left-aligned label column*
-
-    **Key Arguments:**
-
-    - ``table`` -- the `matplotlib.table.Table` to style in place
-    """
-    table.auto_set_font_size(False)
-    for (rowIndex, columnIndex), cell in table.get_celld().items():
-        cell.set_fontsize(STATS_TABLE_FONT_SIZE)
-        cell.set_edgecolor(STATS_TABLE_EDGE_COLOUR)
-        cell.set_linewidth(STATS_TABLE_EDGE_WIDTH)
-        if rowIndex == 0:
-            cell.set_text_props(fontweight="bold")
-        if columnIndex == 0:
-            cell.set_text_props(ha="left")
-            cell.PAD = STATS_TABLE_LABEL_PAD
 
 
 def _draw_bias_distribution(ax, rawPixels, masterPixels, summary, arm):
     """*draw the filled raw and master bias histograms, their mean and median lines, and the statistics table onto `ax`*
-
-    Each histogram is a translucent fill in the series colour with no outline. The statistics table sits below the
-    x-axis label, in axes coordinates, so it stays inside a figure saved with `bbox_inches="tight"`.
 
     **Key Arguments:**
 
@@ -250,37 +146,7 @@ def _draw_bias_distribution(ax, rawPixels, masterPixels, summary, arm):
     _draw_bias_distribution(ax, rawPixels, masterPixels, summary, "VIS")
     ```
     """
-    for label, pixels, mean, median, colour in (
-        ("raw frame (earliest by MJD-OBS)", rawPixels, summary["rawMean"], summary["rawMedian"], RAW_SERIES_COLOUR),
-        ("master bias", masterPixels, summary["masterMean"], summary["masterMedian"], MASTER_SERIES_COLOUR),
-    ):
-        ax.hist(
-            pixels,
-            bins=summary["binEdges"],
-            histtype="stepfilled",
-            color=colour,
-            alpha=HISTOGRAM_FILL_ALPHA,
-            linewidth=0,
-            label=label,
-        )
-        ax.axvline(mean, color=colour, linestyle="-", linewidth=0.8)
-        ax.axvline(median, color=colour, linestyle=":", linewidth=0.8)
-
-    ax.set_yscale("log")
-    ax.set_xlabel("flux (e-)")
-    ax.set_ylabel("pixel count")
-    ax.set_title(f"{arm} bias pixel-flux distribution (solid: mean, dotted: median)", fontsize=9)
-    ax.legend(fontsize=8, loc="upper right")
-
-    statsTable = summary["statsTable"]
-    table = ax.table(
-        cellText=statsTable["rows"],
-        colLabels=statsTable["columns"],
-        cellLoc="right",
-        colLoc="right",
-        bbox=STATS_TABLE_BBOX,
-    )
-    _style_stats_table(table)
+    draw_distribution(ax, rawPixels, masterPixels, summary, "bias", arm)
 
 
 class soxs_mbias(base_recipe):
@@ -637,11 +503,7 @@ class soxs_mbias(base_recipe):
         filePath = self.plot_bias_distribution_qc(rawFrameSample, masterFrame, rawRon, masterRon, productPath)
         ```
         """
-        from soxspipe.commonutils.toolkit import save_qc_plot
-
         self.log.debug("starting the ``plot_bias_distribution_qc`` method")
-
-        import matplotlib.pyplot as plt
 
         masterPixels = _finite_unmasked_pixels(masterFrame.data, masterFrame.mask)
 
@@ -653,24 +515,11 @@ class soxs_mbias(base_recipe):
             masterRon=masterRon,
         )
 
-        filename = os.path.basename(productPath).replace(".fits", "_BIAS_DISTRIBUTION_QC_PLOT.pdf")
-        filePath = os.path.join(self.qcDir, filename)
-
-        fig, ax = plt.subplots()
-        try:
-            _draw_bias_distribution(ax, rawFrameSample["pixels"], masterPixels, summary, self.arm)
-            save_qc_plot(filePath, dpi=None, figure=fig)
-        finally:
-            plt.close(fig)
-
-        self.add_product(
-            productLabel="BIAS_DISTRIBUTION_QC_PLOT",
-            fileName=filename,
-            filePath=filePath,
-            productDesc=f"{self.arm} raw vs master bias pixel-flux distribution",
-            reductionDateUtc=utcnow_string(),
-            fileType="PDF",
-            label="QC",
+        filePath = register_distribution_plot(
+            self,
+            productPath,
+            "bias",
+            lambda ax: _draw_bias_distribution(ax, rawFrameSample["pixels"], masterPixels, summary, self.arm),
         )
 
         self.log.debug("completed the ``plot_bias_distribution_qc`` method")
