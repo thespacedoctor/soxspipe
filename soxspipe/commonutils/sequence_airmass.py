@@ -10,6 +10,8 @@ of the product by it (DY-1714).
 
 import math
 
+from soxspipe.commonutils.keyword_lookup import optional_keyword
+
 # AN AIRMASS IS AT LEAST 1 (THE ZENITH); LOWER VALUES ARE SENTINELS SUCH AS THE DATA ORGANISER'S -99.99
 MINIMUM_AIRMASS = 1.0
 
@@ -51,14 +53,11 @@ def _exposure_duration(header, kw):
     """*a frame's exposure duration in seconds, or None if it cannot be read*
 
     ``ESO DET SEQ1 EXPTIME`` comes first: on SOXS NIR ``EXPTIME`` is one DIT, and the sequence of NDIT reads lasts
-    much longer (DY-1666). VIS frames lack it, and their ``EXPTIME`` is the whole exposure. The X-Shooter keyword
-    file has no alias for it.
+    much longer (DY-1666). VIS frames lack it, and their ``EXPTIME`` is the whole exposure.
+    X-Shooter has no such card, so its ``EXPTIME`` is used, which is one DIT and short when NDIT is above 1.
     """
-    try:
-        duration = _finite_float(header, kw("SEQ_EXPTIME"))
-    except LookupError:
-        # THE X-SHOOTER KEYWORD FILE HAS NO SEQ_EXPTIME ALIAS, SO EXPTIME IS THE DURATION
-        duration = None
+    sequenceCard = optional_keyword(kw, "SEQ_EXPTIME")
+    duration = None if sequenceCard is None else _finite_float(header, sequenceCard)
     if duration is None:
         duration = _finite_float(header, kw("EXPTIME"))
     if duration is None or duration <= 0:
