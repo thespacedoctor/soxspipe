@@ -14,10 +14,13 @@ Date Created
 import os
 import sys
 
-from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
 from soxspipe.commonutils.toolkit import append_product, generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
+
+# SCALES A MEDIAN ABSOLUTE DEVIATION TO A GAUSSIAN STANDARD DEVIATION
+MAD_TO_SIGMA = 1.4826
 
 os.environ["TERM"] = "vt100"
 
@@ -279,16 +282,20 @@ class soxs_mdark(base_recipe):
 
         **Return:**
 
-        - ``masterRon`` -- the read noise (e-) of the stacked frame
+        - ``masterRon`` -- the read noise (e-) of the stacked frame, or ``numpy.ma.masked`` (no QC row) when an
+          X-Shooter NIR frame has fewer than two unmasked neighbouring pairs, as the standard deviation of a fully
+          masked frame gives
         """
         import numpy as np
 
         maskedDataArray = np.ma.array(combinedNoise.data, mask=combinedNoise.mask)
-        if self.arm != "NIR" or self.settings.get("instrument", SOXS_INSTRUMENT) == SOXS_INSTRUMENT:
+        if self.arm != "NIR" or settings_instrument(self.settings) == SOXS_INSTRUMENT:
             return np.std(maskedDataArray)
 
         differences = np.diff(maskedDataArray, axis=1).compressed()
-        madSigma = 1.4826 * np.median(np.abs(differences - np.median(differences)))
+        if differences.size < 2:
+            return np.ma.masked
+        madSigma = MAD_TO_SIGMA * np.median(np.abs(differences - np.median(differences)))
         return float(madSigma / np.sqrt(2))
 
     def _record_dark_quality_checks(self, frame, masterMedianFluxLevel, meanFrameRon, masterRon):

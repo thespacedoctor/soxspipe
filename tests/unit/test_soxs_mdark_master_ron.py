@@ -25,6 +25,8 @@ GRADIENT_AMPLITUDE = 200.0
 # A 256 x 256 FRAME GIVES A NEIGHBOUR-DIFFERENCE MAD SIGMA PRECISE TO ABOUT 1%, SO 5% IS SAFE FOR A SEEDED DRAW
 SIGMA_TOLERANCE = 0.05
 HOT_PIXEL_LEVEL = 5000.0
+CORRUPT_COLUMN_FRACTION = 0.6
+CORRUPT_SIGMA = 1000.0
 
 
 def _recipe(log: Any, instrument: str, arm: str = "NIR") -> soxs_mdark:
@@ -59,16 +61,50 @@ def test_xsh_nir_master_ron_ignores_a_smooth_dark_signal(log: Any) -> None:
     assert masterRon < np.std(frame.data) / 5
 
 
-def test_xsh_nir_master_ron_ignores_masked_hot_pixels(log: Any) -> None:
+def test_xsh_nir_master_ron_leaves_out_pairs_with_a_masked_pixel(log: Any) -> None:
     # ARRANGE
     recipe = _recipe(log, "xsh")
-    frame = _frame(isMasked=True, hotPixels=5)
+    frame = _frame()
+    # CORRUPT AND MASK 60% OF THE COLUMNS, SO KEEPING THEIR PAIRS WOULD MOVE THE MEDIAN FAR FROM TRUE_SIGMA
+    corruptColumns = slice(0, int(SHAPE[1] * CORRUPT_COLUMN_FRACTION))
+    frame.data[:, corruptColumns] += np.random.default_rng(1).normal(
+        0.0, CORRUPT_SIGMA, (SHAPE[0], corruptColumns.stop)
+    )
+    frame.mask[:, corruptColumns] = True
+    unmaskedRon = soxs_mdark._measure_master_ron(recipe, CCDData(frame.data, unit=u.electron))
 
     # ACT
     masterRon = recipe._measure_master_ron(frame)
 
     # ASSERT
+    assert unmaskedRon > 10 * TRUE_SIGMA
     assert masterRon == pytest.approx(TRUE_SIGMA, rel=SIGMA_TOLERANCE)
+
+
+@pytest.mark.parametrize("shape", [SHAPE, (SHAPE[0], 1)])
+def test_xsh_nir_master_ron_records_no_value_without_unmasked_pairs(log: Any, shape: tuple[int, int]) -> None:
+    # ARRANGE
+    recipe = _recipe(log, "xsh")
+    frame = CCDData(np.ones(shape, dtype=np.float32), unit=u.electron, mask=np.full(shape, shape == SHAPE))
+
+    # ACT
+    masterRon = recipe._measure_master_ron(frame)
+
+    # ASSERT
+    assert masterRon is np.ma.masked
+
+
+def test_upper_case_soxs_setting_keeps_the_masked_standard_deviation(log: Any) -> None:
+    # ARRANGE
+    recipe = _recipe(log, "SOXS")
+    frame = _frame()
+    expected = np.std(np.ma.array(frame.data, mask=frame.mask))
+
+    # ACT
+    masterRon = recipe._measure_master_ron(frame)
+
+    # ASSERT
+    assert masterRon == expected
 
 
 def test_soxs_nir_master_ron_is_still_the_masked_standard_deviation(log: Any) -> None:
