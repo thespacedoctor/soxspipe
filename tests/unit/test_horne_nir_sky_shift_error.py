@@ -557,7 +557,7 @@ def test_a_second_nir_extraction_with_a_smaller_error_does_not_lower_it(log: obj
 
 def test_x_shooter_nir_writes_no_error_cards(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = _extractor(log, tmp_path, inst="XSH", sky_tuning={"global-fit": False})
+    extractor = _extractor(log, tmp_path, inst="xsh", sky_tuning={"global-fit": False})
 
     # ACT
     _tune(extractor, build_orders())

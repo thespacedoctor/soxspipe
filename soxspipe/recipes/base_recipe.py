@@ -19,6 +19,12 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from soxspipe.commonutils import detector_lookup, filenamer, keyword_lookup, subtract_background
+from soxspipe.commonutils.instrument_identifier import (
+    SOXS_INSTRUMENT,
+    XSH_INSTRUMENT,
+    instrument_identifier,
+    settings_with_identifier,
+)
 from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, write_interrupted_marker
 from soxspipe.commonutils.recovered_pending import write_recovered_pending
 from soxspipe.commonutils.scratch import (
@@ -218,7 +224,7 @@ class base_recipe:
         self.productNameMarker = productNameMarker
         # Merge before any constructor work reads settings.  Keep the merge
         # non-mutating so callers can safely reuse their input dictionary.
-        settings = {**self._advanced_settings(), **settings}
+        settings = settings_with_identifier({**self._advanced_settings(), **settings})
         self.settings = settings
         self.debug = debug
         self.workspaceRootPath = self._absolute_path(self.settings["workspace-root-dir"])
@@ -662,7 +668,7 @@ class base_recipe:
         filePath = self._write_prepared_frame(frame, filepath, save)
 
         ## KEYWORDS FOR LATER QCs
-        if self.inst == "SOXS":
+        if self.inst == SOXS_INSTRUMENT:
             self.cptemp = frame.header[kw("CP_TEMP_C")]
             if self.arm == "NIR":
                 self.detectorTemp = frame.header[kw("NIR_TEMP_K")]
@@ -1260,7 +1266,7 @@ class base_recipe:
         inst = self.inputFrames.values(kw("INSTRUME"), unique=True)
         with suppress(ValueError):
             inst.remove(None)
-        self.inst = inst[0]
+        self.inst = instrument_identifier(inst[0])
 
         # MIXED INPUT ARMS ARE BAD
         if None in arm:
@@ -1346,7 +1352,7 @@ class base_recipe:
         # MIXED GAIN SPEEDS IS BAD
         # HIERARCH ESO DET OUT1 CONAD - Electrons/ADU
         # CONAD IS REALLY GAIN AND HAS UNIT OF Electrons/ADU
-        if self.settings["instrument"] == "xsh":
+        if self.settings["instrument"] == XSH_INSTRUMENT:
             gain = self.inputFrames.values(keyword=kw("CONAD"), unique=True)
         else:
             mask = self.inputFrames.summary[kw("PRO_CATG")] != f"RESP_TAB_{self.arm}"
@@ -1420,7 +1426,7 @@ class base_recipe:
 
         if len(slitWidth) > 1:
             if (
-                self.inst == "SOXS"
+                self.inst == SOXS_INSTRUMENT
                 and self.arm == "NIR"
                 and self.recipeName.replace("-std", "").replace("-obj", "") in ["soxs-nod", "soxs-stare", "soxs-offset"]
                 and "SLIT5.0" in slitWidth
@@ -1501,7 +1507,7 @@ class base_recipe:
         from soxspipe.commonutils.read_noise import SOURCE_MASTER_BIAS, SOURCE_MASTER_DARK, resolve_read_noise
 
         arm = self.arm.upper()
-        if arm == "NIR" and self.settings.get("instrument", "soxs") == "soxs":
+        if arm == "NIR" and self.settings.get("instrument", SOXS_INSTRUMENT) == SOXS_INSTRUMENT:
             self._apply_ndsamples_read_noise()
             return
         if arm in ("UVB", "VIS"):
@@ -2518,7 +2524,7 @@ class base_recipe:
         darkExptime = float(dark.header[kw("EXPTIME")])
         frameExptime = float(processedFrame.header[kw("EXPTIME")])
         exptimesMatch = abs(darkExptime - frameExptime) <= EXPTIME_MATCH_TOLERANCE_SECONDS
-        if self.inst == "SOXS" or exptimesMatch:
+        if self.inst == SOXS_INSTRUMENT or exptimesMatch:
             return ccdproc.subtract_dark(
                 processedFrame,
                 dark,
@@ -2931,7 +2937,7 @@ class base_recipe:
         # ONE TIMESTAMP COVERS BOTH TEMPERATURE ROWS, AS IT DID INLINE.
         utcnow = toolkit.utcnow_string()
 
-        if self.inst.upper() == "SOXS":
+        if self.inst == SOXS_INSTRUMENT:
             self.add_qc(
                 qcName="DETECTOR TEMP",
                 qcValue=self.detectorTemp,
@@ -3037,7 +3043,7 @@ class base_recipe:
         """
         from soxspipe.commonutils.read_noise import DARK_RON_TABLE_TOLERANCE, table_read_noise
 
-        if self.arm != "NIR" or self.settings.get("instrument", "soxs") != "soxs":
+        if self.arm != "NIR" or self.settings.get("instrument", SOXS_INSTRUMENT) != SOXS_INSTRUMENT:
             return
 
         ndsamples = header.get(self.kw("DET_NDSAMPLES"))

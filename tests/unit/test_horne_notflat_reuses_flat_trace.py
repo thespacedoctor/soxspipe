@@ -77,7 +77,7 @@ def _extractor(log: object, *, notFlattened: bool, flatPass: FlatPassHandoff | N
     extractor.notFlattened = "_NOTFLAT" if notFlattened else ""
     extractor.flatPass = flatPass
     extractor.arm = "NIR"
-    extractor.inst = "SOXS"
+    extractor.inst = "soxs"
     extractor.orderNums = [11, 12]
     extractor.slitHalfLength = 30
     return extractor

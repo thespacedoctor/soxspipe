@@ -42,7 +42,7 @@ def _mapper(log: object) -> create_dispersion_map:
     mapper.recipeName = "soxs-disp-solution"
     mapper.dateObs = "2024-01-01T00:00:00"
     mapper.arm = "VIS"
-    mapper.inst = "SOXS"
+    mapper.inst = "soxs"
     # THE DISPERSION AXIS OF THE VIS DETECTOR; THE REAL CLASS SETS IT FROM THE DETECTOR PARAMETERS
     mapper.axisA = "x"
     return mapper
@@ -167,7 +167,7 @@ def test_constructor_preserves_inputs_and_initializes_output_workspace(
     assert (mapper.arm, mapper.dateObs, mapper.inst, mapper.exptime) == (
         "VIS",
         "2025-01-02T03:04:05",
-        "SOXS",
+        "soxs",
         30.0,
     )
     assert (mapper.axisA, mapper.axisB) == ("x", "y")
@@ -482,7 +482,7 @@ def test_multipinhole_shift_corrects_the_axis_with_the_larger_end_shift(
     SOXS NIR used this rule too until DY-1717; it now takes the slit-centred rule (test_multipinhole_big_shift.py).
     """
     mapper = _mapper(log)
-    mapper.inst = "XSH"
+    mapper.inst = "xsh"
     mapper.arm = "NIR"
     mapper.axisA = "x"
     mapper.axisB = "y"
@@ -656,7 +656,7 @@ def test_line_list_cleaning_standardizes_types_and_removes_flags(log: object) ->
 
 @pytest.mark.parametrize(
     ("instrument", "arm", "expectedX", "expectedY"),
-    [("XSHOOTER", "VIS", 9.0, 19.0), ("SOXS", "VIS", 10.0, 20.0)],
+    [("xsh", "VIS", 9.0, 19.0), ("soxs", "VIS", 10.0, 20.0)],
 )
 def test_coordinate_transform_characterizes_instrument_indexing(
     log: object,
@@ -803,7 +803,7 @@ def test_multipinhole_shift_corrects_larger_first_iteration_offset(
 ) -> None:
     """For X-Shooter, the larger end shift is applied (SOXS is covered by test_multipinhole_big_shift.py, DY-1717)."""
     mapper = _mapper(log)
-    mapper.inst = "XSH"
+    mapper.inst = "xsh"
     mapper.arm = "NIR"
     mapper.axisA = "x"
     mapper.axisB = "y"

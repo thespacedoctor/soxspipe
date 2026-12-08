@@ -74,7 +74,7 @@ def _configure_nodding_recipe(
     }
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.kw = _keyword
     recipe.detectorParams = {"ron": 3.0}
     recipe.inputFrames = RouteCollection(routes)

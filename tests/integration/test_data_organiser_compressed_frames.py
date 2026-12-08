@@ -235,7 +235,7 @@ def test_harvest_fits_headers_reads_a_compressed_frame_without_seeking(tmp_path,
         pathToDirectory=str(tmp_path),
         keywords=keywords,
         filterKeys=["mjd-obs", "eso dpr catg", "eso dpr tech", "eso dpr type", "exptime"],
-        instrument="SOXS",
+        instrument="soxs",
         kw=kw,
     )
 

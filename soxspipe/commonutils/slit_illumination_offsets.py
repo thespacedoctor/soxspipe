@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import pandas as pd
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
 from soxspipe.commonutils.slit_illumination import (
     METHOD_CONTINUUM,
     STATUS_BORROWED,
@@ -40,7 +41,6 @@ __all__ = [
     "SOURCE_PARTNER",
     "VIS_PARTNER_ORDERS",
     "applied_offsets",
-    "is_soxs",
     "resolve_order_offsets",
     "resolved_offset",
 ]
@@ -63,11 +63,6 @@ class resolved_offset(NamedTuple):
 
 
 NO_OFFSET = resolved_offset(np.nan, np.nan, SOURCE_NONE)
-
-
-def is_soxs(instrument: Any) -> bool:
-    """*True if the ``instrument`` setting names SOXS, in any case; the fallbacks and the source QC are SOXS only*"""
-    return str(instrument).lower() == "soxs"
 
 
 def _measured_offset(row: Mapping[str, Any]) -> resolved_offset | None:
@@ -123,7 +118,7 @@ def resolve_order_offsets(
     - ``log`` -- logger
     - ``offsets`` -- the per-order offsets table of a ``slit_illumination_result``
     - ``arm`` -- the spectrograph arm, ``VIS`` or ``NIR`` for SOXS. Case is ignored
-    - ``instrument`` -- the instrument, ``SOXS`` or ``XSH``. Case is ignored
+    - ``instrument`` -- the instrument identifier, ``soxs`` or ``xsh``. Case is ignored
     - ``maxOffsetErrArcsec`` -- the largest accepted uncertainty of a ``halves`` offset in arcsec, the result's
       ``maxOffsetErrArcsec`` (``max-order-scatter-arcsec``)
 
@@ -136,11 +131,11 @@ def resolve_order_offsets(
 
     ```python
     from soxspipe.commonutils.slit_illumination_offsets import resolve_order_offsets
-    resolved = resolve_order_offsets(log, result.offsets, "NIR", "SOXS", result.maxOffsetErrArcsec)
+    resolved = resolve_order_offsets(log, result.offsets, "NIR", "soxs", result.maxOffsetErrArcsec)
     ```
     """
     log.debug("starting the ``resolve_order_offsets`` function")
-    if not is_soxs(instrument):
+    if instrument_identifier(instrument) != SOXS_INSTRUMENT:
         return _xsh_offsets(offsets)
     ownOffsets = {}
     for row in offsets.to_dict("records"):
@@ -186,7 +181,7 @@ def applied_offsets(resolved: Mapping[int, resolved_offset]) -> dict[int, float]
 
     ```python
     from soxspipe.commonutils.slit_illumination_offsets import applied_offsets, resolve_order_offsets
-    offsets = applied_offsets(resolve_order_offsets(log, result.offsets, "NIR", "SOXS", result.maxOffsetErrArcsec))
+    offsets = applied_offsets(resolve_order_offsets(log, result.offsets, "NIR", "soxs", result.maxOffsetErrArcsec))
     ```
     """
     return {order: entry.offset for order, entry in resolved.items() if entry.source != SOURCE_NONE}

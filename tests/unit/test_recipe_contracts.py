@@ -231,7 +231,7 @@ def _validation_recipe(
     recipe.log = log
     recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.recipeName = recipeName
     recipe.settings = {}
     recipe.inputFrames = FakeFrameCollection()

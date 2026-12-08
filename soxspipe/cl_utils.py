@@ -38,6 +38,16 @@ QUICK_SKIP_COMMANDS = (
 WATCH_DAEMON_COMMAND = [sys.executable, "-P", "-c", "from soxspipe.cl_utils import main; main()"]
 
 
+def _settings_with_identifier(settings):
+    """*return the settings with the ``instrument`` setting as the instrument identifier*
+
+    The import sits here so that the command line does not load the package until it needs it.
+    """
+    from soxspipe.commonutils.instrument_identifier import settings_with_identifier
+
+    return settings_with_identifier(settings)
+
+
 def soxspipe_tools(arguments: dict | None) -> object:
     """*set up the settings, logger and database connection for a command, as `fundamentals.tools` did*
 
@@ -292,6 +302,7 @@ def main(arguments=None):
 
     su = soxspipe_tools(arguments=arguments)
     arguments, settings, log, dbConn = su.setup()
+    settings = _settings_with_identifier(settings)
     toolkit.route_warnings_to_console(log)
     toolkit.ignore_expected_library_warnings()
 
@@ -740,6 +751,7 @@ def main(arguments=None):
                         arguments["--settings"] = settingsFile
                         su = soxspipe_tools(arguments=arguments)
                         argumentsIgnore, settings, log, dbConn = su.setup()
+                        settings = _settings_with_identifier(settings)
 
                 if currentSession:
                     from soxspipe.commonutils import reducer
@@ -768,6 +780,7 @@ def main(arguments=None):
 
     su = soxspipe_tools(arguments=arguments)
     arguments, settings, log, dbConn = su.setup()
+    settings = _settings_with_identifier(settings)
 
     d = myDaemon(log=log, name="soxspipe", pwd=os.getcwd())
     d.errLog = home + "/.config/soxspipe/daemon.log"

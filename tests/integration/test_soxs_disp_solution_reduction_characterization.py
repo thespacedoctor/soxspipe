@@ -170,7 +170,7 @@ def test_a_master_dark_is_read_and_reaches_the_detrend(
         log,
         tmp_path,
         arm="VIS",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(PRO_CATG="MASTER_BIAS_VIS"): (str(biasPath),),
             _route(PRO_CATG="MASTER_DARK_VIS"): (str(darkPath),),
@@ -209,7 +209,7 @@ def test_the_nir_lamp_off_frame_overrides_a_master_dark(
         log,
         tmp_path,
         arm="NIR",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(PRO_CATG="MASTER_DARK_NIR"): (str(darkPath),),
             _route(DPR_TYPE="WAVE,LAMP", DPR_TECH="IMAGE"): (str(lampOffPath),),
@@ -247,7 +247,7 @@ def test_the_last_matching_pinhole_frame_is_the_one_reduced(
         log,
         tmp_path,
         arm="VIS",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,PINHOLE"): (str(firstPath),),
             _route(DPR_TYPE="WAVE,LAMP", DPR_TECH="ECHELLE,PINHOLE"): (str(secondPath),),
@@ -282,7 +282,7 @@ def test_an_xshooter_reduction_routes_the_fmtchk_filters(
         log,
         tmp_path,
         arm="NIR",
-        instrument="XSH",
+        instrument="xsh",
         routes={
             _route(DPR_TYPE="LAMP,FMTCHK", DPR_TECH="IMAGE"): (str(lampOffPath),),
             _route(DPR_TYPE="LAMP,FMTCHK", DPR_TECH="ECHELLE,PINHOLE"): (str(pinholePath),),
@@ -343,7 +343,7 @@ def test_saving_intermediate_products_writes_the_calibrated_pinhole_frame(
         log,
         tmp_path,
         arm="VIS",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,PINHOLE"): (str(pinholePath),),
         },
@@ -396,7 +396,7 @@ def _tuning_recipe(
         log,
         tmpPath,
         arm="VIS",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,PINHOLE"): (str(pinholePath),),
         },
@@ -540,7 +540,7 @@ def test_poly_orders_overrides_the_recipe_settings_degrees(
         log,
         tmp_path,
         arm="VIS",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,PINHOLE"): (str(pinholePath),),
         },
@@ -578,7 +578,7 @@ def test_the_product_row_is_appended_to_the_tables_the_recipe_declares(
         log,
         tmp_path,
         arm="VIS",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,PINHOLE"): (str(pinholePath),),
         },
@@ -627,7 +627,7 @@ def test_the_reduction_timestamp_renders_to_whole_seconds(
         log,
         tmp_path,
         arm="VIS",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,PINHOLE"): (str(pinholePath),),
         },
@@ -665,7 +665,7 @@ def test_the_reduction_reads_the_clock_exactly_once(
         log,
         tmp_path,
         arm="VIS",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,PINHOLE"): (str(pinholePath),),
         },

@@ -527,7 +527,7 @@ def test_input_frame_validation_records_consistent_vis_detector_metadata(
     imageTypes, imageTechnology, imageCategories = recipe._verify_input_frames_basics()
 
     assert recipe.arm == "VIS"
-    assert recipe.inst == "SOXS"
+    assert recipe.inst == "soxs"
     assert recipe.axisA == "x"
     assert recipe.axisB == "y"
     assert recipe.detectorParams["binning"] == [1, 1]
@@ -550,7 +550,7 @@ def test_report_output_prints_a_count_with_no_decimals_and_a_whole_number_measur
     recipe.sofName = "synthetic"
     recipe.dateObs = "2024-01-02T03:04:05"
     recipe.recipeName = "soxs-mbias"
-    recipe.inst = "XSHOOTER"
+    recipe.inst = "xsh"
     recipe.recipeSettings = {}
     recipe.qc = qc_table().assign(qc_value=2.0)
     recipe.products = product_table()
@@ -586,7 +586,7 @@ def test_report_output_deduplicates_qc_and_hides_paths_in_console_mode(
     recipe.sofName = "synthetic"
     recipe.dateObs = "2024-01-02T03:04:05"
     recipe.recipeName = "soxs-mbias"
-    recipe.inst = "XSHOOTER"
+    recipe.inst = "xsh"
     recipe.recipeSettings = {}
     recipe.qc = pd.concat(
         [
@@ -616,7 +616,7 @@ def test_report_output_keeps_every_per_order_qc_row_but_lists_only_the_all_order
     recipe.sofName = "synthetic"
     recipe.dateObs = "2024-01-02T03:04:05"
     recipe.recipeName = "soxs-stare"
-    recipe.inst = "XSHOOTER"
+    recipe.inst = "xsh"
     recipe.recipeSettings = {"qc-acceptable-ranges": {"snr-median": [0.0, 5.0]}}
     base = qc_table().iloc[0:0]
     rows = [("SNR MEDIAN", None, 10.0), ("SNR MEDIAN O1", 1, 20.0), ("SNR MEDIAN O2", 2, 30.0)]

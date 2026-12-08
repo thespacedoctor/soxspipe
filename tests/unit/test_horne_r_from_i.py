@@ -335,7 +335,7 @@ def test_xshooter_vis_keeps_the_old_per_order_behaviour(log: object, tmp_path: P
     # ARRANGE
     # THE SOXS VIS PARAMETERS CARRY THE r-FROM-i BLOCK, SO ONLY THE INSTRUMENT GATE KEEPS THE NEW BEHAVIOUR OFF
     offsetNm = 0.03
-    extractor = build_extractor(log, tmp_path, night_header(), inst="XSHOOTER")
+    extractor = build_extractor(log, tmp_path, night_header(), inst="xsh")
     scene = _scene(CATALOGUE + offsetNm)
     before = scene.copy()
 

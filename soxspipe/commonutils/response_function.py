@@ -13,6 +13,7 @@ import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.instrument_identifier import XSH_INSTRUMENT
 from soxspipe.commonutils.response_basis import (
     RESPONSE_BASIS,
     RESPONSE_BASIS_COMMENT,
@@ -343,7 +344,7 @@ class response_function:
             h = 6.63 * 10**-27  # PLANCK'S CONSTANT IN ERG·S
 
             # TELESCOPE AREA BASED ON THE INSTRUMENT
-            if self.instrument == "xsh":
+            if self.instrument == XSH_INSTRUMENT:  # noqa: SIM108
                 # VLT TELESCOPE AREA (IN CM²)
                 area = 400 * 400 * 3.14
             else:

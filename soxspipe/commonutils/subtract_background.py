@@ -12,6 +12,7 @@ Date Created
 import os
 
 from soxspipe.commonutils import keyword_lookup
+from soxspipe.commonutils.instrument_identifier import instrument_identifier
 from soxspipe.commonutils.toolkit import quicklook_image, unpack_order_table
 
 os.environ["TERM"] = "vt100"
@@ -87,7 +88,7 @@ class subtract_background:
         self.arm = frame.header[kw("SEQ_ARM")]
         self.dateObs = frame.header[kw("DATE_OBS")]
 
-        self.inst = frame.header[kw("INSTRUME")]
+        self.inst = instrument_identifier(frame.header[kw("INSTRUME")])
 
         # DETECTOR PARAMETERS LOOKUP OBJECT
         self.detectorParams = detector_lookup(log=log, settings=settings).get(self.arm)

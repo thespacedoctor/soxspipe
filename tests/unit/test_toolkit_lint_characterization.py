@@ -240,8 +240,8 @@ def test_quicklook_image_colorbar_shrink_is_smaller_for_surface_plots(
     monkeypatch.setattr(plt, "show", lambda *args, **kwargs: None)
     frame = np.zeros((8, 8))
 
-    toolkit.quicklook_image(log, frame, show=True, inst="OTHER", surfacePlot=True)
-    toolkit.quicklook_image(log, frame, show=True, inst="OTHER", surfacePlot=False)
+    toolkit.quicklook_image(log, frame, show=True, inst="SOXS", surfacePlot=True)
+    toolkit.quicklook_image(log, frame, show=True, inst="SOXS", surfacePlot=False)
 
     assert calls[0]["shrink"] == 0.5
     assert calls[1]["shrink"] == 1.0

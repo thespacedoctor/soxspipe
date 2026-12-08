@@ -29,7 +29,7 @@ def _full_catalogue() -> pd.DataFrame:
     )
 
 
-def _tuned_extractor(log: object, arm: str, inst: str = "SOXS") -> horne_extraction:
+def _tuned_extractor(log: object, arm: str, inst: str = "soxs") -> horne_extraction:
     extractor = object.__new__(horne_extraction)
     extractor.log = log
     extractor.arm = arm
@@ -118,7 +118,7 @@ def test_xshooter_vis_calibration_lines_stay_the_isolated_flagged_lines(
         raise AssertionError("the X-Shooter VIS path must not load the unfiltered catalogue")
 
     monkeypatch.setattr(toolkit, "get_skylines_dataframe", refuse_load)
-    extractor = _tuned_extractor(log, "VIS", inst="XSHOOTER")
+    extractor = _tuned_extractor(log, "VIS", inst="xsh")
 
     # ACT
     _, calibrationSkylines = extractor._get_local_skylines_for_order(785.0, 796.0, 4, "fit_x")
