@@ -235,7 +235,7 @@ def continuum_detector(
     detector.noddingSequence = noddingSequence
     detector.sofName = SOF_NAME
     detector.lampTag = False
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.arm = "VIS"
     detector.axisA = "x"
     detector.axisB = "y"

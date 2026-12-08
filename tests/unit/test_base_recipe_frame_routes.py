@@ -356,7 +356,7 @@ def test_two_arms_on_one_night_keep_their_own_qc_rows(
     for arm in ("UVB", "VIS"):
         frame = _write_frame(tmp_path / f"raw_{arm}", "a.fits", "2024-01-02T20:00:00", arm=arm)
         recipe = _recipe(log, tmp_path, [str(frame)], turnOffMP=False)
-        recipe.inst = "XSHOOTER"
+        recipe.inst = "xsh"
         recipe.recipeSettings = {}
         recipe.dateObs = "2024-01-02T20:00:00"
         recipe.verbose = True

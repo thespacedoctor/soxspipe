@@ -36,9 +36,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
 from soxspipe.commonutils.sky_shift_error import SKY_SHIFT_ERROR_QC_PATTERN
-
-SOXS_INSTRUMENT = "soxs"
 
 LAMRMS_CARD = "LAMRMS"
 LAMNLIN_CARD = "LAMNLIN"
@@ -57,11 +56,6 @@ JH_SUFFIX = "JH"
 SLIT_PATTERN = re.compile(r"SLIT(\d+(?:\.\d+)?)")
 
 Cards = list[tuple[str, Any, str]]
-
-
-def _is_soxs(settings: Any) -> bool:
-    """*return True unless the settings select another instrument*"""
-    return str(settings.get("instrument", SOXS_INSTRUMENT)).lower() == SOXS_INSTRUMENT
 
 
 def _read_wave_qcs(dispMapPath: Any, log: Any) -> tuple[Any, Any] | None:
@@ -262,7 +256,7 @@ def with_wavelength_keywords(
     from soxspipe.commonutils.fits_headers import set_header_card
 
     stamped = copy.deepcopy(header)
-    if not _is_soxs(settings):
+    if settings_instrument(settings) != SOXS_INSTRUMENT:
         return stamped
     for keyword in (SPEC_RES_CARD, SPEC_SYE_CARD, *ACCURACY_CARDS):
         stamped.pop(keyword, None)

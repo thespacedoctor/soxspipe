@@ -61,7 +61,7 @@ def stub_mflat_basics(
     imageTech: list[str],
     imageCategories: list[str],
     arm: str = "VIS",
-    inst: str = "SOXS",
+    inst: str = "soxs",
 ) -> None:
     """Replace the inherited basic verification with the classifications a scenario needs."""
 

@@ -14,6 +14,7 @@ import os
 import sys
 
 from soxspipe.commonutils import create_dispersion_map
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.toolkit import append_product, concat_tables, utcnow_string
 
 from .base_recipe import base_recipe
@@ -361,7 +362,7 @@ class soxs_disp_solution(base_recipe):
             )
 
         # NIR DARK
-        if self.inst.lower() == "soxs":
+        if self.inst == SOXS_INSTRUMENT:
             add_filters = {kw("DPR_TYPE"): "WAVE,LAMP", kw("DPR_TECH"): "IMAGE"}
         else:
             add_filters = {kw("DPR_TYPE"): "LAMP,FMTCHK", kw("DPR_TECH"): "IMAGE"}
@@ -406,7 +407,7 @@ class soxs_disp_solution(base_recipe):
 
         pinhole_image = False
 
-        if self.inst.lower() == "soxs":
+        if self.inst == SOXS_INSTRUMENT:
             filter_list = [
                 {kw("DPR_TYPE"): "LAMP,WAVE", kw("DPR_TECH"): "ECHELLE,PINHOLE"},
                 {kw("DPR_TYPE"): "WAVE,LAMP", kw("DPR_TECH"): "ECHELLE,PINHOLE"},

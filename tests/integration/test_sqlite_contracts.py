@@ -161,7 +161,7 @@ def test_recipe_report_replaces_only_current_sof_qc_rows_in_workspace_database(t
     recipe.sofName = "current"
     recipe.dateObs = "2024-01-02T03:04:05.678"
     recipe.recipeName = "soxs-mbias"
-    recipe.inst = "XSHOOTER"
+    recipe.inst = "xsh"
     recipe.recipeSettings = {}
     recipe.qc = qc_table()
     recipe.products = product_table()
@@ -188,7 +188,7 @@ def test_recipe_report_keeps_the_old_qc_rows_when_the_new_rows_cannot_be_written
     recipe.sofName = "current"
     recipe.dateObs = "2024-01-02T03:04:05.678"
     recipe.recipeName = "soxs-mbias"
-    recipe.inst = "XSHOOTER"
+    recipe.inst = "xsh"
     recipe.recipeSettings = {}
     recipe.qc = qc_table()
     recipe.products = product_table()
@@ -280,7 +280,7 @@ def test_raw_groups_skip_sof_mapping_when_no_groups_exist(tmp_path, log) -> None
 def test_raw_frame_inventory_groups_complete_bias_set_and_names_sof(tmp_path, log) -> None:
     """Read valid raw inventory and build one complete, deterministically named set."""
     organiser = workspace_organiser(tmp_path, log=log)
-    organiser.instrument = "SOXS"
+    organiser.instrument = "soxs"
     organiser.conn = sqlite3.connect(":memory:")
     raw_frame_table().to_sql("raw_frames_valid", organiser.conn, index=False)
 
@@ -307,7 +307,7 @@ def test_raw_frame_inventory_binds_a_hostile_arm_as_a_parameter(tmp_path, log) -
     `raw_frames_valid` filter text in `get_raw_frames_and_groups`.
     """
     organiser = workspace_organiser(tmp_path, log=log)
-    organiser.instrument = "SOXS"
+    organiser.instrument = "soxs"
     organiser.conn = sqlite3.connect(":memory:")
     frames = raw_frame_table()
     frames.loc[frames.index[1], "eso seq arm"] = "NIR"

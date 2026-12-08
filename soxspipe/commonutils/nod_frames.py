@@ -3,6 +3,8 @@
 The nod recipe and the stare recipe, when it reduces the frames of a nodding SOF (DY-2194), share these functions.
 """
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+
 
 def split_ab_frames(allObjectFrames, allFilenames, kw):
     """*split the science frames into A and B frames by the sign of their cumulative nodding offset*
@@ -97,11 +99,11 @@ def aligns_each_order(instrument, arm):
 
     **Key Arguments:**
 
-    - ``instrument`` -- the instrument name
+    - ``instrument`` -- the instrument identifier
     - ``arm`` -- the arm name
 
     **Return:**
 
     - ``isPerOrder`` -- True for SOXS VIS
     """
-    return instrument.upper() == "SOXS" and arm.upper() == "VIS"
+    return instrument == SOXS_INSTRUMENT and arm.upper() == "VIS"

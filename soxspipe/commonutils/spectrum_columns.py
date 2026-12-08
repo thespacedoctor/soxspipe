@@ -6,8 +6,8 @@ A SOXS merged spectrum holds ``FLUX_COUNTS`` and ``ERR_COUNTS`` (the error in el
 applied, ``FLUX`` and ``ERR``. A stare spectrum also gets ``BGFLUX``, the subtracted sky (see ``background_flux``). An
 X-Shooter merged spectrum keeps the older layout: ``FLUX_COUNTS`` and ``VARIANCE``, and ``FLUX_CALIBRATED`` and
 ``ERR_CALIBRATED`` once calibrated. The layout follows the columns, so code that reads a spectrum finds the error and
-the calibrated flux whichever instrument made it. A writer decides its layout by the instrument, with
-``is_soxs_instrument``, and ``require_error_column`` checks that the spectrum it was given agrees.
+the calibrated flux whichever instrument made it. A writer decides its layout by the instrument identifier, and
+``require_error_column`` checks that the spectrum it was given agrees.
 
 Author
 : David Young
@@ -35,27 +35,13 @@ XSH_FLUX_COLUMN = "FLUX_CALIBRATED"
 XSH_ERR_COLUMN = "ERR_CALIBRATED"
 
 
-def is_soxs_instrument(instrument: Any) -> bool:
-    """*decide whether an instrument name is SOXS, which selects the SOXS column layout and the log-wavelength grid*
-
-    **Key Arguments:**
-
-    - ``instrument`` -- the instrument name, in any case, from a header (``INSTRUME``) or the ``instrument`` setting
-
-    **Return:**
-
-    - ``isSoxs`` -- *True* for SOXS, *False* for any other instrument
-    """
-    return str(instrument).lower() == "soxs"
-
-
 def require_error_column(columns: Iterable[str], isSoxs: bool) -> str:
     """*return the name of the error column the instrument's layout needs, or raise when the spectrum lacks it*
 
     **Key Arguments:**
 
     - ``columns`` -- the column names of a merged spectrum
-    - ``isSoxs`` -- *True* when the instrument is SOXS (see ``is_soxs_instrument``)
+    - ``isSoxs`` -- *True* when the instrument identifier is ``soxs``
 
     **Return:**
 

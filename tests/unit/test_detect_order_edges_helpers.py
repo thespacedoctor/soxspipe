@@ -223,7 +223,7 @@ def _use_real_order_table_writer(
     detector.productDir = str(tmp_path)
     detector.sofName = "synthetic_flat"
     detector.lampTag = False
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.flatFrame = CCDData(np.zeros((5, 10)), unit=u.electron, meta=instrument_header(arm="VIS"))
     detector.write_order_table_to_file = detector.__class__.write_order_table_to_file.__get__(detector)
 
@@ -590,7 +590,7 @@ def test_write_order_table_preserves_mflat_fits_contract(
     detector.sofName = "synthetic_flat"
     detector.recipeName = "soxs-mflat"
     detector.lampTag = False
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.qc = qc_table()
     detector.binx = detector.biny = 1
     header = instrument_header(arm="VIS")

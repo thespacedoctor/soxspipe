@@ -371,7 +371,7 @@ def test_an_xshooter_frame_records_no_temperatures_at_all(
     """Outside SOXS the temperature keywords are never read."""
     # ARRANGE
     _bad_pixel_map(tmp_path / "calibrations")
-    recipe = _recipe(log, tmp_path, inst="XSHOOTER")
+    recipe = _recipe(log, tmp_path, inst="xsh")
     rawPath = _raw_frame(tmp_path)
 
     # ACT

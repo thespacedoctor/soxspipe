@@ -13,6 +13,8 @@ Date Created
 import os
 from collections.abc import Callable
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier, settings_instrument
+
 os.environ["TERM"] = "vt100"
 
 
@@ -110,11 +112,11 @@ class keyword_lookup:
         # SELECT THE INSTRUMENT AND READ THE KEYWORD DICTIONARY IN RESOURCES
         # FOLDER
         if instrument:
-            self.instrument = instrument
-        elif settings and "instrument" in settings:
-            self.instrument = settings["instrument"]
+            self.instrument = instrument_identifier(instrument)
+        elif settings:
+            self.instrument = settings_instrument(settings)
         else:
-            self.instrument = "soxs"
+            self.instrument = SOXS_INSTRUMENT
         self.kwDict = self._select_dictionary()
 
         return
@@ -187,9 +189,7 @@ class keyword_lookup:
         self.log.debug("starting the ``_select_dictionary`` method")
 
         # GENERATE PATH TO YAML DICTIONARY
-        yamlFilePath = (
-            os.path.dirname(os.path.dirname(__file__)) + "/resources/" + self.instrument.lower() + "_keywords.yaml"
-        )
+        yamlFilePath = os.path.dirname(os.path.dirname(__file__)) + "/resources/" + self.instrument + "_keywords.yaml"
 
         # YAML CONTENT TO DICTIONARY
         from soxspipe.commonutils.yaml_loader import load_packaged_yaml

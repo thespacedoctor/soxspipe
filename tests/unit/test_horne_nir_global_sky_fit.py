@@ -178,7 +178,7 @@ def test_a_velocity_fallback_logs_its_reason_and_tunes_every_order_with_the_pixe
 
 def test_x_shooter_nir_keeps_the_per_order_tuning(log, tmp_path, monkeypatch):
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, inst="XSH")
+    extractor = build_extractor(log, tmp_path, inst="xsh")
     calls = _spy_global_fit(monkeypatch)
 
     # ACT
@@ -240,10 +240,10 @@ def test_an_attached_arc_still_skips_the_tuning(log, tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("inst", "arm", "block", "expectsFit"),
     [
-        ("SOXS", "NIR", None, True),
-        ("SOXS", "NIR", {"global-fit": False}, False),
-        ("SOXS", "VIS", None, False),
-        ("XSH", "NIR", None, False),
+        ("soxs", "NIR", None, True),
+        ("soxs", "NIR", {"global-fit": False}, False),
+        ("soxs", "VIS", None, False),
+        ("xsh", "NIR", None, False),
     ],
 )
 def test_only_soxs_nir_with_the_global_fit_on_uses_it(log, tmp_path, inst, arm, block, expectsFit):
@@ -268,10 +268,10 @@ def test_a_horne_extraction_without_sky_tuning_settings_uses_the_per_order_path(
 @pytest.mark.parametrize(
     ("inst", "arm", "block", "expected"),
     [
-        ("SOXS", "NIR", {"clip-sigma": 2.5}, 2.5),
-        ("SOXS", "NIR", None, 3.0),
-        ("SOXS", "VIS", {"clip-sigma": 2.5}, None),
-        ("XSH", "NIR", {"clip-sigma": 2.5}, None),
+        ("soxs", "NIR", {"clip-sigma": 2.5}, 2.5),
+        ("soxs", "NIR", None, 3.0),
+        ("soxs", "VIS", {"clip-sigma": 2.5}, None),
+        ("xsh", "NIR", {"clip-sigma": 2.5}, None),
     ],
 )
 def test_the_sky_tuning_block_is_read_for_soxs_nir_only(log, tmp_path, inst, arm, block, expected):

@@ -139,7 +139,7 @@ def _stub_basics(
     imageTypes: list[str] | None = None,
     imageCategories: list[str] | None = None,
     arm: str = "VIS",
-    inst: str = "SOXS",
+    inst: str = "soxs",
 ) -> None:
     """Replace the inherited basic verification with the classifications it returns.
 
@@ -465,7 +465,7 @@ def _new_bare_recipe(
     recipe = soxs_mflat.__new__(soxs_mflat)
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
     recipe.inputFrames = _OrderTableOnlyCollection(str(orderPath))
     recipe.recipeName = "soxs-mflat"

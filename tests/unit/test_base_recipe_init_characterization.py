@@ -558,3 +558,30 @@ def test_each_recipe_gets_its_own_existing_scratch_directory_under_the_workspace
     assert all(outDir.parent == tmp_path / "tmp" for outDir in outDirs)
     assert all(outDir.is_dir() for outDir in outDirs)
     assert outDirs[0] != outDirs[1]
+
+
+@pytest.mark.parametrize(("setting", "expected"), [("SOXS", "soxs"), ("Xsh", "xsh")])
+def test_the_recipe_keeps_the_instrument_setting_as_the_identifier_without_changing_the_callers_settings(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    setting: str,
+    expected: str,
+) -> None:
+    """The settings are loaded once, so the instrument setting is the identifier whatever its letter case (DY-2666)."""
+    # ARRANGE
+    _isolate(monkeypatch, tmp_path, productPath=tmp_path / "reduced" / "std.fits")
+    settings = _settings(tmp_path, instrument=setting)
+
+    # ACT
+    recipe = base_recipe(
+        log=log,
+        settings=settings,
+        inputFrames=str(tmp_path / "synthetic.sof"),
+        recipeName="soxs-mbias",
+        turnOffMP=True,
+    )
+
+    # ASSERT
+    assert recipe.settings["instrument"] == expected
+    assert settings["instrument"] == setting

@@ -60,7 +60,7 @@ def _run_get(
     block: dict,
     sampled: pd.DataFrame,
     image: np.ndarray,
-    inst: str = "SOXS",
+    inst: str = "soxs",
     arm: str = "VIS",
     recipe: str = "soxs-stare",
     suppliedTable: bool = False,
@@ -152,7 +152,7 @@ def test_get_leaves_a_bright_only_table_as_the_same_object_with_no_new_column_or
 GATE_OFF_CASES = [
     pytest.param(_block(), {"recipe": "soxs-order-centres"}, id="order-centres recipe"),
     pytest.param(_block(), {"arm": "NIR"}, id="NIR arm"),
-    pytest.param(_block(), {"inst": "XSH"}, id="X-Shooter"),
+    pytest.param(_block(), {"inst": "xsh"}, id="X-Shooter"),
     pytest.param({key: value for key, value in _block().items() if key != "faint-order-trace"}, {}, id="key missing"),
     pytest.param(_block(**{"faint-order-trace": False}), {}, id="switched off"),
     pytest.param(_shipped_block("soxs-stare-std"), {"recipe": "soxs-stare-std"}, id="stare-std block"),
@@ -203,7 +203,7 @@ def test_sample_trace_keeps_the_frame_to_map_binning_for_the_faint_order_pixels(
     # ARRANGE: THE FRAME IS BINNED 2 IN X AND 3 IN Y RELATIVE TO THE MAP
     detector = object.__new__(detect_continuum)
     detector.log = log
-    detector.inst, detector.arm, detector.recipeName = "XSH", "VIS", "soxs-stare"
+    detector.inst, detector.arm, detector.recipeName = "xsh", "VIS", "soxs-stare"
     detector.axisA, detector.axisB = "x", "y"
     detector.traceFrame = np.ma.masked_array(np.ones((32, 32)), mask=np.zeros((32, 32), dtype=bool)).view(TraceFrame)
     detector.traceFrame.header = {"BINX": 2, "BINY": 3}

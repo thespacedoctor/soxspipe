@@ -77,11 +77,11 @@ def test_check_ab_balance_refuses_a_set_with_no_a_frames(log: Any) -> None:
 @pytest.mark.parametrize(
     ("instrument", "arm", "expected"),
     [
-        ("SOXS", "VIS", True),
+        ("soxs", "VIS", True),
         ("soxs", "vis", True),
-        ("SOXS", "NIR", False),
-        ("SOXS", "UVB", False),
-        ("XSHOOTER", "VIS", False),
+        ("soxs", "NIR", False),
+        ("soxs", "UVB", False),
+        ("xsh", "VIS", False),
     ],
 )
 def test_only_soxs_vis_aligns_each_order(instrument: str, arm: str, expected: bool) -> None:

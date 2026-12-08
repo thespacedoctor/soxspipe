@@ -107,7 +107,7 @@ def test_nir_missing_tech_reports_only_the_last_missing_value(
     )
 
 
-@pytest.mark.parametrize("inst", ["SOXS", "XSHOOTER"])
+@pytest.mark.parametrize("inst", ["soxs", "xsh"])
 @pytest.mark.parametrize(
     "imageTypes",
     [
@@ -144,7 +144,7 @@ def test_nir_accepts_a_flat_lamp_type_alone_or_with_dark(
     assert recipe.imageType == imageTypes[0]
 
 
-@pytest.mark.parametrize("inst", ["SOXS", "XSHOOTER"])
+@pytest.mark.parametrize("inst", ["soxs", "xsh"])
 @pytest.mark.parametrize(
     ("imageTypes", "expected"),
     [
@@ -270,7 +270,7 @@ def test_x_shooter_rejects_lamp_types_missing_the_other_dq_lamp_reporting_the_la
         imageTech=["ECHELLE,SLIT"],
         imageCategories=["MASTER_BIAS_VIS", "ORDER_TAB_VIS"],
         arm="VIS",
-        inst="XSH",
+        inst="xsh",
     )
     recipe = _bare_recipe(log, _VerificationInventory())
 
@@ -292,7 +292,7 @@ def test_x_shooter_with_both_dq_lamp_flats_passes_the_dq_check(
         imageTech=["ECHELLE,SLIT"],
         imageCategories=["MASTER_BIAS_VIS", "ORDER_TAB_VIS"],
         arm="VIS",
-        inst="XSH",
+        inst="xsh",
     )
     recipe = _bare_recipe(log, _VerificationInventory())
 

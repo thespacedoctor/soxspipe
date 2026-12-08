@@ -389,7 +389,7 @@ def test_get_tests_ambiguity_on_every_pass_only_without_a_first_guess_map(
         recipeSettings={"pinhole-detection-thres-sigma": 3},
         windowSize=10,
         arm="VIS",
-        inst="SOXS",
+        inst="soxs",
         debug=False,
     )
     seenKwargs: list[dict[str, object]] = []

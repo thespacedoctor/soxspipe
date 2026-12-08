@@ -36,7 +36,7 @@ def organiser(tmp_path, log, monkeypatch):
     built._ensure_session_database_objects(SESSION)
     built.sessionPath = f"{built.sessionsDir}/{SESSION}"
     Path(built.sessionPath, "sof").mkdir(parents=True)
-    built._select_instrument(inst="SOXS")
+    built._select_instrument(inst="soxs")
     yield built
     built.conn.close()
 
@@ -330,7 +330,7 @@ def test_a_nir_arm_that_arrives_later_replaces_the_single_arm_sof_with_a_joined_
 def test_x_shooter_workspaces_get_no_join_sofs(organiser) -> None:
     # ARRANGE
     _seed_science_sof(organiser, arm="VIS", runs=[(101, TPL_A)])
-    organiser.instrument = "XSH"
+    organiser.instrument = "xsh"
 
     # ACT
     _build(organiser)

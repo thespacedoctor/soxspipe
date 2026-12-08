@@ -101,7 +101,7 @@ def _vis_recipe(log: Any, tmpPath: Path, **options: Any) -> soxs_spatial_solutio
         **options.pop("extraRoutes", {}),
     }
     recipe = soxs_spatial_solution.__new__(soxs_spatial_solution)
-    _configure_recipe(recipe, log, tmpPath, arm="VIS", instrument="SOXS", routes=routes, **options)
+    _configure_recipe(recipe, log, tmpPath, arm="VIS", instrument="soxs", routes=routes, **options)
     return recipe
 
 
@@ -237,7 +237,7 @@ def test_the_calibrations_reach_both_detrends_and_use_flat_gates_the_flat(
             assert detrended["master_flat"] is False
 
 
-@pytest.mark.parametrize(("instrument", "lampOffType"), [("SOXS", "WAVE,LAMP"), ("XSH", "LAMP,WAVE")])
+@pytest.mark.parametrize(("instrument", "lampOffType"), [("soxs", "WAVE,LAMP"), ("xsh", "LAMP,WAVE")])
 def test_the_lamp_off_frame_overrides_a_master_dark_per_instrument(
     log: Any,
     tmp_path: Path,
@@ -333,7 +333,7 @@ def test_an_xshooter_reduction_reads_only_the_lamp_wave_spelling(
         log,
         tmp_path,
         arm="UVB",
-        instrument="XSH",
+        instrument="xsh",
         routes={
             _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,MULTI-PINHOLE"): (str(pinholePath),),
             _route(PRO_CATG="ORDER_TAB_UVB"): ("ORDER_TAB_UVB.fits",),

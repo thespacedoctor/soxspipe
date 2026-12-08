@@ -28,6 +28,7 @@ from soxspipe.commonutils.calibration_matching import has_calibration_matches_ta
 from soxspipe.commonutils.calibration_recovery import delete_pending_stale_files, requeue_fallback_dependents
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier, settings_with_identifier
 from soxspipe.commonutils.interrupted_run import (
     INTERRUPTED_MESSAGE,
     ensure_interrupted_runs_table,
@@ -817,6 +818,7 @@ class data_organiser:
             quitIfRunning=False,
         )
         arguments, self.settings, replacedLog, dbConn = su.setup()
+        self.settings = settings_with_identifier(self.settings)
 
         self.log.debug("completed the ``_load_session_settings`` method")
         return
@@ -1540,8 +1542,8 @@ class data_organiser:
         if "--" in instrument:
             instrument.remove("--")
 
-        if len(instrument) == 2 and "SHOOT" in instrument and "XSHOOTER" in instrument:
-            instrument = ["XSH"]
+        # SHOOT AND XSHOOTER ARE ONE INSTRUMENT, SO ONLY A MIX OF SOXS AND X-SHOOTER FRAMES IS REFUSED
+        instrument = list({instrument_identifier(rawValue) for rawValue in instrument})
 
         if len(instrument) > 1:
             self.log.error(
@@ -1553,7 +1555,7 @@ class data_organiser:
         self._select_instrument(inst=self.instrument)
 
         if remainingFiles < 1:
-            print(f"The instrument has been set to '{self.instrument}'")
+            print(f"The instrument has been set to '{self.instrument.upper()}'")
 
         # KEYWORD LOOKUP OBJECT - LOOKUP KEYWORD FROM DICTIONARY IN RESOURCES
         # FOLDER
@@ -1828,7 +1830,7 @@ class data_organiser:
         filteredFrames.loc[mask, "gain"] = filteredFrames.loc[mask, self.kw("GAIN").lower()]
 
         # ADD SIMULATION FLAG FOR SPECTROSCOPIC DATA (AND MORE)
-        if self.instrument.lower() == "soxs":
+        if self.instrument == SOXS_INSTRUMENT:
             filteredFrames = self._add_simulation_flag(filteredFrames)
             filteredFrames = filteredFrames.rename(
                 columns={
@@ -1870,7 +1872,7 @@ class data_organiser:
         for i in [1, 2, 3, 4, 5, 6, 7]:
             lamp = self.kw(f"LAMP{i}").lower()
 
-            if self.instrument.lower() == "soxs":
+            if self.instrument == SOXS_INSTRUMENT:
                 for l, e in zip(lampLong, lampEle):
                     if l in lamp:
                         lamp = e
@@ -1911,10 +1913,7 @@ class data_organiser:
         # MATCH OFF FRAMES TO ADD THE MISSING LAMPS
         mask = rawFrames["eso obs name"] == "Maintenance"
         rawFrames.loc[mask, "eso obs name"] = rawFrames.loc[mask, "eso obs name"] + rawFrames.loc[mask, "eso dpr type"]
-        if self.instrument.lower() == "soxs":
-            groupBy = "eso obs name"
-        else:
-            groupBy = "template"
+        groupBy = "eso obs name" if self.instrument == SOXS_INSTRUMENT else "template"
         rawFrames.loc[(rawFrames["lamp"] == "--"), "lamp"] = np.nan
         rawFrames.loc[(rawFrames["eso seq arm"].str.lower() == "nir"), "lamp"] = rawFrames.loc[
             (rawFrames["eso seq arm"].str.lower() == "nir"), "lamp"
@@ -2060,7 +2059,7 @@ class data_organiser:
             sessionId = _validate_session_id(sessionId)
 
         # A WORKSPACE WITH NO RAW FRAME YET HAS NO INSTRUMENT, SO IT GETS THE DEFAULT ONE
-        inst = "soxs"
+        inst = SOXS_INSTRUMENT
         rootDbExists = os.path.exists(self.rootDbPath)
         if rootDbExists:
             # CREATE THE DATABASE CONNECTION
@@ -2072,7 +2071,7 @@ class data_organiser:
                 "select instrume from raw_frames where instrume is not null order by rowid limit 1"
             ).fetchall()
             if instruments and instruments[0][0]:
-                inst = instruments[0][0].lower()
+                inst = instrument_identifier(instruments[0][0])
 
         # TEST SESSION DIRECTORY EXISTS
         exists = os.path.exists(self.sessionsDir)
@@ -2106,8 +2105,6 @@ class data_organiser:
         exists = os.path.exists(testPath)
 
         if not exists:
-            if "shoo" in inst:
-                inst = "xsh"
             su = tools(
                 arguments={
                     "<workspaceDirectory>": self.sessionPath,
@@ -3422,28 +3419,26 @@ class data_organiser:
         from soxspipe.commonutils.yaml_loader import load_packaged_yaml
 
         if inst:
-            self.instrument = inst
+            rawInstrument = inst
         else:
             try:
                 c = self.conn.cursor()
                 sqlQuery = "select instrume from raw_frames where instrume is not null limit 1"
                 c.execute(sqlQuery)
-                self.instrument = c.fetchall()[0][0]
+                rawInstrument = c.fetchall()[0][0]
                 c.close()
             except (AttributeError, IndexError, sqlite3.OperationalError) as e:
                 self.log.debug(f"_select_instrument: `c = self.conn.cursor()` failed, continuing: {e}")
                 return
 
-        if "SOXS" not in self.instrument.upper():
-            self.instrument = "XSH"
+        # THE DATABASE KEEPS THE RAW INSTRUME VALUE; EVERYTHING AFTER THIS READS THE IDENTIFIER
+        self.instrument = instrument_identifier(rawInstrument)
 
         # SETUP THE KEYWORD LOOKUP FUNCTION
         self.kw = keyword_lookup(log=self.log, instrument=self.instrument).get
 
         # SETUP SOF MAP
-        yamlFilePath = (
-            os.path.dirname(os.path.dirname(__file__)) + "/resources/" + self.instrument.lower() + "_sof_map.yaml"
-        )
+        yamlFilePath = os.path.dirname(os.path.dirname(__file__)) + "/resources/" + self.instrument + "_sof_map.yaml"
 
         # YAML CONTENT TO DICTIONARY
         self.sofMapLookup = load_packaged_yaml(yamlFilePath)
@@ -3460,7 +3455,7 @@ class data_organiser:
         # THE SKY FRAMES OF THE SOXS OFFSET TEMPLATES ARE THE OFF FRAMES OF THE OFFSET SOFS, SO THEY ARE KEPT (DY-2355).
         # A WORKSPACE PREPARED BEFORE THAT FLAGGED THEM, SO THEIR FLAG IS CLEARED FIRST AND THE RULES BELOW FLAG THEM
         # AGAIN WHEN ANOTHER RULE APPLIES. NOTHING ELSE SETS `ignore`: EVERY RULE USES ONLY THE ROW AND THE SETTINGS
-        if self.instrument.upper() == "SOXS":
+        if self.instrument == SOXS_INSTRUMENT:
             techPlaceholders = ", ".join("?" for _ in OFFSET_TECHNIQUES)
             offsetSky = f"`eso dpr type` = ? AND IFNULL(`eso dpr tech`, '') IN ({techPlaceholders})"
             offsetSkyParams = [SKY_TYPE, *OFFSET_TECHNIQUES]
@@ -3523,7 +3518,7 @@ class data_organiser:
 
         # A SOXS BIAS OR DARK NEVER USES THE SLIT, SO AN UNDEFINED SLIT WHEEL DOES NOT SPOIL IT, IN ANY ARM (DY-2394).
         # X-SHOOTER KEEPS THE OLD RULE: EVERY FRAME WITH AN UNDEFINED SLIT IS IGNORED
-        slitFreeTypes = SLIT_FREE_DPR_TYPES if self.instrument.upper() == "SOXS" else ()
+        slitFreeTypes = SLIT_FREE_DPR_TYPES if self.instrument == SOXS_INSTRUMENT else ()
         sqlQueries = [
             (
                 "update raw_frames set ignore = 1 WHERE `slit` = 'UNDEFINED' "
@@ -3555,7 +3550,7 @@ class data_organiser:
         """
         self.log.debug("starting the ``_reject_warm_nir_frames`` method")
 
-        if self.instrument.lower() != "soxs":
+        if self.instrument != SOXS_INSTRUMENT:
             return
 
         rawLimit = self.settings.get(NIR_MAX_DETECTOR_TEMP_SETTING, NIR_MAX_DETECTOR_TEMP_DEFAULT_K)
@@ -3604,7 +3599,7 @@ class data_organiser:
         """
         self.log.debug("starting the ``_reject_blank_slit_pinhole_arcs`` method")
 
-        if self.instrument.lower() != "soxs":
+        if self.instrument != SOXS_INSTRUMENT:
             return
 
         c = self.conn.cursor()
@@ -4061,7 +4056,7 @@ class data_organiser:
         """
         from soxspipe.commonutils.join_sofs import build_join_sofs
 
-        if "SOXS" not in self.instrument.upper():
+        if self.instrument != SOXS_INSTRUMENT:
             return
         rewritten = build_join_sofs(self.conn, self.log, sofMapTableName, recipeOrder=len(self.sofMapLookup))
         self._delete_sof_files(Path(self.sessionPath) / "sof", rewritten)
@@ -4295,7 +4290,7 @@ class data_organiser:
         whereClauses = []
         params: list = []
         offsetTechs = [t for t in tech if t in OFFSET_TECHNIQUES] if ttype and tech else []
-        takesOffsetSky = bool(offsetTechs) and self.instrument.upper() == "SOXS"
+        takesOffsetSky = bool(offsetTechs) and self.instrument == SOXS_INSTRUMENT
         if takesOffsetSky:
             typeClause, typeParams = self._offset_type_clause(ttype, offsetTechs)
             whereClauses.append(typeClause)
@@ -4405,7 +4400,7 @@ class data_organiser:
         mask = rawGroups["eso dpr tech"].isin(["ECHELLE,PINHOLE", "ECHELLE,MULTI-PINHOLE"])
         rawGroups = rawGroups.loc[~mask]
         # NOW ADD PINHOLE FRAMES AS ONE ENTRY PER EXPOSURE
-        if self.instrument.upper() == "SOXS":
+        if self.instrument == SOXS_INSTRUMENT:
             rawPinholeFrames = rawFrames.loc[
                 (rawFrames["eso dpr tech"].isin(["ECHELLE,PINHOLE", "ECHELLE,MULTI-PINHOLE"]))
                 & (
@@ -4778,7 +4773,7 @@ def _harvest_fits_headers(batch, log, pathToDirectory, keywords, filterKeys, ins
     masterTable = masterTable.filled()
 
     # FIX ACQ CAM EXPTIME & ARM & FILTER
-    if "SOXS" in instrument.upper():
+    if instrument == SOXS_INSTRUMENT:
         matches = (masterTable["exptime"] == -99.99) & (masterTable[kw("EXPTIME2").lower()] != -99.99)
         masterTable["exptime"][matches] = masterTable[kw("EXPTIME2").lower()][matches]
         matches = (masterTable["eso seq arm"] == "--") & (masterTable[kw("DET").lower()] == "ACQ")
@@ -4824,7 +4819,7 @@ def _harvest_fits_headers(batch, log, pathToDirectory, keywords, filterKeys, ins
         masterTable.add_index("night start mjd")
         masterTable.add_index("mjd-date")
 
-    if instrument.upper() != "SOXS":
+    if instrument != SOXS_INSTRUMENT:
         if kw("DET_READ_SPEED").lower() in masterTable.colnames:
             masterTable["rospeed"] = np.copy(masterTable[kw("DET_READ_SPEED").lower()])
             try:

@@ -49,7 +49,7 @@ def test_constructor_resolves_frame_metadata_and_isolated_output_paths(
     )
 
     assert worker.arm == "VIS"
-    assert worker.inst == "SOXS"
+    assert worker.inst == "soxs"
     assert (worker.axisA, worker.axisB) == ("x", "y")
     assert worker.dateObs == "2024-01-02T03:04:05.678"
     assert worker.qcDir == str(tmp_path / "qc")

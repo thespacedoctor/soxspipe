@@ -35,7 +35,7 @@ def _harvest(tmp_path: Path, log: logging.Logger, names: list[str]) -> pd.DataFr
         pathToDirectory=str(tmp_path),
         keywords=keywords,
         filterKeys=FILTER_KEYS,
-        instrument="SOXS",
+        instrument="soxs",
         kw=kw,
     )
 

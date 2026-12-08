@@ -12,6 +12,7 @@ Date Created
 import os
 
 from soxspipe.commonutils import detector_lookup, keyword_lookup
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
 
 os.environ["TERM"] = "vt100"
 
@@ -52,7 +53,7 @@ def _readout_fragment(log, frame, kw):
     romode = ""
 
     if kw("DET_READ_SPEED") in frame.header:
-        if frame.header[kw("INSTRUME")].strip().upper() == "SOXS":
+        if instrument_identifier(frame.header[kw("INSTRUME")]) == SOXS_INSTRUMENT:
             romode = "_ro" + str(frame.header[kw("DET_READ_SPEED")])
         else:
             if frame.header[kw("DET_READ_SPEED")] == 1:

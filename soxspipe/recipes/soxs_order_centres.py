@@ -14,6 +14,7 @@ import os
 import sys
 
 from soxspipe.commonutils import detect_continuum
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.toolkit import (
     append_product,
     concat_tables,
@@ -209,7 +210,7 @@ class soxs_order_centres(base_recipe):
             error = f"Input frames are a mix of {joinedImageTypes}"
 
         if not error:
-            good = "FLAT" if self.inst == "SOXS" else "LAMP,ORDERDEF"
+            good = "FLAT" if self.inst == SOXS_INSTRUMENT else "LAMP,ORDERDEF"
             if good not in imageTypes[0]:
                 error = (
                     "Input frames for soxspipe order_centres need to be single pinhole flat-lamp on and lamp off "
@@ -250,7 +251,7 @@ class soxs_order_centres(base_recipe):
         error = False
 
         if not error:
-            if self.inst == "SOXS":
+            if self.inst == SOXS_INSTRUMENT:
                 goodList = ["FLAT,LAMP", "LAMP,DFLAT", "LAMP,FLAT"]
             else:
                 goodList = ["LAMP,ORDERDEF", "LAMP,DORDERDEF", "LAMP,QORDERDEF"]
@@ -385,7 +386,7 @@ class soxs_order_centres(base_recipe):
             )
 
         # NIR DARK
-        if self.inst == "SOXS":
+        if self.inst == SOXS_INSTRUMENT:
             add_filters = {kw("DPR_TYPE"): "FLAT,LAMP", kw("DPR_TECH"): "IMAGE"}
         else:
             add_filters = {kw("DPR_TYPE"): "LAMP,ORDERDEF", kw("DPR_TECH"): "IMAGE"}
@@ -428,7 +429,7 @@ class soxs_order_centres(base_recipe):
         orderDef_image = False
         self.orderFramePath = ""
 
-        if self.inst == "SOXS":
+        if self.inst == SOXS_INSTRUMENT:
             filter_list = [
                 {kw("DPR_TYPE"): "FLAT,LAMP", kw("DPR_TECH"): "ECHELLE,PINHOLE"},
                 {kw("DPR_TYPE"): "LAMP,FLAT", kw("DPR_TECH"): "ECHELLE,PINHOLE"},
@@ -589,7 +590,6 @@ class soxs_order_centres(base_recipe):
         order table is recorded. The detector's quality-control rows are merged before
         the failure, so they survive it.
         """
-        import pandas as pd
 
         # DETECT THE CONTINUUM OF ORDERE CENTRES - RETURN ORDER TABLE FILE PATH
         # self.log.print("\n# DETECTING ORDER CENTRE CONTINUUM\n")
