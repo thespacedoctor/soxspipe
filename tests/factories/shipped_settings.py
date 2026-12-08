@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import functools
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -38,3 +39,13 @@ def shipped_settings(fileName: str = "soxs_default_settings.yaml") -> dict[str, 
     if fileName not in SHIPPED_SETTINGS_FILES:
         raise ValueError(f"{fileName} is not a shipped settings file ({', '.join(SHIPPED_SETTINGS_FILES)})")
     return copy.deepcopy(_parse_shipped_settings(fileName))
+
+
+def flatten(node: Any, path: tuple[str, ...] = ()) -> dict[tuple[str, ...], Any]:
+    """Return every leaf of a nested mapping, keyed by its path. An empty mapping is a leaf."""
+    if not isinstance(node, Mapping) or not node:
+        return {path: node}
+    leaves: dict[tuple[str, ...], Any] = {}
+    for key, value in node.items():
+        leaves.update(flatten(value, (*path, str(key))))
+    return leaves
