@@ -66,7 +66,7 @@ def response_qc_rows(qcTable: Any, measures: dict, recipeName: str, dateObs: str
     """
     import pandas as pd
 
-    from soxspipe.commonutils.toolkit import utcnow_string
+    from soxspipe.commonutils.toolkit import concat_tables, utcnow_string
 
     entries = [
         ("RESP BIN CLIP FRAC", measures["clipFrac"], "Fraction of response bins clipped from the spline fit"),
@@ -97,10 +97,7 @@ def response_qc_rows(qcTable: Any, measures: dict, recipeName: str, dateObs: str
             for name, value, comment in entries
         ]
     )
-    if qcTable.empty and len(qcTable.columns):
-        # CONCATENATING ONTO AN EMPTY TABLE IS DEPRECATED IN PANDAS; KEEP ITS COLUMN SCHEMA INSTEAD
-        return rows.reindex(columns=qcTable.columns)
-    return pd.concat([qcTable, rows], ignore_index=True)
+    return concat_tables([qcTable, rows], ignore_index=True)
 
 
 def response_qc_warnings(measures: dict, fitSettings: Any) -> list[str]:
