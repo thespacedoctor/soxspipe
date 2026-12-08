@@ -34,6 +34,7 @@ from soxspipe.commonutils.faint_order_trace import (
 )
 from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
 from soxspipe.commonutils.polynomials import (
     chebyshev_order_xy_polynomials,
     solve_linear_poly_coefficients,
@@ -484,7 +485,7 @@ class _base_detect:
             filename = self.sofName + ".fits"
         filename = filename.replace("MFLAT", "FLAT")
 
-        # if self.inst.upper() == "SOXS":
+        # if self.inst == SOXS_INSTRUMENT:
         #     filename = filename.replace("_DLAMP", "")
         #     filename = filename.replace("_QLAMP", "")
 
@@ -497,7 +498,7 @@ class _base_detect:
             # sequence = "A" if int(frame.header['HIERARCH ESO SEQ CUMOFF Y'] > 0) else "B"
             filename = filename.upper().split(".FITS")[0] + "_OBJTRACE" + self.noddingSequence + ".fits"
 
-        if self.lampTag and self.inst.upper() != "SOXS":
+        if self.lampTag and self.inst != SOXS_INSTRUMENT:
             filename = filename.replace(".fits", f"{self.lampTag}.fits")
 
         order_table_path = f"{self.productDir}/{filename}"
@@ -709,7 +710,7 @@ class detect_continuum(_base_detect):
         self.kw = keyword_lookup(log=self.log, settings=self.settings).get
         self.arm = traceFrame.header[self.kw("SEQ_ARM")]
         self.dateObs = traceFrame.header[self.kw("DATE_OBS")]
-        self.inst = traceFrame.header[self.kw("INSTRUME")]
+        self.inst = instrument_identifier(traceFrame.header[self.kw("INSTRUME")])
         self.exptime = traceFrame.header[self.kw("EXPTIME")]
 
         # if self.exptime < 59 and recipeName != "soxs-stare":
@@ -838,7 +839,7 @@ class detect_continuum(_base_detect):
                 if "order" in self.recipeName.lower() and mean_res > 2:
                     orderPixelTable = backupOrderPixelTable
                     raise AttributeError("Failed to continuum trace")
-                if mean_res > 10 and not (self.inst == "SOXS" and self.arm == "VIS"):
+                if mean_res > 10 and not (self.inst == SOXS_INSTRUMENT and self.arm == "VIS"):
                     # BAD FIT ... FORCE A FAIL
                     orderPixelTable = backupOrderPixelTable
                     raise AttributeError("Failed to continuum trace")
@@ -1024,7 +1025,7 @@ class detect_continuum(_base_detect):
         ``faint-order-trace`` setting is on.
         """
         settings = faint_trace_settings.from_block(self.recipeSettings)
-        isVisTrace = self.inst.upper() == "SOXS" and self.arm.upper() == "VIS"
+        isVisTrace = self.inst == SOXS_INSTRUMENT and self.arm.upper() == "VIS"
         isOn = settings.isEnabled and isVisTrace and "order" not in self.recipeName.lower()
         return settings if isOn else None
 
@@ -2150,7 +2151,7 @@ class detect_continuum(_base_detect):
         sanityCheck = False
 
         while not sanityCheck:
-            if self.inst.upper() == "SOXS" and self.arm.upper() == "VIS":
+            if self.inst == SOXS_INSTRUMENT and self.arm.upper() == "VIS":
                 # EACH VIS ORDER GETS ITS OWN SHIFT AND WINDOW: THE ORDERS SIT AT DIFFERENT OFFSETS FROM THE MAP,
                 # SO A SHARED MEDIAN SHIFT LEAVES THE TRACE OF ONE ORDER OUTSIDE THE WINDOW OF ANOTHER (DY-1716)
                 orderTables = []

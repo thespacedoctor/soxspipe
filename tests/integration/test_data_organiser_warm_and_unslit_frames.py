@@ -47,7 +47,7 @@ def organiser(tmp_path: Path, log: Any) -> Iterator[data_organiser]:
     """A SOXS organiser on an empty workspace database, with default settings."""
     organiser = workspace_organiser(tmp_path, log=log)
     organiser.conn, _ = organiser._get_or_create_db_connection()
-    organiser.instrument = "SOXS"
+    organiser.instrument = "soxs"
     organiser.settings = {}
     yield organiser
     organiser.conn.close()
@@ -240,7 +240,7 @@ def test_the_packaged_soxs_settings_set_the_limit_to_the_code_fallback() -> None
 @pytest.mark.parametrize("arm", ["VIS", "UVB"])
 def test_x_shooter_bias_with_an_undefined_slit_is_still_ignored(organiser, arm) -> None:
     # ARRANGE
-    organiser.instrument = "XSH"
+    organiser.instrument = "xsh"
     _insert_frame(organiser.conn, "xsh-bias.fits", arm=arm, dprType="BIAS", slit="UNDEFINED")
 
     # ACT

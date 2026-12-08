@@ -112,7 +112,7 @@ def _stub_basics(
     imageTech: list[str],
     imageCat: list[str],
     arm: str,
-    inst: str = "SOXS",
+    inst: str = "soxs",
     calls: list[str] | None = None,
 ) -> None:
     """Replace the inherited basic verification with the classifications it returns.
@@ -454,7 +454,7 @@ def test_nir_mixed_image_types_raise_the_mix_message_naming_both_types(
 
 @pytest.mark.parametrize(
     ("inst", "imageType"),
-    [("SOXS", "BIAS"), ("SOXS", "LAMP,ORDERDEF"), ("XSH", "FLAT,LAMP"), ("XSH", "LAMP,QORDERDEF")],
+    [("soxs", "BIAS"), ("soxs", "LAMP,ORDERDEF"), ("xsh", "FLAT,LAMP"), ("xsh", "LAMP,QORDERDEF")],
 )
 def test_nir_rejects_an_image_type_without_the_instrument_lamp(
     log: Any,
@@ -519,9 +519,9 @@ def test_nir_rejects_a_missing_dispersion_table(
 @pytest.mark.parametrize(
     ("inst", "imageType", "imageTech"),
     [
-        ("SOXS", "FLAT,LAMP", ["ECHELLE,PINHOLE", "IMAGE"]),
-        ("SOXS", "LAMP,DFLAT", ["ECHELLE,PINHOLE"]),
-        ("XSH", "LAMP,ORDERDEF", ["ECHELLE,PINHOLE", "IMAGE"]),
+        ("soxs", "FLAT,LAMP", ["ECHELLE,PINHOLE", "IMAGE"]),
+        ("soxs", "LAMP,DFLAT", ["ECHELLE,PINHOLE"]),
+        ("xsh", "LAMP,ORDERDEF", ["ECHELLE,PINHOLE", "IMAGE"]),
     ],
 )
 def test_nir_accepts_a_lamp_set_with_its_dispersion_table_and_records_it(
@@ -558,9 +558,9 @@ def test_nir_accepts_a_lamp_set_with_its_dispersion_table_and_records_it(
 @pytest.mark.parametrize(
     ("inst", "imageTypes", "expectedMessage"),
     [
-        ("SOXS", ["BIAS"], UVB_VIS_TYPE_ERROR),
-        ("SOXS", ["LAMP,FLAT", "LAMP,ORDERDEF"], UVB_VIS_TYPE_ERROR_ORDERDEF),
-        ("XSH", ["LAMP,FLAT"], UVB_VIS_TYPE_ERROR_FLAT),
+        ("soxs", ["BIAS"], UVB_VIS_TYPE_ERROR),
+        ("soxs", ["LAMP,FLAT", "LAMP,ORDERDEF"], UVB_VIS_TYPE_ERROR_ORDERDEF),
+        ("xsh", ["LAMP,FLAT"], UVB_VIS_TYPE_ERROR_FLAT),
     ],
 )
 def test_uvb_vis_rejects_any_image_type_outside_the_instrument_list(
@@ -616,12 +616,12 @@ def test_uvb_vis_rejects_a_missing_bias_or_dispersion_table_for_its_own_arm(
 @pytest.mark.parametrize(
     ("inst", "imageType"),
     [
-        ("SOXS", "FLAT,LAMP"),
-        ("SOXS", "LAMP,DFLAT"),
-        ("SOXS", "LAMP,FLAT"),
-        ("XSH", "LAMP,ORDERDEF"),
-        ("XSH", "LAMP,DORDERDEF"),
-        ("XSH", "LAMP,QORDERDEF"),
+        ("soxs", "FLAT,LAMP"),
+        ("soxs", "LAMP,DFLAT"),
+        ("soxs", "LAMP,FLAT"),
+        ("xsh", "LAMP,ORDERDEF"),
+        ("xsh", "LAMP,DORDERDEF"),
+        ("xsh", "LAMP,QORDERDEF"),
     ],
 )
 def test_uvb_vis_accepts_each_listed_lamp_type_and_records_it(

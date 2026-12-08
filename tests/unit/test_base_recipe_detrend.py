@@ -15,7 +15,7 @@ from tests.factories import instrument_header, product_table
 
 pytestmark = pytest.mark.unit
 
-XSH_INSTRUMENT = "XSHOOTER"
+XSH_INSTRUMENT = "xsh"
 
 
 def _frame(value: float, exposure: float = 10.0) -> CCDData:
@@ -42,7 +42,7 @@ def _recipe(log: Any) -> base_recipe:
     recipe = base_recipe.__new__(base_recipe)
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.kw = lambda keyword: keyword
     recipe.detectorParams = {"ron": 3.8 * u.electron}
     recipe.recipeSettings = {"subtract_background": False}
@@ -82,7 +82,7 @@ def test_detrend_applies_bias_matching_dark_and_flat_in_order(log: Any) -> None:
     assert not recipe.darkDetrendWarningIssued2
 
 
-@pytest.mark.parametrize("instrument", ["SOXS", XSH_INSTRUMENT])
+@pytest.mark.parametrize("instrument", ["soxs", XSH_INSTRUMENT])
 @pytest.mark.parametrize("arm", ["UVB", "VIS", "vis"])
 def test_detrend_refuses_a_uvb_vis_frame_with_both_a_bias_and_a_dark(log: Any, arm: str, instrument: str) -> None:
     """A UVB/VIS master dark still carries the bias pedestal, so bias plus dark would subtract it twice (DY-1580)."""
@@ -151,7 +151,7 @@ def test_detrend_does_not_warn_about_a_different_exposure_soxs_dark(log: Any) ->
     """SOXS darks are subtracted unscaled by design, so a different exposure time is not worth a warning (DY-1553)."""
     recipe = _recipe(log)
     recipe.arm = "NIR"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
 
     recipe.detrend(_frame(20.0, exposure=3.75), dark=_frame(2.0, exposure=5.0))
 
@@ -206,9 +206,9 @@ def _spy_on_subtract_dark(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, obj
     ("instrument", "darkExposure", "frameExposure", "expectedScale", "expectedValue"),
     [
         # SOXS NEVER SCALES, WHETHER OR NOT THE EXPOSURE TIMES MATCH (DY-1263 RULING)
-        pytest.param("SOXS", 0.4, 0.9, False, 18.0, id="soxs-sub-second-mismatch-unscaled"),
-        pytest.param("SOXS", 2.0, 5.0, False, 18.0, id="soxs-whole-second-mismatch-unscaled"),
-        pytest.param("SOXS", 5.0, 5.0, False, 18.0, id="soxs-equal-unscaled"),
+        pytest.param("soxs", 0.4, 0.9, False, 18.0, id="soxs-sub-second-mismatch-unscaled"),
+        pytest.param("soxs", 2.0, 5.0, False, 18.0, id="soxs-whole-second-mismatch-unscaled"),
+        pytest.param("soxs", 5.0, 5.0, False, 18.0, id="soxs-equal-unscaled"),
         # X-SHOOTER SCALES WHENEVER THE EXPOSURE TIMES DIFFER: 20 - 2 * 0.9 / 0.4 = 15.5
         pytest.param(XSH_INSTRUMENT, 0.4, 0.9, True, 15.5, id="xsh-sub-second-mismatch-scaled"),
         pytest.param(XSH_INSTRUMENT, 5.0, 5.0, False, 18.0, id="xsh-equal-unscaled"),

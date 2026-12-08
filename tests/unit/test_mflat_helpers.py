@@ -113,7 +113,7 @@ def test_calibrate_frame_set_bias_corrects_each_soxs_lamp_collection(
     The plain-flat lookup is still issued, though a SOXS VIS set has no plain flats.
     """
     recipe = _recipe(log)
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorParams = {}
     bias = _frame(np.full((3, 3), 2.0))
     dflat = _frame(np.full((3, 3), 10.0))
@@ -161,7 +161,7 @@ def test_calibrate_frame_set_bias_corrects_each_soxs_lamp_collection(
 def test_calibrate_frame_set_requires_at_least_one_flat_collection(log: object) -> None:
     """The recipe fails clearly rather than attempting to make an empty product."""
     recipe = _recipe(log)
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorParams = {}
     recipe.inputFrames = _Collections({})
 
@@ -175,7 +175,7 @@ def test_calibrate_frame_set_selects_the_nearest_master_dark_for_nir_flats(
     """NIR flats use the master dark nearest to their observation time."""
     recipe = _recipe(log)
     recipe.arm = "NIR"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorParams = {}
     darkEarly = _frame(np.full((3, 3), 1.0))
     darkLate = _frame(np.full((3, 3), 2.0))

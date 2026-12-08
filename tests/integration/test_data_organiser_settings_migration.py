@@ -161,7 +161,7 @@ def test_a_session_without_a_known_instrument_is_not_migrated_and_a_warning_says
 def test_an_xshooter_session_is_migrated_with_the_xshooter_defaults(log: Any, tmp_path: Path) -> None:
     # ARRANGE
     organiser, yamlPath = _organiser_with_session_yaml(tmp_path, log, {"version": 1})
-    organiser.instrument = "XSH"
+    organiser.instrument = "xsh"
     xshDefaults = yaml.safe_load((Path(soxspipe.__file__).parent / "xsh_default_settings.yaml").read_text())
 
     # ACT
@@ -178,7 +178,7 @@ def test_prepare_carries_on_with_a_warning_when_the_session_yaml_cannot_be_migra
 ) -> None:
     # ARRANGE
     organiser, yamlPath = _organiser_with_session_yaml(tmp_path, log, {"version": 1})
-    organiser.instrument = "SOXS"
+    organiser.instrument = "soxs"
     yamlPath.write_text(content)
 
     # ACT

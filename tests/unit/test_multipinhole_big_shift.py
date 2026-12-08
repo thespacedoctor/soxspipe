@@ -76,7 +76,7 @@ def _mapper(log: object, orderTable: str, pinholeFrame: np.ma.MaskedArray | None
     mapper.log = log
     mapper.debug = False
     mapper.arm = "VIS"
-    mapper.inst = "SOXS"
+    mapper.inst = "soxs"
     mapper.axisA = "x"
     mapper.axisB = "y"
     mapper.orderTable = orderTable
@@ -686,7 +686,7 @@ def _bootstrapping_mapper(log: object, pinholeCount: int, pinholeCountRange: lis
     mapper.qc = pd.DataFrame()
     mapper.products = pd.DataFrame()
     mapper.dateObs = "2025-01-02T03:04:05"
-    mapper.inst = "SOXS"
+    mapper.inst = "soxs"
     mapper._initialize_recipe_settings = lambda: (False, False, 1, 1, 1)
     mapper.get_predicted_line_list = lambda: lines.copy()
     mapper._prepare_pinhole_frame = lambda: "prepared-frame"

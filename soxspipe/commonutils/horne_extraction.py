@@ -21,6 +21,7 @@ from .base_util import base_util
 from .extraction_notes import extraction_note_logger, format_extraction_notes
 from .figure_guard import closes_its_figures
 from .filenamer import filenamer
+from .instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
 from .on_target_frames import with_frame_accounting
 from .qual_bits import QUAL_COLUMN, QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE, SLICE_QUAL_COLUMN
 from .sky_shift_error import (
@@ -41,7 +42,7 @@ from .sky_shift_error import (
     uncertainty_of_untuned_order_nm,
 )
 from .spectrum_ascii import ascii_spectrum_path, write_ascii_spectrum
-from .spectrum_columns import ERR_COUNTS_COLUMN, is_soxs_instrument
+from .spectrum_columns import ERR_COUNTS_COLUMN
 from .spectrum_names import SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
 from .wavelength_keywords import with_merged_spectrum_cards
 
@@ -472,8 +473,14 @@ class horne_extraction(base_util):
         # THE NUMBER OF INTEGRATIONS THE FRAME AVERAGES, FOR THE SKY-LINE SNR (DY-2323)
         self.ndit = read_ndit(self.skySubtractedFrame.header, self.kw, self.log)
 
-        # THE INSTRUMENT, READ BEFORE THE TRACE BRANCH SO THE NO-TRACE FALLBACK HAS IT TOO
-        self.inst = self.skySubtractedFrame.header.get(self.kw("INSTRUME"), "")
+        # THE INSTRUMENT, READ BEFORE THE TRACE BRANCH SO THE NO-TRACE FALLBACK HAS IT TOO. A FRAME WITH NO INSTRUME
+        # CARD TAKES THE INSTRUMENT OF THE SETTINGS
+        headerInstrument = self.skySubtractedFrame.header.get(self.kw("INSTRUME"))
+        self.inst = (
+            self.settings.get("instrument", SOXS_INSTRUMENT)
+            if headerInstrument is None
+            else instrument_identifier(headerInstrument)
+        )
         self.nirSkyTuning = self._read_nir_sky_tuning()
 
         # USE SUBTRACTED FRAME (NODDING ONLY) TO EXTRACT A SKY SPECTRUM
@@ -683,7 +690,7 @@ class horne_extraction(base_util):
 
         # ORDER CHECK IN CASE OF POOR CONTINUUM FITTING
         # GET UNIQUE VALUES IN COLUMN
-        if self.arm.upper() == "VIS" and self.inst.upper() == "SOXS":
+        if self.arm.upper() == "VIS" and self.inst == SOXS_INSTRUMENT:
             keepOrders = []
             uniqueOrders = self.orderPixelTable["order"].unique()
             for o in uniqueOrders:
@@ -1237,7 +1244,7 @@ class horne_extraction(base_util):
         """
         from soxspipe.commonutils.ug_wavelength_transfer import attached_arc_offsets, within_attached_arc_limits
 
-        if self.inst.upper() != "SOXS":
+        if self.inst != SOXS_INSTRUMENT:
             return None
         arcHeader = self._dispersion_map_header()
         if arcHeader is None:
@@ -1522,7 +1529,7 @@ class horne_extraction(base_util):
         """
         from soxspipe.commonutils.nir_sky_refit import read_sky_tuning_settings
 
-        if self.arm.upper() != "NIR" or self.inst.upper() != "SOXS":
+        if self.arm.upper() != "NIR" or self.inst != SOXS_INSTRUMENT:
             return None
         return read_sky_tuning_settings(self.recipeSettings.get("sky-tuning"))
 
@@ -1532,7 +1539,7 @@ class horne_extraction(base_util):
             self.nirSkyTuning is not None
             and self.nirSkyTuning.globalFit
             and arm.upper() == "NIR"
-            and self.inst.upper() == "SOXS"
+            and self.inst == SOXS_INSTRUMENT
         )
 
     def _tune_to_skylines(self, extractedOrdersDF, arm):
@@ -1967,11 +1974,11 @@ class horne_extraction(base_util):
 
     def _is_soxs_vis(self, arm):
         """Return whether the arm is the SOXS VIS arm, the only one with the DY-1645 sky-tuning behaviour."""
-        return arm.upper() == "VIS" and self.inst.upper() == "SOXS"
+        return arm.upper() == "VIS" and self.inst == SOXS_INSTRUMENT
 
     def _is_soxs_nir(self, arm):
         """Return whether the arm is the SOXS NIR arm (DY-2360)."""
-        return arm.upper() == "NIR" and self.inst.upper() == "SOXS"
+        return arm.upper() == "NIR" and self.inst == SOXS_INSTRUMENT
 
     def _has_sky_shift_error_formulas(self, arm):
         """Return whether the arm has ``SKY SHIFT O<n> ERR`` QCs: the SOXS VIS and NIR arms (DY-2359, DY-2360)."""
@@ -3232,7 +3239,7 @@ class horne_extraction(base_util):
 
         - ``usesGrid`` -- *True* for a SOXS extraction, *False* for any other instrument
         """
-        return is_soxs_instrument(self.inst)
+        return self.inst == SOXS_INSTRUMENT
 
     def _merge_on_log_grid(self, extractedOrdersDF: "pd.DataFrame") -> "tuple[pd.DataFrame, dict[str, float]]":
         """*merge the extracted orders onto the fixed log-wavelength grid of a SOXS arm (DY-2348)*

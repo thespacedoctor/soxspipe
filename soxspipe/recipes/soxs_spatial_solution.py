@@ -13,6 +13,7 @@ Date Created
 import os
 import sys
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.toolkit import append_product, concat_tables, utcnow_string
 
 from .base_recipe import base_recipe
@@ -308,7 +309,7 @@ class soxs_spatial_solution(base_recipe):
         self.log.debug("starting the ``produce_product`` method")
 
         # TEMPORARY WARNING
-        # if self.inst.upper() == "SOXS" and self.arm.upper() == "VIS":
+        # if self.inst == SOXS_INSTRUMENT and self.arm.upper() == "VIS":
         #    self.log.warning("The SOXS UVVIS Multi-Pinhole line-list is not yet ready. "
         #                     "It will be included in a future code release")
         #    return None, None, None
@@ -422,7 +423,7 @@ class soxs_spatial_solution(base_recipe):
             )
 
         # NIR DARK
-        if self.inst.upper() == "SOXS":
+        if self.inst == SOXS_INSTRUMENT:
             add_filters = {kw("DPR_TYPE"): "WAVE,LAMP", kw("DPR_TECH"): "IMAGE"}
         else:
             add_filters = {kw("DPR_TYPE"): "LAMP,WAVE", kw("DPR_TECH"): "IMAGE"}
@@ -470,7 +471,7 @@ class soxs_spatial_solution(base_recipe):
         multi_pinhole_image = False
 
         # MULTIPINHOLE IMAGE
-        if self.inst.upper() == "SOXS":
+        if self.inst == SOXS_INSTRUMENT:
             filter_list = [
                 {kw("DPR_TYPE"): "WAVE,LAMP", kw("DPR_TECH"): "ECHELLE,MULTI-PINHOLE"},
                 {kw("DPR_TYPE"): "LAMP,WAVE", kw("DPR_TECH"): "ECHELLE,MULTI-PINHOLE"},
@@ -511,7 +512,7 @@ class soxs_spatial_solution(base_recipe):
 
         # DO WE HAVE A SLIT ARC?
         slit_arc = False
-        if self.inst.upper() == "SOXS":
+        if self.inst == SOXS_INSTRUMENT:
             filter_list = [
                 {kw("DPR_TYPE"): "WAVE,LAMP", kw("DPR_TECH"): "ECHELLE,SLIT"},
                 {kw("DPR_TYPE"): "LAMP,WAVE", kw("DPR_TECH"): "ECHELLE,SLIT"},
@@ -678,7 +679,6 @@ class soxs_spatial_solution(base_recipe):
 
         Sets ``self.products`` and ``self.qc``.
         """
-        import pandas as pd
 
         from soxspipe.commonutils import create_dispersion_map
         from soxspipe.commonutils.toolkit import quicklook_image

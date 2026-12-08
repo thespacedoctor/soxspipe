@@ -14,6 +14,8 @@ import math
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils import keyword_lookup
+from soxspipe.commonutils.barycentric_correction import with_soxs_velocity_cards
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
 from soxspipe.commonutils.log_wavelength_grid import grid_index, grid_step_kms, grid_wavelength
 from soxspipe.commonutils.on_target_frames import without_pointing
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, QUAL_STACK_REJECTED, no_data_mask
@@ -21,13 +23,11 @@ from soxspipe.commonutils.response_basis import dispersion_binning
 from soxspipe.commonutils.spectrum_ascii import write_angstrom_ascii
 from soxspipe.commonutils.spectrum_columns import (
     error_counts,
-    is_soxs_instrument,
     require_error_column,
     variance_counts,
 )
 from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL, SPECTRUM_SUFFIX, SPECTRUM_TABLE_LABEL
 from soxspipe.commonutils.toolkit import utcnow_string
-from soxspipe.commonutils.barycentric_correction import with_soxs_velocity_cards
 from soxspipe.commonutils.wavelength_keywords import with_merged_spectrum_cards
 
 from .rectified_2d_output import rectified_2d_output
@@ -248,7 +248,7 @@ class extraction_stacking(rectified_2d_output):
 
         - ``isSoxs`` -- *True* for SOXS, *False* for X-Shooter, which keeps its linear grids
         """
-        return is_soxs_instrument(self.settings.get("instrument", "soxs"))
+        return settings_instrument(self.settings) == SOXS_INSTRUMENT
 
     def _stack_grid_step_kms(self) -> float | None:
         """*the log-wavelength step of the grid the spectra to stack sit on (km/s), or *None* for X-Shooter*

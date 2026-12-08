@@ -113,7 +113,6 @@ def _stub_grid_lines(monkeypatch: pytest.MonkeyPatch, maskShape: tuple[int, int]
     [
         ("SOXS", lambda frame: frame),
         ("XSHOOTER", lambda frame: np.flipud(np.rot90(frame, 1))),
-        ("OTHER", lambda frame: np.flipud(frame)),
     ],
 )
 def test_quicklook_image_orients_pixels_and_sets_clim_per_instrument(
@@ -162,9 +161,9 @@ def test_quicklook_image_figure_size_and_box_aspect_flip_for_tall_images(
     normalFrame = np.zeros((8, 8))
     tallFrame = np.zeros((1002, 1))
 
-    toolkit.quicklook_image(log, normalFrame, show=True, inst="OTHER")
+    toolkit.quicklook_image(log, normalFrame, show=True, inst="SOXS")
     normalFigure = figures[-1]
-    toolkit.quicklook_image(log, tallFrame, show=True, inst="OTHER")
+    toolkit.quicklook_image(log, tallFrame, show=True, inst="SOXS")
     tallFigure = figures[-1]
 
     assert tuple(normalFigure.get_size_inches()) == (12.0, 5.0)
@@ -193,7 +192,7 @@ def test_quicklook_image_colorbar_formatter_switches_on_mean_threshold(
     quiet_show(monkeypatch)
     frame = frameValues.reshape(8, 8)
 
-    toolkit.quicklook_image(log, frame, show=True, inst="OTHER")
+    toolkit.quicklook_image(log, frame, show=True, inst="SOXS")
 
     image = _image_axis(figures[-1]).images[0]
     formatter = image.colorbar.formatter
@@ -206,7 +205,7 @@ def test_quicklook_image_title_sets_suptitle_with_fixed_fontsize(monkeypatch: py
     figures = spy_figures(monkeypatch)
     quiet_show(monkeypatch)
 
-    toolkit.quicklook_image(log, np.zeros((8, 8)), show=True, inst="OTHER", title="My Title")
+    toolkit.quicklook_image(log, np.zeros((8, 8)), show=True, inst="SOXS", title="My Title")
 
     suptitle = figures[-1]._suptitle
     assert suptitle.get_text() == "My Title"
@@ -217,7 +216,7 @@ def test_quicklook_image_without_title_has_no_suptitle(monkeypatch: pytest.Monke
     figures = spy_figures(monkeypatch)
     quiet_show(monkeypatch)
 
-    toolkit.quicklook_image(log, np.zeros((8, 8)), show=True, inst="OTHER")
+    toolkit.quicklook_image(log, np.zeros((8, 8)), show=True, inst="SOXS")
 
     assert figures[-1]._suptitle is None
 
@@ -230,7 +229,6 @@ def test_quicklook_image_without_title_has_no_suptitle(monkeypatch: pytest.Monke
         # `invert_yaxis()` CALL FLIPS IT BACK TO ASCENDING
         ("SOXS", "x-axis", "y-axis", (7.5, -0.5)),
         ("XSHOOTER", "y-axis", "x-axis", (-0.5, 7.5)),
-        ("OTHER", "y-axis", "x-axis", (7.5, -0.5)),
     ],
 )
 def test_quicklook_image_axis_labels_and_yaxis_inversion_per_instrument(
@@ -281,7 +279,18 @@ def test_quicklook_image_inst_argument_overrides_header_instrume(monkeypatch: py
     np.testing.assert_array_equal(image.get_array().data, np.flipud(np.rot90(ccd.data, 1)))
 
 
-@pytest.mark.parametrize("instrument", ["SOXS", "OTHER"])
+def test_quicklook_image_refuses_an_instrument_that_is_neither_soxs_nor_xshooter(
+    monkeypatch: pytest.MonkeyPatch, log: object
+) -> None:
+    """An `inst=` argument that no `INSTRUME` value maps to is an error, not a third orientation."""
+    spy_figures(monkeypatch)
+    quiet_show(monkeypatch)
+
+    with pytest.raises(ValueError, match="unknown instrument"):
+        toolkit.quicklook_image(log, np.zeros((8, 8)), show=True, inst="OTHER")
+
+
+@pytest.mark.parametrize("instrument", ["SOXS", "XSHOOTER"])
 def test_quicklook_image_surface_plot_axes_and_orientation(
     monkeypatch: pytest.MonkeyPatch, log: object, instrument: str
 ) -> None:
@@ -726,6 +735,6 @@ def test_quicklook_image_show_true_calls_plt_show(monkeypatch: pytest.MonkeyPatc
     spy_figures(monkeypatch)
     showCalls = quiet_show(monkeypatch)
 
-    toolkit.quicklook_image(log, np.zeros((8, 8)), show=True, inst="OTHER")
+    toolkit.quicklook_image(log, np.zeros((8, 8)), show=True, inst="SOXS")
 
     assert len(showCalls) == 1

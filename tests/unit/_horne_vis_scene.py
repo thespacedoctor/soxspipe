@@ -81,7 +81,7 @@ def build_extractor(
     tmp_path: Path,
     scienceHeader: dict,
     detectorParams: dict | None = None,
-    inst: str = "SOXS",
+    inst: str = "soxs",
 ) -> horne_extraction:
     extractor = object.__new__(horne_extraction)
     extractor.log = log

@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+from soxspipe.commonutils.instrument_identifier import settings_with_identifier
 from soxspipe.commonutils.interrupted_run import (
     clear_interrupted_marker,
     interrupted_sofs,
@@ -107,7 +108,7 @@ class reducer:
     ):
         self.log = log
         log.debug("instantiating a new 'reducer' object")
-        self.settings = settings
+        self.settings = settings_with_identifier(settings)
         self.workspaceDirectory = workspaceDirectory
         self.reductionTarget = reductionTarget
         self.overwrite = overwrite

@@ -30,7 +30,7 @@ def test_flag_poor_data_adds_detector_metrics_and_marks_outside_range_failed(
 ) -> None:
     """SOXS QC flagging records temperatures and rejects out-of-range metrics."""
     recipe = _recipe(log)
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorTemp = 82.5
     recipe.cptemp = 11.2
     recipe.recipeSettings = {"qc-acceptable-ranges": {"trace-rms": [0.0, 2.0]}}
@@ -146,7 +146,7 @@ def test_appended_qc_rows_keep_qc_value_numeric(log: Any) -> None:
     """Appending several QC rows never collapses the qc_value column to object."""
     # ARRANGE
     recipe = _recipe(log)
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorTemp = 82.5
     recipe.cptemp = 11.2
     recipe.recipeSettings = {}

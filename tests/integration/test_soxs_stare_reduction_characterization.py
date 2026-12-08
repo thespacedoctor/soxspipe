@@ -772,7 +772,7 @@ def test_the_slit_illumination_qcs_are_never_checked_against_an_acceptable_range
     # ARRANGE
     recipe = soxs_stare.__new__(soxs_stare)
     recipe.log = log
-    recipe.inst = "XSH"
+    recipe.inst = "xsh"
     recipe.recipeName = "soxs-stare"
     recipe.dateObs = "2024-01-02T03:04:05.678"
     recipe.recipeSettings = {"qc-acceptable-ranges": {"RON": [0, 1]}}

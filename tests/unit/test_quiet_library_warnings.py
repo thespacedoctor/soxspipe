@@ -738,7 +738,7 @@ def _grid_line_table() -> pd.DataFrame:
     )
 
 
-@pytest.mark.parametrize("inst", ["SOXS", "XSHOOTER"])
+@pytest.mark.parametrize("inst", ["soxs", "xsh"])
 def test_the_quicklook_grid_lines_are_drawn_without_a_colour_clash_between_the_format_string_and_the_keyword(
     inst: str,
 ) -> None:
