@@ -33,6 +33,10 @@ if TYPE_CHECKING:
 # CENTRE THE RECTIFIED SLIT GRID ON THE OBJECT TRACE (CAPPED TO nValid - 1 WHEN
 # AN ORDER HAS FEWER TRACE POINTS THAN THIS DEGREE REQUIRES)
 SLIT_CENTRE_POLY_DEGREE = 3
+# THE ROUNDING ALLOWED WHEN A SUM OF OVERLAP AREAS IS COMPARED WITH A FRACTION OF ANOTHER SUM, IN DETECTOR PIXELS
+AREA_TOLERANCE = 1e-9
+# A CELL IS FLAGGED (``bpMask``) WHEN MORE THAN THIS AREA OF ITS PIXELS (IN DETECTOR PIXELS) IS FLAGGED
+FLAGGED_AREA_LIMIT = 0.2
 
 # DENSITY OF WAVELENGTH SAMPLES (PER DETECTOR PIXEL ALONG THE ORDER) USED TO TRACE EACH ORDER'S
 # PATH ACROSS THE DETECTOR WHEN BUILDING PIXEL-UNIFORM WAVELENGTH BIN EDGES
@@ -314,7 +318,7 @@ class image_transformer(base_util):
             - ``ndarray`` -- the 2D frame to rectify and cache
             - ``associatedMask`` -- 2D bad-pixel mask. Flagged pixels are left out of the cell sums and each cell is
               renormalised by its good-pixel area.
-              A cell whose flagged area exceeds 0.2 is masked in ``bpMask``. Default *None*
+              A cell whose flagged area exceeds ``FLAGGED_AREA_LIMIT`` (0.2) is masked in ``bpMask``. Default *None*
             - ``returnCoverage`` -- if True, the method will return a list (one per order) of coverage maps of the rectified image. Default *False*
             - ``debug`` -- if True, print and plot the rectified image for each order. Default *False*
             - ``squaredWeights`` -- if True, each detector pixel enters a cell with the square of its weight, so a
@@ -351,7 +355,7 @@ class image_transformer(base_util):
                 orderCoverage.append(weights["coverage"])
 
             if bpmArray is not None:
-                bpm = _apply_weights(badPixels, weights) > 0.2
+                bpm = _apply_weights(badPixels, weights) > FLAGGED_AREA_LIMIT
                 orderTable["bpMask"] = list(bpm.T)
                 self._cache_image_names.add("bpMask")
 
@@ -360,6 +364,55 @@ class image_transformer(base_util):
 
         self.log.debug("completed the ``cache_image`` method")
         return orderCoverage
+
+    def detector_mask_of_cells(self, cellMasks: Mapping[int, np.ndarray], minimumFraction: float = 0.5) -> np.ndarray:
+        """*map flagged cells of the rectified orders back to the detector pixels they were made from*
+
+        A detector pixel is flagged when at least ``minimumFraction`` of its overlap area with the rectified cells of
+        the given orders lies in flagged cells. A cell is about one pixel in size, so a flagged cell flags the pixels
+        that are mostly inside it. A pixel that lies half in a flagged cell and half in an unflagged one is flagged.
+
+        **Key Arguments:**
+
+        - ``cellMasks`` -- ``{order: boolean image}``: *True* for each flagged cell of the order, on the grid of the
+          order (slit rows by wavelength columns), as ``get_order_rectified`` returns it. An order that is not given
+          does not count towards the area of any pixel
+        - ``minimumFraction`` -- the least fraction of the area of a pixel that must lie in flagged cells. Default *0.5*
+
+        **Return:**
+
+        - ``detectorMask`` -- boolean image of the detector, *True* for each flagged pixel
+
+        **Raises:**
+
+        - ``ValueError`` -- if the image of an order does not have the shape of its rectified grid
+
+        **Usage:**
+
+        ```python
+        detectorMask = transformer.detector_mask_of_cells({order: clipRejects})
+        ```
+        """
+        import numpy as np
+
+        pixelCount = self.ny * self.nx
+        flaggedArea = np.zeros(pixelCount)
+        totalArea = np.zeros(pixelCount)
+        for order, cells in cellMasks.items():
+            weights = self._resamplingWeights[order]
+            if np.shape(cells) != weights["shape"]:
+                raise ValueError(
+                    f"The cell mask of order {order} has shape {np.shape(cells)}, but the rectified grid of the order "
+                    f"has shape {weights['shape']}."
+                )
+            pixelIndex = weights["py"].astype(np.int64) * self.nx + weights["px"]
+            isFlagged = np.asarray(cells, dtype=bool).ravel()[weights["flatIdx"]]
+            totalArea += np.bincount(pixelIndex, weights=weights["area"], minlength=pixelCount)
+            flaggedArea += np.bincount(
+                pixelIndex, weights=np.where(isFlagged, weights["area"], 0.0), minlength=pixelCount
+            )
+        isDetectorFlagged = (flaggedArea > 0) & (flaggedArea >= minimumFraction * totalArea - AREA_TOLERANCE)
+        return isDetectorFlagged.reshape(self.ny, self.nx)
 
     def _plot_rectified_debug(
         self,

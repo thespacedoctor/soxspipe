@@ -7,9 +7,11 @@ The full-slit pass of ``image_transformer`` rectifies the flat-fielded counts, t
 bad-pixel mask and the clipped fraction of the frame onto the fixed arcsec slit grid. The orders are then merged at
 the joins of the 1D merge.
 
-Two cell flags come from the frame:
+Three cell flags come from the frame:
 
 - the bad-pixel mask gives ``QUAL`` bit 2, as the transformer flags a cell where the flagged area exceeds 0.2
+- the pixels that the residual clip of the optimal extraction rejected give ``QUAL`` bit 16, by the same rule (see
+  ``horne_extraction.detector_clip_rejects``, which maps the rejects back to detector pixels)
 - the stack counts give ``QUAL`` bit 8. At each pixel the sigma clip of the stack removed some frames of the ones that
   contributed (see ``stack_counts``). A cell takes the area-weighted mean of both counts over its pixels, and has bit 8
   when the clipped frames are more than half of the contributing frames. Several spectra that are averaged (the nod
@@ -54,6 +56,7 @@ VARIANCE_IMAGE = "variance"
 CLIPPED_IMAGE = "clippedFrames"
 CONTRIBUTING_IMAGE = "contributingFrames"
 COVERAGE_IMAGE = "coverage"
+CLIP_REJECT_IMAGE = "clipRejects"
 
 
 def combine_shifted_counts(
@@ -215,7 +218,9 @@ def _order_numbers(
     return sorted(named)
 
 
-def _cache_frame(transformer: image_transformer, frame: CCDData, stackCounts: StackCounts) -> None:
+def _cache_frame(
+    transformer: image_transformer, frame: CCDData, stackCounts: StackCounts, clipRejects: np.ndarray | None
+) -> None:
     """*rectify the counts, the squared-weight variance, the bad-pixel mask and the stack counts of a frame*
 
     A frame with no mask is given an empty one, so that a mask cached for an earlier frame never carries over.
@@ -225,6 +230,8 @@ def _cache_frame(transformer: image_transformer, frame: CCDData, stackCounts: St
     - ``transformer`` -- the full-slit transformer
     - ``frame`` -- the frame, with an uncertainty
     - ``stackCounts`` -- the clipped and contributing frames at each pixel
+    - ``clipRejects`` -- the pixels the residual clip of the extraction rejected, or *None* for none. They are cached
+      as a 0 or 1 image, so a cell takes the flagged area of its pixels like the bad-pixel mask
     """
     mask = np.zeros(np.shape(frame.data), dtype=bool) if frame.mask is None else np.asarray(frame.mask, dtype=bool)
     transformer.cache_image(FLUX_IMAGE, frame.data, associatedMask=mask)
@@ -233,6 +240,8 @@ def _cache_frame(transformer: image_transformer, frame: CCDData, stackCounts: St
     transformer.cache_image(CONTRIBUTING_IMAGE, np.asarray(stackCounts.contributing, dtype=np.float32))
     # THE CELL TAKES THE AREA-WEIGHTED MEAN OF THE COUNTS OF ITS PIXELS, SO IT NEEDS THE SUM OF THE WEIGHTS TOO
     transformer.cache_image(COVERAGE_IMAGE, np.ones(mask.shape, dtype=np.float32))
+    if clipRejects is not None:
+        transformer.cache_image(CLIP_REJECT_IMAGE, np.asarray(clipRejects, dtype=np.float32))
 
 
 def _mean_count(image: Mapping[str, np.ndarray], name: str) -> np.ndarray:
@@ -242,7 +251,10 @@ def _mean_count(image: Mapping[str, np.ndarray], name: str) -> np.ndarray:
 
 
 def rectify_orders(
-    transformer: image_transformer, frame: CCDData, stackCounts: StackCounts | None = None
+    transformer: image_transformer,
+    frame: CCDData,
+    stackCounts: StackCounts | None = None,
+    clipRejects: np.ndarray | None = None,
 ) -> dict[int, RectifiedOrder]:
     """*rectify a frame on the full slit, one image set for each order of the transformer*
 
@@ -259,6 +271,9 @@ def rectify_orders(
       bad-pixel mask
     - ``stackCounts`` -- the frames the clip of the stack removed and the frames that contributed at each pixel. Default
       *None*, for a frame that is not a stack: it is one frame, which no clip removed
+    - ``clipRejects`` -- boolean image of the detector, *True* for each pixel the residual clip of the extraction
+      rejected. Default *None* for none. A cell is flagged when more than ``FLAGGED_AREA_LIMIT`` of its area is
+      rejected, and the merge sets ``QUAL`` bit 16 on the bins it overlaps
 
     **Return:**
 
@@ -271,9 +286,10 @@ def rectify_orders(
     orders = rectify_orders(transformer, skySubtractedFrame, stackCounts)
     ```
     """
+    from soxspipe.commonutils.image_transformer import FLAGGED_AREA_LIMIT
     from soxspipe.commonutils.rectified_spectrum import RectifiedOrder
 
-    _cache_frame(transformer, frame, counts_of_single_frame(frame) if stackCounts is None else stackCounts)
+    _cache_frame(transformer, frame, counts_of_single_frame(frame) if stackCounts is None else stackCounts, clipRejects)
     images = dict(
         zip((int(order) for order in transformer.uniqueOrders), transformer.get_order_rectified(), strict=True)
     )
@@ -283,6 +299,7 @@ def rectify_orders(
             flux=image[FLUX_IMAGE],
             variance=image[VARIANCE_IMAGE],
             badPixel=image["bpMask"],
+            clipRejected=None if clipRejects is None else image[CLIP_REJECT_IMAGE] > FLAGGED_AREA_LIMIT,
             clippedFrames=_mean_count(image, CLIPPED_IMAGE),
             contributingFrames=_mean_count(image, CONTRIBUTING_IMAGE),
         )

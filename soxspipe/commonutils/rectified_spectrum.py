@@ -19,14 +19,16 @@ overlap weights as the 1D spectrum. The variance of a cell is the sum of the squ
   past the response range), or none of its pixels is finite. The cell holds flux 0 and error 0
 - bit 2, ``QUAL_MASKED_PIXEL``: a bad pixel contributed to the cell
 - bit 8, ``QUAL_STACK_REJECTED``: the stack clip removed more than half of the contributing frames of the cell
+- bit 16, ``QUAL_CLIP_REJECTED``: a pixel that the residual clip of the optimal extraction rejected contributed to the
+  cell
 
-Bit 2 reaches an output cell when any input cell that overlaps it with a weight above 0 carries it. Bit 8 comes from
-the frame counts: each input cell holds the number of frames the clip removed and the number that contributed, the two
-counts are resampled to the output cell like the flux, and the output cell has bit 8 when its clipped frames are more
-than half of its contributing frames (see ``stack_rejected_cells``). The counts are floats, and only their ratio has a
-meaning: a resampled cell holds a mean, and the counts of a shifted and added nod pair are pseudo-counts (see
-``rectified_frame.combine_shifted_counts``). A caller that adds the counts of several spectra takes the same test on
-the sums. No array that this module returns holds NaN.
+Bits 2 and 16 reach an output cell when any input cell that overlaps it with a weight above 0 carries them. Bit 8 comes
+from the frame counts: each input cell holds the number of frames the clip removed and the number that contributed, the
+two counts are resampled to the output cell like the flux, and the output cell has bit 8 when its clipped frames are
+more than half of its contributing frames (see ``stack_rejected_cells``). The counts are floats, and only their ratio
+has a meaning: a resampled cell holds a mean, and the counts of a shifted and added nod pair are pseudo-counts (see
+``rectified_frame.combine_shifted_counts``). A caller that adds the counts of several spectra takes the same test on the
+sums. No array that this module returns holds NaN.
 
 Flux calibration is applied column by column with the factors of the 1D flux calibration, through the same formula. A
 run with no response stays in counts.
@@ -77,6 +79,8 @@ class RectifiedOrder:
     - ``pixelScale`` -- the width of each column in wavelength (nm). Default *None* takes the half difference of the
       neighbouring column wavelengths as the extraction does, which leaves the two end columns out
     - ``badPixel`` -- *True* for each cell a bad pixel contributed to. Default *None* has no bad cell
+    - ``clipRejected`` -- *True* for each cell a pixel that the residual clip of the extraction rejected contributed to.
+      Default *None* has no such cell
     """
 
     wavelength: np.ndarray
@@ -86,6 +90,7 @@ class RectifiedOrder:
     contributingFrames: np.ndarray
     pixelScale: np.ndarray | None = None
     badPixel: np.ndarray | None = None
+    clipRejected: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -200,6 +205,7 @@ def _check_image_shapes(number: int, order: RectifiedOrder) -> tuple[int, int]:
     images = {
         "variance": order.variance,
         "badPixel": order.badPixel,
+        "clipRejected": order.clipRejected,
         "clippedFrames": order.clippedFrames,
         "contributingFrames": order.contributingFrames,
     }
@@ -227,12 +233,15 @@ def _row_flags(order: RectifiedOrder, row: int) -> np.ndarray | None:
 
     Bit 8 is not here: it comes from the merged frame counts.
     """
-    from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL
+    from soxspipe.commonutils.qual_bits import QUAL_CLIP_REJECTED, QUAL_MASKED_PIXEL
 
-    if order.badPixel is None:
+    if order.badPixel is None and order.clipRejected is None:
         return None
     flags = np.zeros(len(np.asarray(order.wavelength)), dtype=np.int64)
-    flags[np.asarray(order.badPixel[row], dtype=bool)] |= QUAL_MASKED_PIXEL
+    if order.badPixel is not None:
+        flags[np.asarray(order.badPixel[row], dtype=bool)] |= QUAL_MASKED_PIXEL
+    if order.clipRejected is not None:
+        flags[np.asarray(order.clipRejected[row], dtype=bool)] |= QUAL_CLIP_REJECTED
     return flags
 
 

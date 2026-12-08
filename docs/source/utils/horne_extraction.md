@@ -229,10 +229,13 @@ The merged spectrum of a SOXS arm has a `QUAL` column of integers. 0 means a goo
 | Bit | Value | Meaning |
 |-----|-------|---------|
 | 1 | 1 | No data: no pixel overlaps the bin (for example the gap between two orders), or the variance clip left out every pixel that overlaps it. Flux and `ERR_COUNTS` are 0 and `SNR` is NaN. |
-| 2 | 2 | A pixel that contributes to the bin was masked (bad pixel) or rejected (cosmic ray) in its slice. |
+| 2 | 2 | A pixel that contributes to the bin was masked in its slice: a bad pixel, or a cosmic ray in the detector mask. |
 | 4 | 4 | The slit edge cuts the object in a slice that contributes to the bin. |
+| 16 | 16 | The residual clip of the optimal extraction (Horne 1986 step 8) rejected a pixel that contributes to the bin. The clip leaves the pixel out of the optimal sum only. |
 
-A bin that loses only some of its pixels to the variance clip keeps the others and gets no bit 1. Bits 2 and 4 come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. The merge adds no row and drops no row. Bit 8 (stacks that rejected frames) is not set yet.
+A bin that loses only some of its pixels to the variance clip keeps the others and gets no bit 1. Bits 2, 4 and 16 come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked or clip-rejected pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. A pixel that the clip rejects sets bit 16 and not bit 2, so bit 2 keeps its meaning of a pixel that the detector mask flagged. The merge adds no row and drops no row. Bit 8 (stacks that rejected frames) is not set yet.
+
+The rectified 2D spectrum (`_2D.fits`) has bit 16 too. The extraction finds the clip rejects on its own rectified grid, which is centred on the object, and the 2D spectrum uses the fixed full-slit grid. The extraction therefore maps its rejects back to detector pixels: a pixel is a reject when at least half of its area lies in rejected cells. The full-slit rectification then flags a cell when more than 0.2 of its area is rejected pixels, the same rule as for bad pixels (bit 2), and the merge to the log-wavelength grid gives a bin bit 16 when any overlapping cell has it. The 2D QC panel draws the cells with bit 16 in orange, like the cells with bit 2.
 
 The flux calibration keeps a bin with bit 1 at flux 0 and `ERR` 0, and a stack leaves such a bin out of its median and variance. A bin that has bit 1 in every frame of the stack keeps its row with bit 1.
 

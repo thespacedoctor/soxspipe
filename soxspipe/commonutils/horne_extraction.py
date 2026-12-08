@@ -23,7 +23,14 @@ from .figure_guard import closes_its_figures
 from .filenamer import filenamer
 from .instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
 from .on_target_frames import with_frame_accounting
-from .qual_bits import QUAL_COLUMN, QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_SLIT_EDGE, SLICE_QUAL_COLUMN
+from .qual_bits import (
+    QUAL_CLIP_REJECTED,
+    QUAL_COLUMN,
+    QUAL_MASKED_PIXEL,
+    QUAL_NO_DATA,
+    QUAL_SLIT_EDGE,
+    SLICE_QUAL_COLUMN,
+)
 from .sky_shift_error import (
     ATTACHED_ARC_KEY,
     NIR_FIT_BASIS,
@@ -51,6 +58,7 @@ if TYPE_CHECKING:
     import pandas as pd
     from astropy.io.fits import Header
 
+    from .image_transformer import image_transformer
     from .log_grid_merge import OrderPixels
     from .nir_sky_refit import order_sky_correction, sky_refit_result
     from .rotator_flexure import sky_measurement
@@ -188,6 +196,9 @@ MINIMUM_PROFILE_FRACTION_DEFAULT = 0.05
 RESIDUAL_CLIPPING_SIGMA_SETTING = "horne-extraction-residual-clipping-sigma"
 RESIDUAL_CLIPPING_SIGMA_DEFAULT = 5.0
 RESIDUAL_CLIP_MAX_PASSES = 5
+# THE KEY IN THE ``attrs`` OF THE EXTRACTIONS OF AN ORDER THAT HOLDS ITS CLIP REJECTS: A BOOLEAN IMAGE ON THE RECTIFIED
+# GRID OF THE ORDER, TRUE FOR A PIXEL THE RESIDUAL CLIP REJECTED. A BOXCAR-ONLY EXTRACTION HAS NONE (DY-2626)
+CLIP_REJECTS_ATTR = "clipRejects"
 
 
 @dataclass(frozen=True)
@@ -333,6 +344,9 @@ class horne_extraction(base_util):
     # THE FLATTENED PASS'S HAND-OFF READ BY A NOT-FLATTENED EXTRACTION (__init__), AND THE ONE THIS EXTRACTION BUILT
     flatPass = None
     flatPassHandoff = None
+    # THE DETECTOR PIXELS THE RESIDUAL CLIP OF THE LAST EXTRACTION REJECTED (A BOOLEAN IMAGE OF THE FRAME), OR None WHEN
+    # IT REJECTED NONE OR THE EXTRACTION IS BOXCAR ONLY (DY-2626)
+    clipRejectMask = None
     # {ORDER: SHIFT (nm)} APPLIED BY THE LAST SKYLINE TUNING, OR None WHEN TUNING WAS SKIPPED
     skyShiftsNm = None
     # {ORDER: shift_source} OF THE SHIFTS IN skyShiftsNm (DY-2461), OR None WHEN TUNING WAS SKIPPED OR NOT BY ORDER
@@ -832,6 +846,8 @@ class horne_extraction(base_util):
             turnOffMP=True,
             progressBar=True,
         )
+
+        self.clipRejectMask = detector_clip_rejects(transformer, extractions)
 
         updatedExtractions = []
         for e, wlTuple in zip(extractions, wlMinMax):
@@ -4180,7 +4196,9 @@ def extract_single_order(
     ]
     if slitEndMarginRows is not None:
         columns.append("nearSlitEdge")
-    return extractions[columns]
+    selected = extractions[columns]
+    selected.attrs.update(extractions.attrs)
+    return selected
 
 
 def _extract_optimal_order(
@@ -4427,9 +4445,17 @@ def compute_extractions(
     )
     with np.errstate(invalid="ignore"):
         isContributor = np.isfinite(orderRectifiedImages["fluxRaw"]) & (orderRectifiedImages["objectProfile"] > 0)
-    crossDispersionSlicesDF[SLICE_QUAL_COLUMN] = _masked_pixel_bits(optimalMask, isContributor)
+    # THE INPUT MASK AND THE CLIP REJECTS HAVE THEIR OWN BITS, SO A READER CAN TELL A BAD PIXEL FROM A CLIPPED ONE
+    clipRejects = optimalMask & ~np.asarray(orderRectifiedImages["mask"], dtype=bool)
+    crossDispersionSlicesDF[SLICE_QUAL_COLUMN] = _masked_pixel_bits(
+        orderRectifiedImages["mask"], isContributor
+    ) | _masked_pixel_bits(clipRejects, isContributor, QUAL_CLIP_REJECTED)
 
-    return _sort_and_clean_extractions(crossDispersionSlicesDF)
+    extractions = _sort_and_clean_extractions(crossDispersionSlicesDF)
+    # THE REJECTS STAY ON THE GRID OF THE ORDER, NOT SORTED OR FILTERED WITH THE SLICES, SO THEY CAN BE MAPPED BACK TO
+    # THE DETECTOR PIXELS
+    extractions.attrs[CLIP_REJECTS_ATTR] = clipRejects
+    return extractions
 
 
 def _clip_residual_outliers(
@@ -4479,6 +4505,31 @@ def _clip_residual_outliers(
     return clippedMask
 
 
+def detector_clip_rejects(transformer: "image_transformer", orderExtractions: "Sequence") -> "np.ndarray | None":
+    """*the detector pixels the residual clip rejected, from the extractions of all the orders*
+
+    The clip works on the rectified grid of each order, which is centred on the object. The 2D spectrum is rectified on
+    another grid, so the rejects are mapped back to the detector pixels that make up the rejected cells.
+
+    **Key Arguments:**
+
+    - ``transformer`` -- the ``image_transformer`` that rectified the orders
+    - ``orderExtractions`` -- the result of ``extract_single_order`` for each order of the transformer, in its order.
+      An entry is *None* for an order that gave no slice, and holds no clip rejects for a boxcar-only extraction
+
+    **Return:**
+
+    - ``detectorMask`` -- boolean image of the detector, *True* where the clip rejected a pixel, or *None* when no
+      order has clip rejects
+    """
+    cellMasks = {
+        int(order): extractions.attrs[CLIP_REJECTS_ATTR]
+        for order, extractions in zip(transformer.uniqueOrders, orderExtractions, strict=True)
+        if extractions is not None and CLIP_REJECTS_ATTR in extractions.attrs
+    }
+    return transformer.detector_mask_of_cells(cellMasks) if cellMasks else None
+
+
 def compute_boxcar_extractions(crossDispersionSlicesDF, orderRectifiedImages):
     """*compute the robust boxcar spectrum of an order, reported in the optimal-extraction columns*
 
@@ -4524,21 +4575,25 @@ def compute_boxcar_extractions(crossDispersionSlicesDF, orderRectifiedImages):
     return _sort_and_clean_extractions(crossDispersionSlicesDF)
 
 
-def _masked_pixel_bits(isMasked: "np.ndarray", isContributor: "np.ndarray") -> "np.ndarray":
-    """*the ``QUAL_MASKED_PIXEL`` bit of each slice: set when a pixel that contributes to the slice is masked*
+def _masked_pixel_bits(
+    isMasked: "np.ndarray", isContributor: "np.ndarray", bit: int = QUAL_MASKED_PIXEL
+) -> "np.ndarray":
+    """*the ``QUAL`` bit of each slice: set when a pixel that contributes to the slice is masked (or clip-rejected)*
 
     **Key Arguments:**
 
-    - ``isMasked`` -- boolean array (rows are slit positions, columns are slices), *True* for a masked or rejected pixel
+    - ``isMasked`` -- boolean array (rows are slit positions, columns are slices), *True* for a masked pixel, or for a
+      pixel the residual clip rejected when ``bit`` is ``QUAL_CLIP_REJECTED``
     - ``isContributor`` -- boolean array of the same shape, *True* for a pixel that contributes to its slice
+    - ``bit`` -- the bit to set. Default ``QUAL_MASKED_PIXEL``
 
     **Return:**
 
-    - ``bits`` -- the integer bits of each slice: ``QUAL_MASKED_PIXEL`` or 0
+    - ``bits`` -- the integer bits of each slice: ``bit`` or 0
     """
     import numpy as np
 
-    return np.where((isMasked & isContributor).any(axis=0), QUAL_MASKED_PIXEL, 0).astype(np.int64)
+    return np.where((np.asarray(isMasked, dtype=bool) & isContributor).any(axis=0), bit, 0).astype(np.int64)
 
 
 def _sort_and_clean_extractions(crossDispersionSlicesDF):
