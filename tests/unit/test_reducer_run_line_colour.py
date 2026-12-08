@@ -2,20 +2,17 @@
 
 from __future__ import annotations
 
-import io
-import logging
 import sqlite3
-from collections.abc import Iterator
 from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fundamentals.logs import CONSOLE_HANDLER_NAME, addLoggingLevel
 
-from tests.factories import logging_settings
+from soxspipe.commonutils.cli_colour import install_console_colour
+from tests.factories import TerminalStream, add_console_handler, logging_settings
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("colour_allowed")]
 
 ESCAPE = "\x1b"
 CYAN_BOLD = "\x1b[1;36m"
@@ -23,40 +20,6 @@ RESET = "\x1b[0m"
 PLAIN_LINE = (
     "Running 1 reductions for the MFLAT recipe in multiprocessing mode with a pool size of 3 to avoid memory issues..."
 )
-
-
-class _Stream(io.StringIO):
-    """*a text stream that says whether it is a terminal*"""
-
-    def __init__(self, isTerminal: bool) -> None:
-        super().__init__()
-        self._isTerminal = isTerminal
-
-    def isatty(self) -> bool:
-        return self._isTerminal
-
-
-@pytest.fixture
-def logger_with_file(tmp_path: Path) -> Iterator[tuple[logging.Logger, Path]]:
-    """Return a logger with a file handler, as soxspipe sets up its logger, and the path of the file."""
-    addLoggingLevel("PRINT", logging.INFO + 5)
-    logger = logging.getLogger("test_reducer_run_line_colour_logger")
-    logger.setLevel(logging.DEBUG)
-    logger.propagate = False
-    filePath = tmp_path / "soxspipe.log"
-    fileHandler = logging.FileHandler(filePath, encoding="utf-8")
-    fileHandler.setFormatter(logging.Formatter("%(message)s"))
-    logger.addHandler(fileHandler)
-    yield logger, filePath
-    fileHandler.close()
-    logger.handlers.clear()
-
-
-def _add_console(logger: logging.Logger, stream: io.StringIO) -> None:
-    consoleHandler = logging.StreamHandler(stream)
-    consoleHandler.set_name(CONSOLE_HANDLER_NAME)
-    consoleHandler.setFormatter(logging.Formatter("%(message)s"))
-    logger.addHandler(consoleHandler)
 
 
 def _run_bulk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any, recipe: str = "mflat") -> None:
@@ -78,19 +41,14 @@ def _run_bulk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: Any, recipe:
     )
 
 
-@pytest.fixture(autouse=True)
-def colour_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start every test with NO_COLOR unset, whatever the environment of the run."""
-    monkeypatch.delenv("NO_COLOR", raising=False)
-
-
 def test_the_recipe_name_in_the_run_line_is_coloured_on_a_terminal(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, logger_with_file
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, file_logger
 ) -> None:
     # ARRANGE
-    logger, _ = logger_with_file
-    console = _Stream(isTerminal=True)
-    _add_console(logger, console)
+    logger, _ = file_logger
+    console = TerminalStream(isTerminal=True)
+    add_console_handler(logger, console)
+    install_console_colour(logger)
 
     # ACT
     _run_bulk(monkeypatch, tmp_path, logger)
@@ -100,11 +58,12 @@ def test_the_recipe_name_in_the_run_line_is_coloured_on_a_terminal(
 
 
 def test_the_run_line_in_the_log_file_is_plain_text_on_a_terminal(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, logger_with_file
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, file_logger
 ) -> None:
     # ARRANGE
-    logger, filePath = logger_with_file
-    _add_console(logger, _Stream(isTerminal=True))
+    logger, filePath = file_logger
+    add_console_handler(logger, TerminalStream(isTerminal=True))
+    install_console_colour(logger)
 
     # ACT
     _run_bulk(monkeypatch, tmp_path, logger)
@@ -116,12 +75,13 @@ def test_the_run_line_in_the_log_file_is_plain_text_on_a_terminal(
 
 
 def test_the_run_line_is_plain_text_off_a_terminal(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, logger_with_file
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, file_logger
 ) -> None:
     # ARRANGE
-    logger, _ = logger_with_file
-    console = _Stream(isTerminal=False)
-    _add_console(logger, console)
+    logger, _ = file_logger
+    console = TerminalStream(isTerminal=False)
+    add_console_handler(logger, console)
+    install_console_colour(logger)
 
     # ACT
     _run_bulk(monkeypatch, tmp_path, logger)
@@ -132,13 +92,14 @@ def test_the_run_line_is_plain_text_off_a_terminal(
 
 
 def test_the_run_line_is_plain_text_on_a_terminal_when_no_color_is_set(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, logger_with_file
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, file_logger
 ) -> None:
     # ARRANGE
     monkeypatch.setenv("NO_COLOR", "1")
-    logger, _ = logger_with_file
-    console = _Stream(isTerminal=True)
-    _add_console(logger, console)
+    logger, _ = file_logger
+    console = TerminalStream(isTerminal=True)
+    add_console_handler(logger, console)
+    install_console_colour(logger)
 
     # ACT
     _run_bulk(monkeypatch, tmp_path, logger)
@@ -174,7 +135,7 @@ def test_the_reduce_progress_bar_is_cyan_only_where_colour_is_allowed(
     # ARRANGE
     _RecordingBar.builds = []
     monkeypatch.setattr("tqdm.tqdm", _RecordingBar)
-    monkeypatch.setattr("sys.stderr", _Stream(isTerminal=isTerminal))
+    monkeypatch.setattr("sys.stderr", TerminalStream(isTerminal=isTerminal))
     if noColor:
         monkeypatch.setenv("NO_COLOR", "1")
     reducerModule = import_module("soxspipe.commonutils.reducer")

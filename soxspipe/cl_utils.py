@@ -238,6 +238,7 @@ def main(arguments=None):
     from fundamentals.logs import emptyLogger
 
     from soxspipe.commonutils import data_organiser, toolkit
+    from soxspipe.commonutils.cli_colour import install_console_colour
     from soxspipe.commonutils.data_organiser import DatabasePreservationError, _UnsafePathError
     from soxspipe.commonutils.scratch import removing_new_scratch
 
@@ -304,6 +305,7 @@ def main(arguments=None):
     arguments, settings, log, dbConn = su.setup()
     settings = _settings_with_identifier(settings)
     toolkit.route_warnings_to_console(log)
+    install_console_colour(log)
     toolkit.ignore_expected_library_warnings()
 
     arguments["workspaceDirectory"] = "."

@@ -282,6 +282,30 @@ def test_main_dispatches_recipe_commands_to_recording_adapters(
     assert not any(call[0] in {"start", "stop", "status"} for call in RecordingDaemon.calls)
 
 
+def test_main_installs_the_console_colour_on_the_logger_it_sets_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The command line sets up the colour formatter of the terminal handler once, for every command."""
+    import logging
+
+    from fundamentals.logs import CONSOLE_HANDLER_NAME
+
+    from soxspipe.commonutils.cli_colour import _StyledConsoleFormatter
+
+    recipesModule = import_module("soxspipe.recipes")
+    monkeypatch.setattr(
+        recipesModule, "soxs_mbias", lambda **kwargs: type("R", (), {"produce_product": lambda self: ""})()
+    )
+    logger = CliLogger()
+    consoleHandler = logging.StreamHandler()
+    consoleHandler.set_name(CONSOLE_HANDLER_NAME)
+    logger.handlers.append(consoleHandler)
+
+    _run_cli(monkeypatch, tmp_path, ["soxspipe", "mbias", "frames"], logger=logger)
+
+    assert isinstance(consoleHandler.formatter, _StyledConsoleFormatter)
+
+
 def test_main_ignores_supplied_arguments_and_reparses_process_argv(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

@@ -97,7 +97,7 @@ def progress_bar_colour(stream: IO[str] | None = None) -> str | None:
     """
     if is_plain_output(stream if stream is not None else sys.stderr):
         return None
-    return NAME_STYLE.split()[-1]
+    return Style.parse(NAME_STYLE).color.name
 
 
 class _StyledConsoleFormatter(logging.Formatter):
@@ -124,8 +124,37 @@ def _console_handlers(log: Any) -> list[logging.Handler]:
     return [handler for handler in handlers if handler.get_name() == CONSOLE_HANDLER_NAME]
 
 
+def install_console_colour(log: Any) -> None:
+    """*let the terminal handlers of ``log`` paint the styled parts of a message*
+
+    Call it once where the command line sets up its logger. A handler that is already set up is left alone, so a
+    second call does not wrap the formatter twice. Until it is called, `log_print_styled` prints plain text.
+
+    **Key Arguments:**
+
+    - ``log`` -- the logger whose `consoleLog` handlers get the colour formatter
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.cli_colour import install_console_colour
+
+    install_console_colour(log)
+    ```
+    """
+    for handler in _console_handlers(log):
+        handler.acquire()
+        try:
+            if not isinstance(handler.formatter, _StyledConsoleFormatter):
+                handler.setFormatter(_StyledConsoleFormatter(handler.formatter or logging.Formatter(), handler))
+        finally:
+            handler.release()
+
+
 def log_print_styled(log: Any, parts: Sequence[StyledPart]) -> None:
     """*``log.print`` a line whose parts are coloured on the terminal and plain in every log file*
+
+    The colour shows only on a console handler that `install_console_colour` has set up.
 
     **Key Arguments:**
 
@@ -141,11 +170,4 @@ def log_print_styled(log: Any, parts: Sequence[StyledPart]) -> None:
     ```
     """
     plainLine = "".join(text for text, _ in parts)
-    consoleHandlers = _console_handlers(log)
-    if not consoleHandlers:
-        log.print(plainLine)
-        return
-    for handler in consoleHandlers:
-        if not isinstance(handler.formatter, _StyledConsoleFormatter):
-            handler.setFormatter(_StyledConsoleFormatter(handler.formatter or logging.Formatter(), handler))
     log.print(plainLine, extra={STYLED_PARTS_ATTRIBUTE: list(parts)})

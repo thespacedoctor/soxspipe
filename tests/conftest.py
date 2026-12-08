@@ -133,7 +133,7 @@ class RecordingLogger:
     def critical(self, message: object) -> None:
         self._record("critical", message)
 
-    def print(self, message: object) -> None:
+    def print(self, message: object, **_: object) -> None:
         self._record("print", message)
 
 
@@ -292,6 +292,30 @@ def block_network(monkeypatch: pytest.MonkeyPatch) -> None:
 def log() -> RecordingLogger:
     """Return a fresh in-memory logger."""
     return RecordingLogger()
+
+
+@pytest.fixture
+def colour_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unset NO_COLOR, so a colour test does not depend on the environment of the run."""
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+
+@pytest.fixture
+def file_logger(tmp_path: Path) -> Iterator[tuple[logging.Logger, Path]]:
+    """Return a logger with a file handler and the path of the file, with the `print` level that soxspipe adds."""
+    from fundamentals.logs import addLoggingLevel
+
+    addLoggingLevel("PRINT", logging.INFO + 5)
+    logger = logging.getLogger(f"file-logger-{tmp_path.name}")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    filePath = tmp_path / "soxspipe.log"
+    fileHandler = logging.FileHandler(filePath, encoding="utf-8")
+    fileHandler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(fileHandler)
+    yield logger, filePath
+    fileHandler.close()
+    logger.handlers.clear()
 
 
 @pytest.fixture(autouse=True)

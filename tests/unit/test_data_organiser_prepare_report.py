@@ -11,32 +11,15 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.data_organiser import data_organiser, print_incomplete_sets_report
-from tests.factories import workspace_layout
+from tests.factories import TerminalStream, workspace_layout
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("colour_allowed")]
 
 ESCAPE = "\x1b"
 YELLOW = "\x1b[33m"
 CYAN_BOLD = "\x1b[1;36m"
 RESET = "\x1b[0m"
 PREPARED_HEADER = "THE `workspace` WORKSPACE HAS BEEN PREPARED FOR DATA-REDUCTION"
-
-
-class _Stream(io.StringIO):
-    """*a text stream that says whether it is a terminal*"""
-
-    def __init__(self, isTerminal: bool) -> None:
-        super().__init__()
-        self._isTerminal = isTerminal
-
-    def isatty(self) -> bool:
-        return self._isTerminal
-
-
-@pytest.fixture(autouse=True)
-def colour_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start every test with NO_COLOR unset, whatever the environment of the run."""
-    monkeypatch.delenv("NO_COLOR", raising=False)
 
 
 def _organiser(rootDir: str, log: Any, monkeypatch: pytest.MonkeyPatch) -> data_organiser:
@@ -62,7 +45,7 @@ def test_the_report_header_names_the_workspace_folder_when_prep_is_run_on_the_cu
     monkeypatch.chdir(workspace_layout(tmp_path).root)
 
     # ACT
-    output = _report(".", log, monkeypatch, _Stream(isTerminal=False))
+    output = _report(".", log, monkeypatch, TerminalStream(isTerminal=False))
 
     # ASSERT
     assert f"\n{PREPARED_HEADER}\n\n" in output
@@ -76,7 +59,7 @@ def test_the_report_names_the_raw_folder_relative_to_the_current_folder(
     monkeypatch.chdir(tmp_path)
 
     # ACT
-    output = _report(str(layout.root), log, monkeypatch, _Stream(isTerminal=False))
+    output = _report(str(layout.root), log, monkeypatch, TerminalStream(isTerminal=False))
 
     # ASSERT
     assert "   - `workspace/raw/`: nested folders, ordered by date, containing raw-frames." in output
@@ -90,7 +73,7 @@ def test_the_report_colours_its_header_and_the_names_it_lists_on_a_terminal(
     monkeypatch.chdir(workspace_layout(tmp_path).root)
 
     # ACT
-    output = _report(".", log, monkeypatch, _Stream(isTerminal=True))
+    output = _report(".", log, monkeypatch, TerminalStream(isTerminal=True))
 
     # ASSERT
     assert f"\n{YELLOW}{PREPARED_HEADER}{RESET}\n\n" in output
@@ -109,7 +92,7 @@ def test_the_report_has_no_colour_codes_off_a_terminal_or_with_no_color(
         monkeypatch.setenv("NO_COLOR", "1")
 
     # ACT
-    output = _report(".", log, monkeypatch, _Stream(isTerminal=isTerminal))
+    output = _report(".", log, monkeypatch, TerminalStream(isTerminal=isTerminal))
 
     # ASSERT
     assert PREPARED_HEADER in output
@@ -122,7 +105,7 @@ def test_the_opening_header_names_the_workspace_folder_and_is_followed_by_a_blan
     # ARRANGE
     monkeypatch.chdir(workspace_layout(tmp_path).root)
     organiser = _organiser(".", log, monkeypatch)
-    stream = _Stream(isTerminal=False)
+    stream = TerminalStream(isTerminal=False)
     monkeypatch.setattr("sys.stdout", stream)
 
     # ACT
@@ -138,7 +121,7 @@ def test_the_opening_header_is_coloured_on_a_terminal(
     # ARRANGE
     monkeypatch.chdir(workspace_layout(tmp_path).root)
     organiser = _organiser(".", log, monkeypatch)
-    stream = _Stream(isTerminal=True)
+    stream = TerminalStream(isTerminal=True)
     monkeypatch.setattr("sys.stdout", stream)
 
     # ACT
@@ -153,7 +136,7 @@ def test_the_cannot_be_reduced_headers_are_coloured_only_on_a_terminal(
     monkeypatch: pytest.MonkeyPatch, isTerminal: bool, painted: bool
 ) -> None:
     # ARRANGE
-    stream = _Stream(isTerminal=isTerminal)
+    stream = TerminalStream(isTerminal=isTerminal)
     monkeypatch.setattr("sys.stdout", stream)
     sets = pd.DataFrame({"sof": ["A.sof"]})
 
