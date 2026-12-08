@@ -69,8 +69,8 @@ def _arm_templates(arm: str) -> list[_Template]:
 def _science_templates(arm: str) -> list[_Template]:
     """Return the standard-star, sky and object templates of one arm, one for each observing mode.
 
-    The offset mode comes in its `OFFSET` and `GENOFFSET` techniques, and the objects in the `OBJECT` and
-    `OBJECT,ASYNC` types.
+    The offset mode comes in its `OFFSET` technique and, to show that the X-Shooter map does not group them, in the
+    SOXS `GENOFFSET` technique. The objects come in the `OBJECT` and `OBJECT,ASYNC` types.
     """
     slit = _SLIT_ARMS[arm]
     return [
@@ -155,9 +155,10 @@ def xshooter_night_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
 
     Each arm has a bias (a dark on the NIR), a format check, an order definition, flats, a multi-pinhole arc, and a
     flux standard, a telluric standard, a sky frame and an object in each of the stare, nodding and offset modes
-    (the offset mode also with the `GENOFFSET` technique, and the object also as `OBJECT,ASYNC`). The UVB has the
-    D2 and QTH lamp flats and order definitions. The NIR lamp frames have their lamp-off partners. ``rawInstrument``
-    is the `INSTRUME` card: `XSHOOTER`, or `SHOOT` for the 2009 commissioning frames.
+    (the offset mode also with the SOXS `GENOFFSET` technique, which X-Shooter does not group, and the object also as
+    `OBJECT,ASYNC`). The UVB has the D2 and QTH lamp flats and order definitions. The NIR lamp frames have their
+    lamp-off partners. ``rawInstrument`` is the `INSTRUME` card: `XSHOOTER`, or `SHOOT` for the 2009 commissioning
+    frames.
     """
     templates = [
         template for arm in ("UVB", "VIS", "NIR") for template in _arm_templates(arm) + _science_templates(arm)
@@ -168,10 +169,11 @@ def xshooter_night_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
 def xshooter_legacy_type_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
     """Return VIS frames of the frame types the 2019-2021 archive lacks but the v0.14.1 grouping knew.
 
-    These are the `FLAT,LAMP`, `DOME,FLAT` and `WAVE,LAMP` types, a single-pinhole `LAMP,WAVE` arc, and a flux
-    standard whose type is `STD` alone, in each of the stare, nodding and offset modes. The flats and arcs have
-    lamp-off `IMAGE` partners. A real VIS template has none (only the NIR does), but the VIS frames show where the
-    `IMAGE` rows of each type are routed, because `prep` hides only the NIR ones from the groups.
+    These are the `FLAT,LAMP` and `WAVE,LAMP` types, the `DOME,FLAT` type (which the X-Shooter map does not group),
+    a single-pinhole `LAMP,WAVE` arc, and a flux standard whose type is `STD` alone, in each of the stare, nodding
+    and offset modes. The flats and arcs have lamp-off `IMAGE` partners. A real VIS template has none (only the NIR
+    does), but the VIS frames show where the `IMAGE` rows of each type are routed, because `prep` hides only the NIR
+    ones from the groups.
     """
     slit = _SLIT_ARMS["VIS"]
     templates = [

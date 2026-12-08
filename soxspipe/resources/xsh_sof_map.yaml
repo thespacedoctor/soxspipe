@@ -110,7 +110,8 @@ order_centre_trace:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,PINHOLE
         eso pro catg: ORDER_TAB
-# `lamp,flat`, `lamp,dflat`, `lamp,qflat` AND THE DOME FLATS (`flat,dome` IN v0.14.1). THE UVB HAS ONE FOR EACH OF ITS D2 AND QTH LAMPS
+# `lamp,flat`, `lamp,dflat` AND `lamp,qflat`. THE UVB HAS ONE FOR EACH OF ITS D2 AND QTH LAMPS. NO X-SHOOTER FRAME IS A DOME
+# FLAT, SO THE `flat,dome` TYPE OF v0.14.1 HAS NO ROW (DY-2696)
 flat_frame:
   recipe: mflat
   eso dpr tech:
@@ -118,7 +119,6 @@ flat_frame:
     LAMP,FLAT:
     LAMP,DFLAT:
     LAMP,QFLAT:
-    DOME,FLAT:
   calibrations:
     UVB:
       - mbias
@@ -245,7 +245,6 @@ telluric_standard_stare:
   eso dpr tech: ["ECHELLE,SLIT,STARE"]
   eso dpr type:
     STD,TELLURIC:
-    STD,SKY:
   calibrations:
     UVB:
       - mbias
@@ -311,7 +310,6 @@ telluric_standard_nodding:
   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
   eso dpr type:
     STD,TELLURIC:
-    STD,SKY:
   calibrations:
     UVB:
       - mbias
@@ -340,7 +338,7 @@ telluric_standard_nodding:
             to: _SPECTRUM.fits
 flux_standard_offset:
   recipe: offset_std
-  eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
+  eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
   eso dpr type:
     STD,FLUX:
     STD:
@@ -373,10 +371,9 @@ flux_standard_offset:
             to: _RESP.fits
 telluric_standard_offset:
   recipe: offset_std
-  eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
+  eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
   eso dpr type:
     STD,TELLURIC:
-    STD,SKY:
   calibrations:
     UVB:
       - mbias
@@ -485,7 +482,7 @@ science_nodding:
             to: _2D.fits
 science_offset:
   recipe: offset_obj
-  eso dpr tech: ["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,GENOFFSET"]
+  eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
   eso dpr type:
     OBJECT:
     OBJECT,ASYNC:
