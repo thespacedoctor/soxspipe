@@ -3,11 +3,12 @@
 *The error and flux columns of a merged spectrum, in the SOXS layout and in the X-Shooter layout*
 
 A SOXS merged spectrum holds ``FLUX_COUNTS`` and ``ERR_COUNTS`` (the error in electrons), and, once a response was
-applied, ``FLUX`` and ``ERR``. A stare spectrum also gets ``BGFLUX``, the subtracted sky (see ``background_flux``). An
-X-Shooter merged spectrum keeps the older layout: ``FLUX_COUNTS`` and ``VARIANCE``, and ``FLUX_CALIBRATED`` and
-``ERR_CALIBRATED`` once calibrated. The layout follows the columns, so code that reads a spectrum finds the error and
-the calibrated flux whichever instrument made it. A writer decides its layout by the instrument identifier, and
-``require_error_column`` checks that the spectrum it was given agrees.
+applied, ``FLUX`` and ``ERR``. A stare spectrum also gets ``BGFLUX``, the subtracted sky (see ``background_flux``). A
+SOXS spectrum also holds ``FLUX_BOXCAR_COUNTS``, the robust boxcar extraction, and, once calibrated, ``FLUX_BOXCAR``
+(DY-1339). An X-Shooter merged spectrum keeps the older layout: ``FLUX_COUNTS`` and ``VARIANCE``, and
+``FLUX_CALIBRATED`` and ``ERR_CALIBRATED`` once calibrated. The layout follows the columns, so code that reads a
+spectrum finds the error and the calibrated flux whichever instrument made it. A writer decides its layout by the
+instrument identifier, and ``require_error_column`` checks that the spectrum it was given agrees.
 
 Author
 : David Young
@@ -24,6 +25,9 @@ from typing import Any
 WAVE_COLUMN = "WAVE"
 FLUX_COUNTS_COLUMN = "FLUX_COUNTS"
 ERR_COUNTS_COLUMN = "ERR_COUNTS"
+# THE ROBUST BOXCAR EXTRACTION, IN ELECTRONS, AND IN PHYSICAL FLUX ONCE A RESPONSE WAS APPLIED (DY-1339)
+FLUX_BOXCAR_COUNTS_COLUMN = "FLUX_BOXCAR_COUNTS"
+FLUX_BOXCAR_COLUMN = "FLUX_BOXCAR"
 VARIANCE_COLUMN = "VARIANCE"
 FLUX_COLUMN = "FLUX"
 ERR_COLUMN = "ERR"

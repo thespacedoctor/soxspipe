@@ -294,7 +294,8 @@ def test_a_standard_that_spills_over_the_slit_edge_fails_even_when_the_response_
     failure = recipe._finish_extraction(extraction, [extraction.combinedObject], False)
 
     # ASSERT
-    assert failure is True
+    assert isinstance(failure, str)
+    assert "N ORDERS SLIT EDGE" in failure
     assert any(level == "error" and "spills over the slit edge" in message for level, message in log.messages)
 
 

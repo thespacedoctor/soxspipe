@@ -35,6 +35,7 @@ from soxspipe.commonutils.log_wavelength_grid import (
 # THE NAMES OF THE DENSITY COLUMNS THE MERGE RESAMPLES
 FLUX_KEY = "flux"
 SKY_KEY = "sky"
+BOXCAR_KEY = "boxcar"
 DENSITY_KEY = "density"
 
 
