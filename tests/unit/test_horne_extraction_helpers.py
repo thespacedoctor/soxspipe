@@ -32,6 +32,7 @@ from soxspipe.commonutils.phase3 import PER_ARM_MODE
 from tests.factories import instrument_header, product_table, qc_table, soxs_merge_extractor
 from tests.factories.disp_tab import disp_tab_with_qcs
 from tests.factories.flux_calibration import calibrate_spectrum
+from tests.factories.transformer_stubs import ClipRejectMappingStub
 from tests.unit._plot_spies import probe_on_savefig
 
 horneModule = importlib.import_module("soxspipe.commonutils.horne_extraction")
@@ -91,7 +92,7 @@ def _configure_synthetic_orchestration(
     )
     captured: dict[str, object] = {}
 
-    class FakeTransformer:
+    class FakeTransformer(ClipRejectMappingStub):
         """Minimal rectification collaborator with deterministic order slices."""
 
         def __init__(self, **kwargs: object) -> None:
@@ -3922,7 +3923,7 @@ def test_single_order_extraction_logs_nothing_when_every_row_converges(log: obje
 def _synthetic_orders_transformer(orders: dict[int, bool], columns: int) -> type:
     """A rectification collaborator class that hands out one synthetic order per key of orders (value: has a spike)."""
 
-    class SyntheticOrdersTransformer:
+    class SyntheticOrdersTransformer(ClipRejectMappingStub):
         """Rectification collaborator that hands out synthetic orders."""
 
         def __init__(self, **kwargs: object) -> None:
@@ -3977,6 +3978,42 @@ def test_extract_logs_one_cap_line_for_each_order_that_has_capped_rows(
     assert len(capLines) == 2
     assert "order 7:" in capLines[0]
     assert "order 9:" in capLines[1]
+
+
+def test_extract_maps_the_clip_rejects_of_every_order_to_the_detector_and_keeps_them_off_the_extractions(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: ORDERS 7 AND 9 HOLD A SPIKE IN THE MIDDLE ROW AND COLUMN, WHICH THE RESIDUAL CLIP REJECTS (DY-2626)
+    import fundamentals
+
+    transformerModule = importlib.import_module("soxspipe.commonutils.image_transformer")
+    extractor, extraction, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
+    extractor.clippingSigma = 5.0
+    extractor.clippingIterationLimit = 1
+    extractor.recipeSettings = {"horne-extraction-profile-poly-order": 0}
+    detectorMask = np.zeros((2, 3), dtype=bool)
+    received: dict[int, np.ndarray] = {}
+    synthetic = _synthetic_orders_transformer({7: True, 8: False, 9: True}, 40)
+
+    class MappingTransformer(synthetic):
+        def detector_mask_of_cells(self, cellMasks: dict[int, np.ndarray], minimumFraction: float = 0.5) -> np.ndarray:
+            received.update(cellMasks)
+            return detectorMask
+
+    monkeypatch.setattr(transformerModule, "image_transformer", MappingTransformer)
+    monkeypatch.setattr(fundamentals, "fmultiprocess", _run_serially)
+    extractor.merge_extracted_orders = lambda orders: (extraction.iloc[:0].copy(), {})
+
+    # ACT
+    extractor.extract()
+
+    # ASSERT
+    assert extractor.clipRejectMask is detectorMask
+    assert sorted(received) == [7, 8, 9]
+    assert all(cells.shape == (5, 40) and cells.dtype == bool for cells in received.values())
+    assert received[7][2, 20]
+    assert received[9][2, 20]
 
 
 def test_extract_hands_the_minimum_profile_fraction_setting_to_every_order_extraction(
