@@ -288,3 +288,18 @@ def test_one_frame_exposure_time_refuses_a_sequence_with_no_frame(soxs_kw: Any) 
     # ACT / ASSERT
     with pytest.raises(ValueError, match="no frame"):
         one_frame_exposure_time([], soxs_kw)
+
+
+def test_an_xsh_frame_takes_its_exposure_time_from_exptime_because_xsh_has_no_sequence_card(log: Any) -> None:
+    # ARRANGE: XSH HAS NO SEQ_EXPTIME CARD, SO THE WEIGHTS COME FROM EXPTIME (300 S AT 1.2, 100 S AT 1.6)
+    xshKw = keyword_lookup(log=log, settings={"instrument": "xsh"}).get
+    headers = [
+        _header(start=1.2, end=1.2, exptime=300.0),
+        _header(start=1.6, end=1.6, exptime=100.0),
+    ]
+
+    # ACT
+    airmass = mean_airmass(headers, xshKw, log)
+
+    # ASSERT
+    assert airmass == pytest.approx(1.3)

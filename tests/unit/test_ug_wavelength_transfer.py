@@ -9,6 +9,7 @@ import yaml
 from astropy.io import fits
 
 import soxspipe
+from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.commonutils.slit_illumination_qc import CALIBRATION_ROTATOR_PARK_ANGLE_DEGREES
 from soxspipe.commonutils.ug_wavelength_transfer import (
     MIN_MATCHED_LINES,
@@ -18,6 +19,7 @@ from soxspipe.commonutils.ug_wavelength_transfer import (
     calibration_rotator_angle,
     combine_r_shift_px,
     detector_px_to_nm_shift,
+    exposure_window,
     load_r_transfer_coefficients,
     load_ug_transfer_coefficients,
     nm_shift_to_detector_px,
@@ -444,3 +446,32 @@ def test_inverse_variance_combination_floors_a_vanishing_measured_sigma() -> Non
     assert combined == pytest.approx(
         (weightMeasured * 1.0 + weightPredicted * 2.0) / (weightMeasured + weightPredicted)
     )
+
+
+def test_an_xsh_exposure_window_lasts_for_exptime_because_xsh_has_no_sequence_card(log: object) -> None:
+    # ARRANGE
+    kw = keyword_lookup(log=log, settings={"instrument": "xsh"}).get
+    header = fits.Header()
+    header["MJD-OBS"] = 59000.0
+    header["EXPTIME"] = 864.0
+
+    # ACT
+    window = exposure_window(header, kw)
+
+    # ASSERT
+    assert window == pytest.approx((59000.0, 59000.01))
+
+
+def test_a_soxs_exposure_window_lasts_for_the_sequence_time_when_the_frame_has_it(log: object) -> None:
+    # ARRANGE
+    kw = keyword_lookup(log=log, settings={"instrument": "soxs"}).get
+    header = fits.Header()
+    header["MJD-OBS"] = 59000.0
+    header["EXPTIME"] = 600.0
+    header["HIERARCH ESO DET SEQ1 EXPTIME"] = 864.0
+
+    # ACT
+    window = exposure_window(header, kw)
+
+    # ASSERT
+    assert window == pytest.approx((59000.0, 59000.01))
