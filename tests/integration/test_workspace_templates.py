@@ -96,7 +96,7 @@ def test_a_thawed_organiser_carries_the_in_memory_state_of_the_build(alpha_templ
 
     # ASSERT
     assert organiser.pinnedSofNames == PINS
-    assert organiser.instrument == "SOXS"
+    assert organiser.instrument == "soxs"
     assert organiser.freshRun is True
     assert organiser.sofDir == str(Path(organiser.sessionPath) / "sof")
     assert callable(organiser.kw)

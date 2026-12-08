@@ -37,7 +37,7 @@ def _recipe(tmp_path: Path, log: object) -> base_recipe:
     recipe.recipeName = "soxs-mbias"
     recipe.outDir = str(tmp_path / "prepared")
     recipe.workspaceRootPath = str(tmp_path)
-    recipe.inst = "XSHOOTER"
+    recipe.inst = "xsh"
     return recipe
 
 

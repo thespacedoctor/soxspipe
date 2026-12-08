@@ -42,7 +42,7 @@ def soxs_merge_extractor(
     extractor = object.__new__(horne_extraction)
     extractor.log = log
     extractor.arm = arm
-    extractor.inst = "SOXS"
+    extractor.inst = "soxs"
     extractor.kw = keyword_lookup(log=log, settings={"instrument": "soxs"}).get
     extractor.detectorParams = detector_lookup(log=log, settings={"instrument": "soxs"}).get(arm)
     extractor.skySubtractedFrame = SimpleNamespace(header=fits.Header(cards or {}))

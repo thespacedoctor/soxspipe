@@ -29,7 +29,7 @@ pytestmark = pytest.mark.integration
 
 
 def _organiser_header_keywords(log) -> tuple[object, list[str]]:
-    kw = keyword_lookup(log=log, instrument="SOXS").get
+    kw = keyword_lookup(log=log, instrument="soxs").get
     aliases = [
         "MJDOBS",
         "DATE_OBS",
@@ -71,7 +71,7 @@ def test_header_harvest_filters_incomplete_fits_and_derives_night_metadata(tmp_p
             "eso dpr type",
             "exptime",
         ],
-        instrument="SOXS",
+        instrument="soxs",
         kw=kw,
     )
 
@@ -106,7 +106,7 @@ def test_header_harvest_and_toolkit_share_the_night_boundary(tmp_path, log, obse
         pathToDirectory=str(tmp_path),
         keywords=keywords,
         filterKeys=["mjd-obs", "eso dpr catg", "eso dpr tech", "eso dpr type", "exptime"],
-        instrument="SOXS",
+        instrument="soxs",
         kw=kw,
     )
 
@@ -128,7 +128,7 @@ def test_header_harvest_keeps_each_name_when_two_entries_share_a_basename(tmp_pa
         pathToDirectory=str(tmp_path),
         keywords=keywords,
         filterKeys=["mjd-obs", "eso dpr catg", "eso dpr tech", "eso dpr type", "exptime"],
-        instrument="SOXS",
+        instrument="soxs",
         kw=kw,
     )
 
@@ -232,7 +232,7 @@ def test_instrument_selection_normalises_xshooter_and_loads_sof_map(tmp_path, lo
 
     organiser._select_instrument()
 
-    assert organiser.instrument == "XSH"
+    assert organiser.instrument == "xsh"
     assert organiser.kw("SEQ_ARM") == "ESO SEQ ARM"
     assert organiser.sofMapLookup["bias_frame"]["recipe"] == "mbias"
 

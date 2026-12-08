@@ -313,7 +313,7 @@ def _gate_extractor(
     log: object,
     tmp_path: Path,
     arc: fits.Header,
-    inst: str = "SOXS",
+    inst: str = "soxs",
     science: fits.Header | None = None,
     block: list[fits.Header] | None = None,
 ) -> object:
@@ -439,7 +439,7 @@ def test_a_dispersion_map_without_a_readable_header_is_tuned(log: object, tmp_pa
 
 def test_an_x_shooter_extraction_is_tuned_even_with_an_attached_looking_arc(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = _gate_extractor(log, tmp_path, _arc(4.0, 0.5), inst="XSHOOTER")
+    extractor = _gate_extractor(log, tmp_path, _arc(4.0, 0.5), inst="xsh")
 
     # ACT
     extractor._tune_or_skip(_spectrum(), "VIS")

@@ -25,7 +25,7 @@ from tests.factories.workspaces import frames_digest, stub_prepare_inputs, thaw_
 
 pytestmark = pytest.mark.integration
 
-INSTRUMENT = "SOXS"
+INSTRUMENT = "soxs"
 MBIAS = "20240102T030405_VIS_1X1_FAST_MBIAS_SOXS.sof"
 MFLAT = "20240102T060411_VIS_1X1_FAST_MFLAT_1_0_10_0S_SOXS.sof"
 FIRST_HALF = [1, 2, 3, 4, 5]

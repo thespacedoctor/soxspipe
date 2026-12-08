@@ -119,7 +119,7 @@ def _vis_recipe(
         **options.pop("extraRoutes", {}),
     }
     recipe = soxs_order_centres.__new__(soxs_order_centres)
-    _configure_recipe(recipe, log, tmpPath, arm="VIS", instrument="SOXS", routes=routes, **options)
+    _configure_recipe(recipe, log, tmpPath, arm="VIS", instrument="soxs", routes=routes, **options)
     return recipe
 
 
@@ -260,7 +260,7 @@ def test_the_soxs_lamp_off_frame_overrides_a_master_dark(
         log,
         tmp_path,
         arm="NIR",
-        instrument="SOXS",
+        instrument="soxs",
         routes={
             _route(PRO_CATG="MASTER_DARK_NIR"): (str(darkPath),),
             _route(DPR_TYPE="FLAT,LAMP", DPR_TECH="IMAGE"): (str(lampOffPath),),
@@ -335,7 +335,7 @@ def test_an_xshooter_reduction_routes_the_orderdef_filters(
         log,
         tmp_path,
         arm="UVB",
-        instrument="XSH",
+        instrument="xsh",
         routes={
             _route(DPR_TYPE="LAMP,ORDERDEF", DPR_TECH="IMAGE"): (str(lampOffPath),),
             _route(DPR_TYPE="LAMP,QORDERDEF", DPR_TECH="ECHELLE,PINHOLE"): (str(qthPath),),

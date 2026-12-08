@@ -13,6 +13,8 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from soxspipe.commonutils.instrument_identifier import instrument_identifier
+
 os.environ["TERM"] = "vt100"
 
 SPLINE_DEGREE = 3
@@ -566,7 +568,7 @@ def resolve_response_settings(recipeSettings: Any, arm: str, instrument: str) ->
     from soxspipe.commonutils.yaml_loader import load_packaged_yaml
 
     packageDir = Path(__file__).resolve().parent.parent
-    defaultsPath = packageDir / f"{instrument.lower()}_default_settings.yaml"
+    defaultsPath = packageDir / f"{instrument_identifier(instrument)}_default_settings.yaml"
     defaults = load_packaged_yaml(defaultsPath)["soxs-response"].get(arm.lower(), {})
 
     workspace = dict((recipeSettings or {}).get(arm.lower(), {}))

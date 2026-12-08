@@ -105,7 +105,7 @@ def test_dispersion_solution_produce_product_calibrates_maps_and_reports(
     recipe = soxs_disp_solution.__new__(soxs_disp_solution)
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
     recipe.detectorParams = {}
     recipe.inputFrames = RoutedFrameCollection(
@@ -219,7 +219,7 @@ def test_order_centres_produce_product_preserves_qc_and_records_order_table(
     recipe = soxs_order_centres.__new__(soxs_order_centres)
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
     recipe.detectorParams = {}
     recipe.inputFrames = inputFrames
@@ -337,7 +337,7 @@ def test_spatial_solution_produce_product_preserves_qc_and_records_maps(
     recipe = soxs_spatial_solution.__new__(soxs_spatial_solution)
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
     recipe.detectorParams = {}
     recipe.inputFrames = inputFrames

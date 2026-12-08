@@ -55,7 +55,7 @@ def _writer(tmp_path: Path, log: object, *, recipeName: str, binx: int = 1, biny
     detector.settings = settings
     detector.kw = keyword_lookup(log=log, settings=settings).get
     detector.arm = "VIS"
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.recipeName = recipeName
     detector.sofName = "synthetic_sof"
     detector.lampTag = False

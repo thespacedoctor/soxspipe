@@ -37,7 +37,7 @@ from tests.integration.test_data_organiser_interrupted_calibration import (
 
 pytestmark = pytest.mark.integration
 
-INSTRUMENT = "SOXS"
+INSTRUMENT = "soxs"
 # SQLITE_CORRUPT: THE ERROR A DATABASE THAT FAILS ITS INTEGRITY CHECK RAISES, SO THE SELF-HEAL KEEPS A RAW COPY
 SQLITE_CORRUPT = 11
 

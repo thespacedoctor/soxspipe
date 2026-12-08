@@ -150,7 +150,7 @@ def test_soxs_vis_trace_sampling_never_writes_into_the_strided_probe_slices(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # ARRANGE: THE VIS SAMPLER PROBES EVERY 10TH ROW OF EACH ORDER PAIR BEFORE THE FULL FIT
-    detector = _trace_sampler(log, monkeypatch, inst="SOXS", orders=[1.0, 2.0, 3.0, 4.0])
+    detector = _trace_sampler(log, monkeypatch, inst="soxs", orders=[1.0, 2.0, 3.0, 4.0])
 
     # ACT
     with pd.option_context("mode.chained_assignment", "raise"):
@@ -170,7 +170,7 @@ def test_trace_sampling_never_writes_into_the_strided_probe_slices_outside_soxs_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # ARRANGE
-    detector = _trace_sampler(log, monkeypatch, inst="XSH", orders=[10.0, 11.0])
+    detector = _trace_sampler(log, monkeypatch, inst="xsh", orders=[10.0, 11.0])
 
     # ACT
     with pd.option_context("mode.chained_assignment", "raise"):
@@ -188,7 +188,7 @@ def test_trace_sampling_outside_soxs_vis_recovers_after_a_widened_slice_probe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # ARRANGE: THE FIRST PROBE FINDS NOTHING, SO THE SAMPLER RETRIES WITH A WIDER SLICE THAT FINDS THE TRACE
-    detector = _trace_sampler(log, monkeypatch, inst="XSH", orders=[10.0, 11.0])
+    detector = _trace_sampler(log, monkeypatch, inst="xsh", orders=[10.0, 11.0])
     calls = []
 
     def fit_slices(orderPixelTable: pd.DataFrame, **_: object) -> pd.DataFrame:
@@ -232,7 +232,7 @@ def test_trace_sampling_outside_soxs_vis_makes_one_strided_probe_then_one_full_f
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # ARRANGE
-    detector = _trace_sampler(log, monkeypatch, inst="XSH", orders=[10.0, 11.0])
+    detector = _trace_sampler(log, monkeypatch, inst="xsh", orders=[10.0, 11.0])
     calls = []
 
     def fit_slices(orderPixelTable: pd.DataFrame, **_: object) -> pd.DataFrame:
@@ -248,7 +248,7 @@ def test_trace_sampling_outside_soxs_vis_makes_one_strided_probe_then_one_full_f
     assert calls == [12, 120]
 
 
-@pytest.mark.parametrize("inst", ["XSH", "SOXS"])
+@pytest.mark.parametrize("inst", ["xsh", "soxs"])
 def test_trace_sampling_outside_soxs_vis_retries_every_row_when_both_strided_probes_find_no_shift(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
@@ -279,7 +279,7 @@ def test_trace_sampling_outside_soxs_vis_raises_flux_too_low_only_after_trying_e
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # ARRANGE: NO SAMPLING DENSITY FINDS THE TRACE
-    detector = _trace_sampler(log, monkeypatch, inst="XSH", orders=[10.0, 11.0])
+    detector = _trace_sampler(log, monkeypatch, inst="xsh", orders=[10.0, 11.0])
     calls = []
 
     def fit_slices(orderPixelTable: pd.DataFrame, **_: object) -> pd.DataFrame:
@@ -302,7 +302,7 @@ def test_trace_sampling_outside_soxs_vis_fits_the_full_table_with_the_retry_trac
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # ARRANGE: THE FIRST PROBE FINDS ONLY 4 POINTS PER ORDER (WIDTH ~3), SO ITS SHIFT IS NAN; THE RETRY FINDS WIDTH ~1.5
-    detector = _trace_sampler(log, monkeypatch, inst="XSH", orders=[10.0, 11.0])
+    detector = _trace_sampler(log, monkeypatch, inst="xsh", orders=[10.0, 11.0])
     calls = []
     widths = []
 
