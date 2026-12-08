@@ -154,7 +154,8 @@ def install_console_colour(log: Any) -> None:
 def log_print_styled(log: Any, parts: Sequence[StyledPart]) -> None:
     """*``log.print`` a line whose parts are coloured on the terminal and plain in every log file*
 
-    The colour shows only on a console handler that `install_console_colour` has set up.
+    The colour shows only on a console handler that `install_console_colour` has set up. Without one, the line goes
+    to `log.print` as plain text with no `extra` argument.
 
     **Key Arguments:**
 
@@ -170,4 +171,8 @@ def log_print_styled(log: Any, parts: Sequence[StyledPart]) -> None:
     ```
     """
     plainLine = "".join(text for text, _ in parts)
+    # SEND `extra` ONLY WHEN A COLOUR HANDLER WILL READ IT; SOME LOG OBJECTS (E.G. TEST DOUBLES) TAKE ONLY THE MESSAGE
+    if not any(isinstance(handler.formatter, _StyledConsoleFormatter) for handler in _console_handlers(log)):
+        log.print(plainLine)
+        return
     log.print(plainLine, extra={STYLED_PARTS_ATTRIBUTE: list(parts)})

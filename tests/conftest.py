@@ -133,7 +133,7 @@ class RecordingLogger:
     def critical(self, message: object) -> None:
         self._record("critical", message)
 
-    def print(self, message: object, **_: object) -> None:
+    def print(self, message: object) -> None:
         self._record("print", message)
 
 

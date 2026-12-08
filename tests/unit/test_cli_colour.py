@@ -192,3 +192,18 @@ def test_a_styled_log_print_sends_the_plain_line_to_a_logger_with_no_console_han
 
     # ASSERT
     assert log.messages == [("print", PLAIN_LINE)]
+
+
+def test_a_styled_log_print_sends_the_plain_line_to_a_log_whose_print_takes_only_the_message() -> None:
+    # ARRANGE
+    printed = []
+
+    class _MessageOnlyLog:
+        def print(self, message: object) -> None:
+            printed.append(message)
+
+    # ACT
+    cli_colour.log_print_styled(_MessageOnlyLog(), PARTS)
+
+    # ASSERT
+    assert printed == [PLAIN_LINE]
