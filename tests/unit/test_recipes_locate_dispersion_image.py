@@ -47,12 +47,13 @@ def _stare_lookup(recipe: Any) -> str:
 
 
 def _nod_lookup(recipe: Any) -> str:
-    """Run the nod (or offset) lookup and return the dispersion map image path it stored on the recipe."""
+    """Run the nod lookup and return the dispersion map image path it stored on the recipe."""
     recipe._read_nod_calibration_inputs(recipe.kw, "VIS")
     return recipe.twoDMap
 
 
 def _offset_lookup(recipe: Any) -> str:
+    """Run the offset lookup and return the dispersion map image path it stored on the recipe."""
     recipe._read_calibration_inputs(recipe.kw, "VIS")
     return recipe.twoDMap
 

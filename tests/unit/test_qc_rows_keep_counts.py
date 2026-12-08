@@ -16,6 +16,7 @@ import pytest
 
 import soxspipe.commonutils as commonutils
 from soxspipe.commonutils import toolkit
+from soxspipe.commonutils.response_function import QC_COLUMNS
 from soxspipe.commonutils.response_qc import response_qc_rows
 from soxspipe.commonutils.toolkit import append_qc
 
@@ -155,7 +156,6 @@ def test_response_qc_rows_keeps_a_count_an_integer(monkeypatch: pytest.MonkeyPat
 @pytest.mark.parametrize("columns", [None, "schema"])
 def test_response_qc_rows_into_an_empty_table_keeps_its_columns_and_row_dtypes(columns: str | None) -> None:
     # ARRANGE
-    from soxspipe.commonutils.response_function import QC_COLUMNS
 
     emptyTable = pd.DataFrame(columns=QC_COLUMNS) if columns else pd.DataFrame()
     measures = {"clipFrac": 0.04, "maxGap": 152.0, "selfCal": []}
