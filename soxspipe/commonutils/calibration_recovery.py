@@ -229,6 +229,10 @@ def _validate_stale_path(
 ) -> Path:
     """*validate ``path`` against each allowed root in turn and return it resolved by the first that accepts it*
 
+    A root accepts a path only when the path is written below the resolved root, with no `..` and no link between
+    them, and its resolved target is below the same root. A path recorded below one root that leads into the other,
+    or out of both, is refused. Recorded paths are resolved when they are written, so a path that is not is not ours.
+
     **Raises:**
 
     - ``ValueError`` or ``OSError`` -- the error of the last root, when none accepts the path
@@ -236,6 +240,9 @@ def _validate_stale_path(
     error: Exception = ValueError("no directory may hold a stale file")
     for root in allowedRoots:
         try:
+            resolvedRoot = root.resolve()
+            if ".." in path.parts or path.parts[: len(resolvedRoot.parts)] != resolvedRoot.parts:
+                raise ValueError(f"it is not written below `{resolvedRoot}`")
             return validateOwnedPath(path, root, "stale product path")
         except (OSError, ValueError) as rootError:
             error = rootError
