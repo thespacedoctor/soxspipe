@@ -37,7 +37,9 @@ The histogram is centred on the clipped mean of the raw frame and, like the mast
 
 ### Master dark read noise (NIR)
 
-The `MASTER RON` QC of a NIR master dark is the median absolute deviation (MAD) of the differences between each pixel and its neighbour in the next column, multiplied by 1.4826 and divided by $\sqrt{2}$. The recipe leaves out a pair that holds a masked pixel. A NIR master dark has a smooth gradient of dark signal across the frame. The differences between neighbours cancel it, so the value is the pixel noise of the stacked frame. The standard deviation of the whole frame would measure the gradient as well: on a 3600 s SOXS master dark it gave 19.1 $e^{-}$, and the pixel noise is 10.5 $e^{-}$. The QC of the UVB and VIS arms stays the standard deviation of the unmasked pixels. The acceptable range of the NIR value is [0,15] $e^{-}$.
+The `MASTER RON` QC of a NIR master dark is the median absolute deviation (MAD) of the differences between each pixel and its neighbour in the next column, multiplied by 1.4826 and divided by $\sqrt{2}$. The recipe leaves out a pair that holds a masked pixel. The acceptable range is [0,15] $e^{-}$.
+
+A NIR master dark has a smooth gradient of dark signal across the frame. The differences between neighbours cancel it, so the value is the pixel noise of the stacked frame. The standard deviation of the whole frame measures the gradient as well. For the 3600 s SOXS master dark `20260112T193924_NIR_3_MDARK_3600_0S_SOXS`, built with the current recipe, it gives 19.1 $e^{-}$ against a pixel noise of 10.5 $e^{-}$. The QC of the UVB and VIS arms stays the standard deviation of the unmasked pixels.
 
 ### Read noise cross-check (NIR)
 

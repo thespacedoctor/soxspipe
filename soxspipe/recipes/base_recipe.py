@@ -1513,17 +1513,17 @@ class base_recipe:
         if arm == "NIR" and self.settings.get("instrument", SOXS_INSTRUMENT) == SOXS_INSTRUMENT:
             self._apply_ndsamples_read_noise()
             return
+        masterPath = None
         if arm in ("UVB", "VIS"):
-            masterCatg, masterLabel, masterPlural = f"MASTER_BIAS_{arm}", SOURCE_MASTER_BIAS, "master biases"
+            masterLabel = SOURCE_MASTER_BIAS
+            masterPath = self._select_master_frame(f"MASTER_BIAS_{arm}", "master biases")
         elif arm == "NIR" and self.usesMasterDarkReadNoise:
-            masterCatg, masterLabel, masterPlural = "MASTER_DARK_NIR", SOURCE_MASTER_DARK, "master darks"
-        else:
-            self._apply_xsh_nir_table_read_noise(arm)
-            return
+            masterLabel = SOURCE_MASTER_DARK
+            masterPath = self._select_master_frame("MASTER_DARK_NIR", "master darks")
 
-        masterPath = self._select_master_frame(masterCatg, masterPlural)
         if masterPath is None:
-            self._apply_xsh_nir_table_read_noise(arm)
+            if arm == "NIR":
+                self._apply_table_read_noise_without_master_dark()
             return
 
         try:
@@ -1542,18 +1542,16 @@ class base_recipe:
 
         return
 
-    def _apply_xsh_nir_table_read_noise(self, arm):
+    def _apply_table_read_noise_without_master_dark(self) -> None:
         """*set the X-Shooter NIR read noise from the sample count of the raw frames, when there is a table (DY-2692)*
 
-        An X-Shooter NIR recipe that has no master dark to measure the read noise from (a nodding recipe, or a SOF
-        that names none) takes it from the ``ESO DET NDSAMPLES`` of its own raw frames, as a SOXS NIR recipe does.
-        Detector parameters with no table, and any arm other than NIR, keep the nominal read noise.
-
-        **Key Arguments:**
-
-        - ``arm`` -- the arm of the input frames, in upper case
+        A NIR recipe that has no master dark to measure the read noise from takes it from the
+        ``ESO DET NDSAMPLES`` of its own raw frames, as a SOXS NIR recipe does. That is every X-Shooter NIR SOF that
+        names no ``MASTER_DARK_NIR``, whatever the recipe (``soxs_mdark`` itself, a dark-less ``soxs_mflat`` or
+        ``soxs_order_centres``), and a nodding recipe, which ignores the dark. Detector parameters with no table
+        keep the nominal read noise.
         """
-        if arm == "NIR" and "read-noise-by-ndsamples" in self.detectorParams:
+        if "read-noise-by-ndsamples" in self.detectorParams:
             self._apply_ndsamples_read_noise()
 
     def _extraction_read_noise(self, frame: Any = None) -> float:

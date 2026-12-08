@@ -407,9 +407,9 @@ class soxs_mdark(base_recipe):
 
         The UVB and VIS arms of both instruments use the standard deviation of the unmasked pixels. A NIR dark
         carries a smooth dark signal across the frame, which that standard deviation would measure as noise (an
-        X-Shooter NIR master dark gave 130 e- against a raw read noise of 14 e-, and a SOXS one 49 e- against a pixel
-        noise of 6.4 to 6.8 e-), so a NIR frame, of either instrument, uses the MAD sigma of the differences between
-        neighbouring pixels along a row, divided by the square root of two. The smooth signal cancels in the
+        X-Shooter NIR master dark gave 130 e- against a raw read noise of 14 e-, and a 3600 s SOXS one 19.1 e- against
+        a pixel noise of 10.5 e-), so a NIR frame, of either instrument, uses the MAD sigma of the differences
+        between neighbouring pixels along a row, divided by the square root of two. The smooth signal cancels in the
         differences, and a pair with a masked pixel is left out.
 
         **Key Arguments:**
