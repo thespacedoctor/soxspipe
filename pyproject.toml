@@ -74,6 +74,9 @@ tests = [
     "docopt==0.6.2",
     "pytest",
     "pytest-cov",
+    # tests/conftest.py SETS ITS PER-TEST TIMEOUT WHEN THE PLUGIN IS INSTALLED (DY-2645). PINNED LIKE pytest-xdist,
+    # BECAUSE THE REQUIRED CI JOB RUNS UNDER IT.
+    "pytest-timeout==2.4.0",
     # PINNED BECAUSE THE REQUIRED CI JOB RUNS UNDER IT (-n auto): A FLOATING VERSION COULD
     # CHANGE WORKER BEHAVIOUR AND FAIL A PULL REQUEST THAT CHANGED NOTHING.
     "pytest-xdist==3.8.0",

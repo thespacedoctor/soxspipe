@@ -32,10 +32,6 @@ STATIC_CALIBRATION_KEYS = [
     "flux-standards",
 ]
 
-# NAMED GAPS THAT NEED A DECISION FROM DAVE (NEITHER THE FILE NOR THE KEY CAN BE INVENTED HERE):
-# THE SOXS VIS 1x2 BAD-PIXEL MAP IS NAMED BUT NOT PACKAGED
-KNOWN_MISSING = {("soxs", "VIS", "bad-pixel map", "BP_MAP_RP_VIS_1x2.fits")}
-
 # THE COLUMNS create_new_static_line_list READS FROM THE LINE ATLAS
 LINE_ATLAS_COLUMNS = {"wave", "ion", "source", "amplitude"}
 
@@ -178,22 +174,10 @@ def _missing_static_calibrations(instrument: str) -> set[tuple[str, str, str, st
 @pytest.mark.parametrize("instrument", INSTRUMENTS)
 def test_every_static_calibration_named_in_detector_parameters_exists(instrument: str) -> None:
     # ARRANGE / ACT
-    missing = _missing_static_calibrations(instrument) - KNOWN_MISSING
+    missing = _missing_static_calibrations(instrument)
 
     # ASSERT
     assert sorted(missing) == []
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="DY-1604: soxs_detector_parameters.yaml names BP_MAP_RP_VIS_1x2.fits, which is not packaged",
-)
-def test_soxs_vis_1x2_bad_pixel_map_is_packaged() -> None:
-    # ARRANGE / ACT
-    missing = _missing_static_calibrations("soxs")
-
-    # ASSERT
-    assert not (missing & KNOWN_MISSING)
 
 
 @pytest.mark.parametrize(
