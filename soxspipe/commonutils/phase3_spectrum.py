@@ -25,6 +25,8 @@ from soxspipe.commonutils.spectrum_columns import (
     ERR_COLUMN,
     ERR_COUNTS_COLUMN,
     EXPOSURE_COLUMN,
+    FLUX_BOXCAR_COLUMN,
+    FLUX_BOXCAR_COUNTS_COLUMN,
     FLUX_COLUMN,
     FLUX_COUNTS_COLUMN,
     WAVE_COLUMN,
@@ -50,6 +52,9 @@ SPECTRUM_DTYPES = {WAVE_COLUMN: "float64", QUAL_COLUMN: "int32"}
 SINGLE_PRECISION = "float32"
 # THE COLUMNS THAT HOLD THE MAIN FLUX AND ITS ERROR. A BIN WHERE ONE OF THEM IS NOT FINITE HAS NO DATA
 MAIN_VALUE_COLUMNS = (FLUX_COLUMN, ERR_COLUMN, FLUX_COUNTS_COLUMN, ERR_COUNTS_COLUMN)
+# THE COLUMNS THAT HOLD A FLUX THAT DEPENDS ON THE MAIN ONE BUT DOES NOT SET IT. A NON-FINITE VALUE IN ONE OF THEM IS 0
+# AND RAISES NO FLAG, BECAUSE QUAL DESCRIBES THE MAIN FLUX
+SIDE_VALUE_COLUMNS = (BACKGROUND_COLUMN, FLUX_BOXCAR_COLUMN)
 
 
 class Phase3SpectrumError(ValueError):
@@ -102,7 +107,8 @@ def _column_descriptors(isCalibrated: bool) -> dict[str, tuple[str, str, str, st
     """*the ``(unit, TUCD, TUTYP, TCOMM)`` of each column of the table, by name*
 
     The main flux and error carry ``meta.main``. ``BGFLUX`` has the unit and the UCD of ``FLUX`` without it (Req-7 of
-    the standard). ``EXPOSURE`` has an empty UType (Req-10).
+    the standard). ``FLUX_BOXCAR`` has the unit of ``FLUX`` and its UCD without ``src.net`` and ``meta.main``.
+    ``EXPOSURE`` has an empty UType (Req-10).
     """
     quantity = CALIBRATED_QUANTITY if isCalibrated else UNCALIBRATED_QUANTITY
     fluxUnit = CALIBRATED_FLUX_UNIT if isCalibrated else COUNTS_UNIT
@@ -135,6 +141,8 @@ def _column_descriptors(isCalibrated: bool) -> dict[str, tuple[str, str, str, st
             "1-sigma error of FLUX_COUNTS",
         ),
         EXPOSURE_COLUMN: (EXPOSURE_UNIT, "time.duration;obs.exposure", "", "Exposure time behind each bin"),
+        # NO meta.main (IT STAYS ON FLUX), NO src.net AND AN EMPTY UTYPE, AS NO UTYPE OF THE STANDARD FITS (DY-1339)
+        FLUX_BOXCAR_COLUMN: (fluxUnit, quantity, "", "robust boxcar extraction"),
     }
 
 
@@ -180,6 +188,9 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
             raise Phase3SpectrumError(str(error)) from error
         if background is not None:
             columns[BACKGROUND_COLUMN] = background
+    boxcarName = FLUX_BOXCAR_COLUMN if isCalibrated else FLUX_BOXCAR_COUNTS_COLUMN
+    if boxcarName in spectrum.columns:
+        columns[FLUX_BOXCAR_COLUMN] = values(boxcarName)
     if isCalibrated:
         columns[FLUX_COUNTS_COLUMN] = values(FLUX_COUNTS_COLUMN)
         columns[ERR_COUNTS_COLUMN] = values(ERR_COUNTS_COLUMN)
@@ -194,7 +205,8 @@ def _clean_columns(columns: dict[str, Any], isNoData: Any) -> dict[str, Any]:
     A bin is usable when its flux, error and counts are finite and ``isNoData`` (from ``QUAL``) is false. The arrays
     start at the first usable bin and end at the last: a response covers a range, and ``FLUX`` is NaN outside it. Every
     other bin is kept and gets all its values set to 0 and ``QUAL_NO_DATA`` added, so the table holds no NaN and no
-    infinity. A non-finite ``BGFLUX`` alone is set to 0, with no flag, because ``QUAL`` describes the main flux.
+    infinity. A non-finite ``BGFLUX`` or ``FLUX_BOXCAR`` alone is set to 0, with no flag, because ``QUAL`` describes the
+    main flux.
     """
     import numpy as np
 
@@ -208,7 +220,7 @@ def _clean_columns(columns: dict[str, Any], isNoData: Any) -> dict[str, Any]:
     kept = slice(usable[0], usable[-1] + 1)
     isBad = ~isUsable[kept]
     cleaned = {name: values[kept].copy() for name, values in columns.items()}
-    for name in (*MAIN_VALUE_COLUMNS, BACKGROUND_COLUMN):
+    for name in (*MAIN_VALUE_COLUMNS, *SIDE_VALUE_COLUMNS):
         if name in cleaned:
             cleaned[name][isBad | ~np.isfinite(cleaned[name])] = 0.0
     cleaned[QUAL_COLUMN][isBad] |= QUAL_NO_DATA
@@ -309,18 +321,21 @@ def _range_cards(table: Table) -> list[tuple[str, Any, str]]:
 def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None) -> phase3_spectrum:
     """*project a merged spectrum onto the one-row ``SPECTRUM v2.0`` table that ESO expects*
 
-    The columns are ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (a stare spectrum only), ``FLUX_COUNTS``,
-    ``ERR_COUNTS`` and ``EXPOSURE`` (a joined spectrum only), each with its unit, UCD and UType (DY-2293). The arrays
+    The columns are ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (a stare spectrum only), ``FLUX_BOXCAR`` (when the
+    spectrum has the robust boxcar extraction, DY-1339), ``FLUX_COUNTS``, ``ERR_COUNTS`` and ``EXPOSURE`` (a joined
+    spectrum only), each with its unit, UCD and UType (DY-2293). The arrays
     are trimmed to the range the response covers, the leading and trailing bins that have no usable value, and hold
     no NaN or infinity: a bin with a non-finite value gets 0 and ``QUAL_NO_DATA``. A spectrum in counts has the counts
-    copied into ``FLUX`` and ``ERR`` and no count columns. ``WAVE`` is in air and keeps full precision, and the other
-    columns are written in single precision, with no rounding. The spectrum is not changed.
+    copied into ``FLUX`` and ``ERR`` (and ``FLUX_BOXCAR_COUNTS`` into ``FLUX_BOXCAR``) and no count columns. ``WAVE``
+    is in air and keeps full precision, and the other columns are written in single precision, with no rounding. The
+    spectrum is not changed.
 
     **Key Arguments:**
 
     - ``spectrum`` -- the merged spectrum (data frame or table) of a SOXS arm, or the ``table`` of a joined spectrum.
       It needs ``WAVE``, ``FLUX_COUNTS`` and ``ERR_COUNTS``, and, when calibrated, ``FLUX`` and ``ERR``. It may have
-      ``QUAL``, ``BGFLUX``, ``SKY_COUNTS`` and ``EXPOSURE``. Any other column, ``SNR`` included, is left out
+      ``QUAL``, ``BGFLUX``, ``FLUX_BOXCAR`` (``FLUX_BOXCAR_COUNTS`` when in counts), ``SKY_COUNTS`` and ``EXPOSURE``.
+      Any other column, ``SNR`` included, is left out
     - ``isCalibrated`` -- *True* when a response was applied, *False* for a spectrum in counts
     - ``qc`` -- the QC table that holds the ``EXTRACT APERTURE WIDTH`` row. It gives a spectrum in counts its
       ``BGFLUX``. Default *None*

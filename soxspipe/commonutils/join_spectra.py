@@ -33,6 +33,7 @@ from soxspipe.commonutils.spectrum_columns import (
     ERR_COLUMN,
     ERR_COUNTS_COLUMN,
     EXPOSURE_COLUMN,
+    FLUX_BOXCAR_COLUMN,
     FLUX_COLUMN,
     FLUX_COUNTS_COLUMN,
     WAVE_COLUMN,
@@ -82,7 +83,8 @@ class arm_spectrum:
     **Key Arguments:**
 
     - ``spectrum`` -- the flux-calibrated merged spectrum (data frame or table) with the columns ``WAVE``, ``FLUX``,
-      ``ERR``, ``QUAL``, ``FLUX_COUNTS`` and ``ERR_COUNTS``, and ``BGFLUX`` for a stare spectrum
+      ``ERR``, ``QUAL``, ``FLUX_COUNTS`` and ``ERR_COUNTS``, and ``BGFLUX`` for a stare spectrum and ``FLUX_BOXCAR`` for
+      a spectrum from the robust boxcar extraction (DY-1339)
     - ``arm`` -- the name of the arm, ``VIS`` or ``NIR``. Any other name raises a ``JoinError``
     - ``stepKms`` -- the step of the log-wavelength grid of the arm (km/s)
     - ``exposureS`` -- the on-target exposure time behind the arm's spectrum (s): the ``EXPTIME`` of the arm
@@ -259,10 +261,11 @@ class joined_spectrum:
 
     **Key Arguments:**
 
-    - ``table`` -- a data frame of plain float columns, ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (when both
-      arms have it), ``FLUX_COUNTS``, ``ERR_COUNTS`` and ``EXPOSURE``. The UV-VIS bins come first
-    - ``scale`` -- the ``nir_scale`` that the NIR ``FLUX``, ``ERR`` and ``BGFLUX`` were multiplied by. Record
-      ``scale.value`` and ``scale.error`` as ``QC NIR SCALE`` and ``QC NIR SCALE ERR``
+    - ``table`` -- a data frame of plain float columns, ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` and
+      ``FLUX_BOXCAR`` (when both arms have each), ``FLUX_COUNTS``, ``ERR_COUNTS`` and ``EXPOSURE``. The UV-VIS bins come
+      first
+    - ``scale`` -- the ``nir_scale`` that the NIR ``FLUX``, ``ERR``, ``BGFLUX`` and ``FLUX_BOXCAR`` were multiplied by.
+      Record ``scale.value`` and ``scale.error`` as ``QC NIR SCALE`` and ``QC NIR SCALE ERR``
     - ``cutWavelengthNm`` -- the wavelength of the cut after it was snapped to a NIR bin edge (nm)
     - ``warnings`` -- the warnings the recipe logs, as text. It holds one when the scale is outside the acceptable range
     """
@@ -356,9 +359,11 @@ def _joined_columns(
     import numpy as np
 
     hasBackground = BACKGROUND_COLUMN in vis.spectrum.columns and BACKGROUND_COLUMN in nir.spectrum.columns
-    scaled = {FLUX_COLUMN, ERR_COLUMN, BACKGROUND_COLUMN}
+    hasBoxcar = FLUX_BOXCAR_COLUMN in vis.spectrum.columns and FLUX_BOXCAR_COLUMN in nir.spectrum.columns
+    scaled = {FLUX_COLUMN, ERR_COLUMN, BACKGROUND_COLUMN, FLUX_BOXCAR_COLUMN}
     names = [WAVE_COLUMN, FLUX_COLUMN, ERR_COLUMN, QUAL_COLUMN]
     names += [BACKGROUND_COLUMN] if hasBackground else []
+    names += [FLUX_BOXCAR_COLUMN] if hasBoxcar else []
     names += [FLUX_COUNTS_COLUMN, ERR_COUNTS_COLUMN]
     columns = {}
     for name in names:
@@ -395,11 +400,12 @@ def _scale_warnings(scale: nir_scale, settings: join_settings) -> tuple[str, ...
 def join_spectra(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join_settings) -> joined_spectrum:
     """*join the UV-VIS and the NIR merged spectrum into one spectrum*
 
-    The NIR ``FLUX``, ``ERR`` and ``BGFLUX`` are multiplied by the scale factor (``measure_nir_scale``), which is not
-    put into the counts. The cut is at ``joinWavelengthNm`` snapped to the nearest NIR bin edge. The UV-VIS bins that
-    end at or below it and the NIR bins that start at or above it make the spectrum, each on its own grid. A bin with
-    no data (``QUAL`` bit 1) keeps flux 0 and error 0 through the scale. ``EXPOSURE`` is the exposure time of the arm
-    that a bin comes from. The inputs are not changed.
+    The NIR ``FLUX``, ``ERR``, ``BGFLUX`` and ``FLUX_BOXCAR`` are multiplied by the scale factor
+    (``measure_nir_scale``), which is not put into the counts. The scale is measured from ``FLUX`` alone, so the boxcar
+    flux has no effect on it. The cut is at ``joinWavelengthNm`` snapped to the nearest NIR bin edge. The UV-VIS bins
+    that end at or below it and the NIR bins that start at or above it make the spectrum, each on its own grid. A bin
+    with no data (``QUAL`` bit 1) keeps flux 0 and error 0 through the scale. ``EXPOSURE`` is the exposure time of the
+    arm that a bin comes from. The inputs are not changed.
 
     **Key Arguments:**
 

@@ -20,6 +20,8 @@ from soxspipe.commonutils.qual_bits import QUAL_COLUMN, no_data_mask
 from soxspipe.commonutils.spectrum_columns import (
     BACKGROUND_COLUMN,
     ERR_COLUMN,
+    FLUX_BOXCAR_COLUMN,
+    FLUX_BOXCAR_COUNTS_COLUMN,
     FLUX_COLUMN,
     XSH_ERR_COLUMN,
     XSH_FLUX_COLUMN,
@@ -94,15 +96,17 @@ def _flux_calibrated_columns(
     isSoxs: bool,
     errorName: str,
     backgroundCalibrated: Any = None,
+    boxcarCalibrated: Any = None,
 ) -> dict[str, Any]:
     """Return the columns of the flux-calibrated table, in order.
 
-    A SOXS spectrum gives ``FLUX`` and ``ERR``, then ``BGFLUX`` when ``backgroundCalibrated`` is given, then the counts
-    and their error (``FLUX_COUNTS`` and ``ERR_COUNTS``), the sky and the SNR of the extracted spectrum unchanged, so
-    the sky stays in electrons per pixel. An X-Shooter spectrum, which has ``VARIANCE`` in place of ``ERR_COUNTS``,
-    keeps its older ``FLUX_CALIBRATED`` and ``ERR_CALIBRATED`` names and its ``VARIANCE``, and has no ``BGFLUX``. The
-    instrument sets the names. ``SKY_COUNTS`` is carried only when the spectrum has it: the nod and offset recipes
-    extract no sky model.
+    A SOXS spectrum gives ``FLUX`` and ``ERR``, then ``BGFLUX`` when ``backgroundCalibrated`` is given, then
+    ``FLUX_BOXCAR`` when ``boxcarCalibrated`` is given (DY-1339), then the counts and their error (``FLUX_COUNTS`` and
+    ``ERR_COUNTS``), the boxcar counts (``FLUX_BOXCAR_COUNTS``) when the spectrum has them, the sky and the SNR of the
+    extracted spectrum unchanged, so the sky stays in electrons per pixel. An X-Shooter spectrum, which has
+    ``VARIANCE`` in place of ``ERR_COUNTS``, keeps its older ``FLUX_CALIBRATED`` and ``ERR_CALIBRATED`` names and its
+    ``VARIANCE``, and has no ``BGFLUX``. The instrument sets the names. ``SKY_COUNTS`` is carried only when the
+    spectrum has it: the nod and offset recipes extract no sky model.
     """
     import numpy as np
 
@@ -113,8 +117,12 @@ def _flux_calibrated_columns(
     }
     if backgroundCalibrated is not None:
         columns[BACKGROUND_COLUMN] = np.asarray(backgroundCalibrated, dtype=float)
+    if boxcarCalibrated is not None:
+        columns[FLUX_BOXCAR_COLUMN] = np.asarray(boxcarCalibrated, dtype=float)
     columns["FLUX_COUNTS"] = _column_values(spectrum, "FLUX_COUNTS")
     columns[errorName] = _column_values(spectrum, errorName)
+    if FLUX_BOXCAR_COUNTS_COLUMN in spectrum.columns:
+        columns[FLUX_BOXCAR_COUNTS_COLUMN] = _column_values(spectrum, FLUX_BOXCAR_COUNTS_COLUMN)
     for name in OPTIONAL_SPECTRUM_COLUMNS:
         if name in spectrum.columns:
             columns[name] = _column_values(spectrum, name)
@@ -122,6 +130,16 @@ def _flux_calibrated_columns(
     if QUAL_COLUMN in spectrum.columns:
         columns[QUAL_COLUMN] = np.asarray(spectrum[QUAL_COLUMN], dtype=np.int32)
     return columns
+
+
+def _calibrated_boxcar(spectrum: Any, binning: int, calibrateCounts: Any) -> Any:
+    """Return the robust boxcar counts of the spectrum through the factors of the flux, or None without the column.
+
+    A spectrum from before DY-1339, and an X-Shooter spectrum, has no ``FLUX_BOXCAR_COUNTS`` column.
+    """
+    if FLUX_BOXCAR_COUNTS_COLUMN not in spectrum.columns:
+        return None
+    return calibrateCounts(_column_values(spectrum, FLUX_BOXCAR_COUNTS_COLUMN, float) / binning)
 
 
 def _response_factors_from_table(wavelengths: Any, tableWave: Any, tableResponse: Any) -> Any:
@@ -429,6 +447,8 @@ class flux_calibration:
         # ONLY A SOXS STARE SPECTRUM, WHICH CARRIES A SKY MODEL, HAS IT
         backgroundCounts = background_counts(self.extractedSpectrum, self.qc) if isSoxs else None
         backgroundCalibrated = None if backgroundCounts is None else calibrate_counts(backgroundCounts / binning)
+        # THE ROBUST BOXCAR SUM GOES THROUGH THE SAME FACTORS AS THE FLUX (DY-1339)
+        boxcarCalibrated = _calibrated_boxcar(self.extractedSpectrum, binning, calibrate_counts)
 
         # THIS STEP HAS NO 1/SIGMA^2 WEIGHTING: IT MULTIPLIES BIN BY BIN, SO A BIN WITH NO DATA IS KEPT AT 0 RATHER THAN
         # LEFT OUT OF A SUM. IT STAYS 0 WHATEVER THE FACTORS ARE, SO NO NAN FROM THEM REACHES THE PRODUCT
@@ -437,10 +457,18 @@ class flux_calibration:
         errorCalibrated = np.where(isNoData, 0.0, errorCalibrated)
         if backgroundCalibrated is not None:
             backgroundCalibrated = np.where(isNoData, 0.0, backgroundCalibrated)
+        if boxcarCalibrated is not None:
+            boxcarCalibrated = np.where(isNoData, 0.0, boxcarCalibrated)
 
         fluxCalSpectrum = pd.DataFrame(
             _flux_calibrated_columns(
-                self.extractedSpectrum, flux_calibration, errorCalibrated, isSoxs, errorName, backgroundCalibrated
+                self.extractedSpectrum,
+                flux_calibration,
+                errorCalibrated,
+                isSoxs,
+                errorName,
+                backgroundCalibrated,
+                boxcarCalibrated,
             )
         )
 

@@ -3,11 +3,11 @@
 *the checks of the spectrum columns that the SOXS layout adds to the standard, and of the keywords that describe them*
 
 The standard fixes ``WAVE``, ``FLUX`` and ``ERR`` and leaves the other columns to the data provider. A SOXS spectrum has
-the layout that DY-2293 settled: ``QUAL``, ``BGFLUX`` (stare), ``FLUX_COUNTS``, ``ERR_COUNTS`` and ``EXPOSURE``
-(joined), each with a unit, a UCD, a UType and a format, and a flux in physical units or, with ``FLUXCAL`` set to
-``UNCALIBRATED``, in counts. The expected values below are written out here and not read from the writer, so a wrong
-writer cannot pass its own check. The enum values of the standard that the package already names, such as
-``FLUXCAL_ABSOLUTE`` and ``FLUXCAL_UNCALIBRATED``, are the exception: they are imported. The checks of the range
+the layout that DY-2293 settled: ``QUAL``, ``BGFLUX`` (stare), ``FLUX_BOXCAR``, ``FLUX_COUNTS``, ``ERR_COUNTS`` and
+``EXPOSURE`` (joined), each with a unit, a UCD, a UType and a format, and a flux in physical units or, with
+``FLUXCAL`` set to ``UNCALIBRATED``, in counts. The expected values below are written out here and not read from the
+writer, so a wrong writer cannot pass its own check. The enum values of the standard that the package already names,
+such as ``FLUXCAL_ABSOLUTE`` and ``FLUXCAL_UNCALIBRATED``, are the exception: they are imported. The checks of the range
 keywords compare each with the table it describes.
 
 Author
@@ -52,6 +52,13 @@ MAIN_FLUX_TOKENS = {
 }
 ERROR_TOKEN = "stat.error"  # noqa: S105
 
+# THE UCD OF THE ROBUST BOXCAR FLUX IS THE MAIN FLUX'S WITHOUT src.net AND meta.main, WHICH STAYS ON FLUX (DY-1339)
+BOXCAR_TOKENS = {
+    FLUXCAL_ABSOLUTE: ("phot.flux.density", "em.wl"),
+    FLUXCAL_UNCALIBRATED: ("phot.count",),
+}
+BOXCAR_RULE = "DY-1339"
+
 # THE (UNIT, UCD, UTYPE) OF THE COLUMNS THAT DO NOT DEPEND ON FLUXCAL. None LEAVES A VALUE TO ANOTHER CHECK
 FIXED_DESCRIPTORS = {
     "QUAL": ("", "meta.code.qual", "spec:Data.FluxAxis.Accuracy.QualityStatus"),
@@ -69,13 +76,14 @@ COLUMN_FORMATS = {
     "ERR": "E",
     "QUAL": "J",
     "BGFLUX": "E",
+    "FLUX_BOXCAR": "E",
     "FLUX_COUNTS": "E",
     "ERR_COUNTS": "E",
     "EXPOSURE": "E",
 }
 
 # THE COLUMNS THAT HOLD A VALUE OF THE MAIN FLUX, WHICH A BIN WITH NO DATA SETS TO 0
-ZEROED_AT_NO_DATA = ("FLUX", "ERR", "BGFLUX", "FLUX_COUNTS", "ERR_COUNTS")
+ZEROED_AT_NO_DATA = ("FLUX", "ERR", "BGFLUX", "FLUX_BOXCAR", "FLUX_COUNTS", "ERR_COUNTS")
 # THE KEYWORDS THAT THE WRITER COMPUTES FROM THE ARRAYS ARE MATCHED TO THIS PRECISION. THE ABSOLUTE PART ONLY MATTERS
 # FOR A SNR NEAR 0
 RELATIVE_TOLERANCE = 1e-6
@@ -102,6 +110,38 @@ def _flux_findings(header: Header, name: str, index: int, fluxCal: str) -> list[
     ucd = header.get(f"TUCD{index}")
     if ucd is not None and not set(tokens) <= set(str(ucd).split(";")):
         findings.append(fail(f"TUCD{index} of {name} is {ucd!r}, FLUXCAL is '{fluxCal}', so it must hold {tokens}"))
+    return findings
+
+
+def _boxcar_findings(header: Header, index: int, fluxCal: str) -> list[Finding]:
+    """*return the findings for the unit and the UCD of the robust boxcar flux, by what ``FLUXCAL`` says it holds*
+
+    The unit is the one of ``FLUX``. The UCD holds the quantity tokens of the main flux and not ``meta.main``, which
+    only ``FLUX`` and ``ERR`` carry.
+    """
+    expectedUnit = CALIBRATED_FLUX_UNIT if fluxCal == FLUXCAL_ABSOLUTE else COUNT_UNIT
+    findings = []
+    unit = header.get(f"TUNIT{index}")
+    if unit is not None and not _is_unit(str(unit), expectedUnit):
+        findings.append(
+            fail(
+                f"TUNIT{index} of FLUX_BOXCAR is {unit!r}, FLUXCAL is '{fluxCal}', so it must be {expectedUnit!r} "
+                f"({BOXCAR_RULE})"
+            )
+        )
+    ucd = header.get(f"TUCD{index}")
+    if ucd is None:
+        return findings
+    tokens = set(str(ucd).split(";"))
+    if MAIN_UCD_TAG in tokens:
+        findings.append(fail(f"TUCD{index} of FLUX_BOXCAR is {ucd!r}, it must not hold {MAIN_UCD_TAG} ({BOXCAR_RULE})"))
+    if not set(BOXCAR_TOKENS[fluxCal]) <= tokens:
+        findings.append(
+            fail(
+                f"TUCD{index} of FLUX_BOXCAR is {ucd!r}, FLUXCAL is '{fluxCal}', so it must hold "
+                f"{BOXCAR_TOKENS[fluxCal]} ({BOXCAR_RULE})"
+            )
+        )
     return findings
 
 
@@ -147,6 +187,8 @@ def check_spectrum_column_descriptors(product: Phase3Product) -> list[Finding]:
     for name, index in indexes.items():
         if fluxCal in MAIN_FLUX_TOKENS and name in ("FLUX", "ERR"):
             findings.extend(_flux_findings(header, name, index, fluxCal))
+        if fluxCal in BOXCAR_TOKENS and name == "FLUX_BOXCAR":
+            findings.extend(_boxcar_findings(header, index, fluxCal))
         if name in FIXED_DESCRIPTORS:
             findings.extend(_fixed_findings(header, name, index))
     for index, name, tform in table_columns(header):

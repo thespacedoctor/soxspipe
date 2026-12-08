@@ -16,6 +16,7 @@ from soxspipe.commonutils.log_wavelength_grid import SPEED_OF_LIGHT_KMS, grid_wa
 from soxspipe.commonutils.phase3 import FLUXCAL_UNCALIBRATED
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA
 from tests.factories.join_spectra import (
+    BOXCAR_FRACTION,
     NIR_STEP_KMS,
     VIS_STEP_KMS,
     calibrated_arm_spectrum,
@@ -34,16 +35,28 @@ def _join_settings():
 
 
 def _vis_arm(
-    visFlux: float = 100.0, hasBackground: bool = False, exposure: float = VIS_EXPOSURE_S, **kwargs: str
+    visFlux: float = 100.0,
+    hasBackground: bool = False,
+    exposure: float = VIS_EXPOSURE_S,
+    hasBoxcar: bool = False,
+    **kwargs: str,
 ) -> arm_spectrum:
-    spectrum = calibrated_arm_spectrum(700.0, 900.0, VIS_STEP_KMS, visFlux, hasBackground=hasBackground)
+    spectrum = calibrated_arm_spectrum(
+        700.0, 900.0, VIS_STEP_KMS, visFlux, hasBackground=hasBackground, hasBoxcar=hasBoxcar
+    )
     return arm_spectrum(spectrum, "VIS", VIS_STEP_KMS, exposure, **kwargs)
 
 
 def _nir_arm(
-    nirFlux: float = 50.0, hasBackground: bool = False, exposure: float = NIR_EXPOSURE_S, **kwargs: str
+    nirFlux: float = 50.0,
+    hasBackground: bool = False,
+    exposure: float = NIR_EXPOSURE_S,
+    hasBoxcar: bool = False,
+    **kwargs: str,
 ) -> arm_spectrum:
-    spectrum = calibrated_arm_spectrum(780.0, 1000.0, NIR_STEP_KMS, nirFlux, hasBackground=hasBackground)
+    spectrum = calibrated_arm_spectrum(
+        780.0, 1000.0, NIR_STEP_KMS, nirFlux, hasBackground=hasBackground, hasBoxcar=hasBoxcar
+    )
     return arm_spectrum(spectrum, "NIR", NIR_STEP_KMS, exposure, **kwargs)
 
 
@@ -237,6 +250,47 @@ def test_the_background_column_is_left_out_unless_both_arms_have_it(joinSettings
     assert "BGFLUX" not in joined.table.columns
 
 
+def test_the_boxcar_flux_is_scaled_with_the_nir_flux_and_the_boxcar_counts_are_left_out(joinSettings) -> None:
+    # ARRANGE
+    vis, nir = _vis_arm(hasBoxcar=True), _nir_arm(hasBoxcar=True)
+
+    # ACT
+    joined = join_spectra(vis, nir, joinSettings)
+
+    # ASSERT: THE BOXCAR IS 0.8 OF THE FLUX IN BOTH ARMS, SO IT IS 0.8 OF THE JOINED FLUX, AND THE NIR SCALE IS 2
+    isNir = joined.table["WAVE"].to_numpy() >= joined.cutWavelengthNm
+    flux = joined.table["FLUX"].to_numpy()
+    boxcar = joined.table["FLUX_BOXCAR"].to_numpy()
+    assert np.allclose(boxcar, flux * BOXCAR_FRACTION)
+    assert np.allclose(boxcar[~isNir], 100.0 * BOXCAR_FRACTION)
+    assert np.allclose(boxcar[isNir], 50.0 * BOXCAR_FRACTION * 2.0)
+    assert "FLUX_BOXCAR_COUNTS" not in joined.table.columns
+
+
+@pytest.mark.parametrize(("visHas", "nirHas"), [(True, False), (False, True), (False, False)])
+def test_the_boxcar_flux_is_left_out_unless_both_arms_have_it(joinSettings, visHas, nirHas) -> None:
+    # ARRANGE
+    vis, nir = _vis_arm(hasBoxcar=visHas), _nir_arm(hasBoxcar=nirHas)
+
+    # ACT
+    joined = join_spectra(vis, nir, joinSettings)
+
+    # ASSERT
+    assert "FLUX_BOXCAR" not in joined.table.columns
+
+
+def test_the_boxcar_flux_does_not_change_the_scale_or_the_other_columns(joinSettings) -> None:
+    # ARRANGE
+    plain = join_spectra(_vis_arm(), _nir_arm(), joinSettings)
+
+    # ACT
+    withBoxcar = join_spectra(_vis_arm(hasBoxcar=True), _nir_arm(hasBoxcar=True), joinSettings)
+
+    # ASSERT
+    assert withBoxcar.scale == plain.scale
+    assert withBoxcar.table.drop(columns="FLUX_BOXCAR").equals(plain.table)
+
+
 def test_the_joined_table_holds_the_phase_3_columns_in_order(joinSettings) -> None:
     # ARRANGE
     vis, nir = _vis_arm(hasBackground=True), _nir_arm(hasBackground=True)
@@ -251,6 +305,27 @@ def test_the_joined_table_holds_the_phase_3_columns_in_order(joinSettings) -> No
         "ERR",
         "QUAL",
         "BGFLUX",
+        "FLUX_COUNTS",
+        "ERR_COUNTS",
+        "EXPOSURE",
+    ]
+
+
+def test_the_boxcar_flux_sits_after_the_background_in_the_joined_table(joinSettings) -> None:
+    # ARRANGE
+    vis, nir = _vis_arm(hasBackground=True, hasBoxcar=True), _nir_arm(hasBackground=True, hasBoxcar=True)
+
+    # ACT
+    joined = join_spectra(vis, nir, joinSettings)
+
+    # ASSERT
+    assert list(joined.table.columns) == [
+        "WAVE",
+        "FLUX",
+        "ERR",
+        "QUAL",
+        "BGFLUX",
+        "FLUX_BOXCAR",
         "FLUX_COUNTS",
         "ERR_COUNTS",
         "EXPOSURE",

@@ -26,6 +26,8 @@ pytestmark = pytest.mark.unit
 
 BACKGROUND_CARDS = (FLUX_UNIT, "phot.flux.density;em.wl;src.net", "spec:Data.BackgroundModel.Value")
 EXPOSURE_CARDS = ("s", "time.duration;obs.exposure", "")
+BOXCAR_CARDS = (FLUX_UNIT, "phot.flux.density;em.wl", "")
+BOXCAR_COUNT_CARDS = (COUNT_UNIT, "phot.count", "")
 
 
 def _single(value: float) -> np.ndarray:
@@ -418,3 +420,109 @@ def test_a_vacuum_wave_ucd_is_not_a_failure_on_a_file_that_is_not_a_ph3_product(
 
     # ASSERT
     assert not any("air" in message for message in failures)
+
+
+def test_a_good_product_with_a_boxcar_flux_has_no_failure_and_no_warning(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    product = phase3_spectrum_file(
+        tmp_path / PRODUCT_NAME,
+        log,
+        columns={"FLUX_BOXCAR": _single(9.0e-17)},
+        columnCards={"FLUX_BOXCAR": BOXCAR_CARDS},
+    )
+
+    # ACT
+    findings = check_phase3(product)
+
+    # ASSERT
+    assert finding_messages(findings, FAILURE) == []
+    assert not any("FLUX_BOXCAR" in message for message in finding_messages(findings, WARNING))
+
+
+def test_a_good_uncalibrated_product_with_a_boxcar_flux_in_counts_has_no_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE, ACT
+    failures = _uncalibrated_failures(
+        tmp_path, log, columns={"FLUX_BOXCAR": _single(90.0)}, columnCards={"FLUX_BOXCAR": BOXCAR_COUNT_CARDS}
+    )
+
+    # ASSERT
+    assert failures == []
+
+
+def test_a_boxcar_flux_that_holds_the_main_ucd_tag_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE: meta.main STAYS ON FLUX (DY-1339)
+    cards = (FLUX_UNIT, "phot.flux.density;em.wl;meta.main", "")
+
+    # ACT
+    failures = failure_messages(
+        tmp_path, log, columns={"FLUX_BOXCAR": _single(9.0e-17)}, columnCards={"FLUX_BOXCAR": cards}
+    )
+
+    # ASSERT
+    assert any("FLUX_BOXCAR" in message and "meta.main" in message for message in failures)
+
+
+def test_a_boxcar_flux_ucd_without_the_flux_density_tokens_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    cards = (FLUX_UNIT, "phot.flux.density", "")
+
+    # ACT
+    failures = failure_messages(
+        tmp_path, log, columns={"FLUX_BOXCAR": _single(9.0e-17)}, columnCards={"FLUX_BOXCAR": cards}
+    )
+
+    # ASSERT
+    assert any("TUCD" in message and "FLUX_BOXCAR" in message and "em.wl" in message for message in failures)
+
+
+def test_an_absolute_boxcar_flux_in_counts_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    cards = (COUNT_UNIT, "phot.flux.density;em.wl", "")
+
+    # ACT
+    failures = failure_messages(
+        tmp_path, log, columns={"FLUX_BOXCAR": _single(9.0e-17)}, columnCards={"FLUX_BOXCAR": cards}
+    )
+
+    # ASSERT
+    assert any("TUNIT" in message and "FLUX_BOXCAR" in message and "ABSOLUTE" in message for message in failures)
+
+
+def test_a_boxcar_flux_stored_in_double_precision_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE, ACT
+    failures = failure_messages(
+        tmp_path,
+        log,
+        columns={"FLUX_BOXCAR": np.full(SPECTRUM_LENGTH, 9.0e-17)},
+        columnCards={"FLUX_BOXCAR": BOXCAR_CARDS},
+    )
+
+    # ASSERT
+    assert any("TFORM" in message and "FLUX_BOXCAR" in message and "'E'" in message for message in failures)
+
+
+def test_a_boxcar_flux_that_is_not_zero_in_a_no_data_bin_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    qual = np.zeros(SPECTRUM_LENGTH, dtype=np.int32)
+    qual[2] = QUAL_NO_DATA
+    flux, err, fluxCounts, errCounts = (_single(value) for value in (1.0e-16, 1.0e-17, 100.0, 10.0))
+    for column in (flux, err, fluxCounts, errCounts):
+        column[2] = 0.0
+
+    # ACT
+    failures = failure_messages(
+        tmp_path,
+        log,
+        columns={
+            "QUAL": qual,
+            "FLUX": flux,
+            "ERR": err,
+            "FLUX_COUNTS": fluxCounts,
+            "ERR_COUNTS": errCounts,
+            "FLUX_BOXCAR": _single(9.0e-17),
+        },
+        columnCards={"FLUX_BOXCAR": BOXCAR_CARDS},
+    )
+
+    # ASSERT
+    assert any("FLUX_BOXCAR" in message and "QUAL" in message for message in failures)
