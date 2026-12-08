@@ -76,6 +76,7 @@ from soxspipe.commonutils.stale_files_pending import (
     read_every_stale_file_row,
     write_stale_files_pending,
 )
+from soxspipe.commonutils.workspace_arm_views import ensure_arm_views
 from soxspipe.commonutils.workspace_paths import path_under_root
 
 if TYPE_CHECKING:
@@ -694,9 +695,11 @@ class data_organiser:
         # TEST FOR SQLITE DATABASE - ADD IF MISSING
         self.conn, reset = self._get_or_create_db_connection()
         self._require_calibration_matches_table()
-        # THE TEMPLATE HAS NO `interrupted_runs` TABLE, AND A WORKSPACE MADE BEFORE DY-2512 HAS NONE EITHER
+        # THE TEMPLATE HAS NO `interrupted_runs` TABLE, AND A WORKSPACE MADE BEFORE DY-2512 HAS NONE EITHER. A WORKSPACE
+        # MADE BEFORE DY-2669 HAS NO UVB VIEWS
         with closing(self.conn.cursor()) as c:
             ensure_interrupted_runs_table(c)
+            ensure_arm_views(c)
 
         # MK SESSION DIRECTORY
         if not os.path.exists(self.sessionsDir):
