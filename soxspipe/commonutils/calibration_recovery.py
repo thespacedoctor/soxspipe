@@ -224,8 +224,44 @@ def requeue_fallback_dependents(
     return fallbackSofs, consumers
 
 
+def _validate_stale_path(
+    path: Path, allowedRoots: tuple[Path, ...], validateOwnedPath: Callable[[Path, Path, str], Path]
+) -> Path:
+    """*validate ``path`` against each allowed root in turn and return it resolved by the first that accepts it*
+
+    A root accepts a path only when the path is written below the resolved root (not as the root itself), with no `..`
+    and no link between them, and its resolved target is below the same root. A path recorded below one root that
+    leads into the other, or out of both, is refused. Recorded paths are resolved when they are written, so a path
+    that is not is not ours.
+
+    **Raises:**
+
+    - ``ValueError`` or ``OSError`` -- the error of the last root, when none accepts the path
+    """
+    error: Exception = ValueError("no directory may hold a stale file")
+    for root in allowedRoots:
+        try:
+            resolvedRoot = root.resolve()
+            if (
+                ".." in path.parts
+                or len(path.parts) <= len(resolvedRoot.parts)
+                or path.parts[: len(resolvedRoot.parts)] != resolvedRoot.parts
+            ):
+                raise ValueError(f"it is not written below `{resolvedRoot}`")
+            validated = validateOwnedPath(path, root, "stale product path")
+            if validated == resolvedRoot:
+                raise ValueError(f"it leads to `{resolvedRoot}` itself")
+            return validated
+        except (OSError, ValueError) as rootError:
+            error = rootError
+    raise error
+
+
 def _settle_stale_file(
-    staleFile: StaleFile, reducedPath: Path, validateOwnedPath: Callable[[Path, Path, str], Path], log: PrintingLogger
+    staleFile: StaleFile,
+    allowedRoots: tuple[Path, ...],
+    validateOwnedPath: Callable[[Path, Path, str], Path],
+    log: PrintingLogger,
 ) -> tuple[Path | None, bool]:
     """*decide what to do with one recorded stale file*
 
@@ -239,7 +275,7 @@ def _settle_stale_file(
     try:
         if path.is_symlink():
             raise ValueError("it is a symlink")
-        validated = validateOwnedPath(path, reducedPath, "stale product path")
+        validated = _validate_stale_path(path, allowedRoots, validateOwnedPath)
     except (OSError, ValueError) as error:
         log.warning(f"calibration_recovery: `{path}` is not a safe path and was not removed: {error}")
         return None, True
@@ -267,7 +303,7 @@ def delete_pending_stale_files(
 
     - ``connection`` -- open connection to the workspace database, not inside a transaction
     - ``sessionId`` -- the current session
-    - ``workspaceRoot`` -- the workspace root; no file outside its `reduced` directory is deleted
+    - ``workspaceRoot`` -- the workspace root; no file outside its `reduced` and `sof` directories is deleted
     - ``validateOwnedPath`` -- `data_organiser._validate_owned_path`
     - ``log`` -- logger
 
@@ -278,11 +314,12 @@ def delete_pending_stale_files(
     staleFiles = pending_stale_files(connection, sessionId)
     if not staleFiles:
         return []
-    reducedPath = Path(workspaceRoot) / "reduced"
+    # A PRODUCT IS IN `reduced`, AND A SOF FILE (DY-2644) IN `sof`: BOTH ARE LINKS TO THE CURRENT SESSION'S FOLDERS
+    allowedRoots = (Path(workspaceRoot) / "reduced", Path(workspaceRoot) / "sof")
     settled: list[str] = []
     toDelete: dict[Path, str] = {}
     for staleFile in staleFiles:
-        path, isSettled = _settle_stale_file(staleFile, reducedPath, validateOwnedPath, log)
+        path, isSettled = _settle_stale_file(staleFile, allowedRoots, validateOwnedPath, log)
         if isSettled:
             settled.append(staleFile.filepath)
         elif path is not None:

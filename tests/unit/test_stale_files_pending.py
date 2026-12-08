@@ -69,6 +69,17 @@ def test_only_files_on_disk_are_recorded_and_only_in_their_own_session(connectio
     assert pending_stale_files(connection, "other") == []
 
 
+def test_a_path_given_twice_in_one_call_is_recorded_once(connection, tmp_path) -> None:
+    # ARRANGE: TWO `product_frames` ROWS CAN NAME THE SAME PRODUCT FILE
+    present = _stale(tmp_path, "product.fits")
+
+    # ACT
+    write_stale_files_pending(connection.cursor(), SESSION, [present, present])
+
+    # ASSERT
+    assert _recorded(connection) == ["product.fits"]
+
+
 def test_a_cleared_file_is_no_longer_recorded(connection, tmp_path) -> None:
     # ARRANGE
     first, second = _stale(tmp_path, "a.fits"), _stale(tmp_path, "b.fits")
@@ -110,6 +121,25 @@ def test_recorded_stale_files_are_deleted_and_their_rows_dropped(connection, red
     # ASSERT
     assert undeleted == []
     assert not stale.exists()
+    assert _recorded(connection) == []
+
+
+def test_a_recorded_sof_file_in_the_sof_directory_is_deleted_and_its_row_dropped(
+    connection, reduced, tmp_path, log
+) -> None:
+    # ARRANGE: THE WORKSPACE `sof` LINK POINTS AT THE CURRENT SESSION'S SOF DIRECTORY, A SIBLING OF `reduced`
+    sofDirectory = tmp_path / "sessions" / SESSION / "sof"
+    sofDirectory.mkdir()
+    (tmp_path / "sof").symlink_to(sofDirectory)
+    sofFile = _stale(sofDirectory, "standard.sof")
+    write_stale_files_pending(connection.cursor(), SESSION, [sofFile.resolve()])
+
+    # ACT
+    undeleted = delete_pending_stale_files(connection, SESSION, tmp_path, _validate_owned_path, log)
+
+    # ASSERT
+    assert undeleted == []
+    assert not sofFile.exists()
     assert _recorded(connection) == []
 
 
@@ -159,6 +189,138 @@ def test_a_recorded_path_outside_the_reduced_directory_is_never_deleted(connecti
     assert outside.exists()
     assert _recorded(connection) == []
     assert any("notes.txt" in message and "not a safe path" in message for message in warnings)
+
+
+@pytest.fixture
+def linked(tmp_path) -> tuple[Path, Path]:
+    """The workspace `reduced` and `sof` links, each pointing at its own folder of the session, as `prepare` makes them.
+
+    Return the resolved `reduced` folder and the resolved `sof` folder.
+    """
+    sessionDirectory = tmp_path / "sessions" / SESSION
+    (sessionDirectory / "reduced").mkdir(parents=True)
+    (sessionDirectory / "sof").mkdir()
+    (tmp_path / "reduced").symlink_to(sessionDirectory / "reduced")
+    (tmp_path / "sof").symlink_to(sessionDirectory / "sof")
+    return (tmp_path / "reduced").resolve(), (tmp_path / "sof").resolve()
+
+
+def _drain(connection, tmp_path, log) -> list[str]:
+    """Run the drain and return its warnings."""
+    delete_pending_stale_files(connection, SESSION, tmp_path, _validate_owned_path, log)
+    return [message for level, message in log.messages if level == "warning"]
+
+
+def test_a_recorded_symlinked_sof_file_is_refused_and_its_target_is_kept(connection, linked, tmp_path, log) -> None:
+    # ARRANGE: A SOF FILE THAT IS A LINK TO A FILE OUTSIDE BOTH FOLDERS
+    _, sofDirectory = linked
+    target = _stale(tmp_path, "notes.txt")
+    link = sofDirectory / "standard.sof"
+    link.symlink_to(target)
+    write_stale_files_pending(connection.cursor(), SESSION, [link])
+
+    # ACT
+    warnings = _drain(connection, tmp_path, log)
+
+    # ASSERT: THE LINK AND ITS TARGET STAY, THE ROW IS DROPPED, AND THE LOG SAYS THE PATH IS NOT SAFE
+    assert link.is_symlink()
+    assert target.exists()
+    assert _recorded(connection) == []
+    assert any("standard.sof" in message and "not a safe path" in message for message in warnings)
+
+
+def test_a_recorded_path_outside_the_reduced_and_sof_directories_is_refused_and_kept(
+    connection, linked, tmp_path, log
+) -> None:
+    # ARRANGE: A FILE IN THE SESSION FOLDER, NEXT TO BOTH DIRECTORIES
+    outside = _stale(tmp_path / "sessions" / SESSION, "soxspipe.yaml")
+    write_stale_files_pending(connection.cursor(), SESSION, [outside])
+
+    # ACT
+    warnings = _drain(connection, tmp_path, log)
+
+    # ASSERT
+    assert outside.exists()
+    assert _recorded(connection) == []
+    assert any("soxspipe.yaml" in message and "not a safe path" in message for message in warnings)
+
+
+@pytest.mark.parametrize("root", ["reduced", "sof"])
+def test_a_recorded_path_through_a_link_that_leaves_its_directory_is_refused_and_kept(
+    connection, linked, tmp_path, log, root
+) -> None:
+    # ARRANGE: THE LINK IS A DIRECTORY INSIDE THE ROOT, NOT THE FILE ITSELF, SO ONLY THE VALIDATION CAN REFUSE THE ROW
+    directory = dict(zip(("reduced", "sof"), linked, strict=True))[root]
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    target = _stale(elsewhere, "file.sof")
+    (directory / "dirlink").symlink_to(elsewhere)
+    write_stale_files_pending(connection.cursor(), SESSION, [directory / "dirlink" / "file.sof"])
+
+    # ACT
+    warnings = _drain(connection, tmp_path, log)
+
+    # ASSERT
+    assert target.exists()
+    assert _recorded(connection) == []
+    assert any("file.sof" in message and "not a safe path" in message for message in warnings)
+
+
+@pytest.mark.parametrize("root", ["reduced", "sof"])
+def test_a_recorded_path_that_is_the_directory_itself_is_refused_and_kept(
+    connection, linked, tmp_path, log, root
+) -> None:
+    # ARRANGE: THE ROW NAMES THE DIRECTORY, WHICH HOLDS A FILE THAT MUST SURVIVE
+    directory = dict(zip(("reduced", "sof"), linked, strict=True))[root]
+    kept = _stale(directory, "kept.fits")
+    write_stale_files_pending(connection.cursor(), SESSION, [directory])
+
+    # ACT
+    warnings = _drain(connection, tmp_path, log)
+
+    # ASSERT
+    assert directory.is_dir()
+    assert kept.exists()
+    assert _recorded(connection) == []
+    assert any(directory.name in message and "not a safe path" in message for message in warnings)
+
+
+@pytest.mark.parametrize("root", ["reduced", "sof"])
+def test_a_recorded_path_that_climbs_out_of_its_directory_is_refused_and_kept(
+    connection, linked, tmp_path, log, root
+) -> None:
+    # ARRANGE: THE PATH STARTS IN A GOOD DIRECTORY AND USES `..` TO REACH A FILE OUTSIDE BOTH
+    outside = _stale(tmp_path / "sessions" / SESSION, "soxspipe.yaml")
+    climbing = dict(zip(("reduced", "sof"), linked, strict=True))[root] / ".." / "soxspipe.yaml"
+    write_stale_files_pending(connection.cursor(), SESSION, [climbing])
+
+    # ACT
+    warnings = _drain(connection, tmp_path, log)
+
+    # ASSERT
+    assert outside.exists()
+    assert _recorded(connection) == []
+    assert any("soxspipe.yaml" in message and "not a safe path" in message for message in warnings)
+
+
+@pytest.mark.parametrize(("recordedUnder", "targetIn"), [("reduced", "sof"), ("sof", "reduced")])
+def test_a_path_recorded_under_one_directory_that_resolves_into_the_other_is_refused_and_kept(
+    connection, linked, tmp_path, log, recordedUnder, targetIn
+) -> None:
+    # ARRANGE: A LINK INSIDE ONE DIRECTORY LEADS TO THE OTHER, SO THE ROW NAMES A FILE THAT IS NOT IN ITS OWN DIRECTORY
+    directories = dict(zip(("reduced", "sof"), linked, strict=True))
+    target = _stale(directories[targetIn], "product.fits")
+    (directories[recordedUnder] / "alias").symlink_to(directories[targetIn])
+    aliased = directories[recordedUnder] / "alias" / "product.fits"
+    write_stale_files_pending(connection.cursor(), SESSION, [aliased])
+
+    # ACT
+    warnings = _drain(connection, tmp_path, log)
+
+    # ASSERT
+    assert target.exists()
+    assert _recorded(connection) == []
+    assert any("product.fits" in message and "not a safe path" in message for message in warnings)
 
 
 def test_nothing_is_written_when_the_session_has_no_stale_file(connection, tmp_path, log) -> None:
