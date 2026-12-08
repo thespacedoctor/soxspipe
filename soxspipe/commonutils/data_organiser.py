@@ -20,7 +20,7 @@ import traceback
 from collections.abc import Callable, Iterable
 from contextlib import closing
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from fundamentals import tools
 
@@ -193,6 +193,14 @@ def print_incomplete_sets_report(incompleteSets, blockingSets=None):
                 showindex=False,
             )
         )
+
+
+class _ReportEntry(NamedTuple):
+    """A line of the `prep` report: a workspace item, what it holds, and a note that follows its name."""
+
+    name: str
+    description: str
+    note: str = ""
 
 
 class _UnsafePathError(ValueError):
@@ -884,8 +892,8 @@ class data_organiser:
         header = f"THE `{self._workspace_name()}` WORKSPACE HAS BEEN PREPARED FOR DATA-REDUCTION"
         print(f"\n{paint(header, HEADER_STYLE)}\n")
         print("In this workspace you will find:\n")
-        for name, note, description in self._prepare_report_entries():
-            print(f"   - {paint(f'`{name}`', NAME_STYLE)}{note}: {description}")
+        for entry in self._prepare_report_entries():
+            print(f"   - {paint(f'`{entry.name}`', NAME_STYLE)}{entry.note}: {entry.description}")
         print()
 
         incompleteSets, blockingSets = self.get_incomplete_sets_report()
@@ -894,24 +902,24 @@ class data_organiser:
         self.conn.close()
         return
 
-    def _raw_link_note(self):
+    def _raw_link_note(self) -> str:
         """*return " (links to <absolute target>)" when the workspace `raw` entry is a symlink, else an empty string*"""
         rawPath = Path(self.rootDir) / "raw"
         if not rawPath.is_symlink():
             return ""
         return f" (links to {rawPath.resolve()})"
 
-    def _prepare_report_entries(self):
-        """*return the `(name, note, description)` triples of the workspace contents*"""
+    def _prepare_report_entries(self) -> list[_ReportEntry]:
+        """*return the lines of the workspace contents that the `prep` report lists*"""
         return [
-            ("backups/", "", "copies of `soxspipe.db` kept each time the database is rebuilt"),
-            ("misc/", "", "a lost-and-found archive of non-fits files"),
-            ("qc/", "", "nested folders, ordered by date, containing quality-control plots and tables."),
-            ("raw/", self._raw_link_note(), "nested folders, ordered by date, containing raw-frames."),
-            ("sessions/", "", "directory of data-reduction sessions"),
-            ("sof/", "", "the set-of-files (sof) files required for each reduction step"),
-            ("soxspipe.db", "", "a sqlite database needed by the data-organiser, please do not delete"),
-            ("reduced/", "", "nested folders, ordered by date, containing reduced data."),
+            _ReportEntry("backups/", "copies of `soxspipe.db` kept each time the database is rebuilt"),
+            _ReportEntry("misc/", "a lost-and-found archive of non-fits files"),
+            _ReportEntry("qc/", "nested folders, ordered by date, containing quality-control plots and tables."),
+            _ReportEntry("raw/", "nested folders, ordered by date, containing raw-frames.", self._raw_link_note()),
+            _ReportEntry("sessions/", "directory of data-reduction sessions"),
+            _ReportEntry("sof/", "the set-of-files (sof) files required for each reduction step"),
+            _ReportEntry("soxspipe.db", "a sqlite database needed by the data-organiser, please do not delete"),
+            _ReportEntry("reduced/", "nested folders, ordered by date, containing reduced data."),
         ]
 
     def _apply_qc_acceptable_ranges(self):
