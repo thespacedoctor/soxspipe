@@ -62,6 +62,7 @@ from soxspipe.commonutils.missing_calibrations import (
     missing_reasons,
 )
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
+from soxspipe.commonutils.raw_frames_valid_view import ensure_raw_frames_valid_view
 from soxspipe.commonutils.recovered_pending import prune_recovered_pending
 from soxspipe.commonutils.session_status_restore import (
     classify_session_sofs,
@@ -99,6 +100,9 @@ MAP_SNAPSHOT_TABLE = "late_frame_map_snapshot"
 ROOT_SCAN_WINDOW = 10000
 # FRAME TYPES THAT DO NOT NEED THE SLIT, SO THE SLIT WHEEL CANNOT MAKE THEM SIMULATED OR UNUSABLE (DY-2394)
 SLIT_FREE_DPR_TYPES = ("BIAS", "DARK")
+# THE SOF MAP KEY THAT HOLDS THE FEWEST FRAMES OF AN X-SHOOTER GROUP, AND THE FEWEST FLATS OF A SOXS GROUP (DY-2671)
+MINIMUM_FRAMES_KEY = "minimum frames"
+SOXS_MIN_FLATS = 5
 # SETTING THAT HOLDS THE WARMEST NIR DETECTOR TEMPERATURE (K) AT WHICH A NIR FRAME IS USED, AND ITS DEFAULT (DY-2394)
 NIR_MAX_DETECTOR_TEMP_SETTING = "nir-max-detector-temp-k"
 NIR_MAX_DETECTOR_TEMP_DEFAULT_K = 80.0
@@ -698,10 +702,11 @@ class data_organiser:
         self.conn, reset = self._get_or_create_db_connection()
         self._require_calibration_matches_table()
         # THE TEMPLATE HAS NO `interrupted_runs` TABLE, AND A WORKSPACE MADE BEFORE DY-2512 HAS NONE EITHER. A WORKSPACE
-        # MADE BEFORE DY-2669 HAS NO UVB VIEWS
+        # MADE BEFORE DY-2669 HAS NO UVB VIEWS, AND ONE MADE BEFORE DY-2671 ASKS A COMPLETE TEMPLATE OF X-SHOOTER FRAMES
         with closing(self.conn.cursor()) as c:
             ensure_interrupted_runs_table(c)
             ensure_arm_views(c)
+            ensure_raw_frames_valid_view(c)
 
         # MK SESSION DIRECTORY
         if not os.path.exists(self.sessionsDir):
@@ -3970,6 +3975,7 @@ class data_organiser:
                     filterName=name,
                     unprocessedOnly=not rejoinLateFrames,
                     knownSets=knownSetsByRecipe.get(recipe) if rejoinLateFrames else None,
+                    minFrames=filters.get(MINIMUM_FRAMES_KEY),
                 )
                 rawGroups = pin_rejoined_sof_names(rawGroups, sofNamePins)
 
@@ -4278,6 +4284,7 @@ class data_organiser:
         filterName=None,
         unprocessedOnly=False,
         knownSets=None,
+        minFrames=None,
     ):
         """*Process raw frames to group and calculate mean MJD values.*
 
@@ -4291,6 +4298,9 @@ class data_organiser:
             - ``unprocessedOnly`` -- if True, only return unprocessed raw frames
             - ``knownSets`` -- optional raw frame filepath to the SOF name of the set it is already in. Frames of
               different known sets are not grouped together, even when every grouping key is the same
+            - ``minFrames`` -- the `minimum frames` of the SOF map entry. X-Shooter groups with fewer frames are
+              skipped and logged. SOXS ignores it and drops the groups of incomplete templates (see
+              `_drop_small_groups`)
 
         **Return:**
             - `rawFrames` -- processed raw frames dataframe. For SOXS, when `tech` lists an offset technique and
@@ -4489,13 +4499,43 @@ class data_organiser:
             rawGroups["complete"] = 0
         rawGroups["recipe_order"] = recipeOrder
 
-        # FILTER DATA FRAME
-        # FIRST CREATE THE MASK
-        mask = (rawGroups["recipe"].isin(("mbias", "mdark"))) & (rawGroups["counts"] < rawGroups["eso tpl nexp"])
-        mask = mask | ((rawGroups["recipe"] == "mflat") & (rawGroups["counts"] < 5))
-        rawGroups = rawGroups.loc[~mask]
+        rawGroups = self._drop_small_groups(rawGroups, minFrames)
 
         return rawFrames, rawGroups
+
+    def _drop_small_groups(self, rawGroups, minFrames):
+        """*drop the groups that have too few frames to become a SOF*
+
+        A SOXS mbias or mdark group must hold every exposure of its template (`ESO TPL NEXP`), and a SOXS mflat group
+        at least 5 frames. `ESO TPL NEXP` of an X-Shooter template counts the frames of every arm, and archive
+        downloads often hold part of a template, so an X-Shooter group needs only the `minimum frames` of its SOF map
+        entry. Each X-Shooter group that is dropped is logged with its SOF name, which names its setup, and its count.
+
+        **Key Arguments:**
+
+        - ``rawGroups`` -- the grouped raw frames, with the `recipe`, `counts` and `sof` columns
+        - ``minFrames`` -- the `minimum frames` of the SOF map entry, or ``None`` for an entry that has none (every
+          group is kept). It is not read for SOXS
+
+        **Return:**
+
+        - ``rawGroups`` -- the groups that are kept, as a new dataframe
+        """
+        if self.instrument == SOXS_INSTRUMENT:
+            mask = (rawGroups["recipe"].isin(("mbias", "mdark"))) & (rawGroups["counts"] < rawGroups["eso tpl nexp"])
+            mask = mask | ((rawGroups["recipe"] == "mflat") & (rawGroups["counts"] < SOXS_MIN_FLATS))
+            return rawGroups.loc[~mask]
+
+        if minFrames is None:
+            return rawGroups
+        mask = rawGroups["counts"] < minFrames
+        for _, group in rawGroups.loc[mask].iterrows():
+            noun = "frame" if group["counts"] == 1 else "frames"
+            self.log.info(
+                f"skipped the {group['recipe']} group `{group['sof']}`: it has {group['counts']} {noun}, below the "
+                f"minimum of {minFrames} for an X-Shooter {group['recipe']} set"
+            )
+        return rawGroups.loc[~mask]
 
     def _group_raw_frames(self, rawFrames, filterKeywordsRaw, addFilepaths=True, addStartDate=True, knownSets=None):
         """Group raw frames and return grouped rows with aggregation metadata.

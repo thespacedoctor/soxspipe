@@ -3,8 +3,12 @@
 # EVERY ENTRY OF THAT FILE AND THE ENTRIES THE UVB, THE FORMAT CHECK AND THE 2009 `SHOOT` FRAMES NEED (DY-2670).
 # A FRAME TYPE OF X-SHOOTER IS GROUPED BY ITS `eso dpr type`; A NULL `eso dpr tech` MEANS ANY TECHNIQUE.
 # THE CALIBRATIONS OF THE UVB ARE THOSE OF THE VIS. THE ORDER OF THE ENTRIES IS THE ORDER THE RECIPES RUN IN.
+# `minimum frames` IS THE FEWEST FRAMES A GROUP OF ONE SETUP AND NIGHT MAY HAVE AND STILL BECOME A SOF. THE TEMPLATE
+# COMPLETENESS RULE OF SOXS DOES NOT APPLY, BECAUSE `ESO TPL NEXP` OF AN X-SHOOTER TEMPLATE COUNTS THE FRAMES OF EVERY
+# ARM (DY-2671). THE RECIPES THAT STACK FRAMES NEED 3 TO CLIP COSMIC RAYS; EVERY OTHER RECIPE CAN USE ONE FRAME.
 bias_frame:
   recipe: mbias
+  minimum frames: 3
   eso dpr tech:
   eso dpr type:
     BIAS:
@@ -15,6 +19,7 @@ bias_frame:
         eso pro catg: MASTER_BIAS
 dark_frame:
   recipe: mdark
+  minimum frames: 3
   eso dpr tech:
   eso dpr type:
     DARK:
@@ -26,6 +31,7 @@ dark_frame:
 # `lamp,fmtchk`: THE FORMAT CHECK MAKES THE FIRST-GUESS DISPERSION SOLUTION, WHATEVER ITS TECHNIQUE
 format_check_arc:
   recipe: disp_solution
+  minimum frames: 1
   eso dpr tech:
   eso dpr type:
     LAMP,FMTCHK:
@@ -47,6 +53,7 @@ format_check_arc:
 # `lamp,wave` AND `wave,lamp` WITH THE SINGLE-PINHOLE TECHNIQUE
 single_pinhole_arc:
   recipe: disp_solution
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,PINHOLE", "IMAGE"]
   eso dpr type:
     LAMP,WAVE:
@@ -69,6 +76,7 @@ single_pinhole_arc:
 # `lamp,orderdef`, `lamp,dorderdef` AND `lamp,qorderdef`. THE UVB HAS ONE FOR EACH OF ITS D2 AND QTH LAMPS
 order_definition:
   recipe: order_centres
+  minimum frames: 1
   eso dpr tech:
   eso dpr type:
     LAMP,ORDERDEF:
@@ -92,6 +100,7 @@ order_definition:
 # THE PINHOLE FRAMES OF `flat,lamp`
 order_centre_trace:
   recipe: order_centres
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,PINHOLE", "IMAGE"]
   eso dpr type:
     FLAT,LAMP:
@@ -114,6 +123,7 @@ order_centre_trace:
 # FLAT, SO THE `flat,dome` TYPE OF v0.14.1 HAS NO ROW (DY-2696)
 flat_frame:
   recipe: mflat
+  minimum frames: 3
   eso dpr tech:
   eso dpr type:
     LAMP,FLAT:
@@ -144,6 +154,7 @@ flat_frame:
 # THE SLIT FRAMES OF `flat,lamp`
 slit_flat_frame:
   recipe: mflat
+  minimum frames: 3
   eso dpr tech: ["ECHELLE,SLIT", "IMAGE"]
   eso dpr type:
     FLAT,LAMP:
@@ -172,6 +183,7 @@ slit_flat_frame:
 # THE MULTI-PINHOLE FRAMES OF `lamp,wave` AND `wave,lamp`
 multi_pinhole_arc:
   recipe: spat_solution
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,MULTI-PINHOLE", "IMAGE"]
   eso dpr type:
     LAMP,WAVE:
@@ -208,6 +220,7 @@ multi_pinhole_arc:
       - mflat
 flux_standard_stare:
   recipe: stare_std
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,SLIT,STARE"]
   eso dpr type:
     STD,FLUX:
@@ -242,6 +255,7 @@ flux_standard_stare:
             to: _RESP.fits
 telluric_standard_stare:
   recipe: stare_std
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,SLIT,STARE"]
   eso dpr type:
     STD,TELLURIC:
@@ -268,6 +282,7 @@ telluric_standard_stare:
             to: _SPECTRUM.fits
 flux_standard_nodding:
   recipe: nod_std
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
   eso dpr type:
     STD,FLUX:
@@ -307,6 +322,7 @@ flux_standard_nodding:
             to: _RESP.fits
 telluric_standard_nodding:
   recipe: nod_std
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
   eso dpr type:
     STD,TELLURIC:
@@ -338,6 +354,7 @@ telluric_standard_nodding:
             to: _SPECTRUM.fits
 flux_standard_offset:
   recipe: offset_std
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
   eso dpr type:
     STD,FLUX:
@@ -371,6 +388,7 @@ flux_standard_offset:
             to: _RESP.fits
 telluric_standard_offset:
   recipe: offset_std
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
   eso dpr type:
     STD,TELLURIC:
@@ -396,6 +414,7 @@ telluric_standard_offset:
             to: _SPECTRUM.fits
 science_stare:
   recipe: stare_obj
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,SLIT,STARE"]
   eso dpr type:
     OBJECT:
@@ -440,6 +459,7 @@ science_stare:
             to: _2D_NOSKYSUB.fits
 science_nodding:
   recipe: nod_obj
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,SLIT,NODDING"]
   eso dpr type:
     OBJECT:
@@ -482,6 +502,7 @@ science_nodding:
             to: _2D.fits
 science_offset:
   recipe: offset_obj
+  minimum frames: 1
   eso dpr tech: ["ECHELLE,SLIT,OFFSET"]
   eso dpr type:
     OBJECT:

@@ -1,14 +1,16 @@
 #!/usr/bin/env python
-"""Add the per-arm raw and product views to the packaged workspace database template (DY-2669).
+"""Add the per-arm raw and product views to the packaged workspace database template (DY-2669), and bring its
+`raw_frames_valid` view up to date (DY-2671).
 
-The views come from `soxspipe.commonutils.workspace_arm_views`, the same definition that `soxspipe prep` uses to bring
-an existing workspace up to date. Run this after you add a view to that definition:
+The per-arm views come from `soxspipe.commonutils.workspace_arm_views` and `raw_frames_valid` from
+`soxspipe.commonutils.raw_frames_valid_view`, the same definitions that `soxspipe prep` uses to bring an existing
+workspace up to date. Run this after you change either definition:
 
     python tools/update_workspace_template_views.py
 
 The script imports `soxspipe` from the repository that holds it, whatever the current directory is, and stops if it
-finds another copy. A view that the template already has is left as it is, so the run only adds. To change a view
-that exists, drop it in the template first.
+finds another copy. A per-arm view that the template already has is left as it is, so the run only adds. To change one
+that exists, drop it in the template first. `raw_frames_valid` is replaced when its stored text differs.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ TEMPLATE_DB = REPO_ROOT / "soxspipe" / "resources" / "soxspipe.db"
 
 
 def main(templateDb: Path = TEMPLATE_DB) -> None:
-    """*add the missing raw and product views of every arm to the packaged template database*
+    """*add the missing raw and product views of every arm, and the current `raw_frames_valid`, to the template*
 
     **Key Arguments:**
 
@@ -40,7 +42,7 @@ def main(templateDb: Path = TEMPLATE_DB) -> None:
     """
     # PUT THIS REPOSITORY FIRST, SO `soxspipe` IS NOT THE COPY IN THE ENVIRONMENT OR IN ANOTHER WORKTREE
     sys.path.insert(0, str(REPO_ROOT))
-    from soxspipe.commonutils import workspace_arm_views
+    from soxspipe.commonutils import raw_frames_valid_view, workspace_arm_views
 
     definitionPath = Path(workspace_arm_views.__file__).resolve()
     if REPO_ROOT not in definitionPath.parents:
@@ -53,6 +55,7 @@ def main(templateDb: Path = TEMPLATE_DB) -> None:
         before = connection.execute(countSql).fetchone()[0]
         with closing(connection.cursor()) as cursor:
             workspace_arm_views.ensure_arm_views(cursor)
+            raw_frames_valid_view.ensure_raw_frames_valid_view(cursor)
         connection.commit()
         after = connection.execute(countSql).fetchone()[0]
     print(f"{templateDb.name}: {before} views before, {after} after")

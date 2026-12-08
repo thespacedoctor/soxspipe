@@ -7,6 +7,7 @@ import pytest
 from soxspipe.commonutils.instrument_identifier import (
     SOXS_INSTRUMENT,
     XSH_INSTRUMENT,
+    header_values,
     instrument_identifier,
     settings_instrument,
     settings_with_identifier,
@@ -108,3 +109,12 @@ def test_settings_with_identifier_refuses_an_unknown_instrument() -> None:
     # ACT / ASSERT
     with pytest.raises(ValueError, match="unknown instrument 'other'"):
         settings_with_identifier({"instrument": "other"})
+
+
+@pytest.mark.parametrize(
+    ("identifier", "expected"),
+    [(SOXS_INSTRUMENT, ("SOXS",)), (XSH_INSTRUMENT, ("SHOOT", "XSHOOTER"))],
+)
+def test_header_values_lists_the_instrume_values_of_an_identifier(identifier: str, expected: tuple[str, ...]) -> None:
+    # ACT / ASSERT
+    assert header_values(identifier) == expected

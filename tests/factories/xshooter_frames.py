@@ -33,10 +33,11 @@ class _Template:
     exptime: float = 10.0
     objectName: str = "--"
     hasOffFrames: bool = False
+    nexp: int | None = None
 
 
-# THE SLIT OF EACH ARM, AND THE PINHOLE THE ARC AND ORDER-DEFINITION TEMPLATES USE. EVERY TEMPLATE IS COMPLETE (THE
-# COMPLETENESS RULE IS DY-2671)
+# THE SLIT OF EACH ARM, AND THE PINHOLE THE ARC AND ORDER-DEFINITION TEMPLATES USE. EVERY TEMPLATE IS COMPLETE UNLESS
+# IT SETS `nexp` (SEE `incomplete_template_frames`)
 _SLIT_ARMS = {"UVB": "1.0x11", "VIS": "0.9x11", "NIR": "0.9x11"}
 _PINHOLE = "Pin_row"
 
@@ -128,7 +129,7 @@ def _template_frames(template: _Template, index: int, rawInstrument: str) -> pd.
                 "instrume": rawInstrument,
                 "template": f"{rawInstrument}_{template.dprType}",
                 "eso tpl name": f"{rawInstrument}_{template.dprType}",
-                "eso tpl nexp": totalCount,
+                "eso tpl nexp": totalCount if template.nexp is None else template.nexp,
                 "eso tpl expno": exposure + 1,
                 "eso tpl start": tplStart,
                 "file": name,
@@ -204,3 +205,20 @@ def soxs_lamp_off_frames() -> pd.DataFrame:
         _Template("VIS", "LAMP,WAVE", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr", hasOffFrames=True),
     ]
     return _night_frames(templates, "SOXS")
+
+
+def incomplete_template_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
+    """Return frames of templates that the archive download left incomplete (DY-2671).
+
+    The templates declare more exposures (`ESO TPL NEXP`) than the workspace holds, as a real X-Shooter template does
+    because its `NEXP` counts the exposures of every arm. They are, in the order taken: a UVB bias template with 4 of
+    its 10 exposures, a VIS bias template with 2 of its 10, and a VIS flat template with 4 of its 5. ``rawInstrument``
+    is the `INSTRUME` card, so ``"SOXS"`` gives the same shapes for the SOXS rule.
+    """
+    slit = _SLIT_ARMS["VIS"]
+    templates = [
+        _Template("UVB", "BIAS", "IMAGE", 4, slit="--", exptime=0.0, nexp=10),
+        _Template("VIS", "BIAS", "IMAGE", 2, slit="--", exptime=0.0, nexp=10),
+        _Template("VIS", "LAMP,FLAT", "ECHELLE,SLIT", 4, slit=slit, lamp="VIS_FF", nexp=5),
+    ]
+    return _night_frames(templates, rawInstrument)
