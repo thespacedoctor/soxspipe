@@ -373,3 +373,20 @@ def test_a_generic_run_with_only_sky_frames_fails_the_sof_and_says_it_has_no_on_
     # ACT / ASSERT
     with pytest.raises(OffsetClassificationError, match=r"2025-12-01T02:43:49 has no ON frame and 2 OFF frames"):
         _classify(log, headers)
+
+
+def test_an_xsh_fixed_sky_cycle_is_classified_from_its_sequence_offset_cards(log: Any) -> None:
+    # ARRANGE
+    headers = fixed_sky_run(OSSO_STEPS, jitter=2.0)
+    frames = [FakeFrame(header) for header in headers]
+    names = ["obj_1", "sky_1", "sky_2", "obj_2"]
+    kw = keyword_lookup(log=log, settings={"instrument": "xsh"}).get
+
+    # ACT
+    frameOn, frameOff, namesOn, namesOff = classify_offset_frames(log, frames, names, kw)
+
+    # ASSERT
+    assert frameOn == [frames[0], frames[3]]
+    assert frameOff == [frames[1], frames[2]]
+    assert namesOn == ["obj_1", "obj_2"]
+    assert namesOff == ["sky_1", "sky_2"]
