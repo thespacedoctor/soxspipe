@@ -40,7 +40,7 @@ from soxspipe.commonutils.unusable_flat_pixels import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import NEAR_SLIT_EDGE_STANDARD_MESSAGE, SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
+from .extraction_stacking import combine_failures, extraction_stacking, slit_edge_failure
 from .nod_stare_stacking import nod_stare_stacking, reduction_inputs, response_inputs, stack_extraction
 
 if TYPE_CHECKING:
@@ -608,7 +608,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
 
         _, frameQc, frameFailure = self._extract_frames_on_their_own(allObjectFrames, allObjectNames)
         self.qc = self._concat_qc_tables([stackedQc, frameQc])
-        self.clean_up(forceFail=self._combine_failures(stackedFailure, frameFailure))
+        self.clean_up(forceFail=combine_failures(stackedFailure, frameFailure))
         return productPath, self.qc
 
     def _extract_frames_on_their_own(self, allObjectFrames, allObjectNames):
@@ -650,7 +650,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
                 self.onTargetFrames = None if onTargetFrames is None else frames_named(onTargetFrames, [name])
                 # THE `_F<N>` SPECTRUM OF ONE FRAME IS NOT THE FINAL ONE, SO IT STAYS TOPOCENTRIC (DY-2361)
                 productPath, frameFailure = self._reduce_object_frames([frame], rawFrames=[name], isFinal=False)
-                forceFailure = self._combine_failures(forceFailure, frameFailure)
+                forceFailure = combine_failures(forceFailure, frameFailure)
                 qcTables.append(self.report_output())
                 self.qc, self.products = self._empty_qc_and_product_tables(pd)
         finally:
@@ -658,28 +658,6 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             self.recipeSettings, self.subtractSky = recipeSettings, subtractSky
 
         return productPath, self._concat_qc_tables(qcTables), forceFailure
-
-    @staticmethod
-    def _combine_failures(current, new):
-        """*combine the failure of one frame with the failures of the frames before it*
-
-        A failure message wins over a bare ``True``, and the first message wins over later ones, so the reason a
-        frame failed still reaches the database.
-
-        **Key Arguments:**
-
-        - ``current`` -- the combined failure so far: False, True or a message
-        - ``new`` -- the failure of the next frame: False, True or a message
-
-        **Return:**
-
-        - ``failure`` -- the combined failure
-        """
-        if isinstance(current, str):
-            return current
-        if isinstance(new, str):
-            return new
-        return current or new
 
     def _reduce_object_frames(self, allObjectFrames, rawFrames=False, *, isFinal=True):
         """*stack the object frames, then detrend, sky-subtract, extract and flux-calibrate the stack*
@@ -989,13 +967,12 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             extractionNotes.append(("ERROR", NO_TRACE_STANDARD_MESSAGE))
 
         elif self.generateReponseCurve:
-            forceFailure = (
-                self._build_response(extraction, objectFrames) or extraction.slitEdgeSpill or extraction.nearSlitEdge
+            forceFailure = slit_edge_failure(
+                self.log,
+                self._build_response(extraction, objectFrames),
+                extraction.slitEdgeSpill,
+                extraction.nearSlitEdge,
             )
-            if extraction.slitEdgeSpill:
-                self.log.error(SLIT_EDGE_STANDARD_MESSAGE)
-            if extraction.nearSlitEdge:
-                self.log.error(NEAR_SLIT_EDGE_STANDARD_MESSAGE)
 
         # THE SHIFT IS THE LAST CHANGE TO THE SPECTRUM, SO THE ASCII FILE AND THE PLOTS SHOW THE FINAL WAVELENGTHS. THE
         # SPECTRUM IS THE FLUX-CALIBRATED ONE WHEN THERE IS ONE (DY-2627)
@@ -1281,8 +1258,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         self.dispMap = dispMap
 
         # FIND THE 2D MAP IMAGE
-        filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
-        twoDMap = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
+        twoDMap = self._locate_dispersion_image(kw, arm)
 
         # FIND THE RESPONSE FUNCTION, IF PRESENT. AN OLD-BASIS RESP FAILS HERE, NOT AFTER THE EXTRACTION
         responseFunctionPath = self._locate_response_product(kw, arm)

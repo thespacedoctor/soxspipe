@@ -15,6 +15,7 @@ import pytest
 from soxspipe.commonutils.log_grid_merge import OrderPixels, merge_orders_on_log_grid
 from soxspipe.commonutils.log_wavelength_grid import bin_edges, grid_step_kms, grid_wavelength
 from soxspipe.commonutils.qual_bits import (
+    QUAL_CLIP_REJECTED,
     QUAL_MASKED_PIXEL,
     QUAL_NO_DATA,
     QUAL_SLIT_EDGE,
@@ -232,6 +233,37 @@ def test_a_bad_pixel_sets_bit_2_on_the_bins_it_overlaps_and_on_no_other() -> Non
     assert list(np.flatnonzero(merged.qual.any(axis=1))) == [3]
 
 
+def test_a_clip_reject_sets_bit_16_and_not_bit_2_on_the_bins_it_overlaps_and_on_no_other() -> None:
+    # ARRANGE: COLUMN 100 (1001.0 NM) OF SLIT ROW 3 IS A PIXEL THE RESIDUAL CLIP REJECTED
+    clipRejected = np.zeros((SLIT_ROWS, 500), dtype=bool)
+    clipRejected[3, 100] = True
+    order = replace(_order(1000.0, 500, level=10.0), clipRejected=clipRejected)
+
+    # ACT
+    merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
+
+    # ASSERT
+    flagged = np.flatnonzero(((merged.qual & QUAL_CLIP_REJECTED) > 0).any(axis=0))
+    assert len(flagged) >= 1
+    assert np.all(np.abs(merged.wavelength[flagged] - 1001.0) < 0.05)
+    assert list(np.flatnonzero(merged.qual.any(axis=1))) == [3]
+    assert not (merged.qual & QUAL_MASKED_PIXEL).any()
+
+
+def test_a_bad_pixel_and_a_clip_reject_in_one_cell_set_bits_2_and_16() -> None:
+    # ARRANGE
+    badPixel = np.zeros((SLIT_ROWS, 500), dtype=bool)
+    clipRejected = np.zeros((SLIT_ROWS, 500), dtype=bool)
+    badPixel[2, 100] = clipRejected[2, 100] = True
+    order = replace(_order(1000.0, 500, level=10.0, badPixel=badPixel), clipRejected=clipRejected)
+
+    # ACT
+    merged = merge_rectified_orders({1: order}, {}, STEP_KMS)
+
+    # ASSERT
+    assert set(np.unique(merged.qual[2])) == {0, QUAL_MASKED_PIXEL | QUAL_CLIP_REJECTED}
+
+
 def _clipped_block(clipped: float, frames: float = 4.0) -> tuple[np.ndarray, np.ndarray]:
     """Return count images with ``clipped`` of ``frames`` frames clipped at columns 190 to 209 of slit row 1."""
     clippedFrames = np.zeros((SLIT_ROWS, 500))
@@ -406,7 +438,7 @@ def test_orders_with_different_numbers_of_slit_rows_are_refused() -> None:
         merge_rectified_orders({2: short, 1: tall}, {"2-1": 1008.0}, STEP_KMS)
 
 
-@pytest.mark.parametrize("name", ["variance", "badPixel", "clippedFrames", "contributingFrames"])
+@pytest.mark.parametrize("name", ["variance", "badPixel", "clipRejected", "clippedFrames", "contributingFrames"])
 def test_an_image_whose_shape_differs_from_the_flux_is_refused(name: str) -> None:
     # ARRANGE
     good = _order(1000.0, 300, level=1.0)
@@ -416,6 +448,7 @@ def test_an_image_whose_shape_differs_from_the_flux_is_refused(name: str) -> Non
         "variance": good.variance,
         "pixelScale": good.pixelScale,
         "badPixel": np.zeros(good.flux.shape, dtype=bool),
+        "clipRejected": np.zeros(good.flux.shape, dtype=bool),
         "clippedFrames": np.zeros(good.flux.shape),
         "contributingFrames": np.ones(good.flux.shape),
     }
@@ -486,6 +519,7 @@ def test_the_2d_merge_cuts_at_the_joins_the_real_1d_merge_chooses_and_snaps(log:
                     "wavelengthMean": order.wavelength,
                     "pixelScaleNm": 0.05,
                     "extractedFluxOptimal": order.flux[1],
+                    "extractedFluxBoxcarRobust": order.flux[1],
                     "varianceSpectrum": order.variance[1],
                     "skyFlux": 1.5,
                 }

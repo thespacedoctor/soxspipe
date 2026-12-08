@@ -222,6 +222,14 @@ The spectrum is extracted on each order separately. When all orders are extracte
 
 Before the merge resamples, it drops each pixel whose variance is more than 1 000 000 times the median variance of the 101 pixels around it. A pixel like this has almost no information, but resampling by linear interpolation would still carry its flux into the merged spectrum. The pixel is removed from the flux, variance, and sky columns. The extracted orders table keeps it. The merge writes the number of dropped pixels to the log. Set `merge-variance-clip-factor` in the recipe block of the settings file to change the factor. A settings file without the key uses 1 000 000, and `inf` switches the mask off. The value must be a number above 1. On the recorded VIS and NIR extractions, sky-line pixels reach 560 000 times the local median at most, so they are kept.
 
+#### The robust boxcar columns
+
+The robust boxcar extraction is the sum of the unmasked rectified pixels across the slit, with no object profile. The SOXS merge resamples it onto the same grid as the flux, with the same weights and the same dropped pixels. It is written as the `FLUX_BOXCAR_COUNTS` column, in electrons. A bin with no data holds 0, as in the other columns. The boxcar has no error column. In a stack of cycles, `FLUX_BOXCAR_COUNTS` is the median of the cycles, as `FLUX_COUNTS` is.
+
+The [flux calibration](flux_calibration.md) passes `FLUX_BOXCAR_COUNTS` through exactly the same factors as `FLUX` and writes the result as `FLUX_BOXCAR`. The join scales the NIR `FLUX_BOXCAR` with the NIR `FLUX`. The Phase 3 product carries `FLUX_BOXCAR` (see [The table columns](../recipes/soxs_join.md#the-table-columns)).
+
+Both columns come after every other column of their table, so the older columns keep their places. The X-Shooter merge does not write them.
+
 #### The `QUAL` column
 
 The merged spectrum of a SOXS arm has a `QUAL` column of integers. 0 means a good bin. The bits add up when a bin has more than one reason.
@@ -229,10 +237,13 @@ The merged spectrum of a SOXS arm has a `QUAL` column of integers. 0 means a goo
 | Bit | Value | Meaning |
 |-----|-------|---------|
 | 1 | 1 | No data: no pixel overlaps the bin (for example the gap between two orders), or the variance clip left out every pixel that overlaps it. Flux and `ERR_COUNTS` are 0 and `SNR` is NaN. |
-| 2 | 2 | A pixel that contributes to the bin was masked (bad pixel) or rejected (cosmic ray) in its slice. |
+| 2 | 2 | A pixel that contributes to the bin was masked in its slice: a bad pixel, or a cosmic ray in the detector mask. |
 | 4 | 4 | The slit edge cuts the object in a slice that contributes to the bin. |
+| 16 | 16 | The residual clip of the optimal extraction (Horne 1986 step 8) rejected a pixel that contributes to the bin. The clip leaves the pixel out of the optimal sum only. |
 
-A bin that loses only some of its pixels to the variance clip keeps the others and gets no bit 1. Bits 2 and 4 come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. The merge adds no row and drops no row. Bit 8 (stacks that rejected frames) is not set yet.
+A bin that loses only some of its pixels to the variance clip keeps the others and gets no bit 1. Bits 2, 4 and 16 come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked or clip-rejected pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. A pixel that the clip rejects sets bit 16 and not bit 2, so bit 2 keeps its meaning of a pixel that the detector mask flagged. The merge adds no row and drops no row. Bit 8 (stacks that rejected frames) is not set yet.
+
+The rectified 2D spectrum (`_2D.fits`) has bit 16 too. The extraction finds the clip rejects on its own rectified grid, which is centred on the object, and the 2D spectrum uses the fixed full-slit grid. The extraction therefore maps its rejects back to detector pixels: a pixel is a reject when at least half of its area lies in rejected cells. The full-slit rectification then flags a cell when more than 0.2 of its area is rejected pixels, the same rule as for bad pixels (bit 2), and the merge to the log-wavelength grid gives a bin bit 16 when any overlapping cell has it. The 2D QC panel draws the cells with bit 16 in orange, like the cells with bit 2.
 
 The flux calibration keeps a bin with bit 1 at flux 0 and `ERR` 0, and a stack leaves such a bin out of its median and variance. A bin that has bit 1 in every frame of the stack keeps its row with bit 1.
 

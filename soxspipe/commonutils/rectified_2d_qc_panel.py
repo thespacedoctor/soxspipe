@@ -26,8 +26,9 @@ The panel shows the slit from -``SLIT_DISPLAY_LIMIT`` to +``SLIT_DISPLAY_LIMIT``
 so the image fills the axes. Cells with no data are masked: flux that is not finite, the ``QUAL_NO_DATA`` bit, or the
 ``QUAL_MASKED_PIXEL`` bit with flux exactly 0. Masked cells are drawn in ``MASKED_COLOUR``.
 
-The extraction (Horne) gives a zero weight to the detector-masked pixels, the bad pixels and the cosmic rays. A good
-cell with the ``QUAL_MASKED_PIXEL`` bit and some flux is an excluded cell: the extraction left it out. Excluded cells
+The extraction (Horne) gives a zero weight to the detector-masked pixels, the bad pixels and the cosmic rays, and to the
+pixels its residual clip rejects. A good cell with the ``QUAL_MASKED_PIXEL`` or the ``QUAL_CLIP_REJECTED`` bit and some
+flux is an excluded cell: the extraction left it out. Excluded cells
 are drawn in a solid ``EXCLUDED_COLOUR`` over the image and are left out of the display stretch. The
 ``QUAL_STACK_REJECTED`` bit is not shown, because the extraction still uses a stacked pixel. The panel has no legend:
 the legend of the whole QC figure names the masked cells with ``MASKED_LEGEND_LABEL`` and the excluded cells with
@@ -48,7 +49,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT
-from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA
+from soxspipe.commonutils.qual_bits import QUAL_CLIP_REJECTED, QUAL_MASKED_PIXEL, QUAL_NO_DATA
 from soxspipe.commonutils.rectified_spectrum_file import FLUX_EXTNAME, QUAL_EXTNAME, SLIT_CTYPE, WAVELENGTH_CTYPE
 
 if TYPE_CHECKING:
@@ -84,6 +85,8 @@ SLIT_DISPLAY_LIMIT = 5.0
 MASKED_COLOUR = "red"
 MASKED_LEGEND_LABEL = "masked (no data)"
 EXCLUDED_COLOUR = "orange"
+# THE BITS OF A CELL THAT THE EXTRACTION LEFT OUT (A BAD PIXEL, A COSMIC RAY OR A RESIDUAL-CLIP REJECT, DY-2626)
+EXCLUDED_QUAL_BITS = QUAL_MASKED_PIXEL | QUAL_CLIP_REJECTED
 EXCLUDED_LEGEND_LABEL = "masked pixel (not extracted)"
 # A BINNED CELL IS EXCLUDED WHEN MORE THAN THIS FRACTION OF THE GOOD CELLS OF ITS BLOCK ARE
 EXCLUDED_BLOCK_FRACTION = 0.5
@@ -241,9 +244,10 @@ def bin_columns(image: rectified_2d_image, factor: int) -> rectified_2d_image:
     """*average each block of ``factor`` wavelength columns into one, for display*
 
     Each binned cell is the mean of the good cells (see ``_good_cells``) of its block in the same slit
-    row. A binned cell with no good cell has flux 0 and ``QUAL_NO_DATA``. A binned cell keeps ``QUAL_MASKED_PIXEL`` when
+    row. A binned cell with no good cell has flux 0 and ``QUAL_NO_DATA``. A binned cell has ``QUAL_MASKED_PIXEL`` when
     more than ``EXCLUDED_BLOCK_FRACTION`` of the good cells of its block are excluded cells (see ``_excluded_cells``),
-    so the panel marks a column that the extraction mostly leaves out. A block with half or fewer excluded cells
+    whether the cells carry that bit or ``QUAL_CLIP_REJECTED``, so the panel marks a column that the extraction mostly
+    leaves out. A block with half or fewer excluded cells
     averages them in as ordinary data. No other ``QUAL`` bit is kept, because only
     those two matter for display. The last block holds the remaining columns when ``factor`` does not divide
     their number. The wavelength edges are those of the first column of each block and the final edge of the image,
@@ -305,13 +309,14 @@ def _good_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[n
 
 
 def _excluded_cells(flux: npt.NDArray[Any], qual: npt.NDArray[Any]) -> npt.NDArray[np.bool_]:
-    """*the good cells with the ``QUAL_MASKED_PIXEL`` bit: the cells the extraction leaves out but that still have flux*
+    """*the good cells with the ``QUAL_MASKED_PIXEL`` or ``QUAL_CLIP_REJECTED`` bit: the cells the extraction leaves out
+    but that still have flux*
 
     A masked-pixel cell at zero flux is not good (see ``_good_cells``), so it is no data and never excluded. The
     ``QUAL_STACK_REJECTED`` bit does not count, because the extraction still uses a stacked pixel.
     """
     qualBits = np.asarray(qual, dtype=np.int64)
-    return _good_cells(flux, qualBits) & ((qualBits & QUAL_MASKED_PIXEL) != 0)
+    return _good_cells(flux, qualBits) & ((qualBits & EXCLUDED_QUAL_BITS) != 0)
 
 
 def _column_values(column: Any) -> npt.NDArray[np.float64]:
@@ -529,7 +534,8 @@ def has_excluded_cells(image: rectified_2d_image) -> bool:
 
     **Return:**
 
-    - ``hasExcluded`` -- *True* if at least one good cell carries the ``QUAL_MASKED_PIXEL`` bit
+    - ``hasExcluded`` -- *True* if at least one good cell carries the ``QUAL_MASKED_PIXEL`` or ``QUAL_CLIP_REJECTED``
+      bit
     """
     return bool(np.any(_excluded_cells(image.flux, image.qual)))
 

@@ -26,7 +26,7 @@ from matplotlib.collections import QuadMesh
 from soxspipe.commonutils import toolkit
 from soxspipe.commonutils.barycentric_correction import barycentric_correction
 from soxspipe.commonutils.log_wavelength_grid import grid_wavelength
-from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
+from soxspipe.commonutils.qual_bits import QUAL_CLIP_REJECTED, QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
 from soxspipe.commonutils.rectified_2d_qc_panel import (
     DISPLAY_COLUMNS,
     LOWER_LIMIT_SIGMA,
@@ -1386,6 +1386,44 @@ def test_a_masked_pixel_cell_at_zero_flux_is_no_data_and_not_excluded() -> None:
     assert isExcluded.tolist() == [[False, True, False, False]]
 
 
+def test_a_clip_rejected_cell_with_flux_is_excluded_like_a_masked_pixel_cell() -> None:
+    # ARRANGE: CELLS 0 AND 1 CARRY THE CLIP REJECT BIT (DY-2626), CELL 2 BOTH BITS, CELL 3 NEITHER
+    image = _excluded_test_image(excludedPerBlock=0)
+    qual = np.array([[QUAL_CLIP_REJECTED, QUAL_CLIP_REJECTED, QUAL_CLIP_REJECTED | QUAL_MASKED_PIXEL, 0]])
+    flagged = replace(image, qual=qual)
+
+    # ACT
+    isExcluded = _excluded_cells(flagged.flux, qual)
+
+    # ASSERT
+    assert isExcluded.tolist() == [[True, True, True, False]]
+    assert has_excluded_cells(flagged)
+
+
+def test_binning_keeps_the_masked_pixel_bit_when_masked_and_clip_rejected_cells_are_more_than_half_together() -> None:
+    # ARRANGE: 1 MASKED PIXEL AND 2 CLIP REJECTS AMONG THE 4 GOOD CELLS OF THE BLOCK: 3 OF 4 ARE LEFT OUT
+    image = _excluded_test_image(excludedPerBlock=0)
+    qual = np.array([[QUAL_MASKED_PIXEL, QUAL_CLIP_REJECTED, QUAL_CLIP_REJECTED, 0]])
+
+    # ACT
+    binned = bin_columns(replace(image, qual=qual), 4)
+
+    # ASSERT
+    assert binned.qual[0, 0] == QUAL_MASKED_PIXEL
+
+
+def test_binning_drops_the_clip_rejects_at_exactly_half_of_the_good_cells() -> None:
+    # ARRANGE
+    image = _excluded_test_image(excludedPerBlock=0)
+    qual = np.array([[QUAL_CLIP_REJECTED, QUAL_CLIP_REJECTED, 0, 0]])
+
+    # ACT
+    binned = bin_columns(replace(image, qual=qual), 4)
+
+    # ASSERT
+    assert binned.qual[0, 0] == 0
+
+
 def test_the_stack_rejected_bit_never_makes_a_cell_excluded_or_masked() -> None:
     # ARRANGE
     image = _excluded_test_image(excludedPerBlock=0)
@@ -1512,6 +1550,28 @@ def test_panel_draws_a_second_mesh_that_shows_only_the_excluded_cells_in_orange(
     assert np.array_equal(~np.ma.getmaskarray(overlay.get_array()), expectedShown)
     assert overlay.get_rasterized()
     colours = overlay.to_rgba(overlay.get_array()).reshape(SLIT_ROWS, BINS, 4)
+    assert tuple(colours[0, 5]) == pytest.approx(matplotlib.colors.to_rgba("orange"))
+
+
+def test_panel_draws_clip_rejected_cells_in_the_excluded_colour(tmp_path: Path, log: object) -> None:
+    # ARRANGE: COLUMN 5 IS REJECTED BY THE RESIDUAL CLIP AND CELL (1, 3) BY BOTH THE CLIP AND A BAD PIXEL
+    flux = _flux_image()
+    qual = np.zeros(flux.shape, dtype=np.int32)
+    qual[:, 5] = QUAL_CLIP_REJECTED
+    qual[1, 3] = QUAL_CLIP_REJECTED | QUAL_MASKED_PIXEL
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files", flux=flux, qual=qual), log)
+
+    # ACT
+    panel = _drawn_panel(image)
+
+    # ASSERT
+    meshes = [artist for artist in panel.collections if isinstance(artist, QuadMesh)]
+    assert len(meshes) == 2
+    expectedShown = np.zeros((SLIT_ROWS, BINS), dtype=bool)
+    expectedShown[:, 5] = True
+    expectedShown[1, 3] = True
+    assert np.array_equal(~np.ma.getmaskarray(meshes[1].get_array()), expectedShown)
+    colours = meshes[1].to_rgba(meshes[1].get_array()).reshape(SLIT_ROWS, BINS, 4)
     assert tuple(colours[0, 5]) == pytest.approx(matplotlib.colors.to_rgba("orange"))
 
 

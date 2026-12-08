@@ -34,7 +34,15 @@ NDIT is the number of integrations in the file (`ESO DET NDIT`). A raw NIR file 
 
 The recipe uses the fallback `ron` of the NIR detector parameters (7.55 $e^{-}$, the 128-sample value) and writes a warning for a frame with no `ESO DET NDSAMPLES` card, or with a value that is not a whole number inside the range of the table (2 to 128). If the raw frames of a SOF have different sample counts, the recipe uses the largest read noise and writes a warning. The table is a single set of values and does not follow two effects that the yaml file lists: a night-to-night scatter of about ±15% at 128 samples, and a drift of about +20% at 2 to 10 samples between 2025-09 and 2026-10.
 
-UVB, VIS and X-Shooter frames do not use this table.
+**Read noise of X-Shooter NIR frames.** An X-Shooter NIR frame has a table in the same form, `read-noise-by-ndsamples` in `xsh_detector_parameters.yaml`. It gives the read noise at 8, 10, 13, 40, 91, 128, 181, 361 and 903 samples: 17.91 $e^{-}$ at 8 samples, 5.96 $e^{-}$ at 361 samples and 6.60 $e^{-}$ at 903 samples. The recipe interpolates in the same way as for SOXS.
+
+A recipe uses the table when its SOF names no master dark (`MASTER_DARK_NIR`), and a nodding recipe always uses it, because it ignores the dark. This includes `soxs_mdark` itself, whose uncertainty map now uses the table, and a `soxs_mflat` or `soxs_order_centres` run without a master dark. A stare SOF with a master dark takes the `QC RAW RON` of the dark, as before.
+
+The fallback `ron` is 6.75 $e^{-}$, the 128-sample value. A frame of 2 to 7 samples (a DIT under 5 s) or of more than 903 samples (a DIT over 600 s) is outside the table. It takes the fallback, and the recipe writes a warning.
+
+The values come from 9 sets of 3 raw darks. The 903-sample set was taken in 2021, the others in 2019. The values include the dark-current shot noise, which these frames do not let you separate.
+
+UVB and VIS frames do not use this table.
 
 **Read noise of SOXS VIS science frames.** A science recipe (`soxs_stare`, `soxs_nod`, `soxs_offset` and their standard-star versions) measures the read noise of each raw VIS science frame from its own prescan. The prescan is the strip of unexposed columns 8 to 45 of the raw frame (rows 50 to 4045; the `prescan-pixels` key in `soxs_detector_parameters.yaml`). The recipe measures it before it trims the frame. The read noise is the standard deviation of the prescan pixels, in ADU, times the gain. The recipe first removes pixels more than 4 standard deviations from the median, so cosmic rays in the prescan do not bias the value. Bias, dark and lamp frames in the SOF of a science recipe are not science frames. They keep the read noise of the master bias.
 

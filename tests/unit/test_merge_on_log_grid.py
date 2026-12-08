@@ -303,7 +303,7 @@ def test_no_sky_column_is_made_when_the_extractor_carries_no_sky_counts(log: obj
     merged, _ = extractor.merge_extracted_orders(_order(10, 1000.0, 400, 50.0))
 
     # ASSERT
-    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SNR", "QUAL"]
+    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SNR", "QUAL", "FLUX_BOXCAR_COUNTS"]
 
 
 @pytest.mark.parametrize(("notFlattened", "hasDensity"), [("", False), ("_NOTFLAT", True)])
@@ -352,6 +352,77 @@ def test_the_integrated_flux_of_a_ramp_is_kept_through_the_merge(log: object) ->
     assert integrated == pytest.approx((orders["extractedFluxOptimal"].values * overlap).sum(), rel=1e-4)
 
 
+def test_the_boxcar_counts_are_merged_beside_the_optimal_counts(log: object) -> None:
+    # ARRANGE: THE ROBUST BOXCAR SUM DIFFERS FROM THE OPTIMAL FLUX, SO THE TWO COLUMNS CANNOT BE MIXED UP (DY-1339)
+    extractor = _extractor(log, "NIR")
+    orders = _order(10, 1000.0, 400, 50.0)
+    orders["extractedFluxBoxcarRobust"] = 80.0
+
+    # ACT
+    merged, _ = extractor.merge_extracted_orders(orders)
+
+    # ASSERT
+    np.testing.assert_allclose(_column(merged, "FLUX_COUNTS"), 50.0, rtol=1e-6)
+    np.testing.assert_allclose(_column(merged, "FLUX_BOXCAR_COUNTS"), 80.0, rtol=1e-6)
+    assert merged["FLUX_BOXCAR_COUNTS"].values.unit == u.electron
+    assert list(merged.columns)[-1] == "FLUX_BOXCAR_COUNTS"
+
+
+def test_the_integrated_boxcar_flux_of_a_ramp_is_kept_through_the_merge(log: object) -> None:
+    # ARRANGE: A RAMP FROM 100 TO 500 E- ACROSS ONE ORDER, IN THE BOXCAR COLUMN ONLY (DY-1339)
+    extractor = _extractor(log, "NIR")
+    orders = _order(10, 1000.0, 400, 0.0)
+    orders["extractedFluxBoxcarRobust"] = np.linspace(100.0, 500.0, 400)
+
+    # ACT
+    merged, _ = extractor.merge_extracted_orders(orders)
+
+    # ASSERT: THE BOXCAR FLUX INTEGRATED OVER WAVELENGTH IS THE SAME BEFORE AND AFTER, AS FOR FLUX_COUNTS
+    wave = _wave(merged)
+    binWidth = wave * NIR_STEP_KMS / SPEED_OF_LIGHT_KMS
+    integrated = (_column(merged, "FLUX_BOXCAR_COUNTS") * binWidth).sum()
+    lower = wave[0] * np.exp(-0.5 * NIR_STEP_KMS / SPEED_OF_LIGHT_KMS)
+    upper = wave[-1] * np.exp(0.5 * NIR_STEP_KMS / SPEED_OF_LIGHT_KMS)
+    pixelLower = orders["wavelengthMean"].values - 0.025
+    pixelUpper = orders["wavelengthMean"].values + 0.025
+    overlap = np.clip(np.minimum(pixelUpper, upper) - np.maximum(pixelLower, lower), 0, None)
+    assert integrated == pytest.approx((orders["extractedFluxBoxcarRobust"].values * overlap).sum(), rel=1e-4)
+
+
+def test_a_nan_boxcar_pixel_makes_the_same_bins_nan_as_a_nan_optimal_pixel_does(log: object) -> None:
+    # ARRANGE: ONE PIXEL IS NAN IN THE OPTIMAL FLUX IN ONE TABLE AND IN THE BOXCAR IN THE OTHER (DY-1339). THE
+    # EXTRACTION DROPS SUCH A ROW BEFORE THE MERGE, SO THIS PINS WHAT THE MERGE ITSELF DOES WITH ONE
+    extractor = _extractor(log, "NIR")
+    optimalNan = _order(10, 1000.0, 400, 50.0)
+    optimalNan.loc[200, "extractedFluxOptimal"] = np.nan
+    boxcarNan = _order(10, 1000.0, 400, 50.0)
+    boxcarNan.loc[200, "extractedFluxBoxcarRobust"] = np.nan
+
+    # ACT
+    optimalMerged, _ = extractor.merge_extracted_orders(optimalNan)
+    boxcarMerged, _ = extractor.merge_extracted_orders(boxcarNan)
+
+    # ASSERT: THE NAN REACHES THE SAME BINS, AND ONLY THE COLUMN THAT HELD IT
+    optimalBins = np.isnan(_column(optimalMerged, "FLUX_COUNTS"))
+    assert optimalBins.any()
+    np.testing.assert_array_equal(np.isnan(_column(boxcarMerged, "FLUX_BOXCAR_COUNTS")), optimalBins)
+    assert not np.isnan(_column(boxcarMerged, "FLUX_COUNTS")).any()
+    assert not np.isnan(_column(optimalMerged, "FLUX_BOXCAR_COUNTS")).any()
+
+
+def test_the_boxcar_counts_of_a_gap_bin_are_zero(log: object) -> None:
+    # ARRANGE: THE GAP BETWEEN TWO ORDERS HAS NO DATA, SO IT HOLDS 0 IN EVERY COUNTS COLUMN (DY-1339)
+    extractor = _extractor(log, "NIR")
+    orders = pd.concat([_order(10, 1031.5, 400, 150.0), _order(11, 1000.0, 400, 10.0)], ignore_index=True)
+
+    # ACT
+    merged, _ = extractor.merge_extracted_orders(orders)
+
+    # ASSERT
+    assert (_column(merged, "FLUX_BOXCAR_COUNTS")[extractor.noDataBins] == 0.0).all()
+    assert (_column(merged, "FLUX_BOXCAR_COUNTS")[~extractor.noDataBins] > 0.0).all()
+
+
 def test_an_instrument_other_than_soxs_keeps_the_linear_grid(log: object) -> None:
     # ARRANGE
     extractor = _extractor(log, "NIR")
@@ -398,6 +469,10 @@ def test_the_written_merged_spectrum_keeps_the_exact_grid_and_the_empty_gap_bins
     assert (table["QUAL"][~inGap & (table["FLUX_COUNTS"] != 0)] == 0).all()
     assert len(table) == len(merged)
     assert tableHeader["EXTNAME"] == "SPECTRUM"
+    # THE ROBUST BOXCAR COUNTS REACH THE FILE AT FULL PRECISION, NEXT TO THE OPTIMAL COUNTS (DY-1339)
+    np.testing.assert_array_equal(table["FLUX_BOXCAR_COUNTS"], merged["FLUX_BOXCAR_COUNTS"].values.value)
+    assert (table["FLUX_BOXCAR_COUNTS"][inGap] == 0).all()
+    assert table["FLUX_BOXCAR_COUNTS"].max() == pytest.approx(150.0, rel=1e-6)
 
 
 def test_the_soxs_merge_logs_how_many_pixels_the_variance_mask_dropped(log: object) -> None:
@@ -516,5 +591,13 @@ def test_the_no_data_bins_stay_reachable_after_the_merge_and_are_flagged_in_the_
     assert extractor.noDataBins[inGap].all()
     assert (_column(merged, "ERR_COUNTS")[extractor.noDataBins] == 0.0).all()
     assert (_column(merged, "ERR_COUNTS")[~extractor.noDataBins] > 0.0).all()
-    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SKY_COUNTS", "SNR", "QUAL"]
+    assert list(merged.columns) == [
+        "WAVE",
+        "FLUX_COUNTS",
+        "ERR_COUNTS",
+        "SKY_COUNTS",
+        "SNR",
+        "QUAL",
+        "FLUX_BOXCAR_COUNTS",
+    ]
     np.testing.assert_array_equal(np.asarray(merged["QUAL"]) == 1, extractor.noDataBins)

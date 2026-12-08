@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     import logging
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
+    import numpy as np
     import pandas as pd
     from astropy.nddata import CCDData
 
@@ -59,6 +60,7 @@ class extractor_geometry(Protocol):
     dispersionMap: str
     skyShiftsNm: Mapping[int | str, float] | None
     skyCorrections: Mapping[int, order_sky_correction] | None
+    clipRejectMask: np.ndarray | None
 
 
 class rectifying_host(Protocol):
@@ -84,7 +86,11 @@ class rectifying_host(Protocol):
 
 
 def _rectify_frames(
-    transformer: image_transformer, frame: CCDData, unsubtractedFrame: CCDData | None, stackCounts: StackCounts | None
+    transformer: image_transformer,
+    frame: CCDData,
+    unsubtractedFrame: CCDData | None,
+    stackCounts: StackCounts | None,
+    clipRejects: np.ndarray | None,
 ) -> tuple[dict[int, RectifiedOrder], dict[int, RectifiedOrder] | None]:
     """*rectify the sky-subtracted frame and the frame before sky subtraction, each once*
 
@@ -95,6 +101,8 @@ def _rectify_frames(
     - ``unsubtractedFrame`` -- the frame before sky subtraction, or *None* for a recipe that writes no such file. When
       it is ``frame`` itself it is not rectified a second time
     - ``stackCounts`` -- the counts of the stack, or *None* for a frame that is not a stack
+    - ``clipRejects`` -- the detector pixels the residual clip of the extraction rejected, or *None*. Both frames take
+      them, because the extraction left the same pixels out of both
 
     **Return:**
 
@@ -103,12 +111,12 @@ def _rectify_frames(
     """
     from soxspipe.commonutils.rectified_frame import rectify_orders
 
-    skySubtracted = rectify_orders(transformer, frame, stackCounts)
+    skySubtracted = rectify_orders(transformer, frame, stackCounts, clipRejects)
     if unsubtractedFrame is None:
         return skySubtracted, None
     if unsubtractedFrame is frame:
         return skySubtracted, skySubtracted
-    return skySubtracted, rectify_orders(transformer, unsubtractedFrame, stackCounts)
+    return skySubtracted, rectify_orders(transformer, unsubtractedFrame, stackCounts, clipRejects)
 
 
 @dataclass(frozen=True)
@@ -232,7 +240,9 @@ class rectified_2d_output:
             extractor.skyCorrections,
             slitOffsetsArcsec=self._rectified_slit_offsets(),
         )
-        skySubtracted, noSkySub = _rectify_frames(transformer, frame, unsubtractedFrame, stackCounts)
+        skySubtracted, noSkySub = _rectify_frames(
+            transformer, frame, unsubtractedFrame, stackCounts, extractor.clipRejectMask
+        )
         return RectifiedExtraction(skySubtracted, noSkySub, stepKms, transformer.slitGridStepArcsec)
 
     def _merge_rectified(

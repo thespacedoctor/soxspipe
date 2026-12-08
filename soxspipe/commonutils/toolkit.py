@@ -1333,7 +1333,7 @@ def spectroscopic_image_quality_checks(log, frame, orderTablePath, settings, rec
     mean = round(float(np.ma.filled(mean, np.nan)), 3)
     flux = round(float(np.ma.filled(flux, np.nan)), 3)
 
-    qcTable = pd.concat(
+    qcTable = concat_tables(
         [
             qcTable,
             pd.DataFrame(
@@ -1354,7 +1354,7 @@ def spectroscopic_image_quality_checks(log, frame, orderTablePath, settings, rec
         ignore_index=True,
     )
 
-    qcTable = pd.concat(
+    qcTable = concat_tables(
         [
             qcTable,
             pd.DataFrame(
@@ -3764,7 +3764,7 @@ def add_snr_efficiency_qcs(log, spectrumDF, qcTable, orderJoins, recipeName, dat
     # CALCULATE THE MEDIAN EFFICIENCY ACROSS ALL ORDERS
     if "EFFICIENCY" in spectrumDF.columns:
         medianEfficiency = spectrumDF["EFFICIENCY"].median()
-        qcTable = pd.concat(
+        qcTable = concat_tables(
             [
                 qcTable,
                 pd.DataFrame(
@@ -3789,7 +3789,7 @@ def add_snr_efficiency_qcs(log, spectrumDF, qcTable, orderJoins, recipeName, dat
         orderEfficiency.columns = ["ORDER", "MEDIAN_EFFICIENCY"]
 
         for _, row in orderEfficiency.iterrows():
-            qcTable = pd.concat(
+            qcTable = concat_tables(
                 [
                     qcTable,
                     pd.DataFrame(
@@ -3813,7 +3813,7 @@ def add_snr_efficiency_qcs(log, spectrumDF, qcTable, orderJoins, recipeName, dat
 
     if "SNR" in spectrumDF.columns:
         medianSNR = spectrumDF["SNR"].median()
-        qcTable = pd.concat(
+        qcTable = concat_tables(
             [
                 qcTable,
                 pd.DataFrame(
@@ -3837,7 +3837,7 @@ def add_snr_efficiency_qcs(log, spectrumDF, qcTable, orderJoins, recipeName, dat
         orderSNR.columns = ["ORDER", "MEDIAN_SNR"]
 
         for _, row in orderSNR.iterrows():
-            qcTable = pd.concat(
+            qcTable = concat_tables(
                 [
                     qcTable,
                     pd.DataFrame(

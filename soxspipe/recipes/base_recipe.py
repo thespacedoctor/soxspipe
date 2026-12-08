@@ -195,9 +195,14 @@ class base_recipe:
     # TRUE FOR A FLUX STANDARD THAT BUILDS A RESPONSE CURVE, SET WHEN ITS FRAMES ARE READ. A CLASS ATTRIBUTE, SO A
     # RECIPE OBJECT BUILT WITHOUT `__init__` READS AS NO STANDARD (DY-2485)
     generateReponseCurve = False
+    # THE FAILURE `clean_up` WAS GIVEN (TRUE OR A MESSAGE), OR FALSE WHEN THE RECIPE DID NOT FAIL. A `-m` RECIPE HAS NO
+    # DATABASE CONNECTION, SO THIS IS HOW ITS FAILURE REACHES THE REDUCER (DY-2642). A CLASS ATTRIBUTE, SO A RECIPE
+    # OBJECT BUILT WITHOUT `__init__` READS AS NO FAILURE
+    forcedFailure = False
     # WHETHER A NIR RECIPE SUBTRACTS THE MASTER DARK IN THE SOF. A SOXS RECIPE THEN ADDS THE DARK'S NOISE TO ITS SKY
     # FIT (THE READ NOISE ITSELF COMES FROM THE FRAME'S NDSAMPLES, DY-2341); AN X-SHOOTER RECIPE TAKES ITS READ NOISE
-    # FROM THE DARK. A NODDING RECIPE SETS IT FALSE, AS A-B REMOVES THE DARK (DY-2335)
+    # FROM THE DARK, OR FROM THE FRAME'S NDSAMPLES WHEN THE SOF NAMES NO DARK (DY-2692). A NODDING RECIPE SETS IT FALSE,
+    # AS A-B REMOVES THE DARK (DY-2335)
     usesMasterDarkReadNoise: bool = True
 
     def __init__(
@@ -759,7 +764,17 @@ class base_recipe:
             binx = 1
             biny = 1
 
-        bitMapPath = self.calibrationRootPath + "/" + dp["bad-pixel map"][f"{binx}x{biny}"]
+        binning = f"{binx}x{biny}"
+        bitMapNames = dp["bad-pixel map"]
+        if binning not in bitMapNames:
+            message = (
+                f"{self.inst} {arm} frames binned {binning} are not supported: "
+                f"the detector parameters list bad-pixel maps for {', '.join(bitMapNames)} only"
+            )
+            self.log.critical(message)
+            raise ValueError(message)
+
+        bitMapPath = self.calibrationRootPath + "/" + bitMapNames[binning]
 
         if not os.path.exists(bitMapPath):
             message = f"the path to the bitMapPath {bitMapPath} does not exist on this machine"
@@ -1488,14 +1503,16 @@ class base_recipe:
         return
 
     def _apply_measured_read_noise(self):
-        """*set the read noise from the sample count of the SOXS NIR frames, or the master frame the SOF names*
+        """*set the read noise from the sample count of the NIR frames, or the master frame the SOF names*
 
         A SOXS NIR recipe looks the read noise up from the ``ESO DET NDSAMPLES`` of its own raw frames, with or
         without a master dark in the SOF, through ``_apply_ndsamples_read_noise`` (DY-2341). Every other case takes
         it from a master frame: UVB and VIS frames from the master bias (``MASTER_BIAS_<arm>``), X-Shooter NIR
         frames from the master dark (``MASTER_DARK_NIR``). A UVB/VIS SOF never takes its read noise from a master
         dark, and neither does an X-Shooter NIR recipe with ``usesMasterDarkReadNoise`` False (the nodding recipe,
-        DY-2335). Without that master frame in the SOF, the nominal read noise stays. Otherwise
+        DY-2335). An X-Shooter NIR recipe with no master dark to take it from looks it up from the sample count of
+        its frames, as SOXS does, when its detector parameters hold the table (DY-2692). Without that master frame in
+        the SOF, and without such a table, the nominal read noise stays. Otherwise
         ``self.detectorParams["ron"]`` is set to the single-frame read noise, which the prepared uncertainty and the
         bias-pedestal correction use. The master frame's noise reaches a detrended frame through
         ``ccdproc.subtract_bias`` or ``ccdproc.subtract_dark``, so it is not added here. The sky-subtraction noise
@@ -1510,15 +1527,17 @@ class base_recipe:
         if arm == "NIR" and self.settings.get("instrument", SOXS_INSTRUMENT) == SOXS_INSTRUMENT:
             self._apply_ndsamples_read_noise()
             return
+        masterPath = None
         if arm in ("UVB", "VIS"):
-            masterCatg, masterLabel, masterPlural = f"MASTER_BIAS_{arm}", SOURCE_MASTER_BIAS, "master biases"
+            masterLabel = SOURCE_MASTER_BIAS
+            masterPath = self._select_master_frame(f"MASTER_BIAS_{arm}", "master biases")
         elif arm == "NIR" and self.usesMasterDarkReadNoise:
-            masterCatg, masterLabel, masterPlural = "MASTER_DARK_NIR", SOURCE_MASTER_DARK, "master darks"
-        else:
-            return
+            masterLabel = SOURCE_MASTER_DARK
+            masterPath = self._select_master_frame("MASTER_DARK_NIR", "master darks")
 
-        masterPath = self._select_master_frame(masterCatg, masterPlural)
         if masterPath is None:
+            if arm == "NIR":
+                self._apply_table_read_noise_without_master_dark()
             return
 
         try:
@@ -1536,6 +1555,18 @@ class base_recipe:
         self.detectorParams["ron"] = self.readNoise.singleFrame * u.electron
 
         return
+
+    def _apply_table_read_noise_without_master_dark(self) -> None:
+        """*set the X-Shooter NIR read noise from the sample count of the raw frames, when there is a table (DY-2692)*
+
+        A NIR recipe that has no master dark to measure the read noise from takes it from the
+        ``ESO DET NDSAMPLES`` of its own raw frames, as a SOXS NIR recipe does. That is every X-Shooter NIR SOF that
+        names no ``MASTER_DARK_NIR``, whatever the recipe (``soxs_mdark`` itself, a dark-less ``soxs_mflat`` or
+        ``soxs_order_centres``), and a nodding recipe, which ignores the dark. Detector parameters with no table
+        keep the nominal read noise.
+        """
+        if "read-noise-by-ndsamples" in self.detectorParams:
+            self._apply_ndsamples_read_noise()
 
     def _extraction_read_noise(self, frame: Any = None) -> float:
         """*the read noise of one integration (e-) that the Horne extraction uses for its sky-line signal-to-noise*
@@ -1582,7 +1613,7 @@ class base_recipe:
         return masterPath
 
     def _apply_ndsamples_read_noise(self):
-        """*set the SOXS NIR read noise from the up-the-ramp sample count of the raw frames (DY-2341)*
+        """*set the NIR read noise from the up-the-ramp sample count of the raw frames (DY-2341, DY-2692)*
 
         ``self.detectorParams["ron"]`` is the table value at the ``ESO DET NDSAMPLES`` of the raw frames, whether or
         not the SOF names a master dark; the dark's ``QC RAW RON`` sets nothing. ``self.readNoise.skyFit`` adds the
@@ -1621,6 +1652,25 @@ class base_recipe:
             self.detectorParams["ron"] = self.readNoise.singleFrame * u.electron
 
         return
+
+    def _locate_dispersion_image(self, kw: Callable[[str], str], arm: str) -> str:
+        """*find the DISP_IMAGE product of this arm in the SOF*
+
+        **Key Arguments:**
+
+        - ``kw`` -- the keyword lookup
+        - ``arm`` -- the arm the frames were taken with
+
+        **Return:**
+
+        - ``twoDMap`` -- the path to the dispersion map image
+
+        **Raises:**
+
+        - ``IndexError`` -- when the SOF names no dispersion map image for the arm
+        """
+        filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
+        return self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
 
     def _locate_response_product(self, kw: Callable[[str], str], arm: str) -> str | Literal[False]:
         """*find the RESP product of this arm in the SOF and refuse one of an old basis*
@@ -1716,6 +1766,8 @@ class base_recipe:
                 forceFail = True
             if self.status == "pass":
                 passToFail = True
+
+        self.forcedFailure = forceFail if forceFail else False
 
         # SET RECIPE PRODUCTS TO 'PASS'
         if self.conn:

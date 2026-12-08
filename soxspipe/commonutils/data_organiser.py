@@ -20,7 +20,7 @@ import traceback
 from collections.abc import Callable, Iterable
 from contextlib import closing
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from fundamentals import tools
 
@@ -117,6 +117,9 @@ FLUX_STANDARD_RECIPES = ("nod_std", "stare_std")
 FLUX_STANDARD_DPR_TYPES = ("STD,FLUX", "STD")
 FLUX_STANDARD_MARK = " (flux standard)"
 
+# THE PACKAGE RESOURCE THAT `prepare` COPIES INTO THE REDUCED-PRODUCTS FOLDER (DY-1329)
+REDUCED_README_RESOURCE = "reduced_readme.md"
+
 
 def _fits_entries(pathToDirectory: str, skipNames: frozenset[str] = frozenset()) -> list[os.DirEntry]:
     """*list the FITS entries of a directory in sorted name order*
@@ -197,6 +200,14 @@ def print_incomplete_sets_report(incompleteSets, blockingSets=None):
                 showindex=False,
             )
         )
+
+
+class _ReportEntry(NamedTuple):
+    """A line of the `prep` report: a workspace item, what it holds, and a note that follows its name."""
+
+    name: str
+    description: str
+    note: str = ""
 
 
 class _UnsafePathError(ValueError):
@@ -741,6 +752,8 @@ class data_organiser:
         # OTHERWISE USE CURRENT SESSION
         self._select_session()
 
+        self._write_reduced_readme(Path(self.rootDir) / "reduced")
+
         # BRING THE SESSION YAML UP TO DATE WITH THE CURRENT DEFAULTS BEFORE ANYTHING READS IT
         self._migrate_session_settings()
 
@@ -769,6 +782,33 @@ class data_organiser:
 
         self.log.debug("completed the ``prepare`` method")
         return
+
+    def _write_reduced_readme(self, reducedDir: Path) -> None:
+        """*write the README of a reduced-products folder when it is missing or differs from the packaged text*
+
+        The text is a package resource that links to the product pages of the documentation. A README that matches it
+        is not rewritten, so a new release's text reaches an old workspace, and an edit is replaced. A README that is
+        a symbolic link, or anything else that is not a regular file, is left alone. A folder that cannot be written
+        (a read-only VLT folder, say) logs a warning, and the caller carries on. A `reduced` link to an external VLT
+        folder is written through on purpose.
+
+        **Key Arguments:**
+
+        - ``reducedDir`` -- the `reduced` folder to write the README into, which is skipped when it does not exist
+        """
+        readmePath = reducedDir / "README.md"
+        if not reducedDir.is_dir():
+            return
+        if os.path.lexists(readmePath) and (readmePath.is_symlink() or not readmePath.is_file()):
+            return
+
+        resourcePath = Path(os.path.dirname(os.path.dirname(__file__))) / "resources" / REDUCED_README_RESOURCE
+        try:
+            if readmePath.is_file() and readmePath.read_bytes() == resourcePath.read_bytes():
+                return
+            shutil.copyfile(resourcePath, readmePath)
+        except OSError as e:
+            self.log.warning(f"could not write the README of the reduced folder `{readmePath}`: {e}")
 
     def _migrate_session_settings(self) -> None:
         """*bring the `soxspipe.yaml` of the active session up to date with the current default settings*
@@ -872,8 +912,8 @@ class data_organiser:
         header = f"THE `{self._workspace_name()}` WORKSPACE HAS BEEN PREPARED FOR DATA-REDUCTION"
         print(f"\n{paint(header, HEADER_STYLE)}\n")
         print("In this workspace you will find:\n")
-        for name, description in self._prepare_report_entries():
-            print(f"   - {paint(f'`{name}`', NAME_STYLE)}: {description}")
+        for entry in self._prepare_report_entries():
+            print(f"   - {paint(f'`{entry.name}`', NAME_STYLE)}{entry.note}: {entry.description}")
         print()
 
         incompleteSets, blockingSets = self.get_incomplete_sets_report()
@@ -882,17 +922,24 @@ class data_organiser:
         self.conn.close()
         return
 
-    def _prepare_report_entries(self):
-        """*return the `(name, description)` pairs of the workspace contents, the raw folder relative to the cwd*"""
+    def _raw_link_note(self) -> str:
+        """*return " (links to <absolute target>)" when the workspace `raw` entry is a symlink, else an empty string*"""
+        rawPath = Path(self.rootDir) / "raw"
+        if not rawPath.is_symlink():
+            return ""
+        return f" (links to {rawPath.resolve()})"
+
+    def _prepare_report_entries(self) -> list[_ReportEntry]:
+        """*return the lines of the workspace contents that the `prep` report lists*"""
         return [
-            ("backups/", "copies of `soxspipe.db` kept each time the database is rebuilt"),
-            ("misc/", "a lost-and-found archive of non-fits files"),
-            ("qc/", "nested folders, ordered by date, containing quality-control plots and tables."),
-            (f"{os.path.relpath(self.rawDir)}/", "nested folders, ordered by date, containing raw-frames."),
-            ("sessions/", "directory of data-reduction sessions"),
-            ("sof/", "the set-of-files (sof) files required for each reduction step"),
-            ("soxspipe.db", "a sqlite database needed by the data-organiser, please do not delete"),
-            ("reduced/", "nested folders, ordered by date, containing reduced data."),
+            _ReportEntry("backups/", "copies of `soxspipe.db` kept each time the database is rebuilt"),
+            _ReportEntry("misc/", "a lost-and-found archive of non-fits files"),
+            _ReportEntry("qc/", "nested folders, ordered by date, containing quality-control plots and tables."),
+            _ReportEntry("raw/", "nested folders, ordered by date, containing raw-frames.", self._raw_link_note()),
+            _ReportEntry("sessions/", "directory of data-reduction sessions"),
+            _ReportEntry("sof/", "the set-of-files (sof) files required for each reduction step"),
+            _ReportEntry("soxspipe.db", "a sqlite database needed by the data-organiser, please do not delete"),
+            _ReportEntry("reduced/", "nested folders, ordered by date, containing reduced data."),
         ]
 
     def _apply_qc_acceptable_ranges(self):
@@ -2184,7 +2231,7 @@ class data_organiser:
         return sessionId
 
     def _make_session_directories(self):
-        """*make the `sof`, `qc` and `reduced` directories of the session at `self.sessionPath`*"""
+        """*make the `sof`, `qc` and `reduced` directories of the session at `self.sessionPath`, with the README*"""
         if self.vlt:
             dest = self.sessionPath + "/reduced"
             try:
@@ -2196,6 +2243,8 @@ class data_organiser:
         for f in folders:
             if not os.path.exists(self.sessionPath + f"/{f}"):
                 os.makedirs(self.sessionPath + f"/{f}")
+
+        self._write_reduced_readme(Path(self.sessionPath) / "reduced")
 
     def _group_every_raw_frame(self):
         """*group every raw frame in the workspace into SOFs for the active session*

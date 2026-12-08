@@ -96,7 +96,7 @@ def test_extraction_drops_zero_wavelength_and_nan_rows_without_writing_into_a_sl
 
     # ACT
     with pd.option_context("mode.chained_assignment", RAISE):
-        result = compute_extractions(slices, orderImages, order=12)
+        result, _ = compute_extractions(slices, orderImages, order=12)
 
     # ASSERT
     np.testing.assert_array_equal(result["wavelengthMean"], [501.0, 503.0])
