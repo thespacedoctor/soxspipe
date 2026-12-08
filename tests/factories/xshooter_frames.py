@@ -16,6 +16,7 @@ EXPOSURE_STEP = 0.0001
 STARE_TECH = "ECHELLE,SLIT,STARE"
 NOD_TECH = "ECHELLE,SLIT,NODDING"
 OFFSET_TECH = "ECHELLE,SLIT,OFFSET"
+GENOFFSET_TECH = "ECHELLE,SLIT,GENOFFSET"
 FLUX_STANDARD_NAME = "FEIGE110"
 
 
@@ -66,7 +67,11 @@ def _arm_templates(arm: str) -> list[_Template]:
 
 
 def _science_templates(arm: str) -> list[_Template]:
-    """Return the standard-star and object templates of one arm, one for each observing mode."""
+    """Return the standard-star, sky and object templates of one arm, one for each observing mode.
+
+    The offset mode comes in its `OFFSET` and `GENOFFSET` techniques, and the objects in the `OBJECT` and
+    `OBJECT,ASYNC` types.
+    """
     slit = _SLIT_ARMS[arm]
     return [
         _Template(arm, "STD,FLUX", STARE_TECH, 2, slit=slit, objectName=FLUX_STANDARD_NAME),
@@ -78,13 +83,22 @@ def _science_templates(arm: str) -> list[_Template]:
         _Template(arm, "OBJECT", STARE_TECH, 2, slit=slit, objectName="AT2020xnd"),
         _Template(arm, "OBJECT", NOD_TECH, 4, slit=slit, objectName="AK-Sco"),
         _Template(arm, "OBJECT", OFFSET_TECH, 2, slit=slit, objectName="NGC985"),
+        _Template(arm, "OBJECT,ASYNC", STARE_TECH, 2, slit=slit, objectName="SN2023ixf"),
+        _Template(arm, "OBJECT,ASYNC", NOD_TECH, 4, slit=slit, objectName="V404-Cyg"),
+        _Template(arm, "OBJECT,ASYNC", OFFSET_TECH, 2, slit=slit, objectName="NGC4151"),
+        _Template(arm, "STD,FLUX", GENOFFSET_TECH, 2, slit=slit, objectName=FLUX_STANDARD_NAME),
+        _Template(arm, "STD,TELLURIC", GENOFFSET_TECH, 2, slit=slit, objectName="HIP110573"),
+        _Template(arm, "OBJECT", GENOFFSET_TECH, 2, slit=slit, objectName="NGC1068"),
+        _Template(arm, "STD,SKY", STARE_TECH, 2, slit=slit, objectName="SKY-POS"),
+        _Template(arm, "STD,SKY", NOD_TECH, 4, slit=slit, objectName="SKY-POS"),
+        _Template(arm, "STD,SKY", OFFSET_TECH, 2, slit=slit, objectName="SKY-POS"),
     ]
 
 
 def _template_frames(template: _Template, index: int, rawInstrument: str) -> pd.DataFrame:
     """Return the exposures of ``template``, which is the ``index``-th template of the night."""
     shared = raw_frame_table().iloc[0].to_dict()
-    isScience = template.dprType in ("STD", "STD,FLUX", "STD,TELLURIC", "OBJECT")
+    isScience = template.dprType.split(",")[0] in ("STD", "OBJECT")
     templateMjd = FIRST_MJD + index * TEMPLATE_STEP
     tplStart = f"2024-01-02T{index // 6:02d}:{(index % 6) * 10:02d}:00"
     onCount = template.count
@@ -140,7 +154,8 @@ def xshooter_night_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
     """Return the raw frames of one night on all three arms, with every template complete.
 
     Each arm has a bias (a dark on the NIR), a format check, an order definition, flats, a multi-pinhole arc, and a
-    flux standard, a telluric standard and an object in each of the stare, nodding and offset modes. The UVB has the
+    flux standard, a telluric standard, a sky frame and an object in each of the stare, nodding and offset modes
+    (the offset mode also with the `GENOFFSET` technique, and the object also as `OBJECT,ASYNC`). The UVB has the
     D2 and QTH lamp flats and order definitions. The NIR lamp frames have their lamp-off partners. ``rawInstrument``
     is the `INSTRUME` card: `XSHOOTER`, or `SHOOT` for the 2009 commissioning frames.
     """
@@ -154,16 +169,36 @@ def xshooter_legacy_type_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame
     """Return VIS frames of the frame types the 2019-2021 archive lacks but the v0.14.1 grouping knew.
 
     These are the `FLAT,LAMP`, `DOME,FLAT` and `WAVE,LAMP` types, a single-pinhole `LAMP,WAVE` arc, and a flux
-    standard whose type is `STD` alone.
+    standard whose type is `STD` alone, in each of the stare, nodding and offset modes. The flats and arcs have
+    lamp-off `IMAGE` partners. A real VIS template has none (only the NIR does), but the VIS frames show where the
+    `IMAGE` rows of each type are routed, because `prep` hides only the NIR ones from the groups.
     """
     slit = _SLIT_ARMS["VIS"]
     templates = [
-        _Template("VIS", "FLAT,LAMP", "ECHELLE,SLIT", 5, slit=slit, lamp="VIS_FF"),
-        _Template("VIS", "FLAT,LAMP", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="VIS_FF"),
+        _Template("VIS", "FLAT,LAMP", "ECHELLE,SLIT", 5, slit=slit, lamp="VIS_FF", hasOffFrames=True),
+        _Template("VIS", "FLAT,LAMP", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="VIS_FF", hasOffFrames=True),
         _Template("VIS", "DOME,FLAT", "ECHELLE,SLIT", 5, slit=slit, lamp="DOME"),
-        _Template("VIS", "WAVE,LAMP", "ECHELLE,MULTI-PINHOLE", 1, slit=_PINHOLE, lamp="ThAr"),
-        _Template("VIS", "WAVE,LAMP", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr"),
-        _Template("VIS", "LAMP,WAVE", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr"),
+        _Template("VIS", "WAVE,LAMP", "ECHELLE,MULTI-PINHOLE", 1, slit=_PINHOLE, lamp="ThAr", hasOffFrames=True),
+        _Template("VIS", "WAVE,LAMP", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr", hasOffFrames=True),
+        _Template("VIS", "LAMP,WAVE", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr", hasOffFrames=True),
         _Template("VIS", "STD", STARE_TECH, 2, slit=slit, objectName=FLUX_STANDARD_NAME),
+        _Template("VIS", "STD", NOD_TECH, 4, slit=slit, objectName=FLUX_STANDARD_NAME),
+        _Template("VIS", "STD", OFFSET_TECH, 2, slit=slit, objectName=FLUX_STANDARD_NAME),
     ]
     return _night_frames(templates, rawInstrument)
+
+
+def soxs_lamp_off_frames() -> pd.DataFrame:
+    """Return VIS frames of the SOXS lamp templates that have lamp-off `IMAGE` partners, to compare with X-Shooter.
+
+    The SOXS flat and arc types are `LAMP,FLAT` and `LAMP,WAVE`. The frames have the shape of
+    ``xshooter_legacy_type_frames``, so the two maps route the `IMAGE` rows of the same template shape.
+    """
+    slit = _SLIT_ARMS["VIS"]
+    templates = [
+        _Template("VIS", "LAMP,FLAT", "ECHELLE,SLIT", 5, slit=slit, lamp="VIS_FF", hasOffFrames=True),
+        _Template("VIS", "LAMP,FLAT", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="VIS_FF", hasOffFrames=True),
+        _Template("VIS", "LAMP,WAVE", "ECHELLE,MULTI-PINHOLE", 1, slit=_PINHOLE, lamp="ThAr", hasOffFrames=True),
+        _Template("VIS", "LAMP,WAVE", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr", hasOffFrames=True),
+    ]
+    return _night_frames(templates, "SOXS")

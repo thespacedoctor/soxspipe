@@ -469,14 +469,14 @@ science_nodding:
     NIR:
       - mdark
   products:
-  - fits table:
+    - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,NODDING
         eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
             to: _SPECTRUM.fits
-  - fits image:
+    - fits image:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,NODDING
         eso pro catg: SCI_SLIT_FLUX_2D
@@ -505,14 +505,14 @@ science_offset:
       - spat_solution
       - std_flux
   products:
-  - fits table:
+    - fits table:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,OFFSET
         eso pro catg: SCI_SLIT_FLUX
         replace:
           - from: .fits
             to: _SPECTRUM.fits
-  - fits image:
+    - fits image:
         eso pro type: REDUCED
         eso pro tech: ECHELLE,SLIT,OFFSET
         eso pro catg: SCI_SLIT_FLUX_2D

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -14,56 +15,53 @@ pytestmark = pytest.mark.unit
 
 RESOURCES = Path(soxspipe.__file__).parent / "resources"
 NOD_ENTRIES = ("science_nodding", "flux_standard_nodding", "telluric_standard_nodding")
+# THE SOF MAPS, WITH THE ARMS OF EACH INSTRUMENT
+SOF_MAPS = [
+    pytest.param("soxs_sof_map.yaml", {"VIS", "NIR"}, id="soxs"),
+    pytest.param("xsh_sof_map.yaml", {"UVB", "VIS", "NIR"}, id="xsh"),
+]
 
 
-def _sof_map(name: str) -> dict:
+def _sof_map(name: str) -> dict[str, dict[str, Any]]:
     return yaml.safe_load((RESOURCES / name).read_text())
 
 
+@pytest.mark.parametrize(("mapName", "arms"), SOF_MAPS)
 @pytest.mark.parametrize("entry", NOD_ENTRIES)
-def test_a_nir_nod_sof_lists_the_master_dark_as_optional(entry: str) -> None:
+def test_a_nir_nod_sof_lists_the_master_dark_as_optional(mapName: str, arms: set[str], entry: str) -> None:
     # ACT
-    filters = _sof_map("soxs_sof_map.yaml")[entry]
+    filters = _sof_map(mapName)[entry]
 
     # ASSERT
     assert filters["optional calibrations"] == {"NIR": ["mdark"]}
 
 
+@pytest.mark.parametrize(("mapName", "arms"), SOF_MAPS)
 @pytest.mark.parametrize("entry", NOD_ENTRIES)
-def test_the_master_dark_is_never_a_required_calibration_of_a_nod_sof(entry: str) -> None:
+def test_the_master_dark_is_never_a_required_calibration_of_a_nod_sof(mapName: str, arms: set[str], entry: str) -> None:
     # ACT
-    required = _sof_map("soxs_sof_map.yaml")[entry]["calibrations"]
+    required = _sof_map(mapName)[entry]["calibrations"]
 
     # ASSERT
     assert all("mdark" not in types for types in required.values())
-    assert set(required) == {"VIS", "NIR"}
+    assert set(required) == arms
 
 
-def test_only_the_nir_nod_sofs_have_optional_calibrations() -> None:
+@pytest.mark.parametrize(("mapName", "arms"), SOF_MAPS)
+def test_only_the_nir_nod_sofs_have_optional_calibrations(mapName: str, arms: set[str]) -> None:
     # ACT
-    withOptional = sorted(
-        name for name, filters in _sof_map("soxs_sof_map.yaml").items() if filters.get("optional calibrations")
-    )
+    withOptional = sorted(name for name, filters in _sof_map(mapName).items() if filters.get("optional calibrations"))
 
     # ASSERT
     assert withOptional == sorted(NOD_ENTRIES)
 
 
-def test_the_xshooter_sof_map_lists_the_optional_calibrations_of_the_same_nod_sofs_as_soxs() -> None:
-    # ACT
-    xshMap = _sof_map("xsh_sof_map.yaml")
-    withOptional = sorted(name for name, filters in xshMap.items() if filters.get("optional calibrations"))
-
-    # ASSERT
-    assert withOptional == sorted(NOD_ENTRIES)
-    assert all(xshMap[name]["optional calibrations"] == {"NIR": ["mdark"]} for name in withOptional)
-
-
-def test_every_optional_calibration_type_has_a_matching_rule() -> None:
+@pytest.mark.parametrize(("mapName", "arms"), SOF_MAPS)
+def test_every_optional_calibration_type_has_a_matching_rule(mapName: str, arms: set[str]) -> None:
     # ACT
     optionalTypes = {
         calibrationType
-        for filters in _sof_map("soxs_sof_map.yaml").values()
+        for filters in _sof_map(mapName).values()
         for types in (filters.get("optional calibrations") or {}).values()
         for calibrationType in types
     }

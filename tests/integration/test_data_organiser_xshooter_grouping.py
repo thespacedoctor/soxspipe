@@ -8,18 +8,22 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
 import yaml
 
 from soxspipe.commonutils import data_organiser
+from tests.conftest import RecordingLogger
 from tests.factories import insert_frames, workspace_organiser
 from tests.factories.workspaces import stub_prepare_inputs
 from tests.factories.xshooter_frames import (
+    GENOFFSET_TECH,
     NOD_TECH,
     OFFSET_TECH,
     STARE_TECH,
+    soxs_lamp_off_frames,
     xshooter_legacy_type_frames,
     xshooter_night_frames,
 )
@@ -27,6 +31,7 @@ from tests.factories.xshooter_frames import (
 pytestmark = pytest.mark.integration
 
 ARMS = ("UVB", "VIS", "NIR")
+ANY_TECH = "*"
 RAW_INSTRUMENTS = ("XSHOOTER", "SHOOT")
 RESOURCES = Path(__file__).resolve().parents[2] / "soxspipe" / "resources"
 
@@ -41,6 +46,12 @@ SCIENCE_GROUPS = [
     ("OBJECT", STARE_TECH, "stare_obj"),
     ("OBJECT", NOD_TECH, "nod_obj"),
     ("OBJECT", OFFSET_TECH, "offset_obj"),
+    ("OBJECT,ASYNC", STARE_TECH, "stare_obj"),
+    ("OBJECT,ASYNC", NOD_TECH, "nod_obj"),
+    ("OBJECT,ASYNC", OFFSET_TECH, "offset_obj"),
+    ("STD,FLUX", GENOFFSET_TECH, "offset_std"),
+    ("STD,TELLURIC", GENOFFSET_TECH, "offset_std"),
+    ("OBJECT", GENOFFSET_TECH, "offset_obj"),
 ]
 CALIBRATION_GROUPS = {
     "UVB": [
@@ -70,7 +81,8 @@ CALIBRATION_GROUPS = {
 # THE RECIPES WHOSE SETS ARE COMPLETE, SO WRITTEN AS SOF FILES, ON EACH ARM. THE CALIBRATION MATCHER NEVER COMPLETES THE
 # SETS THAT NEED A NIR READ SPEED (X-SHOOTER NIR FRAMES HAVE NONE) OR A FLUX-STANDARD RESPONSE (IT LOOKS FOR SOXS'
 # `SLIT5.0` SLIT NAME), SO THIS LISTS WHAT THE GROUPING DELIVERS AND LEAVES THOSE SETS TO THE TICKETS THAT FIX THE
-# MATCHER
+# MATCHER. FOLLOW-UPS TO BE FILED (NO TICKET IDS YET): THE NIR READ-SPEED GAP OF THE MATCHER, AND ITS STD_FLUX
+# `SLIT5.0` GAP
 WRITTEN_RECIPES = {
     "UVB": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
     "VIS": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
@@ -85,6 +97,19 @@ LEGACY_GROUPS = [
     ("WAVE,LAMP", "ECHELLE,PINHOLE", "disp_solution"),
     ("LAMP,WAVE", "ECHELLE,PINHOLE", "disp_solution"),
     ("STD", STARE_TECH, "stare_std"),
+    ("STD", NOD_TECH, "nod_std"),
+    ("STD", OFFSET_TECH, "offset_std"),
+]
+# THE FLAT AND ARC TYPES THAT LIST `IMAGE` (THE LAMP-OFF PARTNERS) WITH THEIR LAMP-ON TECHNIQUES. A FRAME TYPE OF THE
+# SAME SHAPE LANDS IN THE SAME RECIPES IN BOTH MAPS: ONE SET OF ITS `IMAGE` ROWS FOR EACH RECIPE THAT LISTS `IMAGE`
+FLAT_IMAGE_RECIPES = {"mflat", "order_centres"}
+ARC_IMAGE_RECIPES = {"disp_solution", "spat_solution"}
+IMAGE_ROUTES = [
+    ("XSHOOTER", "FLAT,LAMP", FLAT_IMAGE_RECIPES),
+    ("XSHOOTER", "WAVE,LAMP", ARC_IMAGE_RECIPES),
+    ("XSHOOTER", "LAMP,WAVE", ARC_IMAGE_RECIPES),
+    ("SOXS", "LAMP,FLAT", FLAT_IMAGE_RECIPES),
+    ("SOXS", "LAMP,WAVE", ARC_IMAGE_RECIPES),
 ]
 EXPECTED_GROUPS = [
     (arm, dprType, dprTech, recipe)
@@ -108,7 +133,7 @@ EXPECTED_RECIPES = [
 
 
 def _prepared_night(
-    scratch: Path, log, patch: pytest.MonkeyPatch, rawInstrument: str, frames: pd.DataFrame
+    scratch: Path, log: Any, patch: pytest.MonkeyPatch, rawInstrument: str, frames: pd.DataFrame
 ) -> data_organiser:
     """Build a workspace that holds ``frames`` and run `prep` on it."""
     patch.setenv("HOME", str(scratch / "home"))
@@ -125,8 +150,6 @@ def prepared_nights_fixture(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> dict[str, Path]:
     """Prepare the night once with each `INSTRUME` value and return the workspace folder of each."""
-    from tests.conftest import RecordingLogger
-
     workspaces = {}
     for rawInstrument in RAW_INSTRUMENTS:
         scratch = tmp_path_factory.mktemp(f"night_{rawInstrument.lower()}")
@@ -141,11 +164,19 @@ def prepared_nights_fixture(
 @pytest.fixture(name="prepared_legacy_night", scope="module")
 def prepared_legacy_night_fixture(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Prepare the night of the frame types only the v0.14.1 grouping knew and return its workspace folder."""
-    from tests.conftest import RecordingLogger
-
     scratch = tmp_path_factory.mktemp("night_legacy_types")
     with pytest.MonkeyPatch.context() as patch:
         organiser = _prepared_night(scratch, RecordingLogger(), patch, "XSHOOTER", xshooter_legacy_type_frames())
+        organiser.conn.close()
+    return Path(organiser.rootDir)
+
+
+@pytest.fixture(name="prepared_soxs_lamp_off_night", scope="module")
+def prepared_soxs_lamp_off_night_fixture(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Prepare the SOXS lamp templates that have lamp-off partners and return their workspace folder."""
+    scratch = tmp_path_factory.mktemp("night_soxs_lamp_off")
+    with pytest.MonkeyPatch.context() as patch:
+        organiser = _prepared_night(scratch, RecordingLogger(), patch, "SOXS", soxs_lamp_off_frames())
         organiser.conn.close()
     return Path(organiser.rootDir)
 
@@ -232,21 +263,52 @@ def test_the_sof_names_of_the_2009_commissioning_frames_carry_the_shoot_name(pre
     assert all("_SHOOT" in name for name in names)
 
 
-def test_the_xshooter_map_has_an_entry_for_every_recipe_and_frame_type_of_the_soxs_map() -> None:
+def _techniques_by_recipe_and_type(sofMap: dict[str, Any]) -> dict[tuple[str, str], frozenset[str]]:
+    """Return the techniques of each (recipe, frame type) pair of a SOF map, `ANY_TECH` for a null technique."""
+    techniques: dict[tuple[str, str], set[str]] = {}
+    for entry in sofMap.values():
+        for dprType in entry["eso dpr type"]:
+            pair = (entry["recipe"], dprType)
+            techniques.setdefault(pair, set()).update(entry["eso dpr tech"] or [ANY_TECH])
+    return {pair: frozenset(techs) for pair, techs in techniques.items()}
+
+
+SOXS_MAP_TECHNIQUES = _techniques_by_recipe_and_type(yaml.safe_load((RESOURCES / "soxs_sof_map.yaml").read_text()))
+XSH_MAP_TECHNIQUES = _techniques_by_recipe_and_type(yaml.safe_load((RESOURCES / "xsh_sof_map.yaml").read_text()))
+# WHERE THE X-SHOOTER MAP DIFFERS FROM THE SOXS MAP FOR A (RECIPE, FRAME TYPE) PAIR OF THE SOXS MAP (ITS TECHNIQUES, OR
+# NONE WHEN THE PAIR IS ABSENT). X-SHOOTER FLATS HAVE ONLY THE SLIT TECHNIQUE, SO `LAMP,FLAT` TAKES ANY TECHNIQUE AND
+# NEVER MAKES AN ORDER TABLE: THE ORDER DEFINITION FRAMES ARE `LAMP,ORDERDEF` (AND `LAMP,DORDERDEF`, `LAMP,QORDERDEF`)
+DOCUMENTED_XSH_DIFFERENCES = {
+    ("mflat", "LAMP,FLAT"): frozenset({ANY_TECH}),
+    ("order_centres", "LAMP,FLAT"): None,
+}
+
+
+@pytest.mark.parametrize(("recipe", "dprType"), sorted(SOXS_MAP_TECHNIQUES))
+def test_the_xshooter_map_routes_each_recipe_and_frame_type_pair_of_the_soxs_map_like_the_soxs_map(
+    recipe, dprType
+) -> None:
     # ARRANGE
-    soxsMap = yaml.safe_load((RESOURCES / "soxs_sof_map.yaml").read_text())
-    xshMap = yaml.safe_load((RESOURCES / "xsh_sof_map.yaml").read_text())
+    expected = DOCUMENTED_XSH_DIFFERENCES.get((recipe, dprType), SOXS_MAP_TECHNIQUES[(recipe, dprType)])
 
     # ACT
-    soxsRecipes = {entry["recipe"] for entry in soxsMap.values()}
-    xshRecipes = {entry["recipe"] for entry in xshMap.values()}
-    soxsTypes = {frameType for entry in soxsMap.values() for frameType in entry["eso dpr type"]}
-    xshTypes = {frameType for entry in xshMap.values() for frameType in entry["eso dpr type"]}
+    techniques = XSH_MAP_TECHNIQUES.get((recipe, dprType))
 
     # ASSERT
-    assert soxsRecipes <= xshRecipes
-    assert soxsTypes <= xshTypes
-    assert {"LAMP,DFLAT", "LAMP,QFLAT", "LAMP,DORDERDEF", "LAMP,QORDERDEF", "LAMP,FMTCHK"} <= xshTypes
+    assert techniques == expected
+
+
+def test_the_xshooter_map_routes_the_uvb_and_format_check_frame_types_the_soxs_map_lacks() -> None:
+    # ARRANGE
+    xshOnlyTypes = {"LAMP,DFLAT", "LAMP,QFLAT", "LAMP,DORDERDEF", "LAMP,QORDERDEF", "LAMP,FMTCHK"}
+
+    # ACT
+    xshTypes = {dprType for _, dprType in XSH_MAP_TECHNIQUES}
+    soxsTypes = {dprType for _, dprType in SOXS_MAP_TECHNIQUES}
+
+    # ASSERT
+    assert xshOnlyTypes <= xshTypes
+    assert xshOnlyTypes.isdisjoint(soxsTypes)
 
 
 @pytest.mark.parametrize(("dprType", "dprTech", "recipe"), LEGACY_GROUPS)
@@ -262,3 +324,55 @@ def test_frames_of_a_v0_14_1_only_type_are_grouped_for_the_recipe_the_old_map_ga
     # ASSERT
     assert not matching.empty, f"no SOF set holds the {dprType} {dprTech} frames"
     assert set(matching["recipe"]) == {recipe}
+
+
+@pytest.mark.parametrize(("instrument", "dprType", "recipes"), IMAGE_ROUTES)
+def test_the_lamp_off_frames_of_a_type_form_one_set_of_their_own_for_each_recipe_that_lists_image(
+    prepared_legacy_night, prepared_soxs_lamp_off_night, instrument, dprType, recipes
+) -> None:
+    # ARRANGE
+    workspace = {"XSHOOTER": prepared_legacy_night, "SOXS": prepared_soxs_lamp_off_night}[instrument]
+    groups = _grouped_sets(workspace)
+    ofType = groups[groups["dprType"] == dprType]
+
+    # ACT
+    offSets = ofType[ofType["dprTech"] == "IMAGE"]
+    onSets = ofType[ofType["dprTech"] != "IMAGE"]
+
+    # ASSERT
+    assert set(offSets["recipe"]) == recipes
+    assert set(offSets["sof"]).isdisjoint(onSets["sof"])
+
+
+@pytest.mark.parametrize("rawInstrument", RAW_INSTRUMENTS)
+def test_the_nir_lamp_off_frames_form_no_set_of_their_own(prepared_nights, rawInstrument) -> None:
+    # ARRANGE
+    workspace = prepared_nights[rawInstrument]
+    offFrames = _read(
+        workspace,
+        "SELECT COUNT(*) AS n FROM raw_frames WHERE \"eso seq arm\" = 'NIR' AND \"eso dpr tech\" = 'IMAGE' "
+        "AND \"eso dpr type\" != 'DARK'",
+    )
+
+    # ACT
+    groups = _grouped_sets(workspace)
+    nirImageTypes = set(groups.loc[(groups["arm"] == "NIR") & (groups["dprTech"] == "IMAGE"), "dprType"])
+
+    # ASSERT
+    assert offFrames["n"].iloc[0] > 0
+    assert nirImageTypes == {"DARK"}
+
+
+@pytest.mark.parametrize("rawInstrument", RAW_INSTRUMENTS)
+def test_the_sky_standard_frames_are_flagged_to_ignore_and_form_no_set(prepared_nights, rawInstrument) -> None:
+    # ARRANGE
+    workspace = prepared_nights[rawInstrument]
+
+    # ACT
+    groups = _grouped_sets(workspace)
+    skyFrames = _read(workspace, "SELECT ignore FROM raw_frames WHERE \"eso dpr type\" = 'STD,SKY'")
+
+    # ASSERT
+    assert len(skyFrames.index) > 0
+    assert (skyFrames["ignore"] == 1).all()
+    assert "STD,SKY" not in set(groups["dprType"])
