@@ -1141,7 +1141,8 @@ def test_a_standard_star_that_spills_over_the_slit_edge_fails_the_recipe_and_log
 
     # ASSERT
     assert calls["response"] == 1
-    assert calls["clean_up"] == [True]
+    assert len(calls["clean_up"]) == 1
+    assert "N ORDERS SLIT EDGE" in calls["clean_up"][0]
     errors = [message for level, message in log.messages if level == "error"]
     assert len(errors) == 1
     assert "standard star spills over the slit edge" in errors[0]
@@ -1172,7 +1173,8 @@ def test_a_standard_star_within_the_slit_end_margin_fails_the_recipe_and_says_wh
 
     # ASSERT
     assert calls["response"] == 1
-    assert calls["clean_up"] == [True]
+    assert len(calls["clean_up"]) == 1
+    assert "N ORDERS NEAR SLIT EDGE" in calls["clean_up"][0]
     errors = [message for level, message in log.messages if level == "error"]
     assert len(errors) == 1
     assert "slit image moves with the rotator" in errors[0]
@@ -1199,7 +1201,9 @@ def test_a_standard_star_that_spills_and_is_within_the_margin_logs_both_failures
 
     # ASSERT
     errors = [message for level, message in log.messages if level == "error"]
-    assert calls["clean_up"] == [True]
+    [failure] = calls["clean_up"]
+    assert "N ORDERS SLIT EDGE" in failure
+    assert "N ORDERS NEAR SLIT EDGE" in failure
     assert any("spills over the slit edge" in message for message in errors)
     assert any("slit image moves with the rotator" in message for message in errors)
 

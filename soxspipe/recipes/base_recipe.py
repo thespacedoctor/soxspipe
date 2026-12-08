@@ -195,6 +195,10 @@ class base_recipe:
     # TRUE FOR A FLUX STANDARD THAT BUILDS A RESPONSE CURVE, SET WHEN ITS FRAMES ARE READ. A CLASS ATTRIBUTE, SO A
     # RECIPE OBJECT BUILT WITHOUT `__init__` READS AS NO STANDARD (DY-2485)
     generateReponseCurve = False
+    # THE FAILURE `clean_up` WAS GIVEN (TRUE OR A MESSAGE), OR FALSE WHEN THE RECIPE DID NOT FAIL. A `-m` RECIPE HAS NO
+    # DATABASE CONNECTION, SO THIS IS HOW ITS FAILURE REACHES THE REDUCER (DY-2642). A CLASS ATTRIBUTE, SO A RECIPE
+    # OBJECT BUILT WITHOUT `__init__` READS AS NO FAILURE
+    forcedFailure = False
     # WHETHER A NIR RECIPE SUBTRACTS THE MASTER DARK IN THE SOF. A SOXS RECIPE THEN ADDS THE DARK'S NOISE TO ITS SKY
     # FIT (THE READ NOISE ITSELF COMES FROM THE FRAME'S NDSAMPLES, DY-2341); AN X-SHOOTER RECIPE TAKES ITS READ NOISE
     # FROM THE DARK. A NODDING RECIPE SETS IT FALSE, AS A-B REMOVES THE DARK (DY-2335)
@@ -1632,6 +1636,25 @@ class base_recipe:
 
         return
 
+    def _locate_dispersion_image(self, kw: Callable[[str], str], arm: str) -> str:
+        """*find the DISP_IMAGE product of this arm in the SOF*
+
+        **Key Arguments:**
+
+        - ``kw`` -- the keyword lookup
+        - ``arm`` -- the arm the frames were taken with
+
+        **Return:**
+
+        - ``twoDMap`` -- the path to the dispersion map image
+
+        **Raises:**
+
+        - ``IndexError`` -- when the SOF names no dispersion map image for the arm
+        """
+        filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
+        return self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
+
     def _locate_response_product(self, kw: Callable[[str], str], arm: str) -> str | Literal[False]:
         """*find the RESP product of this arm in the SOF and refuse one of an old basis*
 
@@ -1726,6 +1749,8 @@ class base_recipe:
                 forceFail = True
             if self.status == "pass":
                 passToFail = True
+
+        self.forcedFailure = forceFail if forceFail else False
 
         # SET RECIPE PRODUCTS TO 'PASS'
         if self.conn:

@@ -89,8 +89,10 @@ def test_a_nod_standard_that_spills_over_the_slit_edge_fails_the_recipe(
     # ARRANGE AND ACT
     captured = _nod_run(log, tmp_path, monkeypatch, isStandard=True, slitEdgeOrders=SPILLED_ORDERS)
 
-    # ASSERT
-    assert captured["clean_up"] == [{"forceFail": True}]
+    # ASSERT: THE MESSAGE IS STORED IN `error_message`, SO IT NAMES THE QC THAT FAILED THE RECIPE (DY-2642)
+    [cleanUp] = captured["clean_up"]
+    assert "N ORDERS SLIT EDGE" in cleanUp["forceFail"]
+    assert "N ORDERS NEAR SLIT EDGE" not in cleanUp["forceFail"]
 
 
 def test_a_nod_standard_that_stays_inside_the_slit_does_not_fail_the_recipe(
@@ -144,7 +146,8 @@ def test_a_nod_standard_within_the_slit_end_margin_fails_the_recipe(
     )
 
     # ASSERT
-    assert captured["clean_up"] == [{"forceFail": True}]
+    [cleanUp] = captured["clean_up"]
+    assert "N ORDERS NEAR SLIT EDGE" in cleanUp["forceFail"]
     errors = [message for level, message in log.messages if level == "error"]
     assert any(
         "slit image moves with the rotator" in message and "slit-end-margin-arcsec" in message for message in errors
