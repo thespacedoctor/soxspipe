@@ -52,7 +52,7 @@ def _orders_without_a_sky_model() -> pd.DataFrame:
         axisB="x",
         hornePolyOrder=0,
         boxcarOnly=True,
-    )
+    ).extractions
     assert orders["skyFlux"].isna().all()
     return orders
 

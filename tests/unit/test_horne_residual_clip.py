@@ -42,7 +42,7 @@ def test_compute_extractions_rejects_a_cosmic_ray_on_the_trace() -> None:
     images["fluxRaw"][2, 1] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
+    result, _ = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
 
     # ASSERT
     np.testing.assert_allclose(result["extractedFluxOptimal"], [AMPLITUDE] * 3, rtol=1e-12)
@@ -54,7 +54,7 @@ def test_compute_extractions_keeps_a_pixel_below_the_threshold() -> None:
     images["fluxRaw"][2, 1] += 8.0
 
     # ACT
-    result = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
+    result, _ = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
 
     # ASSERT: HORNE FLUX WITH THE EXCESS KEPT, 1000 + 0.3 * 8 / 0.259208
     np.testing.assert_allclose(result["extractedFluxOptimal"], [AMPLITUDE, 1009.2589735, AMPLITUDE], rtol=1e-9)
@@ -68,7 +68,7 @@ def test_compute_extractions_drops_a_slice_that_the_clip_leaves_with_too_little_
     images["fluxRaw"][2, 1] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24, minimumProfileFraction=0.35, residualClippingSigma=SIGMA)
+    result, _ = compute_extractions(slices, images, order=24, minimumProfileFraction=0.35, residualClippingSigma=SIGMA)
 
     # ASSERT
     np.testing.assert_array_equal(result["wavelengthMean"], [500.0, 502.0])
@@ -80,7 +80,7 @@ def test_compute_extractions_keeps_the_cosmic_ray_in_the_boxcar_columns() -> Non
     images["fluxRaw"][2, 1] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
+    result, _ = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
 
     # ASSERT
     np.testing.assert_allclose(result["extractedFluxBoxcarRobust"], [AMPLITUDE, 1500.0, AMPLITUDE], rtol=1e-12)
@@ -92,7 +92,7 @@ def test_compute_extractions_clips_at_the_default_threshold() -> None:
     images["fluxRaw"][2, 1] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, _ = compute_extractions(slices, images, order=24)
 
     # ASSERT
     np.testing.assert_allclose(result["extractedFluxOptimal"], [AMPLITUDE] * 3, rtol=1e-12)
@@ -121,7 +121,7 @@ def test_compute_extractions_rejects_two_cosmic_rays_in_one_column() -> None:
     images["fluxRaw"][4, 1] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
+    result, _ = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
 
     # ASSERT
     np.testing.assert_allclose(result["extractedFluxOptimal"], [AMPLITUDE] * 3, rtol=1e-12)
@@ -134,7 +134,7 @@ def test_compute_extractions_leaves_a_column_with_a_non_finite_variance_alone() 
     images["fluxRaw"][2, 2] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
+    result, _ = compute_extractions(slices, images, order=24, residualClippingSigma=SIGMA)
 
     # ASSERT
     np.testing.assert_array_equal(result["wavelengthMean"], [500.0, 502.0])

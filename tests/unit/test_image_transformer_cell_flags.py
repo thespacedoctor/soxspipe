@@ -9,10 +9,10 @@ order holds detector rows 15 + r and 16 + r, in the one detector column of the c
 from __future__ import annotations
 
 import numpy as np
-import pandas as pd
 import pytest
 
-from soxspipe.commonutils.horne_extraction import CLIP_REJECTS_ATTR, detector_clip_rejects
+from soxspipe.commonutils.horne_extraction import detector_clip_rejects
+from soxspipe.commonutils.image_transformer import FLAGGED_AREA_LIMIT, FLAGGED_PIXEL_AREA_FRACTION
 from tests.unit._full_slit_scene import (
     DETECTOR_COLUMNS,
     DETECTOR_PARAMS,
@@ -64,6 +64,38 @@ def test_a_pixel_with_less_of_its_area_in_the_flagged_cells_than_the_minimum_is_
     assert not detectorMask.any()
 
 
+def test_the_default_minimum_fraction_is_the_named_constant(transformer) -> None:
+    # ARRANGE: EACH PIXEL OF THE FLAGGED CELL HAS EXACTLY HALF OF ITS AREA IN IT
+    cells = _no_cell_flagged()
+    cells[2, 5] = True
+
+    # ACT
+    byDefault = transformer.detector_mask_of_cells({10: cells})
+    byConstant = transformer.detector_mask_of_cells({10: cells}, minimumFraction=FLAGGED_PIXEL_AREA_FRACTION)
+
+    # ASSERT
+    assert FLAGGED_PIXEL_AREA_FRACTION == 0.5
+    np.testing.assert_array_equal(byDefault, byConstant)
+
+
+@pytest.mark.parametrize(
+    ("areaFraction", "isFlagged"),
+    [(FLAGGED_AREA_LIMIT + 0.01, True), (FLAGGED_AREA_LIMIT, False), (0.0, False)],
+)
+def test_a_cell_is_flagged_when_more_than_the_area_limit_of_it_is_flagged(
+    transformer, areaFraction: float, isFlagged: bool
+) -> None:
+    # ARRANGE
+    image = np.full((2, 3), areaFraction)
+
+    # ACT
+    flagged = transformer.flagged_cells(image)
+
+    # ASSERT
+    assert flagged.dtype == bool
+    assert flagged.all() == isFlagged
+
+
 def test_a_flag_in_an_order_that_is_not_given_flags_no_pixel(transformer) -> None:
     # ARRANGE: ORDER 11 SITS ON THE SAME PIXELS AS ORDER 10 IN THIS SCENE, AND ONLY ORDER 11 IS GIVEN, WITH NO FLAG
     # ACT
@@ -83,23 +115,13 @@ def test_a_cell_mask_of_the_wrong_shape_raises_a_value_error(transformer) -> Non
         transformer.detector_mask_of_cells({10: cells})
 
 
-def _extractions_with(clipRejects: np.ndarray | None) -> pd.DataFrame | None:
-    """Return the extractions of an order that carry the given clip rejects, or *None* for an order that has none."""
-    extractions = pd.DataFrame({"order": [10]})
-    if clipRejects is not None:
-        extractions.attrs[CLIP_REJECTS_ATTR] = clipRejects
-    return extractions
-
-
 def test_the_clip_rejects_of_the_extracted_orders_become_a_detector_mask(transformer) -> None:
-    # ARRANGE: ORDER 10 REJECTED CELL (2, 5). ORDER 11 WAS EXTRACTED WITH NO CLIP (BOXCAR ONLY), WHICH LEAVES NO
-    # ATTRIBUTE
+    # ARRANGE: ORDER 10 REJECTED CELL (2, 5). ORDER 11 WAS EXTRACTED WITH NO CLIP (BOXCAR ONLY)
     cells = _no_cell_flagged()
     cells[2, 5] = True
-    extractions = [_extractions_with(cells), _extractions_with(None)]
 
     # ACT
-    detectorMask = detector_clip_rejects(transformer, extractions)
+    detectorMask = detector_clip_rejects(transformer, [cells, None])
 
     # ASSERT
     expected = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
@@ -108,12 +130,12 @@ def test_the_clip_rejects_of_the_extracted_orders_become_a_detector_mask(transfo
 
 
 def test_an_order_that_has_no_extraction_is_skipped(transformer) -> None:
-    # ARRANGE
+    # ARRANGE: ORDER 10 GAVE NO SLICE, AND ORDER 11 SITS ON THE SAME PIXELS
     cells = _no_cell_flagged()
     cells[2, 5] = True
 
     # ACT
-    detectorMask = detector_clip_rejects(transformer, [_extractions_with(cells), None])
+    detectorMask = detector_clip_rejects(transformer, [None, cells])
 
     # ASSERT
     assert detectorMask[17, 5]
@@ -121,24 +143,7 @@ def test_an_order_that_has_no_extraction_is_skipped(transformer) -> None:
 
 def test_no_clip_rejects_in_any_order_gives_none(transformer) -> None:
     # ACT
-    detectorMask = detector_clip_rejects(transformer, [_extractions_with(None), None])
+    detectorMask = detector_clip_rejects(transformer, [None, None])
 
     # ASSERT
     assert detectorMask is None
-
-
-def test_the_extractions_can_be_concatenated_once_their_clip_rejects_are_taken(transformer) -> None:
-    # ARRANGE: PANDAS COMPARES THE ATTRIBUTES OF THE FRAMES IT CONCATENATES, AND ARRAYS THAT DIFFER CANNOT BE COMPARED
-    cells = _no_cell_flagged()
-    cells[2, 5] = True
-    other = _no_cell_flagged()
-    other[4, 8] = True
-    first, second = _extractions_with(cells), _extractions_with(other)
-
-    # ACT
-    detector_clip_rejects(transformer, [first, second])
-    combined = pd.concat([first, second], ignore_index=True)
-
-    # ASSERT
-    assert len(combined) == 2
-    assert CLIP_REJECTS_ATTR not in first.attrs

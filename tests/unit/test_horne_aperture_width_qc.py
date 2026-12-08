@@ -138,7 +138,7 @@ def test_a_flat_sky_flows_from_the_extraction_to_bgflux_as_the_sky_times_the_ape
         axisB="x",
         hornePolyOrder=0,
         boxcarOnly=True,
-    )
+    ).extractions
     merged, _ = soxs_merge_extractor(log, "NIR").merge_extracted_orders(orders)
     qc = qc_row(
         recipeName="soxs-stare", name=APERTURE_WIDTH_QC_NAME, value=APERTURE_ROWS, unit="px", comment="aperture"

@@ -13,7 +13,7 @@ from astropy import units as u
 from astropy.nddata import CCDData, StdDevUncertainty
 
 from soxspipe.commonutils.qual_bits import QUAL_CLIP_REJECTED, QUAL_MASKED_PIXEL, QUAL_NO_DATA, QUAL_STACK_REJECTED
-from soxspipe.commonutils.rectified_frame import merge_extracted_orders, rectify_orders
+from soxspipe.commonutils.rectified_frame import CLIP_REJECT_IMAGE, merge_extracted_orders, rectify_orders
 from soxspipe.commonutils.stack_counts import StackCounts
 from tests.factories.stacks import unclipped_counts
 from tests.unit._full_slit_scene import (
@@ -158,6 +158,23 @@ def test_the_clip_rejects_of_one_frame_do_not_carry_over_to_the_next_frame_on_th
 
     # ASSERT
     assert not ((merged.qual & QUAL_CLIP_REJECTED) > 0).any()
+
+
+def test_the_clip_reject_image_of_an_earlier_frame_is_not_kept_for_a_frame_with_no_clip_rejects(
+    full_slit_transformer,
+) -> None:
+    # ARRANGE: THE TRANSFORMER KEEPS THE CLIP-REJECT IMAGE OF THE FIRST FRAME UNLESS THE NEXT FRAME REPLACES IT
+    clipRejects = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
+    clipRejects[18, 10] = True
+    transformer = full_slit_transformer()
+    rectify_orders(transformer, _frame(), None, clipRejects)
+
+    # ACT
+    rectify_orders(transformer, _frame(), None)
+
+    # ASSERT
+    for image in transformer.get_order_rectified():
+        assert not image[CLIP_REJECT_IMAGE].any()
 
 
 FRAMES = 4

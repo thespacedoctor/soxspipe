@@ -17,6 +17,7 @@ from astropy.nddata import CCDData, StdDevUncertainty
 from soxspipe.commonutils.extraction_notes import extraction_note_logger
 from soxspipe.commonutils.horne_extraction import (
     FlatPassHandoff,
+    OrderExtraction,
     _slit_edge_truncated_columns,
     _sort_and_clean_extractions,
     _unsupported_pixel_mask,
@@ -28,6 +29,7 @@ from soxspipe.commonutils.horne_extraction import (
     horne_extraction,
     profile_clip_cap_rows,
 )
+from soxspipe.commonutils.image_transformer import FLAGGED_PIXEL_AREA_FRACTION
 from soxspipe.commonutils.phase3 import PER_ARM_MODE
 from tests.factories import instrument_header, product_table, qc_table, soxs_merge_extractor
 from tests.factories.disp_tab import disp_tab_with_qcs
@@ -142,7 +144,9 @@ def _configure_synthetic_orchestration(
     extractor.notFlattened = ""
     monkeypatch.setattr(transformerModule, "image_transformer", FakeTransformer)
     monkeypatch.setattr(
-        fundamentals, "fmultiprocess", lambda **kwargs: captured.update(multiprocessKwargs=kwargs) or [extraction]
+        fundamentals,
+        "fmultiprocess",
+        lambda **kwargs: captured.update(multiprocessKwargs=kwargs) or [OrderExtraction(extraction, None)],
     )
     monkeypatch.setattr(
         toolkit,
@@ -2882,7 +2886,7 @@ def test_compute_extractions_returns_sorted_optimal_and_boxcar_spectra() -> None
         "fluxSky": np.full((2, 3), 2.0),
     }
 
-    result = compute_extractions(crossDispersionSlices, rectifiedImages, order=10)
+    result, _ = compute_extractions(crossDispersionSlices, rectifiedImages, order=10)
 
     assert result["wavelengthMean"].tolist() == [500.0, 501.0, 502.0]
     assert result["extractedFluxOptimal"].tolist() == [14.0, 10.0, 6.0]
@@ -2943,7 +2947,7 @@ def test_compute_extractions_keeps_its_columns_and_values_after_sharing_the_sort
     slices, images = _boxcar_images()
     images["objectProfile"] = np.tile(np.array([[0.25], [0.5], [0.25]]), (1, 4))
 
-    result = compute_extractions(slices, images, order=12)
+    result, _ = compute_extractions(slices, images, order=12)
 
     assert result.columns.tolist() == [
         "order",
@@ -2967,7 +2971,7 @@ def test_compute_extractions_leaves_the_callers_slices_frame_untouched() -> None
     images["objectProfile"] = np.tile(np.array([[0.25], [0.5], [0.25]]), (1, 4))
     before = slices.copy(deep=True)
 
-    result = compute_extractions(slices, images, order=12)
+    result, _ = compute_extractions(slices, images, order=12)
 
     pd.testing.assert_frame_equal(slices, before)
     assert result.index.tolist() == [1, 3, 0]
@@ -3089,7 +3093,7 @@ def test_profile_fitting_excludes_off_order_pixels_from_the_extracted_flux() -> 
     slices = pd.DataFrame({"pixelScaleNm": np.ones(40)})
 
     fitted = _fit_profile(images)
-    result = compute_extractions(slices, fitted, order=10)
+    result, _ = compute_extractions(slices, fitted, order=10)
 
     edgeColumns = result["wavelengthMean"] >= 502.0
     assert edgeColumns.sum() == 38
@@ -3117,7 +3121,7 @@ def test_profile_fitting_drops_a_column_with_no_on_order_pixels() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)
         fitted = _fit_profile(images)
-    result = compute_extractions(slices, fitted, order=10)
+    result, _ = compute_extractions(slices, fitted, order=10)
 
     assert np.isnan(fitted["objectProfile"][:, 2:]).all()
     assert result["wavelengthMean"].tolist() == [500.0, 501.0]
@@ -3304,7 +3308,7 @@ def test_single_order_extraction_returns_sorted_science_columns(log: object) -> 
         axisA="y",
         axisB="x",
         hornePolyOrder=0,
-    )
+    ).extractions
 
     assert result is not None
     assert result.columns.tolist() == [
@@ -3346,7 +3350,7 @@ def _boxcar_only_order(log: object) -> pd.DataFrame | None:
         axisB="x",
         hornePolyOrder=0,
         boxcarOnly=True,
-    )
+    ).extractions
 
 
 def test_boxcar_only_order_extraction_returns_the_robust_boxcar_in_the_science_columns(
@@ -3397,7 +3401,7 @@ def test_single_order_extraction_marks_slices_where_the_object_spills_over_the_s
         axisA="y",
         axisB="x",
         hornePolyOrder=0,
-    )
+    ).extractions
 
     assert result is not None
     assert result["slitEdgeTruncated"].dtype == bool
@@ -3980,7 +3984,7 @@ def test_extract_logs_one_cap_line_for_each_order_that_has_capped_rows(
     assert "order 9:" in capLines[1]
 
 
-def test_extract_maps_the_clip_rejects_of_every_order_to_the_detector_and_keeps_them_off_the_extractions(
+def test_extract_maps_the_clip_rejects_of_every_order_to_the_detector(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3997,7 +4001,9 @@ def test_extract_maps_the_clip_rejects_of_every_order_to_the_detector_and_keeps_
     synthetic = _synthetic_orders_transformer({7: True, 8: False, 9: True}, 40)
 
     class MappingTransformer(synthetic):
-        def detector_mask_of_cells(self, cellMasks: dict[int, np.ndarray], minimumFraction: float = 0.5) -> np.ndarray:
+        def detector_mask_of_cells(
+            self, cellMasks: dict[int, np.ndarray], minimumFraction: float = FLAGGED_PIXEL_AREA_FRACTION
+        ) -> np.ndarray:
             received.update(cellMasks)
             return detectorMask
 
@@ -4108,7 +4114,7 @@ def test_an_order_with_every_pixel_masked_is_extracted_as_no_spectrum(log: objec
         axisB="x",
         hornePolyOrder=0,
         boxcarOnly=boxcarOnly,
-    )
+    ).extractions
 
     # ASSERT: AN EMPTY SPECTRUM WITH THE SCIENCE COLUMNS, WHICH THE CALLER CONCATENATES WITH THE OTHER ORDERS
     assert result is not None
@@ -4149,7 +4155,11 @@ def test_extract_merges_an_order_with_no_pixel_left_beside_its_neighbours_withou
             return [{}, {}, {}]
 
     monkeypatch.setattr(transformerModule, "image_transformer", ThreeOrderTransformer)
-    monkeypatch.setattr(fundamentals, "fmultiprocess", lambda **kwargs: [lowOrder, emptyOrder, highOrder])
+    monkeypatch.setattr(
+        fundamentals,
+        "fmultiprocess",
+        lambda **kwargs: [OrderExtraction(rows, None) for rows in (lowOrder, emptyOrder, highOrder)],
+    )
     withoutEmptyOrder = extractor.merge_extracted_orders(pd.concat([lowOrder, highOrder], ignore_index=True))[0]
 
     # ACT

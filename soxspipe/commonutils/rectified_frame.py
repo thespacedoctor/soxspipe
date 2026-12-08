@@ -230,8 +230,9 @@ def _cache_frame(
     - ``transformer`` -- the full-slit transformer
     - ``frame`` -- the frame, with an uncertainty
     - ``stackCounts`` -- the clipped and contributing frames at each pixel
-    - ``clipRejects`` -- the pixels the residual clip of the extraction rejected, or *None* for none. They are cached
-      as a 0 or 1 image, so a cell takes the flagged area of its pixels like the bad-pixel mask
+    - ``clipRejects`` -- the pixels the residual clip of the extraction rejected, or *None* for none, which caches an
+      empty image. They are cached as a 0 or 1 image, so a cell takes the flagged area of its pixels like the
+      bad-pixel mask
     """
     mask = np.zeros(np.shape(frame.data), dtype=bool) if frame.mask is None else np.asarray(frame.mask, dtype=bool)
     transformer.cache_image(FLUX_IMAGE, frame.data, associatedMask=mask)
@@ -240,8 +241,9 @@ def _cache_frame(
     transformer.cache_image(CONTRIBUTING_IMAGE, np.asarray(stackCounts.contributing, dtype=np.float32))
     # THE CELL TAKES THE AREA-WEIGHTED MEAN OF THE COUNTS OF ITS PIXELS, SO IT NEEDS THE SUM OF THE WEIGHTS TOO
     transformer.cache_image(COVERAGE_IMAGE, np.ones(mask.shape, dtype=np.float32))
-    if clipRejects is not None:
-        transformer.cache_image(CLIP_REJECT_IMAGE, np.asarray(clipRejects, dtype=np.float32))
+    # A FRAME WITH NO CLIP REJECTS CACHES AN EMPTY IMAGE, SO THE IMAGE OF AN EARLIER FRAME NEVER CARRIES OVER
+    rejects = np.zeros(mask.shape, dtype=np.float32) if clipRejects is None else np.asarray(clipRejects, np.float32)
+    transformer.cache_image(CLIP_REJECT_IMAGE, rejects)
 
 
 def _mean_count(image: Mapping[str, np.ndarray], name: str) -> np.ndarray:
@@ -286,7 +288,6 @@ def rectify_orders(
     orders = rectify_orders(transformer, skySubtractedFrame, stackCounts)
     ```
     """
-    from soxspipe.commonutils.image_transformer import FLAGGED_AREA_LIMIT
     from soxspipe.commonutils.rectified_spectrum import RectifiedOrder
 
     _cache_frame(transformer, frame, counts_of_single_frame(frame) if stackCounts is None else stackCounts, clipRejects)
@@ -299,7 +300,7 @@ def rectify_orders(
             flux=image[FLUX_IMAGE],
             variance=image[VARIANCE_IMAGE],
             badPixel=image["bpMask"],
-            clipRejected=None if clipRejects is None else image[CLIP_REJECT_IMAGE] > FLAGGED_AREA_LIMIT,
+            clipRejected=None if clipRejects is None else transformer.flagged_cells(image[CLIP_REJECT_IMAGE]),
             clippedFrames=_mean_count(image, CLIPPED_IMAGE),
             contributingFrames=_mean_count(image, CONTRIBUTING_IMAGE),
         )

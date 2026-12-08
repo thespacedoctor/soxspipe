@@ -37,6 +37,8 @@ SLIT_CENTRE_POLY_DEGREE = 3
 AREA_TOLERANCE = 1e-9
 # A CELL IS FLAGGED (``bpMask``) WHEN MORE THAN THIS AREA OF ITS PIXELS (IN DETECTOR PIXELS) IS FLAGGED
 FLAGGED_AREA_LIMIT = 0.2
+# A DETECTOR PIXEL IS FLAGGED WHEN AT LEAST THIS FRACTION OF ITS AREA LIES IN FLAGGED CELLS (``detector_mask_of_cells``)
+FLAGGED_PIXEL_AREA_FRACTION = 0.5
 
 # DENSITY OF WAVELENGTH SAMPLES (PER DETECTOR PIXEL ALONG THE ORDER) USED TO TRACE EACH ORDER'S
 # PATH ACROSS THE DETECTOR WHEN BUILDING PIXEL-UNIFORM WAVELENGTH BIN EDGES
@@ -355,7 +357,7 @@ class image_transformer(base_util):
                 orderCoverage.append(weights["coverage"])
 
             if bpmArray is not None:
-                bpm = _apply_weights(badPixels, weights) > FLAGGED_AREA_LIMIT
+                bpm = self.flagged_cells(_apply_weights(badPixels, weights))
                 orderTable["bpMask"] = list(bpm.T)
                 self._cache_image_names.add("bpMask")
 
@@ -365,7 +367,30 @@ class image_transformer(base_util):
         self.log.debug("completed the ``cache_image`` method")
         return orderCoverage
 
-    def detector_mask_of_cells(self, cellMasks: Mapping[int, np.ndarray], minimumFraction: float = 0.5) -> np.ndarray:
+    @staticmethod
+    def flagged_cells(flaggedArea: np.ndarray) -> np.ndarray:
+        """*the cells whose flagged area is large enough to flag them*
+
+        **Key Arguments:**
+
+        - ``flaggedArea`` -- the area-weighted fraction of the pixels of each cell that are flagged (0 to 1), as
+          ``cache_image`` resamples a 0 or 1 image of flagged pixels
+
+        **Return:**
+
+        - ``isFlagged`` -- boolean array, *True* for each cell with more than ``FLAGGED_AREA_LIMIT`` of its area flagged
+
+        **Usage:**
+
+        ```python
+        isFlagged = transformer.flagged_cells(image["clipRejects"])
+        ```
+        """
+        return np.asarray(flaggedArea) > FLAGGED_AREA_LIMIT
+
+    def detector_mask_of_cells(
+        self, cellMasks: Mapping[int, np.ndarray], minimumFraction: float = FLAGGED_PIXEL_AREA_FRACTION
+    ) -> np.ndarray:
         """*map flagged cells of the rectified orders back to the detector pixels they were made from*
 
         A detector pixel is flagged when at least ``minimumFraction`` of its overlap area with the rectified cells of
@@ -377,7 +402,8 @@ class image_transformer(base_util):
         - ``cellMasks`` -- ``{order: boolean image}``: *True* for each flagged cell of the order, on the grid of the
           order (slit rows by wavelength columns), as ``get_order_rectified`` returns it. An order that is not given
           does not count towards the area of any pixel
-        - ``minimumFraction`` -- the least fraction of the area of a pixel that must lie in flagged cells. Default *0.5*
+        - ``minimumFraction`` -- the least fraction of the area of a pixel that must lie in flagged cells. Default
+          ``FLAGGED_PIXEL_AREA_FRACTION`` (0.5)
 
         **Return:**
 

@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.horne_extraction import (
-    CLIP_REJECTS_ATTR,
+    OrderExtraction,
     compute_boxcar_extractions,
     compute_extractions,
     extract_single_order,
@@ -50,7 +50,7 @@ def test_an_unmasked_slice_has_no_bits() -> None:
     slices, images = _three_slices()
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, _ = compute_extractions(slices, images, order=24)
 
     # ASSERT
     assert result["qual"].tolist() == [0, 0, 0]
@@ -62,7 +62,7 @@ def test_a_masked_pixel_with_profile_weight_sets_bit_2_on_its_slice_only() -> No
     images["mask"][2, 1] = True
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, _ = compute_extractions(slices, images, order=24)
 
     # ASSERT
     assert result["qual"].tolist() == [0, QUAL_MASKED_PIXEL, 0]
@@ -74,7 +74,7 @@ def test_a_pixel_the_residual_clip_rejects_sets_bit_16_and_not_bit_2() -> None:
     images["fluxRaw"][2, 1] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, _ = compute_extractions(slices, images, order=24)
 
     # ASSERT
     assert result["qual"].tolist() == [0, QUAL_CLIP_REJECTED, 0]
@@ -87,7 +87,7 @@ def test_a_masked_pixel_and_a_clip_reject_in_one_slice_set_bits_2_and_16() -> No
     images["fluxRaw"][2, 1] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, _ = compute_extractions(slices, images, order=24)
 
     # ASSERT
     assert result["qual"].tolist() == [0, QUAL_MASKED_PIXEL | QUAL_CLIP_REJECTED, 0]
@@ -100,13 +100,13 @@ def test_a_clip_reject_with_no_profile_weight_sets_no_bit() -> None:
     images["fluxRaw"][0, 1] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, _ = compute_extractions(slices, images, order=24)
 
     # ASSERT
     assert not result["qual"].tolist()[1] & QUAL_CLIP_REJECTED
 
 
-def test_the_extractions_carry_the_clip_rejects_on_the_rectified_grid_of_the_order() -> None:
+def test_compute_extractions_returns_the_clip_rejects_on_the_rectified_grid_of_the_order() -> None:
     # ARRANGE: THE WAVELENGTH FALLS ALONG THE SLICES, SO THE SORT REVERSES THEM. ROW 1 OF THE INPUT MASK IS A BAD
     # PIXEL, AND ROW 2 OF THE MIDDLE SLICE IS A COSMIC RAY THAT THE CLIP REJECTS
     slices, images = _three_slices()
@@ -115,24 +115,25 @@ def test_the_extractions_carry_the_clip_rejects_on_the_rectified_grid_of_the_ord
     images["fluxRaw"][2, 1] += COSMIC_RAY
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, clipRejects = compute_extractions(slices, images, order=24)
 
     # ASSERT: ONLY THE CLIP REJECT IS THERE, AT ITS PLACE IN THE UNSORTED GRID
     expected = np.zeros(images["mask"].shape, dtype=bool)
     expected[2, 1] = True
-    np.testing.assert_array_equal(result.attrs[CLIP_REJECTS_ATTR], expected)
+    np.testing.assert_array_equal(clipRejects, expected)
+    assert not result.attrs
 
 
-def test_the_extraction_of_an_order_hands_on_its_clip_rejects(log: object) -> None:
+def test_the_extraction_of_an_order_returns_its_clip_rejects_beside_the_extractions(log: object) -> None:
     # ARRANGE: A COSMIC RAY IN THE OBJECT CORE OF SLICE 40
     slices, images = _spill_images()
     images["fluxRaw"][8, 40] += 1e5
 
     # ACT
-    result = _extract(slices, images, log)
+    orderExtraction = _extract_order(slices, images, log)
 
     # ASSERT
-    clipRejects = result.attrs[CLIP_REJECTS_ATTR]
+    clipRejects = orderExtraction.clipRejects
     assert clipRejects.shape == images["mask"].shape
     assert clipRejects[8, 40]
     assert not (clipRejects & images["mask"]).any()
@@ -145,7 +146,7 @@ def test_a_masked_pixel_with_no_profile_weight_sets_no_bit() -> None:
     images["mask"][4, 1] = True
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, _ = compute_extractions(slices, images, order=24)
 
     # ASSERT
     assert result["qual"].tolist() == [0, 0, 0]
@@ -158,7 +159,7 @@ def test_the_bits_stay_with_their_slice_when_the_slices_are_sorted_by_wavelength
     images["mask"][2, 0] = True
 
     # ACT
-    result = compute_extractions(slices, images, order=24)
+    result, _ = compute_extractions(slices, images, order=24)
 
     # ASSERT
     assert result["wavelengthMean"].tolist() == [500.0, 501.0, 502.0]
@@ -205,7 +206,9 @@ def _spill_images() -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
     return pd.DataFrame({"order": [10] * 80}), images
 
 
-def _extract(slices: pd.DataFrame, images: dict[str, np.ndarray], log: object, **kwargs: object) -> pd.DataFrame:
+def _extract_order(
+    slices: pd.DataFrame, images: dict[str, np.ndarray], log: object, **kwargs: object
+) -> OrderExtraction:
     return extract_single_order(
         (slices, images),
         log,
@@ -217,6 +220,10 @@ def _extract(slices: pd.DataFrame, images: dict[str, np.ndarray], log: object, *
         hornePolyOrder=0,
         **kwargs,
     )
+
+
+def _extract(slices: pd.DataFrame, images: dict[str, np.ndarray], log: object, **kwargs: object) -> pd.DataFrame:
+    return _extract_order(slices, images, log, **kwargs).extractions
 
 
 def test_a_slice_cut_off_by_the_slit_edge_gets_bit_4(log: object) -> None:
@@ -254,3 +261,31 @@ def test_a_slice_the_slit_edge_does_not_cut_gets_no_bit_4(log: object) -> None:
 
     # ASSERT
     assert not (result["qual"] & QUAL_SLIT_EDGE).any()
+
+
+def test_a_boxcar_only_extraction_has_no_clip_rejects(log: object) -> None:
+    # ARRANGE
+    slices, images = _spill_images()
+
+    # ACT
+    orderExtraction = _extract_order(slices, images, log, boxcarOnly=True)
+
+    # ASSERT
+    assert orderExtraction.clipRejects is None
+
+
+def test_the_extractions_of_two_orders_can_be_concatenated() -> None:
+    # ARRANGE: PANDAS COMPARES THE ATTRIBUTES OF THE FRAMES IT CONCATENATES, AND ARRAYS THAT DIFFER CANNOT BE COMPARED
+    slices, images = _three_slices()
+    firstImages = {key: value.copy() for key, value in images.items()}
+    firstImages["fluxRaw"][2, 1] += COSMIC_RAY
+    first, firstRejects = compute_extractions(slices, firstImages, order=24)
+    second, secondRejects = compute_extractions(slices, images, order=25)
+
+    # ACT
+    combined = pd.concat([first, second], ignore_index=True)
+
+    # ASSERT
+    assert firstRejects.any()
+    assert not secondRejects.any()
+    assert len(combined) == len(first) + len(second)

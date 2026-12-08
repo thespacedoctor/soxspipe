@@ -196,9 +196,19 @@ MINIMUM_PROFILE_FRACTION_DEFAULT = 0.05
 RESIDUAL_CLIPPING_SIGMA_SETTING = "horne-extraction-residual-clipping-sigma"
 RESIDUAL_CLIPPING_SIGMA_DEFAULT = 5.0
 RESIDUAL_CLIP_MAX_PASSES = 5
-# THE KEY IN THE ``attrs`` OF THE EXTRACTIONS OF AN ORDER THAT HOLDS ITS CLIP REJECTS: A BOOLEAN IMAGE ON THE RECTIFIED
-# GRID OF THE ORDER, TRUE FOR A PIXEL THE RESIDUAL CLIP REJECTED. A BOXCAR-ONLY EXTRACTION HAS NONE (DY-2626)
-CLIP_REJECTS_ATTR = "clipRejects"
+
+
+class OrderExtraction(NamedTuple):
+    """The extraction of an order, and the pixels its residual clip rejected (DY-2626).
+
+    ``extractions`` is the dataframe of the extracted slices. ``clipRejects`` is a boolean image on the rectified grid
+    of the order, *True* for a pixel the residual clip rejected, or *None* for a boxcar-only extraction, which has no
+    clip. It stays on the grid of the order, not sorted or filtered with the slices, so it can be mapped back to the
+    detector pixels.
+    """
+
+    extractions: "pd.DataFrame"
+    clipRejects: "np.ndarray | None"
 
 
 @dataclass(frozen=True)
@@ -825,7 +835,7 @@ class horne_extraction(base_util):
 
         # EXTRACTION RUNS IN-PROCESS (turnOffMP=True BELOW). WARNINGS LOGGED INSIDE WORKER PROCESSES WOULD NOT REACH
         # THE PLOT NOTES, BECAUSE EACH WORKER RECORDS INTO ITS OWN COPY OF self.log
-        extractions = fmultiprocess(
+        orderExtractions = fmultiprocess(
             log=self.log,
             function=extract_single_order,
             inputArray=inputArray,
@@ -847,7 +857,11 @@ class horne_extraction(base_util):
             progressBar=True,
         )
 
-        self.clipRejectMask = detector_clip_rejects(transformer, extractions)
+        # AN ORDER THAT GAVE NO SLICE IS NONE
+        extractions = [None if result is None else result.extractions for result in orderExtractions]
+        self.clipRejectMask = detector_clip_rejects(
+            transformer, [None if result is None else result.clipRejects for result in orderExtractions]
+        )
 
         updatedExtractions = []
         for e, wlTuple in zip(extractions, wlMinMax):
@@ -4121,7 +4135,9 @@ def extract_single_order(
 
     **Return:**
 
-    - ``crossDispersionSlicesDF`` -- dataframe containing metadata for each cross-dispersion slice (single data-points in extracted spectrum)
+    - ``orderExtraction`` -- the ``OrderExtraction`` of the order, or *None* when the order has no slice. Its
+      ``extractions`` is the dataframe containing metadata for each cross-dispersion slice (single data-points in
+      extracted spectrum), and its ``clipRejects`` is *None* for a boxcar-only extraction
     """
     # log.debug('starting the ``extract_single_order`` method')
 
@@ -4151,8 +4167,9 @@ def extract_single_order(
         extractions = compute_boxcar_extractions(
             crossDispersionSlicesDF=crossDispersionSlicesDF, orderRectifiedImages=orderRectifiedImages
         )
+        clipRejects = None
     else:
-        extractions, capRows = _extract_optimal_order(
+        (extractions, clipRejects), capRows = _extract_optimal_order(
             crossDispersionSlicesDF=crossDispersionSlicesDF,
             orderRectifiedImages=orderRectifiedImages,
             slitHalfLength=slitHalfLength,
@@ -4196,9 +4213,7 @@ def extract_single_order(
     ]
     if slitEndMarginRows is not None:
         columns.append("nearSlitEdge")
-    selected = extractions[columns]
-    selected.attrs.update(extractions.attrs)
-    return selected
+    return OrderExtraction(extractions[columns], clipRejects)
 
 
 def _extract_optimal_order(
@@ -4222,7 +4237,8 @@ def _extract_optimal_order(
 
     **Return:**
 
-    - ``extractions`` -- the order's slices dataframe with the optimal and boxcar extraction columns added
+    - ``orderExtraction`` -- the ``OrderExtraction`` of the order: the order's slices dataframe with the optimal and
+      boxcar extraction columns added, and the pixels the residual clip rejected
     - ``capRows`` -- a ``profile_clip_cap_rows`` count of the slit rows that stopped at the profile clipping iteration
       limit while still clipping. The caller logs it; this function logs nothing
     """
@@ -4260,14 +4276,14 @@ def _extract_optimal_order(
     if debug:
         plot_rectified_images(orderRectifiedImages=orderRectifiedImages, order=order)
 
-    extractions = compute_extractions(
+    orderExtraction = compute_extractions(
         crossDispersionSlicesDF=crossDispersionSlicesDF,
         orderRectifiedImages=orderRectifiedImages,
         order=order,
         minimumProfileFraction=minimumProfileFraction,
         residualClippingSigma=residualClippingSigma,
     )
-    return extractions, capRows
+    return orderExtraction, capRows
 
 
 def _log_profile_clip_cap(
@@ -4364,7 +4380,7 @@ def compute_extractions(
     order: int,
     minimumProfileFraction: float = MINIMUM_PROFILE_FRACTION_DEFAULT,
     residualClippingSigma: float = RESIDUAL_CLIPPING_SIGMA_DEFAULT,
-) -> "pd.DataFrame":
+) -> OrderExtraction:
     """*compute the optimal and boxcar extracted spectra of an order from its cross-dispersion slices*
 
     **Key Arguments:**
@@ -4381,12 +4397,13 @@ def compute_extractions(
 
     **Return:**
 
-    - ``crossDispersionSlicesDF`` -- a filtered copy of the slices dataframe with the extracted columns added, sorted by
-      wavelength
+    - ``orderExtraction`` -- the ``OrderExtraction`` of the order. Its ``extractions`` is a filtered copy of the slices
+      dataframe with the extracted columns added, sorted by wavelength. Its ``clipRejects`` is the boolean image of the
+      pixels the residual clip rejected, on the rectified grid of the order, which the input mask did not already mask
 
     **Usage:**
 
-        extractions = compute_extractions(slices, orderRectifiedImages, order=12, minimumProfileFraction=0.05)
+        orderExtraction = compute_extractions(slices, orderRectifiedImages, order=12, minimumProfileFraction=0.05)
     """
     import numpy as np
 
@@ -4451,11 +4468,7 @@ def compute_extractions(
         orderRectifiedImages["mask"], isContributor
     ) | _masked_pixel_bits(clipRejects, isContributor, QUAL_CLIP_REJECTED)
 
-    extractions = _sort_and_clean_extractions(crossDispersionSlicesDF)
-    # THE REJECTS STAY ON THE GRID OF THE ORDER, NOT SORTED OR FILTERED WITH THE SLICES, SO THEY CAN BE MAPPED BACK TO
-    # THE DETECTOR PIXELS
-    extractions.attrs[CLIP_REJECTS_ATTR] = clipRejects
-    return extractions
+    return OrderExtraction(_sort_and_clean_extractions(crossDispersionSlicesDF), clipRejects)
 
 
 def _clip_residual_outliers(
@@ -4505,29 +4518,35 @@ def _clip_residual_outliers(
     return clippedMask
 
 
-def detector_clip_rejects(transformer: "image_transformer", orderExtractions: "Sequence") -> "np.ndarray | None":
-    """*the detector pixels the residual clip rejected, from the extractions of all the orders*
+def detector_clip_rejects(
+    transformer: "image_transformer", orderClipRejects: "Sequence[np.ndarray | None]"
+) -> "np.ndarray | None":
+    """*the detector pixels the residual clip rejected, from the clip rejects of all the orders*
 
     The clip works on the rectified grid of each order, which is centred on the object. The 2D spectrum is rectified on
-    another grid, so the rejects are mapped back to the detector pixels that make up the rejected cells. The rejects
-    are taken off the extractions (pandas compares the attributes of frames it concatenates, and arrays cannot be
-    compared that way), so the extractions are changed.
+    another grid, so the rejects are mapped back to the detector pixels that make up the rejected cells.
 
     **Key Arguments:**
 
     - ``transformer`` -- the ``image_transformer`` that rectified the orders
-    - ``orderExtractions`` -- the result of ``extract_single_order`` for each order of the transformer, in its order.
-      An entry is *None* for an order that gave no slice, and holds no clip rejects for a boxcar-only extraction
+    - ``orderClipRejects`` -- the ``clipRejects`` of the ``OrderExtraction`` of each order of the transformer, in its
+      order. An entry is *None* for an order that gave no slice, and for a boxcar-only extraction, which has no clip
 
     **Return:**
 
     - ``detectorMask`` -- boolean image of the detector, *True* where the clip rejected a pixel, or *None* when no
       order has clip rejects
+
+    **Usage:**
+
+    ```python
+    detectorMask = detector_clip_rejects(transformer, [orderExtraction.clipRejects for orderExtraction in extractions])
+    ```
     """
     cellMasks = {
-        int(order): extractions.attrs.pop(CLIP_REJECTS_ATTR)
-        for order, extractions in zip(transformer.uniqueOrders, orderExtractions, strict=True)
-        if extractions is not None and CLIP_REJECTS_ATTR in extractions.attrs
+        int(order): clipRejects
+        for order, clipRejects in zip(transformer.uniqueOrders, orderClipRejects, strict=True)
+        if clipRejects is not None
     }
     return transformer.detector_mask_of_cells(cellMasks) if cellMasks else None
 
@@ -4578,13 +4597,13 @@ def compute_boxcar_extractions(crossDispersionSlicesDF, orderRectifiedImages):
 
 
 def _masked_pixel_bits(
-    isMasked: "np.ndarray", isContributor: "np.ndarray", bit: int = QUAL_MASKED_PIXEL
+    isFlagged: "np.ndarray", isContributor: "np.ndarray", bit: int = QUAL_MASKED_PIXEL
 ) -> "np.ndarray":
     """*the ``QUAL`` bit of each slice: set when a pixel that contributes to the slice is masked (or clip-rejected)*
 
     **Key Arguments:**
 
-    - ``isMasked`` -- boolean array (rows are slit positions, columns are slices), *True* for a masked pixel, or for a
+    - ``isFlagged`` -- boolean array (rows are slit positions, columns are slices), *True* for a masked pixel, or for a
       pixel the residual clip rejected when ``bit`` is ``QUAL_CLIP_REJECTED``
     - ``isContributor`` -- boolean array of the same shape, *True* for a pixel that contributes to its slice
     - ``bit`` -- the bit to set. Default ``QUAL_MASKED_PIXEL``
@@ -4595,7 +4614,7 @@ def _masked_pixel_bits(
     """
     import numpy as np
 
-    return np.where((np.asarray(isMasked, dtype=bool) & isContributor).any(axis=0), bit, 0).astype(np.int64)
+    return np.where((np.asarray(isFlagged, dtype=bool) & isContributor).any(axis=0), bit, 0).astype(np.int64)
 
 
 def _sort_and_clean_extractions(crossDispersionSlicesDF):

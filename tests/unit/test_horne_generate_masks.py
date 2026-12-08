@@ -119,7 +119,7 @@ def test_residual_clip_rejects_an_off_trace_cosmic_ray_in_a_15_row_order() -> No
 
     # ACT
     slices, images = generate_masks(slices, images)
-    result = compute_extractions(slices, images, order=12, residualClippingSigma=RESIDUAL_SIGMA)
+    result, _ = compute_extractions(slices, images, order=12, residualClippingSigma=RESIDUAL_SIGMA)
 
     # ASSERT
     assert not images["mask"][OFF_TRACE_ROW, CENTRE_COLUMN]

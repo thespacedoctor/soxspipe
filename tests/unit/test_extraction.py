@@ -32,7 +32,7 @@ def test_compute_extractions_recovers_a_known_profile_and_sorts_wavelengths() ->
         }
     )
 
-    result = compute_extractions(slices, orderImages, order=12)
+    result, _ = compute_extractions(slices, orderImages, order=12)
 
     np.testing.assert_array_equal(result["wavelengthMean"], [501.0, 502.0, 503.0])
     np.testing.assert_allclose(result["extractedFluxOptimal"], [80.0, 60.0, 40.0], rtol=1e-12, atol=1e-12)
