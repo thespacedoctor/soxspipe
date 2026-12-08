@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import sqlite3
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import pytest
+import yaml
 
 from soxspipe.commonutils.group_minimum_frames import (
     MINIMUM_FRAMES_KEY,
+    SETUP_AND_NIGHT_LOOSE_KEYS,
     SOXS_MIN_FLATS,
     drop_small_groups,
     entry_minimum_frames,
+    loose_keys,
+    setup_and_night_frames,
 )
 from tests.conftest import RecordingLogger
 
@@ -146,3 +152,87 @@ def test_an_entry_minimum_that_is_not_a_positive_whole_number_is_refused_with_th
     # ACT / ASSERT
     with pytest.raises(ValueError, match="bias_frame"):
         entry_minimum_frames("bias_frame", entry)
+
+
+XSH_MAP = yaml.safe_load(
+    (Path(__file__).resolve().parents[2] / "soxspipe" / "resources" / "xsh_sof_map.yaml").read_text()
+)
+SOXS_MAP = yaml.safe_load(
+    (Path(__file__).resolve().parents[2] / "soxspipe" / "resources" / "soxs_sof_map.yaml").read_text()
+)
+
+
+def _frames(types: list[str], techs: list[str | None]) -> pd.DataFrame:
+    return pd.DataFrame({"eso dpr type": types, "eso dpr tech": techs})
+
+
+@pytest.mark.parametrize(("instrument", "minFrames", "expected"), [("xsh", 3, True), ("xsh", None, False)])
+def test_only_an_x_shooter_entry_with_a_minimum_has_loose_keys(
+    instrument: str, minFrames: int | None, expected: bool
+) -> None:
+    # ARRANGE / ACT
+    keys = loose_keys(instrument, minFrames)
+
+    # ASSERT
+    assert bool(keys) is expected
+    assert keys in ((), SETUP_AND_NIGHT_LOOSE_KEYS)
+
+
+def test_a_soxs_entry_has_no_loose_keys_whatever_its_minimum() -> None:
+    # ARRANGE / ACT / ASSERT
+    assert loose_keys("soxs", 3) == ()
+
+
+def test_the_x_shooter_map_lists_the_stacking_frame_types_as_setup_and_night_frames() -> None:
+    # ARRANGE
+    frames = setup_and_night_frames(XSH_MAP, "xsh")
+    types = ["BIAS", "DARK", "LAMP,FLAT", "FLAT,LAMP", "FLAT,LAMP", "OBJECT", "LAMP,WAVE"]
+    techs = [None, None, "ECHELLE,SLIT", "IMAGE", "ECHELLE,PINHOLE", "ECHELLE,SLIT,STARE", "ECHELLE,PINHOLE"]
+
+    # ACT
+    mask = frames.mask(_frames(types, techs))
+
+    # ASSERT
+    assert mask.tolist() == [True, True, True, True, False, False, False]
+
+
+def test_the_soxs_map_has_no_setup_and_night_frames() -> None:
+    # ARRANGE
+    frames = setup_and_night_frames(SOXS_MAP, "soxs")
+
+    # ACT
+    mask = frames.mask(_frames(["BIAS"], [None]))
+
+    # ASSERT
+    assert frames.entries == ()
+    assert mask.tolist() == [False]
+    assert frames.sql_condition("r") == ("0", [])
+
+
+def test_the_sql_condition_selects_the_same_frames_as_the_mask() -> None:
+    # ARRANGE
+    frames = setup_and_night_frames(XSH_MAP, "xsh")
+    types = ["BIAS", "LAMP,FLAT", "FLAT,LAMP", "FLAT,LAMP", "OBJECT"]
+    techs = [None, "ECHELLE,SLIT", "IMAGE", "ECHELLE,PINHOLE", "ECHELLE,SLIT,STARE"]
+    connection = sqlite3.connect(":memory:")
+    connection.execute("create table r (id integer, `eso dpr type` text, `eso dpr tech` text)")
+    connection.executemany(
+        "insert into r values (?, ?, ?)", [(index, t, k) for index, (t, k) in enumerate(zip(types, techs, strict=True))]
+    )
+    sqlClause, sqlParams = frames.sql_condition("r")
+
+    # ACT
+    selected = [row[0] for row in connection.execute(f"select id from r where {sqlClause} order by id", sqlParams)]  # noqa: S608
+
+    # ASSERT
+    assert selected == [index for index, flag in enumerate(frames.mask(_frames(types, techs))) if flag]
+    connection.close()
+
+
+def test_a_table_alias_that_is_not_an_identifier_is_refused() -> None:
+    # ARRANGE
+    frames = setup_and_night_frames(XSH_MAP, "xsh")
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="alias"):
+        frames.sql_condition("r; drop table r")

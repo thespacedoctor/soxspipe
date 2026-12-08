@@ -30,9 +30,10 @@ from soxspipe.commonutils.cli_colour import HEADER_STYLE, NAME_STYLE, paint
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
 from soxspipe.commonutils.group_minimum_frames import (
-    SETUP_AND_NIGHT_LOOSE_KEYS,
     drop_small_groups,
     entry_minimum_frames,
+    loose_keys,
+    setup_and_night_frames,
 )
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier, settings_with_identifier
 from soxspipe.commonutils.interrupted_run import (
@@ -4218,7 +4219,8 @@ class data_organiser:
         then names the set after its earliest frame.
         """
         groupingKeys = [key for key in self.filterKeywords if key not in self.proKeywords]
-        rejoined = find_rejoined_sofs(self.conn, sofMapTableName, groupingKeys)
+        setupAndNight = setup_and_night_frames(self.sofMapLookup, self.instrument)
+        rejoined = find_rejoined_sofs(self.conn, sofMapTableName, groupingKeys, setupAndNight)
         try:
             consumers = (
                 find_consumer_sofs(self.conn, mapSnapshot or sofMapTableName, rejoined, self.log) if rejoined else {}
@@ -4417,10 +4419,8 @@ class data_organiser:
             filterKeywordsRaw.remove(i)
         # X-SHOOTER STACKED CALIBRATIONS GROUP BY SETUP AND NIGHT: PARTIAL TEMPLATES OF OTHER OBSERVATION BLOCKS AND
         # TEMPLATE SIZES JOIN ONE GROUP (DY-2671)
-        looseKeywords = ()
-        if self.instrument != SOXS_INSTRUMENT and minFrames is not None:
-            looseKeywords = SETUP_AND_NIGHT_LOOSE_KEYS
-            filterKeywordsRaw = [key for key in filterKeywordsRaw if key not in looseKeywords]
+        looseKeywords = loose_keys(self.instrument, minFrames)
+        filterKeywordsRaw = [key for key in filterKeywordsRaw if key not in looseKeywords]
 
         # HIDE OFF FRAMES FROM GROUPS
         mask = (
@@ -4528,6 +4528,9 @@ class data_organiser:
         if knownSets:
             rawFrames = rawFrames.assign(**{KNOWN_SET_COLUMN: rawFrames["filepath"].map(knownSets).fillna("")})
             filterKeywordsRaw = [*filterKeywordsRaw, KNOWN_SET_COLUMN]
+        # A GROUP KEEPS THE FIRST VALUE OF A LOOSE KEY, SO PUT ITS EARLIEST FRAME FIRST, AND BREAK A TIE BY FILEPATH
+        if looseKeywords:
+            rawFrames = rawFrames.sort_values(["mjd-obs", "filepath"], kind="stable")
         # Create aggregation dictionary
         agg_dict = {col: "mean" for col in self.filterKeywordsExtras if col not in filterKeywordsRaw}
         agg_dict.update(dict.fromkeys(looseKeywords, "first"))

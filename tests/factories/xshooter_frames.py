@@ -145,9 +145,9 @@ def _template_frames(template: _Template, index: int, rawInstrument: str) -> pd.
     return pd.DataFrame(rows)
 
 
-def _night_frames(templates: list[_Template], rawInstrument: str) -> pd.DataFrame:
-    """Return the frames of ``templates``, taken in that order."""
-    frames = [_template_frames(template, index, rawInstrument) for index, template in enumerate(templates)]
+def _night_frames(templates: list[_Template], rawInstrument: str, firstIndex: int = 0) -> pd.DataFrame:
+    """Return the frames of ``templates``, taken in that order, the first being the ``firstIndex``-th of the night."""
+    frames = [_template_frames(template, firstIndex + index, rawInstrument) for index, template in enumerate(templates)]
     return pd.concat(frames, ignore_index=True)
 
 
@@ -245,3 +245,22 @@ def repeated_object_template_frames(rawInstrument: str = "XSHOOTER") -> pd.DataF
         _Template("VIS", "OBJECT", STARE_TECH, 1, slit=slit, objectName="AT2020xnd", nexp=5),
     ]
     return _night_frames(templates, rawInstrument)
+
+
+def vis_bias_template_frames(
+    count: int, nexp: int, firstIndex: int = 0, rawInstrument: str = "XSHOOTER"
+) -> pd.DataFrame:
+    """Return one VIS bias template of ``count`` exposures that declares ``nexp``, the ``firstIndex``-th of the night.
+
+    Two templates with different indexes are two observation blocks of one setup and night, with their own `NEXP`.
+    """
+    template = _Template("VIS", "BIAS", "IMAGE", count, slit="--", exptime=0.0, nexp=nexp)
+    return _night_frames([template], rawInstrument, firstIndex)
+
+
+def vis_stare_object_template_frames(
+    count: int, nexp: int, firstIndex: int = 0, rawInstrument: str = "XSHOOTER"
+) -> pd.DataFrame:
+    """Return one VIS stare template of ``count`` exposures of one object, the ``firstIndex``-th of the night."""
+    template = _Template("VIS", "OBJECT", STARE_TECH, count, slit=_SLIT_ARMS["VIS"], objectName="AT2020xnd", nexp=nexp)
+    return _night_frames([template], rawInstrument, firstIndex)

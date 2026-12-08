@@ -19,6 +19,8 @@ Date Created
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
@@ -64,6 +66,112 @@ def entry_minimum_frames(name: str, entry: dict[str, Any]) -> int | None:
             f"the `{MINIMUM_FRAMES_KEY}` of the SOF map entry `{name}` must be a positive whole number, not {value!r}"
         )
     return value
+
+
+def loose_keys(instrument: str, minFrames: int | None) -> tuple[str, ...]:
+    """*name the grouping keys that do not split the groups of a SOF map entry*
+
+    An X-Shooter entry with a minimum frame count (mbias, mdark and mflat) groups by setup and night. Every other
+    entry, and every SOXS entry, groups by all the keys.
+
+    **Key Arguments:**
+
+    - ``instrument`` -- the instrument identifier, `soxs` or `xsh`
+    - ``minFrames`` -- the `minimum frames` of the SOF map entry, or ``None`` for an entry that has none
+
+    **Return:**
+
+    - ``keys`` -- the `raw_frames` columns that are not grouping keys, empty for the entries that use all the keys
+    """
+    if instrument == SOXS_INSTRUMENT or minFrames is None:
+        return ()
+    return SETUP_AND_NIGHT_LOOSE_KEYS
+
+
+@dataclass(frozen=True)
+class SetupAndNightFrames:
+    """*the frame types that group by setup and night: the (types, techniques) of the entries with loose keys*
+
+    ``entries`` holds the `eso dpr type` values and the `eso dpr tech` values of each such SOF map entry. A
+    technique of ``None`` means any technique. ``keys`` are the grouping keys these frames do not split on.
+    """
+
+    entries: tuple[tuple[frozenset[str], frozenset[str] | None], ...] = ()
+    keys: tuple[str, ...] = SETUP_AND_NIGHT_LOOSE_KEYS
+
+    def sql_condition(self, alias: str) -> tuple[str, list[str]]:
+        """*build the `where` condition that selects these frames from a table, and its bound values*
+
+        **Key Arguments:**
+
+        - ``alias`` -- the table alias of the `raw_frames` rows, a plain SQL identifier
+
+        **Return:**
+
+        - ``sqlClause`` -- the parenthesised condition, `0` when there are no such frames
+        - ``sqlParams`` -- the values to bind against ``sqlClause``
+        """
+        if not alias.isidentifier():
+            raise ValueError(f"not a table alias: {alias!r}")
+        clauses: list[str] = []
+        params: list[str] = []
+        for types, techs in self.entries:
+            # ONLY LITERAL ? PLACEHOLDERS ARE INTERPOLATED; ALL VALUES ARE BOUND
+            clause = f"{alias}.`eso dpr type` IN ({', '.join('?' for _ in types)})"
+            params.extend(sorted(types))
+            if techs is not None:
+                clause += f" AND COALESCE({alias}.`eso dpr tech`, '--') IN ({', '.join('?' for _ in techs)})"
+                params.extend(sorted(techs))
+            clauses.append(f"({clause})")
+        return (f"({' OR '.join(clauses)})" if clauses else "0"), params
+
+    def mask(self, frames: pd.DataFrame) -> pd.Series:
+        """*flag the rows of ``frames`` that are these frames*
+
+        **Key Arguments:**
+
+        - ``frames`` -- `raw_frames` rows, with the `eso dpr type` and `eso dpr tech` columns
+
+        **Return:**
+
+        - ``isLoose`` -- a boolean series, one flag for each row
+        """
+        import pandas as pd
+
+        isLoose = pd.Series(False, index=frames.index)
+        for types, techs in self.entries:
+            matches = frames["eso dpr type"].isin(types)
+            if techs is not None:
+                matches = matches & frames["eso dpr tech"].fillna("--").isin(techs)
+            isLoose = isLoose | matches
+        return isLoose
+
+
+def setup_and_night_frames(sofMapLookup: Mapping[str, Mapping[str, Any]], instrument: str) -> SetupAndNightFrames:
+    """*list the frame types of a SOF map that group by setup and night*
+
+    **Key Arguments:**
+
+    - ``sofMapLookup`` -- the instrument's SOF map, entry name to entry
+    - ``instrument`` -- the instrument identifier, `soxs` or `xsh`
+
+    **Return:**
+
+    - ``frames`` -- the entries that `loose_keys` gives loose keys. It holds none for SOXS
+
+    **Usage:**
+
+    ```python
+    frames = setup_and_night_frames(self.sofMapLookup, self.instrument)
+    ```
+    """
+    entries = []
+    for name, entry in sofMapLookup.items():
+        if not loose_keys(instrument, entry_minimum_frames(name, dict(entry))):
+            continue
+        techs = entry.get("eso dpr tech")
+        entries.append((frozenset(entry["eso dpr type"]), frozenset(techs) if techs else None))
+    return SetupAndNightFrames(tuple(entries))
 
 
 def drop_small_groups(
