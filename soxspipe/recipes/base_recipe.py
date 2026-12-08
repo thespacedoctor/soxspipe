@@ -1622,6 +1622,25 @@ class base_recipe:
 
         return
 
+    def _locate_dispersion_image(self, kw: Callable[[str], str], arm: str) -> str:
+        """*find the DISP_IMAGE product of this arm in the SOF*
+
+        **Key Arguments:**
+
+        - ``kw`` -- the keyword lookup
+        - ``arm`` -- the arm the frames were taken with
+
+        **Return:**
+
+        - ``twoDMap`` -- the path to the dispersion map image
+
+        **Raises:**
+
+        - ``IndexError`` -- when the SOF names no dispersion map image for the arm
+        """
+        filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
+        return self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
+
     def _locate_response_product(self, kw: Callable[[str], str], arm: str) -> str | Literal[False]:
         """*find the RESP product of this arm in the SOF and refuse one of an old basis*
 

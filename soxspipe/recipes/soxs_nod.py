@@ -1033,8 +1033,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         self.dispMap = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
 
         # FIND THE 2D MAP IMAGE
-        filterDict = {kw("PRO_CATG"): f"DISP_IMAGE_{arm}"}
-        self.twoDMap = self.inputFrames.filter(**filterDict).files_filtered(include_path=True)[0]
+        self.twoDMap = self._locate_dispersion_image(kw, arm)
 
         # CHECK IF FLUX CALIBRATION IS REQUESTED. AN OLD-BASIS RESP FAILS HERE, NOT AFTER THE EXTRACTION
         responseFunctionPath = self._locate_response_product(kw, arm)
