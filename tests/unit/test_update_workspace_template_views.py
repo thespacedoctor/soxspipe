@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from soxspipe.commonutils.raw_frames_valid_view import raw_frames_valid_sql
 from soxspipe.commonutils.workspace_arm_views import arm_view_sql
 from tests.unit._tools_loader import load_tool
 
@@ -53,6 +54,20 @@ def test_the_tool_adds_the_uvb_views_to_a_template_that_lacks_them(templateCopy:
     assert {name: after[name] for name in arm_view_sql("UVB")} == arm_view_sql("UVB")
     assert {name: after[name] for name in before} == before
     assert f"{len(before)} views before, {len(after)} after" in capsys.readouterr().out
+
+
+def test_the_tool_replaces_an_old_raw_frames_valid_view(templateCopy: Path) -> None:
+    # ARRANGE
+    with closing(sqlite3.connect(templateCopy)) as connection:
+        connection.execute("DROP VIEW raw_frames_valid")
+        connection.execute("CREATE VIEW raw_frames_valid AS SELECT * FROM raw_frames")
+        connection.commit()
+
+    # ACT
+    update_tool.main(templateCopy)
+
+    # ASSERT
+    assert _views(templateCopy)["raw_frames_valid"] == raw_frames_valid_sql()
 
 
 def test_a_second_run_of_the_tool_changes_no_view(templateCopy: Path) -> None:

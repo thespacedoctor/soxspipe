@@ -29,6 +29,12 @@ from soxspipe.commonutils.calibration_recovery import delete_pending_stale_files
 from soxspipe.commonutils.cli_colour import HEADER_STYLE, NAME_STYLE, paint
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
+from soxspipe.commonutils.group_minimum_frames import (
+    drop_small_groups,
+    entry_minimum_frames,
+    loose_keys,
+    setup_and_night_frames,
+)
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier, settings_with_identifier
 from soxspipe.commonutils.interrupted_run import (
     INTERRUPTED_MESSAGE,
@@ -62,6 +68,7 @@ from soxspipe.commonutils.missing_calibrations import (
     missing_reasons,
 )
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
+from soxspipe.commonutils.raw_frames_valid_view import ensure_raw_frames_valid_view
 from soxspipe.commonutils.recovered_pending import prune_recovered_pending
 from soxspipe.commonutils.refresh_stale_products import record_stale_products_of_changed_sofs
 from soxspipe.commonutils.session_status_restore import (
@@ -390,6 +397,8 @@ class data_organiser:
         self.pinnedSofNames = {}
         # THE SAME FOR THE SETS BUILT FROM A REJOINED SET: THEY KEEP THEIR NAMES, BUT THEIR FRAMES DO NOT CHANGE
         self.pinnedConsumerNames = {}
+        # THE (SOF NAME, COUNT) OF EVERY X-SHOOTER GROUP ALREADY WARNED ABOUT, SO A SESSION WARNS ONCE (DY-2671)
+        self.loggedSkippedGroups = set()
         # THE TEMP TABLE THE QC-RANGE QUERIES READ FAILING-QC SOFS FROM WHILE A REBUILD RESTORES STATUSES, ELSE None
         self.failedQcSnapshot = None
         self._reset_held_root_frames()
@@ -710,10 +719,11 @@ class data_organiser:
         self.conn, reset = self._get_or_create_db_connection()
         self._require_calibration_matches_table()
         # THE TEMPLATE HAS NO `interrupted_runs` TABLE, AND A WORKSPACE MADE BEFORE DY-2512 HAS NONE EITHER. A WORKSPACE
-        # MADE BEFORE DY-2669 HAS NO UVB VIEWS
+        # MADE BEFORE DY-2669 HAS NO UVB VIEWS, AND ONE MADE BEFORE DY-2671 ASKS A COMPLETE TEMPLATE OF X-SHOOTER FRAMES
         with closing(self.conn.cursor()) as c:
             ensure_interrupted_runs_table(c)
             ensure_arm_views(c)
+            ensure_raw_frames_valid_view(c)
 
         # MK SESSION DIRECTORY
         if not os.path.exists(self.sessionsDir):
@@ -4057,6 +4067,7 @@ class data_organiser:
                     filterName=name,
                     unprocessedOnly=not rejoinLateFrames,
                     knownSets=knownSetsByRecipe.get(recipe) if rejoinLateFrames else None,
+                    minFrames=entry_minimum_frames(name, filters),
                 )
                 rawGroups = pin_rejoined_sof_names(rawGroups, sofNamePins)
 
@@ -4295,7 +4306,8 @@ class data_organiser:
         then names the set after its earliest frame.
         """
         groupingKeys = [key for key in self.filterKeywords if key not in self.proKeywords]
-        rejoined = find_rejoined_sofs(self.conn, sofMapTableName, groupingKeys)
+        setupAndNight = setup_and_night_frames(self.sofMapLookup, self.instrument)
+        rejoined = find_rejoined_sofs(self.conn, sofMapTableName, groupingKeys, setupAndNight)
         try:
             consumers = (
                 find_consumer_sofs(self.conn, mapSnapshot or sofMapTableName, rejoined, self.log) if rejoined else {}
@@ -4365,6 +4377,7 @@ class data_organiser:
         filterName=None,
         unprocessedOnly=False,
         knownSets=None,
+        minFrames: int | None = None,
     ):
         """*Process raw frames to group and calculate mean MJD values.*
 
@@ -4378,6 +4391,10 @@ class data_organiser:
             - ``unprocessedOnly`` -- if True, only return unprocessed raw frames
             - ``knownSets`` -- optional raw frame filepath to the SOF name of the set it is already in. Frames of
               different known sets are not grouped together, even when every grouping key is the same
+            - ``minFrames`` -- the `minimum frames` of the SOF map entry. X-Shooter groups with fewer frames are
+              skipped and warned about. An entry with a minimum also groups by setup and night, not by observation
+              block and template size. SOXS ignores it and drops the groups of incomplete templates (see
+              `drop_small_groups`)
 
         **Return:**
             - `rawFrames` -- processed raw frames dataframe. For SOXS, when `tech` lists an offset technique and
@@ -4487,6 +4504,10 @@ class data_organiser:
         filterKeywordsRaw = self.filterKeywords[:]
         for i in self.proKeywords:
             filterKeywordsRaw.remove(i)
+        # X-SHOOTER STACKED CALIBRATIONS GROUP BY SETUP AND NIGHT: PARTIAL TEMPLATES OF OTHER OBSERVATION BLOCKS AND
+        # TEMPLATE SIZES JOIN ONE GROUP (DY-2671)
+        looseKeywords = loose_keys(self.instrument, minFrames)
+        filterKeywordsRaw = [key for key in filterKeywordsRaw if key not in looseKeywords]
 
         # HIDE OFF FRAMES FROM GROUPS
         mask = (
@@ -4502,7 +4523,10 @@ class data_organiser:
         # STARE FRAMES ARE GROUPED BY THESE KEYS TOO, SO ALL FRAMES OF ONE OB AND ARM THAT SHARE SLIT, BINNING,
         # READOUT AND EXPOSURE TIME LAND IN ONE SOF. THE STARE RECIPE STACKS THEM OR EXTRACTS EACH ONE (DY-1611)
         rawGroups = self._group_raw_frames(
-            rawFramesNoOffFrames, filterKeywordsRaw + ["set_first_file"], knownSets=knownSets
+            rawFramesNoOffFrames,
+            filterKeywordsRaw + ["set_first_file"],
+            knownSets=knownSets,
+            looseKeywords=looseKeywords,
         )
 
         # REMOVE GROUPED SINGLE PINHOLE ARCS - NEED TO ADD INDIVIDUAL FRAMES TO GROUP
@@ -4523,7 +4547,7 @@ class data_organiser:
             ]
         if len(rawPinholeFrames.index):
             rawPinholeFrames = self._group_raw_frames(
-                rawPinholeFrames, filterKeywordsRaw + ["mjd-obs"], knownSets=knownSets
+                rawPinholeFrames, filterKeywordsRaw + ["mjd-obs"], knownSets=knownSets, looseKeywords=looseKeywords
             )
             # MERGE DATAFRAMES
             rawGroups = pd.concat([rawGroups, rawPinholeFrames], ignore_index=True)
@@ -4576,24 +4600,27 @@ class data_organiser:
             rawGroups["complete"] = 0
         rawGroups["recipe_order"] = recipeOrder
 
-        # FILTER DATA FRAME
-        # FIRST CREATE THE MASK
-        mask = (rawGroups["recipe"].isin(("mbias", "mdark"))) & (rawGroups["counts"] < rawGroups["eso tpl nexp"])
-        mask = mask | ((rawGroups["recipe"] == "mflat") & (rawGroups["counts"] < 5))
-        rawGroups = rawGroups.loc[~mask]
+        rawGroups = drop_small_groups(rawGroups, self.instrument, self.log, minFrames, self.loggedSkippedGroups)
 
         return rawFrames, rawGroups
 
-    def _group_raw_frames(self, rawFrames, filterKeywordsRaw, addFilepaths=True, addStartDate=True, knownSets=None):
+    def _group_raw_frames(
+        self, rawFrames, filterKeywordsRaw, addFilepaths=True, addStartDate=True, knownSets=None, looseKeywords=()
+    ):
         """Group raw frames and return grouped rows with aggregation metadata.
 
         With ``knownSets`` (raw frame filepath to SOF name), frames of different known sets are never grouped together.
+        A column in ``looseKeywords`` is not a grouping key, and a group keeps its first value.
         """
         if knownSets:
             rawFrames = rawFrames.assign(**{KNOWN_SET_COLUMN: rawFrames["filepath"].map(knownSets).fillna("")})
             filterKeywordsRaw = [*filterKeywordsRaw, KNOWN_SET_COLUMN]
+        # A GROUP KEEPS THE FIRST VALUE OF A LOOSE KEY, SO PUT ITS EARLIEST FRAME FIRST, AND BREAK A TIE BY FILEPATH
+        if looseKeywords:
+            rawFrames = rawFrames.sort_values(["mjd-obs", "filepath"], kind="stable")
         # Create aggregation dictionary
         agg_dict = {col: "mean" for col in self.filterKeywordsExtras if col not in filterKeywordsRaw}
+        agg_dict.update(dict.fromkeys(looseKeywords, "first"))
         agg_dict["file"] = "size"  # for counting rows
 
         if "set_first_file" in filterKeywordsRaw:

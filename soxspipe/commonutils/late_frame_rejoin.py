@@ -17,15 +17,20 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from soxspipe.commonutils.group_minimum_frames import SetupAndNightFrames
 from soxspipe.commonutils.join_sofs import JOIN_RECIPE
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, ancillary_file_names
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
-# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers, offset_frames, spectrum_names AND join_sofs (NONE OF
-# THEM IMPORTS late_frame_rejoin OR data_organiser AT LOAD TIME): THE PACKAGE `__init__` IMPORT ORDER IS
-# LOAD-BEARING, AND THIS MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
+if TYPE_CHECKING:
+    import pandas as pd
+
+# NO IMPORTS FROM OTHER SOXSPIPE MODULES EXCEPT sql_identifiers, offset_frames, spectrum_names, join_sofs AND
+# group_minimum_frames (NONE OF THEM IMPORTS late_frame_rejoin OR data_organiser AT LOAD TIME): THE PACKAGE `__init__`
+# IMPORT ORDER IS LOAD-BEARING, AND THIS MODULE MUST STAY SAFE TO IMPORT FROM ANYWHERE.
 
 # THESE TECHNIQUES ARE GROUPED ONE EXPOSURE AT A TIME, SO A LATE FRAME NEVER JOINS AN EXISTING SET. STARE FRAMES
 # ARE GROUPED BY OB SINCE DY-1611, SO A LATE STARE FRAME REJOINS ITS OB'S SET
@@ -54,6 +59,10 @@ _NOT_AN_OFF_FRAME = (
 )
 
 
+# NO FRAME GROUPS BY SETUP AND NIGHT (SOXS, AND A CALL THAT PASSES NONE)
+_NO_SETUP_AND_NIGHT_FRAMES = SetupAndNightFrames()
+
+
 def _placeholders(count: int) -> str:
     return ", ".join("?" for _ in range(count))
 
@@ -63,30 +72,60 @@ def _chunks(values: Sequence[str]) -> Iterator[Sequence[str]]:
         yield values[start : start + MAX_BOUND_VALUES]
 
 
-def _late_frame_exists(connection: sqlite3.Connection) -> bool:
-    """*check whether any unprocessed frame could be a late member of an existing set*"""
+def _late_frame_exists(connection: sqlite3.Connection, setupAndNight: SetupAndNightFrames) -> bool:
+    """*check whether any unprocessed frame could be a late member of an existing set*
+
+    A frame of ``setupAndNight`` needs no `eso tpl start`; any other frame needs one, and must not be of a technique
+    that is grouped one exposure at a time.
+    """
+    setupSql, setupParams = setupAndNight.sql_condition("r")
     sqlQuery = (
-        "SELECT 1 FROM raw_frames_valid WHERE processed = 0 AND `eso tpl start` IS NOT NULL "  # noqa: S608
-        f"AND COALESCE(`eso dpr tech`, '--') NOT IN ({_placeholders(len(PER_EXPOSURE_TECHS))}) LIMIT 1;"
+        "SELECT 1 FROM raw_frames_valid AS r WHERE r.processed = 0 AND ("  # noqa: S608
+        "(r.`eso tpl start` IS NOT NULL "
+        f"AND COALESCE(r.`eso dpr tech`, '--') NOT IN ({_placeholders(len(PER_EXPOSURE_TECHS))})) "
+        f"OR {setupSql}) LIMIT 1;"
     )
-    return connection.execute(sqlQuery, PER_EXPOSURE_TECHS).fetchone() is not None
+    return connection.execute(sqlQuery, (*PER_EXPOSURE_TECHS, *setupParams)).fetchone() is not None
+
+
+def _setup_and_night_load(setupAndNight: SetupAndNightFrames) -> tuple[str, list[str]]:
+    """*build the condition that loads the setup-and-night frames of the nights that hold an unprocessed one*
+
+    Frames of other nights cannot rejoin a SOF of this pass, so they are neither loaded nor regrouped.
+    """
+    if not setupAndNight.entries:
+        return "0", []
+    unprocessedSql, unprocessedParams = setupAndNight.sql_condition("u")
+    setupSql, setupParams = setupAndNight.sql_condition("r")
+    # THE CONDITIONS HOLD ONLY LITERAL ? PLACEHOLDERS; ALL VALUES ARE BOUND
+    sqlClause = (
+        f"({setupSql} AND r.`night start date` IN "  # noqa: S608
+        f"(SELECT u.`night start date` FROM raw_frames_valid AS u WHERE u.processed = 0 AND {unprocessedSql}))"
+    )
+    return sqlClause, [*setupParams, *unprocessedParams]
 
 
 def find_rejoined_sofs(
-    connection: sqlite3.Connection, sofMapTable: str, groupingKeys: Sequence[str]
+    connection: sqlite3.Connection,
+    sofMapTable: str,
+    groupingKeys: Sequence[str],
+    setupAndNight: SetupAndNightFrames | None = None,
 ) -> dict[str, SetClaim]:
     """*find the SOFs that a frame added after they were grouped now belongs to*
 
     A late frame is unprocessed and in no SOF. It joins a SOF when it matches that SOF's frames on every grouping
     key and on `eso tpl start`. A frame with no `eso tpl start` never joins, and neither do frames of a technique
     that is grouped one exposure at a time. Stare frames are grouped by OB, so for them `eso tpl start` need not
-    match.
+    match. The frames of ``setupAndNight`` (X-Shooter mbias, mdark and mflat) are grouped by setup and night, so for
+    them neither `eso tpl start` nor the keys it names need match.
 
     **Key Arguments:**
 
     - ``connection`` -- open connection to the workspace database
     - ``sofMapTable`` -- the current session's `sof_map_<id>` table (checked again by `validate_sql_identifier`)
     - ``groupingKeys`` -- the `raw_frames` columns the frames of one SOF share; they never enter the SQL text
+    - ``setupAndNight`` -- the frame types that group by setup and night (see `setup_and_night_frames`), or ``None``
+      for none
 
     **Return:**
 
@@ -100,7 +139,9 @@ def find_rejoined_sofs(
     # TABLE NAME CANNOT BE BOUND; CHECKED BY validate_sql_identifier ABOVE
     if connection.execute(f"SELECT 1 FROM {sofMapTable} LIMIT 1;").fetchone() is None:  # noqa: S608
         return {}
-    if not _late_frame_exists(connection):
+    # THE FRAMES OF A SETUP AND NIGHT JOIN WHATEVER TEMPLATE RUN THEY CAME FROM (`0` WHEN THERE ARE NONE)
+    setupAndNight = setupAndNight or _NO_SETUP_AND_NIGHT_FRAMES
+    if not _late_frame_exists(connection, setupAndNight):
         return {}
 
     techPlaceholders = _placeholders(len(PER_EXPOSURE_TECHS))
@@ -109,6 +150,7 @@ def find_rejoined_sofs(
     # AN OFFSET SKY FRAME IS GROUPED WITH THE FRAMES OF ITS RUN, SO IT TAKES THE RUN'S DPR TYPE (SEE
     # `get_raw_frames_and_groups`); `offset_run_match_sql` HOLDS THE RULE THAT TIES IT TO THAT RUN
     runMatch = offset_run_match_sql("r", "run")
+    setupSql, setupParams = _setup_and_night_load(setupAndNight)
     # TABLE NAME CANNOT BE BOUND; CHECKED BY validate_sql_identifier ABOVE
     sqlQuery = f"""SELECT r.*, s.sof AS member_sof,
         CASE WHEN r.`eso dpr type` = ? AND COALESCE(r.`eso dpr tech`, '') IN ({offsetTechPlaceholders})
@@ -125,28 +167,39 @@ def find_rejoined_sofs(
                 SELECT `eso tpl start` FROM raw_frames_valid
                 WHERE processed = 0 AND `eso tpl start` IS NOT NULL
             )
+            OR {setupSql}
         );"""  # noqa: S608
     frames = pd.read_sql(
         sqlQuery,
         con=connection,
-        params=(SKY_TYPE, *OFFSET_TECHNIQUES, SKY_TYPE, *PER_EXPOSURE_TECHS, *OB_GROUPED_TECHS),
+        params=(SKY_TYPE, *OFFSET_TECHNIQUES, SKY_TYPE, *PER_EXPOSURE_TECHS, *OB_GROUPED_TECHS, *setupParams),
     )
     frames = frames.assign(**{"eso dpr type": frames["offset_run_type"].fillna(frames["eso dpr type"])})
-    # OB-GROUPED FRAMES SHARE ONE TEMPLATE KEY, SO ANY TEMPLATE RUN OF THE OB MATCHES
+    # OB-GROUPED AND SETUP-AND-NIGHT FRAMES SHARE ONE TEMPLATE KEY, SO ANY TEMPLATE RUN MATCHES
+    isSetupAndNight = setupAndNight.mask(frames)
     frames = frames.assign(
-        rejoin_template=frames["eso tpl start"].where(~frames["eso dpr tech"].isin(OB_GROUPED_TECHS), "")
+        rejoin_template=frames["eso tpl start"].where(
+            ~(frames["eso dpr tech"].isin(OB_GROUPED_TECHS) | isSetupAndNight), ""
+        )
     )
 
     membersBySof: dict[str, set[str]] = {}
-    for _, group in frames.groupby(list(groupingKeys) + ["rejoin_template"], dropna=False):
+    _add_members(frames[~isSetupAndNight], list(groupingKeys), membersBySof)
+    looseKeys = set(setupAndNight.keys)
+    _add_members(frames[isSetupAndNight], [key for key in groupingKeys if key not in looseKeys], membersBySof)
+
+    recipes = _recipes_of(connection, list(membersBySof))
+    return {sof: (recipes[sof], frozenset(members)) for sof, members in sorted(membersBySof.items()) if sof in recipes}
+
+
+def _add_members(frames: pd.DataFrame, groupingKeys: Sequence[str], membersBySof: dict[str, set[str]]) -> None:
+    """*add to ``membersBySof`` the grouped frames of each SOF that gained a late frame*"""
+    for _, group in frames.groupby([*groupingKeys, "rejoin_template"], dropna=False):
         isLate = (group["processed"] == 0) & group["member_sof"].isna()
         if not isLate.any():
             continue
         for sof, filepath in group.loc[group["member_sof"].notna(), ["member_sof", "filepath"]].itertuples(index=False):
             membersBySof.setdefault(sof, set()).add(filepath)
-
-    recipes = _recipes_of(connection, list(membersBySof))
-    return {sof: (recipes[sof], frozenset(members)) for sof, members in sorted(membersBySof.items()) if sof in recipes}
 
 
 def _recipes_of(connection: sqlite3.Connection, sofs: Sequence[str]) -> dict[str, str]:

@@ -3,8 +3,13 @@
 # EVERY ENTRY OF THAT FILE AND THE ENTRIES THE UVB, THE FORMAT CHECK AND THE 2009 `SHOOT` FRAMES NEED (DY-2670).
 # A FRAME TYPE OF X-SHOOTER IS GROUPED BY ITS `eso dpr type`; A NULL `eso dpr tech` MEANS ANY TECHNIQUE.
 # THE CALIBRATIONS OF THE UVB ARE THOSE OF THE VIS. THE ORDER OF THE ENTRIES IS THE ORDER THE RECIPES RUN IN.
+# `minimum frames` IS THE FEWEST FRAMES A GROUP OF ONE SETUP AND NIGHT MAY HAVE AND STILL BECOME A SOF. THE TEMPLATE
+# COMPLETENESS RULE OF SOXS DOES NOT APPLY, BECAUSE `ESO TPL NEXP` OF AN X-SHOOTER TEMPLATE COUNTS THE FRAMES OF EVERY
+# ARM (DY-2671). THE RECIPES THAT STACK FRAMES (MBIAS, MDARK, MFLAT) HAVE IT, AT 3 TO CLIP COSMIC RAYS, AND THEIR GROUPS
+# ALSO IGNORE THE OBSERVATION BLOCK AND THE TEMPLATE SIZE. AN ENTRY WITH NO `minimum frames` HAS NO MINIMUM.
 bias_frame:
   recipe: mbias
+  minimum frames: 3
   eso dpr tech:
   eso dpr type:
     BIAS:
@@ -15,6 +20,7 @@ bias_frame:
         eso pro catg: MASTER_BIAS
 dark_frame:
   recipe: mdark
+  minimum frames: 3
   eso dpr tech:
   eso dpr type:
     DARK:
@@ -114,6 +120,7 @@ order_centre_trace:
 # FLAT, SO THE `flat,dome` TYPE OF v0.14.1 HAS NO ROW (DY-2696)
 flat_frame:
   recipe: mflat
+  minimum frames: 3
   eso dpr tech:
   eso dpr type:
     LAMP,FLAT:
@@ -144,6 +151,7 @@ flat_frame:
 # THE SLIT FRAMES OF `flat,lamp`
 slit_flat_frame:
   recipe: mflat
+  minimum frames: 3
   eso dpr tech: ["ECHELLE,SLIT", "IMAGE"]
   eso dpr type:
     FLAT,LAMP:

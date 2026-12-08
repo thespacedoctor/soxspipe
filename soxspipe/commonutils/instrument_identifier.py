@@ -23,6 +23,27 @@ _HEADER_VALUE_TO_IDENTIFIER = {
 }
 
 
+def header_values(identifier: str) -> tuple[str, ...]:
+    """*return the ``INSTRUME`` header values (upper case) that name an instrument identifier*
+
+    **Key Arguments:**
+
+    - ``identifier`` -- ``soxs`` or ``xsh``
+
+    **Return:**
+
+    - ``values`` -- the header values, sorted. ``xsh`` has ``SHOOT`` and ``XSHOOTER``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.instrument_identifier import header_values
+    header_values("xsh")  # ("SHOOT", "XSHOOTER")
+    ```
+    """
+    return tuple(sorted(value for value, named in _HEADER_VALUE_TO_IDENTIFIER.items() if named == identifier))
+
+
 def instrument_identifier(rawValue: Any) -> str:
     """*map an ``INSTRUME`` header value to the instrument identifier*
 

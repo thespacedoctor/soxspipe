@@ -1,7 +1,7 @@
 """Integration contracts for grouping X-Shooter frames into SOF files, one SOF per recipe and arm (DY-2670).
 
-Every test reads one prepared night of synthetic X-Shooter frames. All templates are complete: the completeness rule
-for X-Shooter templates is a separate ticket (DY-2671).
+Every test reads one prepared night of synthetic X-Shooter frames. All templates are complete: the frames of incomplete
+templates have their own tests in `test_data_organiser_xshooter_completeness.py` (DY-2671).
 """
 
 from __future__ import annotations

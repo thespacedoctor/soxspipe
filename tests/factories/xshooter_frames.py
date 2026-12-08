@@ -33,10 +33,11 @@ class _Template:
     exptime: float = 10.0
     objectName: str = "--"
     hasOffFrames: bool = False
+    nexp: int | None = None
 
 
-# THE SLIT OF EACH ARM, AND THE PINHOLE THE ARC AND ORDER-DEFINITION TEMPLATES USE. EVERY TEMPLATE IS COMPLETE (THE
-# COMPLETENESS RULE IS DY-2671)
+# THE SLIT OF EACH ARM, AND THE PINHOLE THE ARC AND ORDER-DEFINITION TEMPLATES USE. EVERY TEMPLATE IS COMPLETE UNLESS
+# IT SETS `nexp` (SEE `incomplete_template_frames`)
 _SLIT_ARMS = {"UVB": "1.0x11", "VIS": "0.9x11", "NIR": "0.9x11"}
 _PINHOLE = "Pin_row"
 
@@ -128,7 +129,7 @@ def _template_frames(template: _Template, index: int, rawInstrument: str) -> pd.
                 "instrume": rawInstrument,
                 "template": f"{rawInstrument}_{template.dprType}",
                 "eso tpl name": f"{rawInstrument}_{template.dprType}",
-                "eso tpl nexp": totalCount,
+                "eso tpl nexp": totalCount if template.nexp is None else template.nexp,
                 "eso tpl expno": exposure + 1,
                 "eso tpl start": tplStart,
                 "file": name,
@@ -144,9 +145,9 @@ def _template_frames(template: _Template, index: int, rawInstrument: str) -> pd.
     return pd.DataFrame(rows)
 
 
-def _night_frames(templates: list[_Template], rawInstrument: str) -> pd.DataFrame:
-    """Return the frames of ``templates``, taken in that order."""
-    frames = [_template_frames(template, index, rawInstrument) for index, template in enumerate(templates)]
+def _night_frames(templates: list[_Template], rawInstrument: str, firstIndex: int = 0) -> pd.DataFrame:
+    """Return the frames of ``templates``, taken in that order, the first being the ``firstIndex``-th of the night."""
+    frames = [_template_frames(template, firstIndex + index, rawInstrument) for index, template in enumerate(templates)]
     return pd.concat(frames, ignore_index=True)
 
 
@@ -204,3 +205,62 @@ def soxs_lamp_off_frames() -> pd.DataFrame:
         _Template("VIS", "LAMP,WAVE", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr", hasOffFrames=True),
     ]
     return _night_frames(templates, "SOXS")
+
+
+def incomplete_template_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
+    """Return frames of templates that the archive download left incomplete (DY-2671).
+
+    The templates declare more exposures (`ESO TPL NEXP`) than the workspace holds, as a real X-Shooter template does
+    because its `NEXP` counts the exposures of every arm. They are, in the order taken: a UVB bias template with 4 of
+    its 10 exposures, a VIS bias template with 2 of its 10, and a VIS flat template with 4 of its 5. ``rawInstrument``
+    is the `INSTRUME` card, so ``"SOXS"`` gives the same shapes for the SOXS rule.
+    """
+    slit = _SLIT_ARMS["VIS"]
+    templates = [
+        _Template("UVB", "BIAS", "IMAGE", 4, slit="--", exptime=0.0, nexp=10),
+        _Template("VIS", "BIAS", "IMAGE", 2, slit="--", exptime=0.0, nexp=10),
+        _Template("VIS", "LAMP,FLAT", "ECHELLE,SLIT", 4, slit=slit, lamp="VIS_FF", nexp=5),
+    ]
+    return _night_frames(templates, rawInstrument)
+
+
+def partial_bias_template_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
+    """Return two partial VIS bias templates of one setup and night (DY-2671).
+
+    Each template has 2 exposures and a `NEXP` of its own (6 and 8), and each is its own observation block, so no
+    template reaches the minimum of 3 alone. Together they are one group of 4.
+    """
+    templates = [
+        _Template("VIS", "BIAS", "IMAGE", 2, slit="--", exptime=0.0, nexp=6),
+        _Template("VIS", "BIAS", "IMAGE", 2, slit="--", exptime=0.0, nexp=8),
+    ]
+    return _night_frames(templates, rawInstrument)
+
+
+def repeated_object_template_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
+    """Return two stare templates of one object, setup and night that are separate observation blocks (DY-2671)."""
+    slit = _SLIT_ARMS["VIS"]
+    templates = [
+        _Template("VIS", "OBJECT", STARE_TECH, 1, slit=slit, objectName="AT2020xnd", nexp=3),
+        _Template("VIS", "OBJECT", STARE_TECH, 1, slit=slit, objectName="AT2020xnd", nexp=5),
+    ]
+    return _night_frames(templates, rawInstrument)
+
+
+def vis_bias_template_frames(
+    count: int, nexp: int, firstIndex: int = 0, rawInstrument: str = "XSHOOTER"
+) -> pd.DataFrame:
+    """Return one VIS bias template of ``count`` exposures that declares ``nexp``, the ``firstIndex``-th of the night.
+
+    Two templates with different indexes are two observation blocks of one setup and night, with their own `NEXP`.
+    """
+    template = _Template("VIS", "BIAS", "IMAGE", count, slit="--", exptime=0.0, nexp=nexp)
+    return _night_frames([template], rawInstrument, firstIndex)
+
+
+def vis_stare_object_template_frames(
+    count: int, nexp: int, firstIndex: int = 0, rawInstrument: str = "XSHOOTER"
+) -> pd.DataFrame:
+    """Return one VIS stare template of ``count`` exposures of one object, the ``firstIndex``-th of the night."""
+    template = _Template("VIS", "OBJECT", STARE_TECH, count, slit=_SLIT_ARMS["VIS"], objectName="AT2020xnd", nexp=nexp)
+    return _night_frames([template], rawInstrument, firstIndex)

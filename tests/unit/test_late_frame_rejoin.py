@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.data_organiser import _validate_owned_path
+from soxspipe.commonutils.group_minimum_frames import SetupAndNightFrames
 from soxspipe.commonutils.join_sofs import JOIN_RECIPE
 from soxspipe.commonutils.late_frame_rejoin import (
     PLACEHOLDER_PRODUCT_FILE,
@@ -135,6 +136,24 @@ def test_a_null_arm_or_tech_does_not_hide_a_late_frame_from_its_set(arm, tech) -
     # ASSERT
     connection.close()
     assert rejoined == {OLD_SOF: ("mflat", frozenset({"a.fits"}))}
+
+
+def test_a_frame_with_no_template_start_does_not_rejoin_when_no_frame_groups_by_setup_and_night() -> None:
+    # ARRANGE
+    connection = _database_with_a_late_frame("VIS", "IMAGE")
+    keys = ["eso seq arm", "eso dpr tech", "eso dpr type"]
+    withStart = find_rejoined_sofs(connection, "sof_map_test", keys)
+    connection.execute("UPDATE raw_frames_valid SET `eso tpl start` = NULL WHERE filepath = 'b.fits'")
+
+    # ACT
+    byDefault = find_rejoined_sofs(connection, "sof_map_test", keys)
+    byEmptySet = find_rejoined_sofs(connection, "sof_map_test", keys, SetupAndNightFrames())
+
+    # ASSERT
+    connection.close()
+    assert withStart == {OLD_SOF: ("mflat", frozenset({"a.fits"}))}
+    assert byDefault == byEmptySet == {}
+    assert SetupAndNightFrames().sql_condition("r") == ("0", [])
 
 
 def test_delete_stale_files_removes_files_and_warns_about_one_it_cannot_remove(tmp_path, log) -> None:
