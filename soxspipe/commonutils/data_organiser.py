@@ -26,6 +26,7 @@ from fundamentals import tools
 
 from soxspipe.commonutils.calibration_matching import has_calibration_matches_table, refresh_calibration_matches
 from soxspipe.commonutils.calibration_recovery import delete_pending_stale_files, requeue_fallback_dependents
+from soxspipe.commonutils.cli_colour import HEADER_STYLE, NAME_STYLE, paint
 from soxspipe.commonutils.fits_frame_names import is_fits_frame, superseded_frame_names
 from soxspipe.commonutils.harvest_fill_values import HARVEST_FILL_NUMBER, HARVEST_FILL_TEXT
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier, settings_with_identifier
@@ -165,10 +166,11 @@ def print_incomplete_sets_report(incompleteSets, blockingSets=None):
 
     from tabulate import tabulate
 
-    print(
-        "\nSOME CALIBRATION FRAMES ARE NOT PRESENT (OR FAILED TO BE BUILT) FOR THE FOLLOWING DATA SETS "
+    incompleteHeader = (
+        "SOME CALIBRATION FRAMES ARE NOT PRESENT (OR FAILED TO BE BUILT) FOR THE FOLLOWING DATA SETS "
         "AND THEY CANNOT BE REDUCED:"
     )
+    print(f"\n{paint(incompleteHeader, HEADER_STYLE)}")
     print(
         tabulate(
             incompleteSets,
@@ -179,7 +181,7 @@ def print_incomplete_sets_report(incompleteSets, blockingSets=None):
     )
 
     if blockingSets is not None and len(blockingSets.index):
-        print("\nCALIBRATIONS BLOCKING THESE DATA SETS:")
+        print(f"\n{paint('CALIBRATIONS BLOCKING THESE DATA SETS:', HEADER_STYLE)}")
         print(
             tabulate(
                 blockingSets,
@@ -720,8 +722,7 @@ class data_organiser:
             self._restore_stale_files_pending(backupPath)
             # THE PER-SESSION STATUSES ARE RESTORED AFTER THE SOF BUILDS BELOW (SEE `_restore_session_statuses`)
 
-        basename = os.path.basename(self.rootDir)
-        print(f"PREPARING THE `{basename}` WORKSPACE FOR DATA-REDUCTION")
+        self._print_prepare_header()
 
         self._sync_raw_frames()
         self._move_misc_files()
@@ -754,7 +755,7 @@ class data_organiser:
             prune_recovered_pending(c)
 
         if report:
-            self._print_prepare_report(basename)
+            self._print_prepare_report()
 
         self.log.debug("completed the ``prepare`` method")
         return
@@ -846,25 +847,43 @@ class data_organiser:
             self.sessionId = sessionId
         return
 
-    def _print_prepare_report(self, basename):
-        rawDirStr = self.rawDir.replace("./", "")
+    def _workspace_name(self):
+        """*return the name of the workspace folder, resolved so that `prep .` names the folder and not the dot*"""
+        resolvedRoot = Path(self.rootDir).resolve()
+        return resolvedRoot.name or str(resolvedRoot)
 
-        print(f"\nTHE `{basename}` WORKSPACE FOR HAS BEEN PREPARED FOR DATA-REDUCTION\n")
+    def _print_prepare_header(self):
+        """*print the header that opens a `prep` run, followed by a blank line*"""
+        header = f"PREPARING THE `{self._workspace_name()}` WORKSPACE FOR DATA-REDUCTION"
+        print(f"{paint(header, HEADER_STYLE)}\n")
+
+    def _print_prepare_report(self):
+        """*print the report of a prepared workspace: what it holds, and the sets that cannot be reduced*"""
+        header = f"THE `{self._workspace_name()}` WORKSPACE HAS BEEN PREPARED FOR DATA-REDUCTION"
+        print(f"\n{paint(header, HEADER_STYLE)}\n")
         print("In this workspace you will find:\n")
-        print("   - `backups/`: copies of `soxspipe.db` kept each time the database is rebuilt")
-        print("   - `misc/`: a lost-and-found archive of non-fits files")
-        print("   - `qc/`: nested folders, ordered by date, containing quality-control plots and tables.")
-        print(f"   - `{rawDirStr}/`: nested folders, ordered by date, containing raw-frames.")
-        print("   - `sessions/`: directory of data-reduction sessions")
-        print("   - `sof/`: the set-of-files (sof) files required for each reduction step")
-        print("   - `soxspipe.db`: a sqlite database needed by the data-organiser, please do not delete")
-        print("   - `reduced/`: nested folders, ordered by date, containing reduced data.\n")
+        for name, description in self._prepare_report_entries():
+            print(f"   - {paint(f'`{name}`', NAME_STYLE)}: {description}")
+        print()
 
         incompleteSets, blockingSets = self.get_incomplete_sets_report()
         print_incomplete_sets_report(incompleteSets, blockingSets)
 
         self.conn.close()
         return
+
+    def _prepare_report_entries(self):
+        """*return the `(name, description)` pairs of the workspace contents, the raw folder relative to the cwd*"""
+        return [
+            ("backups/", "copies of `soxspipe.db` kept each time the database is rebuilt"),
+            ("misc/", "a lost-and-found archive of non-fits files"),
+            ("qc/", "nested folders, ordered by date, containing quality-control plots and tables."),
+            (f"{os.path.relpath(self.rawDir)}/", "nested folders, ordered by date, containing raw-frames."),
+            ("sessions/", "directory of data-reduction sessions"),
+            ("sof/", "the set-of-files (sof) files required for each reduction step"),
+            ("soxspipe.db", "a sqlite database needed by the data-organiser, please do not delete"),
+            ("reduced/", "nested folders, ordered by date, containing reduced data."),
+        ]
 
     def _apply_qc_acceptable_ranges(self):
         """*apply this session's QC-acceptable-range settings to the QC rows and product statuses*"""

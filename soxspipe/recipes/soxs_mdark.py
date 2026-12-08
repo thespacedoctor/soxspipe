@@ -14,11 +14,107 @@ Date Created
 import os
 import sys
 
+from soxspipe.commonutils.distribution_qc import (
+    cover_pixels,
+    draw_distribution,
+    finite_unmasked_pixels,
+    histogram_bin_edges,
+    pixel_summary,
+    register_distribution_plot,
+    stats_row,
+    stats_table,
+)
 from soxspipe.commonutils.toolkit import append_product, generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
 
 os.environ["TERM"] = "vt100"
+
+
+def dark_distribution_summary(
+    rawPixels,
+    frameRon,
+    frameLevel,
+    masterPixels,
+    rawRon,
+    masterRon,
+    masterMedianFlux,
+):
+    """*summarise the raw and master dark pixel distributions for the QC plot*
+
+    **Key Arguments:**
+
+    - ``rawPixels`` -- the flux (e-) of the finite, unflagged pixels of the plotted raw frame, hot pixels included
+    - ``frameRon`` -- the sigma-clipped standard deviation (e-) of the plotted raw frame
+    - ``frameLevel`` -- the sigma-clipped mean flux level (e-) of the plotted raw frame, where the histogram is centred
+    - ``masterPixels`` -- the flux (e-) of the unmasked master-dark pixels
+    - ``rawRon`` -- the RAW RON QC value (e-). `None` if there were fewer than two raw frames
+    - ``masterRon`` -- the MASTER RON QC value (e-)
+    - ``masterMedianFlux`` -- the MDARK MEDIAN QC value (e-)
+
+    **Return:**
+
+    - ``summary`` -- dictionary with the keys `rawMean`, `rawMedian`, `masterMean`, `masterMedian`, `binEdges`
+      and `statsTable`. The bin edges are the bias plot's (the frame level plus or minus five frame RONs), widened
+      to hold every plotted pixel so the hot-pixel tail stays on the axes. `statsTable` is a dictionary with
+      `columns` and `rows` (the plotted raw frame, the master dark, the RAW RON QC and the MDARK MEDIAN QC).
+      Numbers are formatted to two decimal places. A QC that is not a pixel statistic of the plotted frame has a
+      dash in the cells it does not fill
+
+    Raises `ValueError` if either sample has no finite, unmasked pixels.
+
+    **Usage:**
+
+    ```python
+    summary = dark_distribution_summary(rawPixels, frameRon, frameLevel, masterPixels, rawRon, masterRon, medianFlux)
+    ```
+    """
+    summary = pixel_summary(rawPixels, masterPixels, "dark")
+    coreEdges = histogram_bin_edges(rawPixels, masterPixels, frameLevel, frameRon)
+
+    return {
+        **summary,
+        "binEdges": cover_pixels(coreEdges, rawPixels, masterPixels),
+        "statsTable": stats_table(
+            stats_row("raw frame", summary["rawMean"], summary["rawMedian"], frameRon),
+            stats_row("master dark", summary["masterMean"], summary["masterMedian"], masterRon),
+            stats_row("RAW RON (QC)", ron=rawRon),
+            stats_row("MDARK MEDIAN (QC)", median=masterMedianFlux),
+        ),
+    }
+
+
+def _draw_dark_distribution(ax, rawPixels, masterPixels, summary, arm, clipLimits, clipSigma):
+    """*draw the raw and master dark histograms and statistics table onto `ax`, with the frame clipping limits marked*
+
+    **Key Arguments:**
+
+    - ``ax`` -- the matplotlib axes to draw on
+    - ``rawPixels`` -- the plotted raw-frame pixel values (e-)
+    - ``masterPixels`` -- the plotted master-dark pixel values (e-)
+    - ``summary`` -- the dictionary returned by `dark_distribution_summary`
+    - ``arm`` -- the arm name, used in the title
+    - ``clipLimits`` -- the (lower, upper) flux limits (e-) the recipe clips each raw frame at. Pixels beyond them
+      are masked and left out of the stack
+    - ``clipSigma`` -- the clipping limit in standard deviations, used in the legend
+
+    **Usage:**
+
+    ```python
+    fig, ax = plt.subplots()
+    _draw_dark_distribution(ax, rawPixels, masterPixels, summary, "VIS", (lower, upper), 3)
+    ```
+    """
+    draw_distribution(
+        ax,
+        rawPixels,
+        masterPixels,
+        summary,
+        "dark",
+        arm,
+        limits=clipLimits,
+        limitsLabel=f"frame clip limits ({clipSigma} sigma, masked beyond)",
+    )
 
 
 class soxs_mdark(base_recipe):
@@ -192,9 +288,9 @@ class soxs_mdark(base_recipe):
 
         kw = self.kw
 
-        combined_dark_mean, masterMedianFluxLevel, meanFrameRon, masterRon = self._combine_dark_frames()
+        combined_dark_mean, masterMedianFluxLevel, meanFrameRon, masterRon, rawFrameSample = self._combine_dark_frames()
 
-        self._record_dark_quality_checks(
+        rawRon, masterRon = self._record_dark_quality_checks(
             frame=combined_dark_mean,
             masterMedianFluxLevel=masterMedianFluxLevel,
             meanFrameRon=meanFrameRon,
@@ -204,7 +300,18 @@ class soxs_mdark(base_recipe):
         self.update_fits_keywords(frame=combined_dark_mean)
         set_header_card(combined_dark_mean.header, kw("DATANCOM"), len(self.inputFrames.files))
 
-        productPath = self._write_and_record_product(frame=combined_dark_mean, kw=kw)
+        productPath = self._write_product(frame=combined_dark_mean, kw=kw)
+
+        # PLOT BEFORE THE MDARK ROW SO THE MASTER DARK STAYS THE LAST PRODUCT
+        self.plot_dark_distribution_qc(
+            rawFrameSample=rawFrameSample,
+            masterFrame=combined_dark_mean,
+            rawRon=rawRon,
+            masterRon=masterRon,
+            masterMedianFluxLevel=masterMedianFluxLevel,
+            productPath=productPath,
+        )
+        self._record_product(productPath)
 
         qcTable = self.report_output()
         self.clean_up()
@@ -221,6 +328,9 @@ class soxs_mdark(base_recipe):
         - ``masterMedianFluxLevel`` -- the median of the raw frames' mean flux levels
         - ``meanFrameRon`` -- the mean of the per-frame clipped standard deviations, which include fixed pattern noise
         - ``masterRon`` -- the read noise measured on the stacked frame
+        - ``rawFrameSample`` -- the earliest raw frame (by MJD-OBS) for the QC plot, a dictionary with the keys
+          `pixels` (flux of its finite, unflagged pixels, hot pixels included), `frameRon`, `frameLevel` (its
+          sigma-clipped standard deviation and mean) and `clipLimits` (the flux limits it is clipped at)
         """
         import numpy as np
 
@@ -239,10 +349,14 @@ class soxs_mdark(base_recipe):
             )
         ]
 
+        # SAMPLE BEFORE subtract_mean_flux_level REPLACES THE BAD-PIXEL MASK WITH THE CLIP MASK AND SUBTRACTS THE LEVEL
+        rawFrameSample = self._sample_raw_frame(ccds[0])
+
         meanFluxLevels, rons, noiseFrames = zip(*[self.subtract_mean_flux_level(c) for c in ccds])
         masterMeanFluxLevel = np.mean(meanFluxLevels)
         masterMedianFluxLevel = np.median(meanFluxLevels)
         meanFrameRon = np.mean(rons)
+        rawFrameSample = {**rawFrameSample, "frameRon": float(rons[0]), "frameLevel": float(meanFluxLevels[0])}
 
         combined_noise = self.clip_and_stack(
             frames=list(noiseFrames),
@@ -262,7 +376,29 @@ class soxs_mdark(base_recipe):
         combined_dark_mean = combined_noise
         combined_dark_mean.mask = combined_noise.mask
 
-        return combined_dark_mean, masterMedianFluxLevel, meanFrameRon, masterRon
+        return combined_dark_mean, masterMedianFluxLevel, meanFrameRon, masterRon, rawFrameSample
+
+    def _sample_raw_frame(self, rawFrame):
+        """*sample a raw dark frame for the QC plot, keeping the hot pixels the frame clip masks*
+
+        **Key Arguments:**
+
+        - ``rawFrame`` -- the raw dark frame (CCDData object), before its mean flux level is subtracted
+
+        **Return:**
+
+        - ``rawFrameSample`` -- dictionary with the keys `pixels` (flux of the finite pixels the frame's bad-pixel
+          mask does not flag) and `clipLimits` (the lower and upper flux the frame clip masks beyond)
+        """
+        import numpy as np
+
+        badPixelMask = None if rawFrame.mask is None else np.array(rawFrame.mask, dtype=bool)
+        _clipped, lower, upper = self.frame_sigma_clip(rawFrame.data)
+
+        return {
+            "pixels": finite_unmasked_pixels(rawFrame.data, badPixelMask),
+            "clipLimits": (float(lower), float(upper)),
+        }
 
     def _record_dark_quality_checks(self, frame, masterMedianFluxLevel, meanFrameRon, masterRon):
         """*measure the master dark's quality checks and add them to the QC table*
@@ -274,6 +410,11 @@ class soxs_mdark(base_recipe):
         - ``meanFrameRon`` -- the mean of the per-frame clipped standard deviations, used to fill the masked
           uncertainty if the raw read noise cannot be measured
         - ``masterRon`` -- the read noise measured on the stacked frame
+
+        **Return:**
+
+        - ``rawRon`` -- the RAW RON QC value (e-), or *None* if there were fewer than two raw frames
+        - ``masterRon`` -- the MASTER RON QC value (e-)
 
         Sets ``self.qc``.
         """
@@ -306,10 +447,10 @@ class soxs_mdark(base_recipe):
         # FILL THE MASKED UNCERTAINTY WITH THE MEASURED RAW RON, OR THE MEAN FRAME RON IF THERE WAS NO RAW PAIR
         self._fill_masked_uncertainty(frame, meanFrameRon if rawRon is None else rawRon)
 
-        return
+        return rawRon, masterRon
 
-    def _write_and_record_product(self, frame, kw):
-        """*write the master dark to disk and record it in the products table*
+    def _write_product(self, frame, kw):
+        """*write the master dark to disk*
 
         **Key Arguments:**
 
@@ -320,35 +461,102 @@ class soxs_mdark(base_recipe):
 
         - ``productPath`` -- the path the master dark frame was written to
 
-        Sets ``self.dateObs`` and ``self.products``.
+        Sets ``self.dateObs``.
         """
-        # WRITE TO DISK
         productPath = self._write(
             frame=frame,
             filedir=self.workspaceRootPath,
             filename=False,
             overwrite=True,
         )
-        filename = os.path.basename(productPath)
-
-        utcnow = utcnow_string()
 
         self.dateObs = frame.header[kw("DATE_OBS")]
 
+        return productPath
+
+    def _record_product(self, productPath):
+        """*record the master dark in the products table*
+
+        **Key Arguments:**
+
+        - ``productPath`` -- the path the master dark frame was written to
+
+        Sets ``self.products``.
+        """
         self.products = append_product(
             self.products,
             recipeName=self.recipeName,
             productLabel="MDARK",
-            fileName=filename,
+            fileName=os.path.basename(productPath),
             filePath=productPath,
             productDesc=f"{self.arm} Master dark frame",
             obsDateUtc=self.dateObs,
-            reductionDateUtc=utcnow,
+            reductionDateUtc=utcnow_string(),
             fileType="FITS",
             label="PROD",
         )
 
-        return productPath
+    def plot_dark_distribution_qc(
+        self, rawFrameSample, masterFrame, rawRon, masterRon, masterMedianFluxLevel, productPath
+    ):
+        """*plot the raw and master dark pixel-flux distributions and register the plot as a QC product*
+
+        **Key Arguments:**
+
+        - ``rawFrameSample`` -- the earliest raw frame's `pixels`, `frameRon`, `frameLevel` and `clipLimits`
+          (see `_combine_dark_frames`)
+        - ``masterFrame`` -- the master dark frame
+        - ``rawRon`` -- the RAW RON QC value, or *None* if it could not be measured
+        - ``masterRon`` -- the MASTER RON QC value
+        - ``masterMedianFluxLevel`` -- the MDARK MEDIAN QC value
+        - ``productPath`` -- the path of the master dark product, used to name the plot
+
+        **Return:**
+
+        - ``filePath`` -- the path to the PDF plot
+
+        Raises `ValueError` if the raw frame or the master dark has no finite, unmasked pixels.
+
+        **Usage:**
+
+        ```python
+        filePath = self.plot_dark_distribution_qc(
+            rawFrameSample, masterFrame, rawRon, masterRon, masterMedianFluxLevel, productPath
+        )
+        ```
+        """
+        self.log.debug("starting the ``plot_dark_distribution_qc`` method")
+
+        masterPixels = finite_unmasked_pixels(masterFrame.data, masterFrame.mask)
+        rawPixels = rawFrameSample["pixels"]
+
+        summary = dark_distribution_summary(
+            rawPixels=rawPixels,
+            frameRon=rawFrameSample["frameRon"],
+            frameLevel=rawFrameSample["frameLevel"],
+            masterPixels=masterPixels,
+            rawRon=rawRon,
+            masterRon=masterRon,
+            masterMedianFlux=masterMedianFluxLevel,
+        )
+
+        filePath = register_distribution_plot(
+            self,
+            productPath,
+            "dark",
+            lambda ax: _draw_dark_distribution(
+                ax,
+                rawPixels,
+                masterPixels,
+                summary,
+                self.arm,
+                rawFrameSample["clipLimits"],
+                self.recipeSettings["frame-clipping-sigma"],
+            ),
+        )
+
+        self.log.debug("completed the ``plot_dark_distribution_qc`` method")
+        return filePath
 
     # USE THE TAB-TRIGGER BELOW FOR NEW METHOD
     # xt-class-method
