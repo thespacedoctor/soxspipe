@@ -862,8 +862,8 @@ class data_organiser:
         header = f"THE `{self._workspace_name()}` WORKSPACE HAS BEEN PREPARED FOR DATA-REDUCTION"
         print(f"\n{paint(header, HEADER_STYLE)}\n")
         print("In this workspace you will find:\n")
-        for name, description in self._prepare_report_entries():
-            print(f"   - {paint(f'`{name}`', NAME_STYLE)}: {description}")
+        for name, note, description in self._prepare_report_entries():
+            print(f"   - {paint(f'`{name}`', NAME_STYLE)}{note}: {description}")
         print()
 
         incompleteSets, blockingSets = self.get_incomplete_sets_report()
@@ -872,17 +872,24 @@ class data_organiser:
         self.conn.close()
         return
 
+    def _raw_link_note(self):
+        """*return " (links to <absolute target>)" when the workspace `raw` entry is a symlink, else an empty string*"""
+        rawPath = Path(self.rootDir) / "raw"
+        if not rawPath.is_symlink():
+            return ""
+        return f" (links to {rawPath.resolve()})"
+
     def _prepare_report_entries(self):
-        """*return the `(name, description)` pairs of the workspace contents, the raw folder relative to the cwd*"""
+        """*return the `(name, note, description)` triples of the workspace contents*"""
         return [
-            ("backups/", "copies of `soxspipe.db` kept each time the database is rebuilt"),
-            ("misc/", "a lost-and-found archive of non-fits files"),
-            ("qc/", "nested folders, ordered by date, containing quality-control plots and tables."),
-            (f"{os.path.relpath(self.rawDir)}/", "nested folders, ordered by date, containing raw-frames."),
-            ("sessions/", "directory of data-reduction sessions"),
-            ("sof/", "the set-of-files (sof) files required for each reduction step"),
-            ("soxspipe.db", "a sqlite database needed by the data-organiser, please do not delete"),
-            ("reduced/", "nested folders, ordered by date, containing reduced data."),
+            ("backups/", "", "copies of `soxspipe.db` kept each time the database is rebuilt"),
+            ("misc/", "", "a lost-and-found archive of non-fits files"),
+            ("qc/", "", "nested folders, ordered by date, containing quality-control plots and tables."),
+            ("raw/", self._raw_link_note(), "nested folders, ordered by date, containing raw-frames."),
+            ("sessions/", "", "directory of data-reduction sessions"),
+            ("sof/", "", "the set-of-files (sof) files required for each reduction step"),
+            ("soxspipe.db", "", "a sqlite database needed by the data-organiser, please do not delete"),
+            ("reduced/", "", "nested folders, ordered by date, containing reduced data."),
         ]
 
     def _apply_qc_acceptable_ranges(self):
