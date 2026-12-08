@@ -100,16 +100,19 @@ LEGACY_GROUPS = [
     ("STD", NOD_TECH, "nod_std"),
     ("STD", OFFSET_TECH, "offset_std"),
 ]
-# THE FLAT AND ARC TYPES THAT LIST `IMAGE` (THE LAMP-OFF PARTNERS) WITH THEIR LAMP-ON TECHNIQUES. A FRAME TYPE OF THE
-# SAME SHAPE LANDS IN THE SAME RECIPES IN BOTH MAPS: ONE SET OF ITS `IMAGE` ROWS FOR EACH RECIPE THAT LISTS `IMAGE`
-FLAT_IMAGE_RECIPES = {"mflat", "order_centres"}
-ARC_IMAGE_RECIPES = {"disp_solution", "spat_solution"}
+# THE NUMBER OF SETS THE `IMAGE` (LAMP-OFF) ROWS OF A FLAT OR ARC TYPE FORM FOR EACH RECIPE THAT LISTS `IMAGE`. EACH
+# LAMP-OFF TEMPLATE FORMS ITS OWN SET PER RECIPE IT MATCHES: THE SLIT FLAT TEMPLATE FEEDS MFLAT AND ORDER_CENTRES, THE
+# PINHOLE FLAT TEMPLATE ONLY ORDER_CENTRES, AND EVERY ARC TEMPLATE BOTH ARC RECIPES. A FRAME TYPE OF THE SAME SHAPE
+# GIVES THE SAME COUNTS IN BOTH MAPS
+FLAT_IMAGE_SETS = {"mflat": 1, "order_centres": 2}
+TWO_ARC_TEMPLATE_IMAGE_SETS = {"disp_solution": 2, "spat_solution": 2}
+ONE_ARC_TEMPLATE_IMAGE_SETS = {"disp_solution": 1, "spat_solution": 1}
 IMAGE_ROUTES = [
-    ("XSHOOTER", "FLAT,LAMP", FLAT_IMAGE_RECIPES),
-    ("XSHOOTER", "WAVE,LAMP", ARC_IMAGE_RECIPES),
-    ("XSHOOTER", "LAMP,WAVE", ARC_IMAGE_RECIPES),
-    ("SOXS", "LAMP,FLAT", FLAT_IMAGE_RECIPES),
-    ("SOXS", "LAMP,WAVE", ARC_IMAGE_RECIPES),
+    pytest.param("XSHOOTER", "FLAT,LAMP", FLAT_IMAGE_SETS, id="xsh-flat-lamp"),
+    pytest.param("XSHOOTER", "WAVE,LAMP", TWO_ARC_TEMPLATE_IMAGE_SETS, id="xsh-wave-lamp"),
+    pytest.param("XSHOOTER", "LAMP,WAVE", ONE_ARC_TEMPLATE_IMAGE_SETS, id="xsh-lamp-wave"),
+    pytest.param("SOXS", "LAMP,FLAT", FLAT_IMAGE_SETS, id="soxs-lamp-flat"),
+    pytest.param("SOXS", "LAMP,WAVE", TWO_ARC_TEMPLATE_IMAGE_SETS, id="soxs-lamp-wave"),
 ]
 EXPECTED_GROUPS = [
     (arm, dprType, dprTech, recipe)
@@ -326,9 +329,9 @@ def test_frames_of_a_v0_14_1_only_type_are_grouped_for_the_recipe_the_old_map_ga
     assert set(matching["recipe"]) == {recipe}
 
 
-@pytest.mark.parametrize(("instrument", "dprType", "recipes"), IMAGE_ROUTES)
-def test_the_lamp_off_frames_of_a_type_form_one_set_of_their_own_for_each_recipe_that_lists_image(
-    prepared_legacy_night, prepared_soxs_lamp_off_night, instrument, dprType, recipes
+@pytest.mark.parametrize(("instrument", "dprType", "setsPerRecipe"), IMAGE_ROUTES)
+def test_the_lamp_off_frames_of_a_type_form_sets_of_their_own_for_each_recipe_that_lists_image(
+    prepared_legacy_night, prepared_soxs_lamp_off_night, instrument, dprType, setsPerRecipe
 ) -> None:
     # ARRANGE
     workspace = {"XSHOOTER": prepared_legacy_night, "SOXS": prepared_soxs_lamp_off_night}[instrument]
@@ -340,7 +343,8 @@ def test_the_lamp_off_frames_of_a_type_form_one_set_of_their_own_for_each_recipe
     onSets = ofType[ofType["dprTech"] != "IMAGE"]
 
     # ASSERT
-    assert set(offSets["recipe"]) == recipes
+    assert set(offSets["arm"]) == {"VIS"}
+    assert offSets.groupby("recipe")["sof"].nunique().to_dict() == setsPerRecipe
     assert set(offSets["sof"]).isdisjoint(onSets["sof"])
 
 
