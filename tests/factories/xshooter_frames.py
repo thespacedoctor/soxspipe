@@ -1,0 +1,169 @@
+"""Raw-frame rows of one complete X-Shooter calibration and science night, for the grouping tests (DY-2670)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import pandas as pd
+
+from .dataframes import raw_frame_table
+
+NIGHT_START_DATE = "2024-01-01"
+FIRST_MJD = 60311.0
+# MJD STEP BETWEEN TWO TEMPLATES, AND BETWEEN TWO EXPOSURES OF ONE TEMPLATE (A FEW MINUTES, AND A FEW SECONDS)
+TEMPLATE_STEP = 0.01
+EXPOSURE_STEP = 0.0001
+STARE_TECH = "ECHELLE,SLIT,STARE"
+NOD_TECH = "ECHELLE,SLIT,NODDING"
+OFFSET_TECH = "ECHELLE,SLIT,OFFSET"
+FLUX_STANDARD_NAME = "FEIGE110"
+
+
+@dataclass(frozen=True)
+class _Template:
+    """One template of one arm: the frames its exposures write, with the cards that make them one group."""
+
+    arm: str
+    dprType: str
+    dprTech: str
+    count: int
+    slit: str = "1.0x11"
+    lamp: str = "--"
+    exptime: float = 10.0
+    objectName: str = "--"
+    hasOffFrames: bool = False
+
+
+# THE SLIT OF EACH ARM, AND THE PINHOLE THE ARC AND ORDER-DEFINITION TEMPLATES USE. EVERY TEMPLATE IS COMPLETE (THE
+# COMPLETENESS RULE IS DY-2671)
+_SLIT_ARMS = {"UVB": "1.0x11", "VIS": "0.9x11", "NIR": "0.9x11"}
+_PINHOLE = "Pin_row"
+
+
+def _arm_templates(arm: str) -> list[_Template]:
+    """Return the templates of one arm of the night, in the order they were taken."""
+    slit = _SLIT_ARMS[arm]
+    isNir = arm == "NIR"
+    templates = [
+        _Template(arm, "DARK" if isNir else "BIAS", "IMAGE", 3, slit="--", exptime=60.0 if isNir else 0.0),
+        _Template(arm, "LAMP,FMTCHK", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr", hasOffFrames=isNir),
+        _Template(arm, "LAMP,WAVE", "ECHELLE,MULTI-PINHOLE", 1, slit=_PINHOLE, lamp="ThAr", hasOffFrames=isNir),
+    ]
+    if arm == "UVB":
+        templates += [
+            _Template(arm, "LAMP,DORDERDEF", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="UVB_Low_D2"),
+            _Template(arm, "LAMP,QORDERDEF", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="UVB_High"),
+            _Template(arm, "LAMP,DFLAT", "ECHELLE,SLIT", 5, slit=slit, lamp="UVB_Low_D2", exptime=7.75),
+            _Template(arm, "LAMP,QFLAT", "ECHELLE,SLIT", 5, slit=slit, lamp="UVB_High", exptime=19.32),
+        ]
+    else:
+        flatLamp = "NIR_FF" if isNir else "VIS_FF"
+        templates += [
+            _Template(arm, "LAMP,ORDERDEF", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp=flatLamp, hasOffFrames=isNir),
+            _Template(arm, "LAMP,FLAT", "ECHELLE,SLIT", 5, slit=slit, lamp=flatLamp, hasOffFrames=isNir),
+        ]
+    return templates
+
+
+def _science_templates(arm: str) -> list[_Template]:
+    """Return the standard-star and object templates of one arm, one for each observing mode."""
+    slit = _SLIT_ARMS[arm]
+    return [
+        _Template(arm, "STD,FLUX", STARE_TECH, 2, slit=slit, objectName=FLUX_STANDARD_NAME),
+        _Template(arm, "STD,FLUX", NOD_TECH, 4, slit=slit, objectName=FLUX_STANDARD_NAME),
+        _Template(arm, "STD,FLUX", OFFSET_TECH, 2, slit=slit, objectName=FLUX_STANDARD_NAME),
+        _Template(arm, "STD,TELLURIC", STARE_TECH, 2, slit=slit, objectName="HIP110573"),
+        _Template(arm, "STD,TELLURIC", NOD_TECH, 4, slit=slit, objectName="HIP110573"),
+        _Template(arm, "STD,TELLURIC", OFFSET_TECH, 2, slit=slit, objectName="HIP110573"),
+        _Template(arm, "OBJECT", STARE_TECH, 2, slit=slit, objectName="AT2020xnd"),
+        _Template(arm, "OBJECT", NOD_TECH, 4, slit=slit, objectName="AK-Sco"),
+        _Template(arm, "OBJECT", OFFSET_TECH, 2, slit=slit, objectName="NGC985"),
+    ]
+
+
+def _template_frames(template: _Template, index: int, rawInstrument: str) -> pd.DataFrame:
+    """Return the exposures of ``template``, which is the ``index``-th template of the night."""
+    shared = raw_frame_table().iloc[0].to_dict()
+    isScience = template.dprType in ("STD", "STD,FLUX", "STD,TELLURIC", "OBJECT")
+    templateMjd = FIRST_MJD + index * TEMPLATE_STEP
+    tplStart = f"2024-01-02T{index // 6:02d}:{(index % 6) * 10:02d}:00"
+    onCount = template.count
+    totalCount = onCount * 2 if template.hasOffFrames else onCount
+    rows = []
+    for exposure in range(totalCount):
+        isOff = template.hasOffFrames and exposure % 2 == 1
+        name = f"xsh-{index:02d}-{exposure:02d}-{template.arm}.fits"
+        rows.append(
+            {
+                **shared,
+                "eso seq arm": template.arm,
+                "eso dpr catg": "SCIENCE" if isScience else "CALIB",
+                "eso dpr tech": "IMAGE" if isOff else template.dprTech,
+                "eso dpr type": template.dprType,
+                "eso obs id": f"2002{index:04d}",
+                "eso obs name": template.objectName if isScience else "Calibration",
+                "eso obs targ name": template.objectName if isScience else "--",
+                "object": template.objectName if isScience else template.dprType,
+                "exptime": template.exptime,
+                "binning": "1x1" if template.arm != "NIR" else "--",
+                "rospeed": "fast" if template.arm != "NIR" else "--",
+                "slit": template.slit,
+                "slitmask": "--",
+                "lamp": template.lamp,
+                "gain": 1.75,
+                "instrume": rawInstrument,
+                "template": f"{rawInstrument}_{template.dprType}",
+                "eso tpl name": f"{rawInstrument}_{template.dprType}",
+                "eso tpl nexp": totalCount,
+                "eso tpl expno": exposure + 1,
+                "eso tpl start": tplStart,
+                "file": name,
+                "filepath": f"./raw/{NIGHT_START_DATE}/{name}",
+                "date-obs": f"2024-01-02T{index // 6:02d}:{(index % 6) * 10:02d}:{exposure:02d}.000",
+                "mjd-obs": templateMjd + exposure * EXPOSURE_STEP,
+                "set_first_file": f"xsh-{index:02d}-00-{template.arm}.fits",
+                "nir temp k": 0.0,
+                "vis temp c": 0.0,
+                "cp temp c": 0.0,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _night_frames(templates: list[_Template], rawInstrument: str) -> pd.DataFrame:
+    """Return the frames of ``templates``, taken in that order."""
+    frames = [_template_frames(template, index, rawInstrument) for index, template in enumerate(templates)]
+    return pd.concat(frames, ignore_index=True)
+
+
+def xshooter_night_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
+    """Return the raw frames of one night on all three arms, with every template complete.
+
+    Each arm has a bias (a dark on the NIR), a format check, an order definition, flats, a multi-pinhole arc, and a
+    flux standard, a telluric standard and an object in each of the stare, nodding and offset modes. The UVB has the
+    D2 and QTH lamp flats and order definitions. The NIR lamp frames have their lamp-off partners. ``rawInstrument``
+    is the `INSTRUME` card: `XSHOOTER`, or `SHOOT` for the 2009 commissioning frames.
+    """
+    templates = [
+        template for arm in ("UVB", "VIS", "NIR") for template in _arm_templates(arm) + _science_templates(arm)
+    ]
+    return _night_frames(templates, rawInstrument)
+
+
+def xshooter_legacy_type_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
+    """Return VIS frames of the frame types the 2019-2021 archive lacks but the v0.14.1 grouping knew.
+
+    These are the `FLAT,LAMP`, `DOME,FLAT` and `WAVE,LAMP` types, a single-pinhole `LAMP,WAVE` arc, and a flux
+    standard whose type is `STD` alone.
+    """
+    slit = _SLIT_ARMS["VIS"]
+    templates = [
+        _Template("VIS", "FLAT,LAMP", "ECHELLE,SLIT", 5, slit=slit, lamp="VIS_FF"),
+        _Template("VIS", "FLAT,LAMP", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="VIS_FF"),
+        _Template("VIS", "DOME,FLAT", "ECHELLE,SLIT", 5, slit=slit, lamp="DOME"),
+        _Template("VIS", "WAVE,LAMP", "ECHELLE,MULTI-PINHOLE", 1, slit=_PINHOLE, lamp="ThAr"),
+        _Template("VIS", "WAVE,LAMP", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr"),
+        _Template("VIS", "LAMP,WAVE", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr"),
+        _Template("VIS", "STD", STARE_TECH, 2, slit=slit, objectName=FLUX_STANDARD_NAME),
+    ]
+    return _night_frames(templates, rawInstrument)

@@ -1,4 +1,4 @@
-"""The SOXS NIR nod SOFs list the master dark as an optional calibration, and nothing else changes (DY-2194)."""
+"""The NIR nod SOFs list the master dark as an optional calibration in both instruments, and nothing else (DY-2194)."""
 
 from __future__ import annotations
 
@@ -49,12 +49,14 @@ def test_only_the_nir_nod_sofs_have_optional_calibrations() -> None:
     assert withOptional == sorted(NOD_ENTRIES)
 
 
-def test_the_xshooter_sof_map_has_no_optional_calibrations() -> None:
+def test_the_xshooter_sof_map_lists_the_optional_calibrations_of_the_same_nod_sofs_as_soxs() -> None:
     # ACT
-    entries = [name for name, filters in _sof_map("xsh_sof_map.yaml").items() if "optional calibrations" in filters]
+    xshMap = _sof_map("xsh_sof_map.yaml")
+    withOptional = sorted(name for name, filters in xshMap.items() if filters.get("optional calibrations"))
 
     # ASSERT
-    assert entries == []
+    assert withOptional == sorted(NOD_ENTRIES)
+    assert all(xshMap[name]["optional calibrations"] == {"NIR": ["mdark"]} for name in withOptional)
 
 
 def test_every_optional_calibration_type_has_a_matching_rule() -> None:
