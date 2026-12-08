@@ -555,28 +555,66 @@ class extraction_stacking(rectified_2d_output):
         return stackedSpectrum, filePath
 
 
-def slit_edge_failure(failure, slitEdgeSpill, nearSlitEdge):
-    """*combine the failure of a response curve with the slit-edge failures of a flux standard (DY-2642)*
+def combine_failures(current: bool | str, new: bool | str) -> bool | str:
+    """*combine two failures of a recipe: a failure message wins over a bare* ``True``
 
-    The result goes to ``clean_up(forceFail=...)``, which stores a message in ``error_message``. A slit-edge failure
-    carries no flagged QC row, so its message is the only record of why the recipe failed. A message from the response
-    curve wins, as the first message does in ``soxs_stare._combine_failures``.
+    The first message wins over later ones, so the reason a recipe failed still reaches the database.
 
     **Key Arguments:**
 
+    - ``current`` -- the combined failure so far: False, True or a message
+    - ``new`` -- the next failure: False, True or a message
+
+    **Return:**
+
+    - ``failure`` -- the combined failure
+
+    **Usage:**
+
+    ```python
+    forceFailure = combine_failures(forceFailure, frameFailure)
+    ```
+    """
+    if isinstance(current, str):
+        return current
+    if isinstance(new, str):
+        return new
+    return current or new
+
+
+def slit_edge_failure(log: Any, failure: bool | str, slitEdgeSpill: bool, nearSlitEdge: bool) -> bool | str:
+    """*combine the failure of a response curve with the slit-edge failures of a flux standard, and log each one*
+
+    The result goes to ``clean_up(forceFail=...)``, which stores a message in ``error_message``. A slit-edge failure
+    carries no flagged QC row, so its message, which names the QC, is the only record of why the recipe failed. When
+    the response curve also failed with a message, the two are joined, so the stored message still names the slit-edge
+    check (DY-2642).
+
+    **Key Arguments:**
+
+    - ``log`` -- logger. Each failed slit-edge check is logged as an error
     - ``failure`` -- the failure the response function reports: False, True or a message
     - ``slitEdgeSpill`` -- True when the object spills over the slit edge
     - ``nearSlitEdge`` -- True when the object is within the slit-end margin
 
     **Return:**
 
-    - ``failure`` -- False when nothing failed, else the response message, or the slit-edge message(s), or True
+    - ``failure`` -- False when nothing failed, otherwise True or a message that names every failed check
+
+    **Usage:**
+
+    ```python
+    forceFailure = slit_edge_failure(self.log, forceFailure, self.slitEdgeSpill, self.nearSlitEdge)
+    ```
     """
-    if isinstance(failure, str):
-        return failure
-    messages = [
-        message
-        for isFailed, message in ((slitEdgeSpill, SLIT_EDGE_QC_MESSAGE), (nearSlitEdge, NEAR_SLIT_EDGE_QC_MESSAGE))
-        if isFailed
-    ]
-    return " ".join(messages) if messages else failure
+    messages = []
+    if slitEdgeSpill:
+        log.error(SLIT_EDGE_STANDARD_MESSAGE)
+        messages.append(SLIT_EDGE_QC_MESSAGE)
+    if nearSlitEdge:
+        log.error(NEAR_SLIT_EDGE_STANDARD_MESSAGE)
+        messages.append(NEAR_SLIT_EDGE_QC_MESSAGE)
+    slitEdgeFailure = "; ".join(messages) or False
+    if isinstance(failure, str) and slitEdgeFailure:
+        return f"{failure}; {slitEdgeFailure}"
+    return combine_failures(failure, slitEdgeFailure)

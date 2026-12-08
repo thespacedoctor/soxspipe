@@ -105,26 +105,36 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: _Run) -> Pat
 
 
 def _install_recipe_body(monkeypatch: pytest.MonkeyPatch, workspace: Path, run: _Run) -> None:
-    """Replace the recipe body of `run_recipe`, keeping the real start-of-run write and the real `clean_up`."""
+    """Replace the recipe classes, keeping the real `run_recipe`, start-of-run write and `clean_up`.
+
+    The real `run_recipe` builds the stand-in recipe, so the failure reaches the worker through the production wiring.
+    """
     reducerModule = import_module("soxspipe.commonutils.reducer")
 
-    def run_recipe(log: Any, recipe: str, sof: str, settings: dict, overwrite: bool, **kwargs: Any) -> tuple[str, Any]:
+    def build_recipe(*, log: Any, inputFrames: str, overwrite: bool, turnOffMP: bool = False, **kwargs: Any) -> Any:
+        sof = inputFrames
         sofName = Path(sof).name
-        recipeRun = _start_run(log, workspace, overwrite, turnOffMP=bool(kwargs.get("turnOffMP")), sofName=sofName)
-        qcFlag = run.calibrationQc
-        if sofName == DEPENDENT_SOF:
-            run.events.append(("dependent", Path(sof).read_text()))
-            qcFlag = "pass"
-        _write_product(recipeRun, sofName)
-        recipeRun.qc = pd.DataFrame({"qc_flag": [qcFlag], "qc_name": ["RON"]})
-        qc = recipeRun.qc
-        recipeRun.clean_up(forceFail=False if sofName == DEPENDENT_SOF else run.calibrationForceFail)
-        return recipeRun.productPath, reducerModule._with_forced_failure(qc, recipeRun.forcedFailure)
+        recipeRun = _start_run(log, workspace, overwrite, turnOffMP=turnOffMP, sofName=sofName)
+
+        def produce_product() -> tuple[str, Any]:
+            qcFlag = run.calibrationQc
+            if sofName == DEPENDENT_SOF:
+                run.events.append(("dependent", Path(sof).read_text()))
+                qcFlag = "pass"
+            _write_product(recipeRun, sofName)
+            recipeRun.qc = pd.DataFrame({"qc_flag": [qcFlag], "qc_name": ["RON"]})
+            qc = recipeRun.qc
+            recipeRun.clean_up(forceFail=False if sofName == DEPENDENT_SOF else run.calibrationForceFail)
+            return recipeRun.productPath, qc
+
+        recipeRun.produce_product = produce_product
+        return recipeRun
 
     def run_in_process(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
         return [function(inputDict, log=log, **kwargs) for inputDict in inputDicts]
 
-    monkeypatch.setattr(reducerModule, "run_recipe", run_recipe)
+    monkeypatch.setattr(import_module("soxspipe.recipes"), "soxs_mflat", build_recipe)
+    monkeypatch.setattr(import_module("soxspipe.commonutils.stare_mode"), "nod_recipe", build_recipe)
     monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", run_in_process)
 
 

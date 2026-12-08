@@ -21,6 +21,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from soxspipe.commonutils.cli_colour import NAME_STYLE, log_print_styled, progress_bar_colour
 from soxspipe.commonutils.instrument_identifier import settings_with_identifier
@@ -32,6 +33,9 @@ from soxspipe.commonutils.interrupted_run import (
 )
 from soxspipe.commonutils.recovered_pending import write_recovered_pending
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 os.environ["TERM"] = "vt100"
 
@@ -694,7 +698,7 @@ def _write_sof_statuses(cursor, statusColumn, passing, failing, errorMessages=No
         )
 
 
-def _with_forced_failure(qcTable, forcedFailure):
+def _with_forced_failure(qcTable: "pd.DataFrame | None", forcedFailure: bool | str) -> "pd.DataFrame | None":
     """*give the QC table a recipe returns the failure the recipe gave* ``clean_up``
 
     A recipe can fail through ``clean_up(forceFail=...)`` with no QC row flagged. A ``-m`` worker has no database row
@@ -707,9 +711,16 @@ def _with_forced_failure(qcTable, forcedFailure):
 
     **Return:**
 
-    - ``qcTable`` -- the same table when the recipe did not fail, otherwise a copy with the failure in its ``attrs``
+    - ``qcTable`` -- the same table when the recipe did not fail, or when there is no table. Otherwise a copy with the
+      failure in its ``attrs``
+
+    **Usage:**
+
+    ```python
+    qcTable = _with_forced_failure(qcTable, soxs_recipe.forcedFailure)
+    ```
     """
-    if not forcedFailure:
+    if not forcedFailure or qcTable is None:
         return qcTable
     qcTable = qcTable.copy()
     qcTable.attrs[FORCED_FAILURE_ATTR] = forcedFailure
