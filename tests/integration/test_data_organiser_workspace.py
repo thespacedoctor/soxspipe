@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
+import stat
 from pathlib import Path
 
 import pandas as pd
@@ -599,6 +601,161 @@ def test_prepare_indexes_a_raw_frame_and_creates_a_base_session(tmp_path, log, m
     assert indexedFrames.to_dict("records") == [{"file": "bias.fits", "filepath": "./raw/2024-01-02/bias.fits"}]
     assert (rootPath / "sessions" / "base" / "soxspipe.yaml").is_file()
     assert (rootPath / "sof").is_symlink()
+
+
+def _prepared_workspace(tmp_path, log, monkeypatch):
+    """Return the organiser and root path of a workspace with one raw frame, as `soxspipe prep` runs in it."""
+    organiser = workspace_organiser(tmp_path, log=log)
+    rootPath = Path(organiser.rootDir)
+    harvestable_raw_fits(rootPath / "bias.fits")
+    monkeypatch.chdir(rootPath)
+    return organiser, rootPath
+
+
+def test_prepare_writes_a_readme_in_the_reduced_folder_that_links_to_the_product_pages(
+    tmp_path, log, monkeypatch
+) -> None:
+    """A fresh workspace gets one README at the top of `reduced/`, and none in the folders below it."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+
+    organiser.prepare(report=False)
+
+    readme = (rootPath / "reduced" / "README.md").read_text()
+    assert "https://soxspipe.readthedocs.io/en/main/recipes/soxs_mbias.html" in readme
+    assert "https://soxspipe.readthedocs.io/en/main/recipes/soxs_stare.html" in readme
+    assert [path.name for path in (rootPath / "reduced").iterdir()] == ["README.md"]
+
+
+def test_prepare_restores_a_readme_that_differs_from_the_packaged_text(tmp_path, log, monkeypatch) -> None:
+    """A later `prep` replaces an edited or outdated README with the packaged text."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    readmePath = rootPath / "reduced" / "README.md"
+    packagedText = readmePath.read_text()
+    readmePath.write_text("my own notes\n")
+
+    organiser.prepare(report=False)
+
+    assert readmePath.read_text() == packagedText
+
+
+def test_prepare_does_not_rewrite_a_readme_that_matches_the_packaged_text(tmp_path, log, monkeypatch) -> None:
+    """A README that is already current keeps its inode and its modification time."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    readmePath = rootPath / "reduced" / "README.md"
+    os.utime(readmePath, ns=(1_000_000_000, 1_000_000_000))
+    before = readmePath.stat()
+
+    organiser.prepare(report=False)
+
+    after = readmePath.stat()
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_prepare_leaves_a_readme_that_is_a_symbolic_link_alone(tmp_path, log, monkeypatch) -> None:
+    """A README that links elsewhere is not written through, and stays a link."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    readmePath = rootPath / "reduced" / "README.md"
+    readmePath.unlink()
+    target = tmp_path / "elsewhere.md"
+    target.write_text("elsewhere\n")
+    readmePath.symlink_to(target)
+
+    organiser.prepare(report=False)
+
+    assert readmePath.is_symlink()
+    assert target.read_text() == "elsewhere\n"
+
+
+def test_prepare_leaves_a_dangling_readme_symbolic_link_alone(tmp_path, log, monkeypatch) -> None:
+    """A README link whose target is missing is not written through, so its target is not created."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    readmePath = rootPath / "reduced" / "README.md"
+    readmePath.unlink()
+    target = tmp_path / "missing.md"
+    readmePath.symlink_to(target)
+
+    organiser.prepare(report=False)
+
+    assert readmePath.is_symlink()
+    assert not target.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="the platform has no named pipes")
+def test_prepare_does_not_open_a_readme_that_is_not_a_regular_file(tmp_path, log, monkeypatch) -> None:
+    """A named pipe at the README path is skipped without a warning."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+    readmePath = rootPath / "reduced" / "README.md"
+    readmePath.unlink()
+    os.mkfifo(readmePath)
+
+    organiser.prepare(report=False)
+
+    assert stat.S_ISFIFO(readmePath.lstat().st_mode)
+    assert [message for level, message in log.messages if level == "warning" and "README" in message] == []
+
+
+def test_a_dangling_reduced_link_is_skipped_without_an_error(tmp_path, log) -> None:
+    """A `reduced` link whose folder is missing gets no README, and nothing is raised."""
+    organiser = workspace_organiser(tmp_path, log=log)
+    reducedLink = tmp_path / "reduced"
+    reducedLink.symlink_to(tmp_path / "missing-folder")
+
+    organiser._write_reduced_readme(reducedLink)
+
+    assert not (tmp_path / "missing-folder").exists()
+    assert [level for level, _ in log.messages if level == "warning"] == []
+
+
+def test_a_session_made_by_session_create_keeps_its_one_readme_through_prepare(tmp_path, log, monkeypatch) -> None:
+    """`session_create` writes the README, and a later `prepare` finds it current."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    organiser.prepare(report=False)
+
+    organiser.session_create(sessionId="science", regroup=False)
+
+    sessionReduced = rootPath / "sessions" / "science" / "reduced"
+    readmePath = sessionReduced / "README.md"
+    assert readmePath.is_file()
+    os.utime(readmePath, ns=(1_000_000_000, 1_000_000_000))
+    organiser.prepare(report=False)
+    assert [path.name for path in sessionReduced.iterdir()] == ["README.md"]
+    assert readmePath.stat().st_mtime_ns == 1_000_000_000
+
+
+def test_a_new_session_gets_the_readme_in_its_reduced_folder(tmp_path, log) -> None:
+    """The README is there from the first moment of a session, before any later `prep`."""
+    organiser = workspace_organiser(tmp_path, log=log)
+    organiser.vlt = False
+    organiser.sessionPath = str(Path(organiser.sessionsDir) / "science")
+    os.makedirs(organiser.sessionPath)
+
+    organiser._make_session_directories()
+
+    assert (Path(organiser.sessionPath) / "reduced" / "README.md").is_file()
+
+
+def test_prepare_carries_on_and_warns_when_the_readme_cannot_be_written(tmp_path, log, monkeypatch) -> None:
+    """A `reduced/` folder that refuses the README (a read-only VLT folder, say) does not stop `prep`."""
+    organiser, rootPath = _prepared_workspace(tmp_path, log, monkeypatch)
+    copyfile = shutil.copyfile
+
+    def refuse_the_readme(source, destination, **kwargs):
+        if Path(destination).name == "README.md":
+            raise PermissionError("read-only")
+        return copyfile(source, destination, **kwargs)
+
+    monkeypatch.setattr(shutil, "copyfile", refuse_the_readme)
+
+    organiser.prepare(report=False)
+
+    assert not (rootPath / "reduced" / "README.md").exists()
+    assert (rootPath / "sessions" / "base" / "soxspipe.yaml").is_file()
+    assert any("README" in message and "read-only" in message for level, message in log.messages if level == "warning")
 
 
 def test_prepare_report_describes_the_completed_isolated_workspace(tmp_path, log, monkeypatch, capsys) -> None:

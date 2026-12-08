@@ -271,6 +271,28 @@ def test_bad_pixel_mask_raises_oserror_naming_the_missing_bitmap_path(
     assert (calibrationRootPath / "absent.fits").exists()
 
 
+def test_bad_pixel_mask_raises_value_error_naming_instrument_arm_and_binning_when_binning_is_unlisted(
+    log: Any,
+    tmp_path: Path,
+) -> None:
+    """A binning the detector parameters do not list fails with a message that names it and says it is unsupported."""
+    # ARRANGE
+    recipe = base_recipe.__new__(base_recipe)
+    recipe.log = log
+    recipe.kw = lambda keyword: keyword
+    recipe.inst = "soxs"
+    recipe.arm = "VIS"
+    recipe.detectorParams = {"bad-pixel map": {"1x1": "BP_MAP_RP_VIS_1x1.fits"}}
+    recipe.calibrationRootPath = str(tmp_path)
+    frame = CCDData(np.zeros((4, 4)), unit=u.adu)
+    frame.header["WIN_BINX"] = 1
+    frame.header["WIN_BINY"] = 2
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match=r"soxs VIS.*1x2.*not supported"):
+        recipe._bad_pixel_mask(frame)
+
+
 # ---------------------------------------------------------------------------
 # 4. `_dataframe_to_sqlite` -- THE OTHER SUPPRESSED SQL SITE. ITS `replace`
 # BRANCH INTERPOLATES THE TABLE NAME, WHICH NO BOUND PARAMETER CAN CARRY.
