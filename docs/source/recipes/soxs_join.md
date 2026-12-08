@@ -67,11 +67,31 @@ Each arm keeps its own fixed log-wavelength grid, so the join resamples nothing.
 1. It measures `NIR SCALE`, the factor that scales the NIR flux to the UV-VIS flux. The factor is the median `FLUX` of the UV-VIS arm divided by the median `FLUX` of the NIR arm. Each median uses the bins of its arm that lie in the scale windows, have `QUAL` 0 and lie in no telluric region, after a sigma clip. The scale does not depend on the cut: each median reads the whole of its arm in the windows, also the bins on the other side of the cut. The default window, 836-846 nm, therefore contains the cut. It lies in NIR order 23, inside the wavelength range of the NIR response fit. Below 828.5 nm the NIR flux is about 21% low, because the NIR response is extrapolated over NIR order 24 there, so the scale is not measured at those wavelengths (DY-2604).
 2. It moves the cut wavelength `join-wavelength-nm` to the nearest NIR bin edge.
 3. It keeps the UV-VIS bins that end at or below the cut and the NIR bins that start at or above it, so no bin takes flux from both arms.
-4. It multiplies the NIR `FLUX` and `ERR` by `NIR SCALE`. It also multiplies the NIR `BGFLUX`, when both arms have a `BGFLUX` column. It does not change `FLUX_COUNTS` or `ERR_COUNTS`.
+4. It multiplies the NIR `FLUX` and `ERR` by `NIR SCALE`. It also multiplies the NIR `BGFLUX`, when both arms have a `BGFLUX` column, and the NIR `FLUX_BOXCAR`, when both arms have a `FLUX_BOXCAR` column. It does not change `FLUX_COUNTS` or `ERR_COUNTS`. `NIR SCALE` comes from `FLUX` only, so `FLUX_BOXCAR` has no effect on it.
 
 `NIR SCALE ERR` is the standard error of the factor. Each median has a standard error equal to the median-absolute-deviation standard deviation of its bins divided by the square root of the number of bins, and the two combine in quadrature in the ratio. It is a QC value only and does not enter `ERR`.
 
 The joined table has an `EXPOSURE` column. It holds the exposure time of the arm that each bin comes from. If `NIR SCALE` is outside `scale-acceptable-range`, the recipe logs a warning and applies the factor.
+
+### The table columns
+
+The product has one table row. Each column holds one array. The columns are in this order. A column that the spectrum does not have is left out.
+
+| Column | Unit | `TUCD` | Content |
+|:-------|:-----|:-------|:--------|
+| `WAVE` | `nm` | `em.wl;obs.atmos` | Wavelength in air |
+| `FLUX` | `erg.cm**(-2).s**(-1).angstrom**(-1)` | `phot.flux.density;em.wl;src.net;meta.main` | Sky-subtracted flux |
+| `ERR` | `erg.cm**(-2).s**(-1).angstrom**(-1)` | `stat.error;phot.flux.density;em.wl;src.net;meta.main` | 1-sigma statistical error of `FLUX` |
+| `QUAL` | - | `meta.code.qual` | Quality bits, 0 is good |
+| `BGFLUX` | `erg.cm**(-2).s**(-1).angstrom**(-1)` | `phot.flux.density;em.wl;src.net` | Sky summed over the extraction aperture. Stare spectra only |
+| `FLUX_COUNTS` | `count` | `phot.count;src.net` | Extracted counts |
+| `ERR_COUNTS` | `count` | `stat.error;phot.count;src.net` | 1-sigma error of `FLUX_COUNTS` |
+| `EXPOSURE` | `s` | `time.duration;obs.exposure` | Exposure time behind each bin. Joined spectra only |
+| `FLUX_BOXCAR` | `erg.cm**(-2).s**(-1).angstrom**(-1)` | `phot.flux.density;em.wl` | Robust boxcar extraction |
+
+`FLUX_BOXCAR` is the robust boxcar extraction (see [The robust boxcar columns](../utils/horne_extraction.md#the-robust-boxcar-columns)). It is in the same units as `FLUX`. Its `TUCD` has no `meta.main`, because only `FLUX` and `ERR` are the main flux and error. It has no error column and no counts column in the product. The comment of the column (`TCOMM`) is `robust boxcar extraction`.
+
+The flux of an `UNCALIBRATED` product is in counts. In that product, `FLUX_BOXCAR` is in counts too, and its `TUCD` is `phot.count`. The Phase 3 checker checks the unit, the `TUCD`, the empty `TUTYP`, the `TCOMM` and the format of `FLUX_BOXCAR`. It fails the product when `FLUX_BOXCAR` is not 0 in a bin with the no-data bit.
 
 ### When the join fails
 
