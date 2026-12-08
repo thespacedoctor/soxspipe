@@ -76,13 +76,12 @@ CALIBRATION_GROUPS = {
     ],
 }
 # THE RECIPES WHOSE SETS ARE COMPLETE, SO WRITTEN AS SOF FILES, ON EACH ARM. THE CALIBRATION MATCHER NEVER COMPLETES THE
-# SETS THAT NEED A NIR READ SPEED (X-SHOOTER NIR FRAMES HAVE NONE) OR A FLUX-STANDARD RESPONSE (IT LOOKS FOR SOXS'
-# `SLIT5.0` SLIT NAME), SO THIS LISTS WHAT THE GROUPING DELIVERS AND LEAVES THOSE SETS TO THE TICKETS THAT FIX THE
-# MATCHER: DY-2694 (NIR READ SPEED) AND DY-2695 (`SLIT5.0`)
+# SETS THAT NEED A FLUX-STANDARD RESPONSE (IT LOOKS FOR SOXS' `SLIT5.0` SLIT NAME), SO THIS LISTS WHAT THE GROUPING
+# DELIVERS AND LEAVES THOSE SETS TO THE TICKET THAT FIXES THE MATCHER: DY-2695
 WRITTEN_RECIPES = {
     "UVB": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
     "VIS": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
-    "NIR": ["mdark"],
+    "NIR": ["mdark", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
 }
 # (DPR TYPE, DPR TECH, RECIPE) OF THE FRAME TYPES THE v0.14.1 `typeMapXSH` GROUPED AND THE 2019-2021 ARCHIVE LACKS
 LEGACY_GROUPS = [

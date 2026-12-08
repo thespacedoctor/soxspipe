@@ -3889,6 +3889,7 @@ class data_organiser:
             self.rootDir,
             _validate_owned_path,
             self.log,
+            self.instrument,
         )
         self.pinnedSofNames = {**self.pinnedSofNames, **fallbackSofs}
         self.pinnedConsumerNames = {**self.pinnedConsumerNames, **fallbackConsumers}
@@ -4098,6 +4099,7 @@ class data_organiser:
                                 recipe=recipe,
                                 arm=arm,
                                 interruptedSofs=interruptedSofs,
+                                instrument=self.instrument,
                             )
                             sqlQuery, sqlParams = self._calibration_completeness_select_query(
                                 recipe, arm, ttype, calType, optionalTypes
@@ -4127,7 +4129,7 @@ class data_organiser:
             c.execute(sqlQuery)
 
         # THE LOOP REFRESHED ONLY THE SOFS IT CHECKED; LEAVE THE `cal_<type>` VIEWS MATCHING THE FINAL STATE
-        refresh_calibration_matches(self.conn, interruptedSofs=interruptedSofs)
+        refresh_calibration_matches(self.conn, interruptedSofs=interruptedSofs, instrument=self.instrument)
 
         self.conn.commit()
         c.close()

@@ -8,6 +8,7 @@ import pytest
 
 from soxspipe.commonutils import calibration_matching
 from soxspipe.commonutils.calibration_matching import PRODUCT_COLUMNS, find_fallback_dependents
+from soxspipe.commonutils.instrument_identifier import XSH_INSTRUMENT
 
 pytestmark = pytest.mark.unit
 
@@ -15,7 +16,7 @@ STANDARD_SOF = "STD.sof"
 SOF_MAP = "sof_map_test"
 
 
-def _product(connection, file, recipe, order, mjd, sof=None, complete=1):
+def _product(connection, file, recipe, order, mjd, sof=None, complete=1, **overrides):
     row = {
         "file": file,
         "sof": sof or f"{file}.sof",
@@ -32,6 +33,7 @@ def _product(connection, file, recipe, order, mjd, sof=None, complete=1):
         "gain": 1.2,
         "rospeed": "1",
         "slit": "SLIT5.0",
+        **overrides,
     }
     columns = ", ".join(f'"{column}"' for column in PRODUCT_COLUMNS)
     marks = ", ".join("?" for _ in PRODUCT_COLUMNS)
@@ -115,3 +117,19 @@ def test_more_recovered_products_than_one_query_can_bind_are_all_read(connection
 
     # ASSERT
     assert [use.sof for use in uses] == [STANDARD_SOF]
+
+
+def test_the_instrument_decides_whether_a_nir_dark_without_a_read_speed_matches(connection) -> None:
+    # ARRANGE: AN X-SHOOTER NIR DARK HAS NO READ SPEED, AND A DISPERSION SOLUTION BUILT WITHOUT IT NOW MATCHES IT
+    nirNoSpeed = {"eso seq arm": "NIR", "rospeed": None, "binning": None, "gain": None, "exptime": 300.0}
+    _product(connection, "dark", "mdark", 1, 100.0, **nirNoSpeed)
+    _product(connection, "dsol", "disp_solution", 2, 101.0, sof="DSOL.sof", **nirNoSpeed)
+    connection.execute(f"INSERT INTO {SOF_MAP} VALUES (?, './product/other')", ("DSOL.sof",))  # noqa: S608
+
+    # ACT
+    soxsUses = find_fallback_dependents(connection, SOF_MAP, ["./product/dark"])
+    xshUses = find_fallback_dependents(connection, SOF_MAP, ["./product/dark"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert soxsUses == []
+    assert [(use.sof, use.calType, use.recovered) for use in xshUses] == [("DSOL.sof", "mdark", ("dark",))]

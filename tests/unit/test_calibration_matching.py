@@ -9,7 +9,13 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from soxspipe.commonutils.calibration_matching import CALIBRATION_RULES, match_calibrations, sql_like
+from soxspipe.commonutils.calibration_matching import (
+    CALIBRATION_RULES,
+    instrument_matching,
+    match_calibrations,
+    sql_like,
+)
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, XSH_INSTRUMENT
 
 pytestmark = pytest.mark.unit
 
@@ -590,3 +596,67 @@ def test_an_interrupted_product_among_the_nearest_two_is_matched_beside_the_pass
 
     # ASSERT
     assert _statuses(matches) == [["ssol-1", "fail"], ["ssol-2", "pass"]]
+
+
+def test_xshooter_nir_mdark_matches_a_dark_when_neither_side_has_a_read_speed():
+    # ARRANGE: X-SHOOTER NIR FRAMES HAVE NO READ-SPEED KEYWORD, SO BOTH SIDES HOLD NULL
+    upstream = pd.DataFrame([product("dark", "mdark", 104.0, **nir(exptime=300.0, rospeed=None))])
+    downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0, **nir(exptime=300.0, rospeed=None))])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"dsol.sof": ["dark"]}
+
+
+def test_xshooter_nir_mflat_matches_without_a_read_speed_but_still_on_the_slit():
+    # ARRANGE
+    upstream = pd.DataFrame(
+        [
+            product("flat-same-slit", "mflat", 104.0, **nir(rospeed=None, slit="0.9x11")),
+            product("flat-other-slit", "mflat", 105.0, **nir(rospeed=None, slit="5.0x11")),
+        ]
+    )
+    downstream = pd.DataFrame([downstream_sof("stare.sof", "stare_obj", 105.0, **nir(rospeed=None, slit="0.9x11"))])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mflat"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"stare.sof": ["flat-same-slit"]}
+
+
+def test_xshooter_vis_still_requires_a_matching_read_speed():
+    # ARRANGE
+    upstream = pd.DataFrame(
+        [
+            product("bias-fast", "mbias", 104.0, rospeed="fast"),
+            product("bias-slow", "mbias", 105.0, rospeed="slow"),
+        ]
+    )
+    downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0, rospeed="fast")])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"dsol.sof": ["bias-fast"]}
+
+
+@pytest.mark.parametrize("instrument", [{}, {"instrument": SOXS_INSTRUMENT}], ids=["default", "soxs"])
+def test_soxs_nir_mdark_without_a_read_speed_matches_nothing(instrument):
+    # ARRANGE
+    upstream = pd.DataFrame([product("dark", "mdark", 104.0, **nir(exptime=300.0, rospeed=None))])
+    downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0, **nir(exptime=300.0, rospeed=None))])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"], **instrument)
+
+    # ASSERT
+    assert matches.empty
+
+
+def test_an_instrument_other_than_soxs_and_xsh_has_no_matching_facts():
+    with pytest.raises(ValueError, match="no calibration matching facts for instrument: 'xshooter'"):
+        instrument_matching("xshooter")

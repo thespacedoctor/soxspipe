@@ -182,6 +182,8 @@ A join SOF that uses the spectrum of a rebuilt SOF is rebuilt too, and the DO pr
 
 For `mdark`, the DO first keeps the candidates with the smallest exposure-time difference, then picks the nearest of these in time.
 
+X-Shooter NIR raw frames have no read-speed keyword. For X-Shooter, the DO does not use the readout speed match on the NIR arm. It still uses the match on the UVB and VIS arms, and for every arm of SOXS.
+
 #### Workspaces from an older version
 
 A workspace made by an older soxspipe has no `calibration_matches` table. `soxspipe prep` and `soxspipe reduce` stop with a message to run `soxspipe prep --refresh`. The refresh rebuilds the database and keeps the QC history and the statuses.
