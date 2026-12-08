@@ -4,8 +4,9 @@ NIR raw frames carry no usable read-noise card (`ESO DET CHIP RON` is 0.0 and th
 nominal value is the detector-parameter default. The master dark records `ESO QC RAW RON` and `ESO PRO DATANCOM`.
 
 SOXS NIR recipes look the read noise up from the frame's sample count instead (DY-2341, see
-`test_base_recipe_nir_ndsamples_read_noise.py`); the X-Shooter path and the UVB and VIS master-bias path are pinned
-here as unchanged.
+`test_base_recipe_nir_ndsamples_read_noise.py`); the X-Shooter master-dark path and the UVB and VIS master-bias path
+are pinned here as unchanged. An X-Shooter recipe with no master dark takes the sample-count table of its detector
+parameters instead (DY-2692, see `test_xsh_nir_ndsamples_read_noise.py`); the detector parameters here have no table.
 """
 
 from __future__ import annotations
