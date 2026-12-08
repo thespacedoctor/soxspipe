@@ -69,7 +69,8 @@ def _recipe(
     recipe = soxs_mdark.__new__(soxs_mdark)
     recipe.log = log
     recipe.arm = arm
-    recipe.kw = keyword_lookup(log=log, settings={"instrument": instrument}).get
+    recipe.settings = {"instrument": instrument}
+    recipe.kw = keyword_lookup(log=log, settings=recipe.settings).get
     recipe.imageType = "DARK"
     recipe.debug = False
     recipe.verbose = False
