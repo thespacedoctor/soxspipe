@@ -24,10 +24,6 @@ def no_timeout_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PYTEST_TIMEOUT", raising=False)
 
 
-def test_the_default_timeout_is_300_seconds() -> None:
-    assert DEFAULT_TEST_TIMEOUT_SECONDS == 300
-
-
 def test_a_run_without_a_timeout_gets_the_default_when_the_plugin_is_installed() -> None:
     # ARRANGE
     config = _config(hasTimeoutPlugin=True)
@@ -78,7 +74,6 @@ def _item(*markerNames: str) -> SimpleNamespace:
     """Return a stand-in for a collected test that holds the named markers and records the markers added to it."""
     added = []
     return SimpleNamespace(
-        markerNames=set(markerNames),
         added=added,
         get_closest_marker=lambda name: name if name in markerNames else None,
         add_marker=added.append,

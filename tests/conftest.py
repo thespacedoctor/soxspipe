@@ -184,12 +184,17 @@ def remove_stale_basetemps(rootPath: Path) -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def _has_timeout_plugin(config: pytest.Config) -> bool:
+    """Return True when pytest-timeout is installed, which some local environments lack."""
+    return config.pluginmanager.hasplugin("timeout")
+
+
 def apply_default_timeout(config: pytest.Config) -> None:
     """Give every test the default timeout, unless the caller chose one or pytest-timeout is not installed."""
     # A RUN WITHOUT THE PLUGIN (THE SHARED LOCAL ENVIRONMENT) MUST NOT BREAK, SO THE DEFAULT IS SET HERE AND NOT IN
     # pyproject.toml, WHERE AN UNKNOWN `timeout` KEY FAILS UNDER --strict-config. --timeout, THE `timeout` MARKER AND
     # PYTEST_TIMEOUT STILL OVERRIDE IT
-    if not config.pluginmanager.hasplugin("timeout"):
+    if not _has_timeout_plugin(config):
         return
     if config.option.timeout is None and "PYTEST_TIMEOUT" not in os.environ:
         config.option.timeout = DEFAULT_TEST_TIMEOUT_SECONDS
@@ -197,7 +202,7 @@ def apply_default_timeout(config: pytest.Config) -> None:
 
 def exempt_real_data_from_timeout(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Switch the timeout off for real-data tests, whose reductions take longer than the default."""
-    if not config.pluginmanager.hasplugin("timeout"):
+    if not _has_timeout_plugin(config):
         return
     for item in items:
         if item.get_closest_marker("real_data") and not item.get_closest_marker("timeout"):
