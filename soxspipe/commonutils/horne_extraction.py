@@ -4509,7 +4509,9 @@ def detector_clip_rejects(transformer: "image_transformer", orderExtractions: "S
     """*the detector pixels the residual clip rejected, from the extractions of all the orders*
 
     The clip works on the rectified grid of each order, which is centred on the object. The 2D spectrum is rectified on
-    another grid, so the rejects are mapped back to the detector pixels that make up the rejected cells.
+    another grid, so the rejects are mapped back to the detector pixels that make up the rejected cells. The rejects
+    are taken off the extractions (pandas compares the attributes of frames it concatenates, and arrays cannot be
+    compared that way), so the extractions are changed.
 
     **Key Arguments:**
 
@@ -4523,7 +4525,7 @@ def detector_clip_rejects(transformer: "image_transformer", orderExtractions: "S
       order has clip rejects
     """
     cellMasks = {
-        int(order): extractions.attrs[CLIP_REJECTS_ATTR]
+        int(order): extractions.attrs.pop(CLIP_REJECTS_ATTR)
         for order, extractions in zip(transformer.uniqueOrders, orderExtractions, strict=True)
         if extractions is not None and CLIP_REJECTS_ATTR in extractions.attrs
     }

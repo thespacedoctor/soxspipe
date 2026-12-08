@@ -125,3 +125,20 @@ def test_no_clip_rejects_in_any_order_gives_none(transformer) -> None:
 
     # ASSERT
     assert detectorMask is None
+
+
+def test_the_extractions_can_be_concatenated_once_their_clip_rejects_are_taken(transformer) -> None:
+    # ARRANGE: PANDAS COMPARES THE ATTRIBUTES OF THE FRAMES IT CONCATENATES, AND ARRAYS THAT DIFFER CANNOT BE COMPARED
+    cells = _no_cell_flagged()
+    cells[2, 5] = True
+    other = _no_cell_flagged()
+    other[4, 8] = True
+    first, second = _extractions_with(cells), _extractions_with(other)
+
+    # ACT
+    detector_clip_rejects(transformer, [first, second])
+    combined = pd.concat([first, second], ignore_index=True)
+
+    # ASSERT
+    assert len(combined) == 2
+    assert CLIP_REJECTS_ATTR not in first.attrs
