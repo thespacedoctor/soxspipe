@@ -41,6 +41,13 @@ soxs-mdark:
         mdark-median: [-15, 50]
         raw-ron: [0,30]
         detector-temp: [0,50]
+    nir:
+        # THE ARM BLOCK REPLACES THE RANGES ABOVE WHOLE, SO IT REPEATS THEM. MASTER RON IS THE NIR PIXEL NOISE FROM THE COLUMN DIFFERENCES (DY-2691)
+        qc-acceptable-ranges:
+            master-ron: [0,15]
+            mdark-median: [-15, 50]
+            raw-ron: [0,30]
+            detector-temp: [0,50]
 
 
 soxs-disp-solution:

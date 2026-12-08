@@ -24,7 +24,6 @@ from soxspipe.commonutils.distribution_qc import (
     stats_row,
     stats_table,
 )
-from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
 from soxspipe.commonutils.toolkit import append_product, generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
@@ -406,11 +405,12 @@ class soxs_mdark(base_recipe):
     def _measure_master_ron(self, combinedNoise):
         """*measure the read noise (e-) of the stacked, mean-subtracted dark frame*
 
-        SOXS and the X-Shooter UVB and VIS arms use the standard deviation of the unmasked pixels. An X-Shooter NIR
-        dark carries a smooth dark signal of about 200 e- across the frame, which that standard deviation would
-        measure as noise (130 e- against a raw read noise of 14 e-), so X-Shooter NIR uses the MAD sigma of the
-        differences between neighbouring pixels along a row, divided by the square root of two. The smooth signal
-        cancels in the differences, and a pair with a masked pixel is left out.
+        The UVB and VIS arms of both instruments use the standard deviation of the unmasked pixels. A NIR dark
+        carries a smooth dark signal across the frame, which that standard deviation would measure as noise (an
+        X-Shooter NIR master dark gave 130 e- against a raw read noise of 14 e-, and a SOXS one 49 e- against a pixel
+        noise of 6.4 to 6.8 e-), so a NIR frame, of either instrument, uses the MAD sigma of the differences between
+        neighbouring pixels along a row, divided by the square root of two. The smooth signal cancels in the
+        differences, and a pair with a masked pixel is left out.
 
         **Key Arguments:**
 
@@ -418,14 +418,14 @@ class soxs_mdark(base_recipe):
 
         **Return:**
 
-        - ``masterRon`` -- the read noise (e-) of the stacked frame, or ``numpy.ma.masked`` (no QC row) when an
-          X-Shooter NIR frame has fewer than two unmasked neighbouring pairs, as the standard deviation of a fully
+        - ``masterRon`` -- the read noise (e-) of the stacked frame, or ``numpy.ma.masked`` (no QC row) when a
+          NIR frame has fewer than two unmasked neighbouring pairs, as the standard deviation of a fully
           masked frame gives
         """
         import numpy as np
 
         maskedDataArray = np.ma.array(combinedNoise.data, mask=combinedNoise.mask)
-        if self.arm != "NIR" or settings_instrument(self.settings) == SOXS_INSTRUMENT:
+        if self.arm != "NIR":
             return np.std(maskedDataArray)
 
         differences = np.diff(maskedDataArray, axis=1).compressed()
