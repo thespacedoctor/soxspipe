@@ -51,7 +51,7 @@ def test_the_report_header_names_the_workspace_folder_when_prep_is_run_on_the_cu
     assert f"\n{PREPARED_HEADER}\n\n" in output
 
 
-def test_the_report_names_the_raw_folder_relative_to_the_current_folder(
+def test_the_report_names_the_raw_folder_as_raw_whatever_the_current_folder(
     tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
@@ -62,8 +62,36 @@ def test_the_report_names_the_raw_folder_relative_to_the_current_folder(
     output = _report(str(layout.root), log, monkeypatch, TerminalStream(isTerminal=False))
 
     # ASSERT
-    assert "   - `workspace/raw/`: nested folders, ordered by date, containing raw-frames." in output
+    assert "   - `raw/`: nested folders, ordered by date, containing raw-frames.\n" in output
+    assert "links to" not in output
     assert str(tmp_path) not in output
+
+
+@pytest.mark.parametrize("isTerminal", [False, True], ids=["plain", "colour"])
+def test_the_report_names_the_link_target_when_raw_is_a_symbolic_link(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, isTerminal: bool
+) -> None:
+    # ARRANGE
+    layout = workspace_layout(tmp_path)
+    monkeypatch.chdir(layout.root)
+    organiser = _organiser(".", log, monkeypatch)
+    # THE --vlt PATH LINKS raw TO THE VLT FOLDER AFTER THE ORGANISER IS BUILT, AND RESOLVES rawDir TO THAT FOLDER
+    vltRaw = tmp_path / "vlt-data-raw"
+    vltRaw.mkdir()
+    layout.raw.rmdir()
+    layout.raw.symlink_to(vltRaw)
+    organiser.rawDir = str(layout.raw.resolve())
+    stream = TerminalStream(isTerminal=isTerminal)
+    monkeypatch.setattr("sys.stdout", stream)
+
+    # ACT
+    organiser._print_prepare_report()
+    output = stream.getvalue()
+
+    # ASSERT
+    name = f"{CYAN_BOLD}`raw/`{RESET}" if isTerminal else "`raw/`"
+    expected = f"   - {name} (links to {vltRaw.resolve()}): nested folders, ordered by date, containing raw-frames.\n"
+    assert expected in output
 
 
 def test_the_report_colours_its_header_and_the_names_it_lists_on_a_terminal(

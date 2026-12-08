@@ -763,7 +763,17 @@ class base_recipe:
             binx = 1
             biny = 1
 
-        bitMapPath = self.calibrationRootPath + "/" + dp["bad-pixel map"][f"{binx}x{biny}"]
+        binning = f"{binx}x{biny}"
+        bitMapNames = dp["bad-pixel map"]
+        if binning not in bitMapNames:
+            message = (
+                f"{self.inst} {arm} frames binned {binning} are not supported: "
+                f"the detector parameters list bad-pixel maps for {', '.join(bitMapNames)} only"
+            )
+            self.log.critical(message)
+            raise ValueError(message)
+
+        bitMapPath = self.calibrationRootPath + "/" + bitMapNames[binning]
 
         if not os.path.exists(bitMapPath):
             message = f"the path to the bitMapPath {bitMapPath} does not exist on this machine"

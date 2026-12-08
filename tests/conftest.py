@@ -18,6 +18,8 @@ _SESSION_RUNTIME = tempfile.TemporaryDirectory(prefix="soxspipe-tests-")
 _SESSION_ROOT = Path(_SESSION_RUNTIME.name)
 _CATEGORY_MARKERS = frozenset({"unit", "integration", "real_data"})
 _CHECKOUT_ID_LENGTH = 12
+# THE PER-TEST TIMEOUT OF THE OFFLINE SUITE, A SAFETY NET AGAINST A HUNG TEST (DY-2645); THE LONGEST TEST TAKES FAR LESS
+DEFAULT_TEST_TIMEOUT_SECONDS = 300
 _ORIGINAL_CREATE_CONNECTION = socket.create_connection
 _ORIGINAL_SOCKET_CONNECT = socket.socket.connect
 _ORIGINAL_SOCKET_CONNECT_EX = socket.socket.connect_ex
@@ -182,9 +184,37 @@ def remove_stale_basetemps(rootPath: Path) -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def _has_timeout_plugin(config: pytest.Config) -> bool:
+    """Return True when pytest-timeout is installed, which some local environments lack."""
+    return config.pluginmanager.hasplugin("timeout")
+
+
+def apply_default_timeout(config: pytest.Config) -> None:
+    """Give every test the default timeout, unless the caller chose one or pytest-timeout is not installed."""
+    # A RUN WITHOUT THE PLUGIN (THE SHARED LOCAL ENVIRONMENT) MUST NOT BREAK, SO THE DEFAULT IS SET HERE AND NOT IN
+    # pyproject.toml, WHERE AN UNKNOWN `timeout` KEY FAILS UNDER --strict-config. --timeout, THE `timeout` MARKER AND
+    # PYTEST_TIMEOUT STILL OVERRIDE IT
+    if not _has_timeout_plugin(config):
+        return
+    if config.option.timeout is None and "PYTEST_TIMEOUT" not in os.environ:
+        config.option.timeout = DEFAULT_TEST_TIMEOUT_SECONDS
+
+
+def exempt_real_data_from_timeout(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Switch the timeout off for real-data tests, whose reductions take longer than the default."""
+    if not _has_timeout_plugin(config):
+        return
+    for item in items:
+        if item.get_closest_marker("real_data") and not item.get_closest_marker("timeout"):
+            item.add_marker(pytest.mark.timeout(0))
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
-    """Give the run a base temporary directory of its own unless the caller chose one."""
+    """Set the default test timeout and, unless the caller chose one, a base temporary directory of the run's own."""
+    # THE TIMEOUT PLUGIN READS ITS OPTION IN ITS OWN pytest_configure, SO THIS HOOK MUST RUN FIRST. AN XDIST WORKER
+    # GETS THE CONTROLLER'S OPTIONS, SO THE DEFAULT REACHES IT TOO
+    apply_default_timeout(config)
     # THIS MUST RUN BEFORE PYTEST'S OWN pytest_configure BUILDS THE TEMPORARY PATH FACTORY, WHICH
     # READS --basetemp ONCE. AN XDIST WORKER IS SKIPPED: THE CONTROLLER HANDS EACH WORKER A
     # popen-gwN SUBFOLDER OF ITS OWN BASE TEMPORARY DIRECTORY
@@ -205,7 +235,10 @@ def _category_error(item: pytest.Item) -> str | None:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Require one execution category on every collected test."""
+    """Require one execution category on every collected test, and exempt real-data tests from the timeout."""
+    # THE MARK IS ADDED ON A WORKER TOO, BECAUSE THE WORKER RUNS THE TEST
+    exempt_real_data_from_timeout(config, items)
+
     # AN XDIST WORKER MUST NOT RAISE HERE: IT WOULD DIE AND THE CONTROLLER WOULD HIDE THE CAUSE
     # BEHIND AN UNRELATED INTERNALERROR. pytest_runtest_setup FAILS THE OFFENDING TESTS INSTEAD
     if hasattr(config, "workerinput"):
