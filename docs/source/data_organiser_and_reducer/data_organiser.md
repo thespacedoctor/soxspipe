@@ -118,14 +118,17 @@ The DO does not add a late frame to a set in these cases:
 
 #### A refresh after a calibration changed
 
-`soxspipe prep --refresh` can run after a calibration passed its QC and before the DO queued the SOFs that were built without it. The refresh groups the frames again and matches every SOF to its calibrations. A SOF that was reduced before the refresh and now holds other frames has a changed calibration match. The DO treats it as stale in the same `prep` run:
+`soxspipe prep --refresh` can run after a calibration passed its QC and before the DO queued the SOFs that were built without it. The refresh groups the frames again and matches every SOF to its calibrations. A SOF that was reduced before the refresh and now holds other frames has a changed match. The DO treats it as stale in the same `prep` run.
+
+A SOF counts as changed when its frames differ from the frames it held in the backup. A changed calibration match is the usual reason. A changed raw-frame set counts too. A SOF that still differs when the status restore reaches its pass limit is also treated as stale.
 
 1. The SOF's status is not restored, so the SOF is queued to run again.
-2. The SOF's product file and its `_ERROR.log` file are recorded in the `stale_files_pending` table, and then deleted. The recipe does not refuse to run over the old product.
-3. Every SOF that used a product of the changed SOF as an input, at every level, has its status reset to NULL. The DO records and deletes its product files in the same way.
-4. The DO prints a line that names the SOFs that use other calibrations, and a second line that names the SOFs built from them.
+2. The SOF's product file and its `_ERROR.log` file are recorded in the `stale_files_pending` table, and then deleted. The recipe can then run.
+3. Every SOF that used a product of the changed SOF as an input, at every level, has its status cleared. The DO records and deletes its product files in the same way, even when its own frames did not change.
+4. The DO writes the SOF files of these SOFs again, so they name the calibrations that the SOFs match now.
+5. The DO prints a line that names the SOFs that use other calibrations, and a second line that names the SOFs built from them.
 
-A refresh that changes no calibration match records and deletes no file. If the process stops before the files are deleted, `soxspipe reduce` deletes them when it starts, before it runs any recipe.
+A refresh that changes no match records and deletes no file. If the process stops before the files are deleted, `soxspipe reduce` deletes them when it starts, before it runs any recipe.
 
 ### How calibrations are matched
 

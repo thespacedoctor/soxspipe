@@ -10,6 +10,7 @@ import pytest
 
 from soxspipe.commonutils.data_organiser import _validate_owned_path
 from soxspipe.commonutils.refresh_stale_products import record_stale_products_of_changed_sofs
+from soxspipe.commonutils.sqlite_dataframe_writer import SqliteTransactionOpenError
 from soxspipe.commonutils.stale_files_pending import pending_stale_files
 
 pytestmark = pytest.mark.unit
@@ -34,7 +35,7 @@ def workspace(tmp_path: Path) -> Path:
 @pytest.fixture
 def connection(workspace: Path):
     """A database where the stare lists the standard's product, so the stare is a consumer of the standard."""
-    conn = sqlite3.connect(":memory:", autocommit=False)
+    conn = sqlite3.connect(":memory:", autocommit=True)
     conn.execute(
         "CREATE TABLE product_frames (sof TEXT, file TEXT, filepath TEXT, recipe TEXT, status TEXT, "
         "status_base TEXT, status_other TEXT)"
@@ -107,3 +108,14 @@ def test_deletes_nothing_from_disk(connection, workspace) -> None:
     # ASSERT
     assert (workspace / "sessions" / SESSION / "standard.fits").exists()
     assert (workspace / "sessions" / SESSION / "stare.fits").exists()
+
+
+def test_refuses_to_write_inside_an_open_transaction(connection, workspace) -> None:
+    # ARRANGE: THE CALLER'S OWN WORK IS PENDING ON THE CONNECTION
+    connection.execute("BEGIN")
+
+    # ACT + ASSERT
+    with pytest.raises(SqliteTransactionOpenError):
+        _record(connection, workspace, [STANDARD])
+    assert pending_stale_files(connection, SESSION) == []
+    assert connection.execute("SELECT status FROM product_frames WHERE sof = ?", (STARE,)).fetchone() == ("pass",)

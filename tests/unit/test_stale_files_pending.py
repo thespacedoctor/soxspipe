@@ -69,6 +69,17 @@ def test_only_files_on_disk_are_recorded_and_only_in_their_own_session(connectio
     assert pending_stale_files(connection, "other") == []
 
 
+def test_a_path_given_twice_in_one_call_is_recorded_once(connection, tmp_path) -> None:
+    # ARRANGE: TWO `product_frames` ROWS CAN NAME THE SAME PRODUCT FILE
+    present = _stale(tmp_path, "product.fits")
+
+    # ACT
+    write_stale_files_pending(connection.cursor(), SESSION, [present, present])
+
+    # ASSERT
+    assert _recorded(connection) == ["product.fits"]
+
+
 def test_a_cleared_file_is_no_longer_recorded(connection, tmp_path) -> None:
     # ARRANGE
     first, second = _stale(tmp_path, "a.fits"), _stale(tmp_path, "b.fits")

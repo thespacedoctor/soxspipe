@@ -3039,20 +3039,21 @@ class data_organiser:
                 break
         else:
             self.log.debug("_converge_session_statuses: stopped at the pass limit with SOFs still differing")
-        self._retire_products_of_changed_sofs(candidates.get(self.sessionId, frozenset()))
+        self._requeue_changed_sofs(candidates.get(self.sessionId, frozenset()))
         return {
             sessionId: (restored, changed + len(candidates[sessionId]), dropped)
             for sessionId, (restored, changed, dropped) in counts.items()
         }
 
-    def _retire_products_of_changed_sofs(self, changedSofs):
+    def _requeue_changed_sofs(self, changedSofs: frozenset[str]) -> None:
         """*record the products of the current session's SOFs whose calibration match changed as stale, and delete them*
 
         A SOF that was reduced before the refresh and now holds other frames is queued to be built again, and so are
         the SOFs built from it. Their old products stay on disk, so the recipe would refuse to run over them. They
         are written into `stale_files_pending`, with the status of the dependents cleared, in one transaction. They
-        are deleted after the commit, and a kill before the delete leaves them recorded for the next SOF build
-        (DY-2644).
+        are deleted after the commit, and a kill before the delete leaves them recorded for the next SOF build. The
+        SOF files of the changed SOFs and the dependents are written again from the SOF map, so they name the
+        calibrations the SOFs match now (DY-2644).
 
         **Key Arguments:**
 
@@ -3064,6 +3065,9 @@ class data_organiser:
             self.conn, self.sessionId, changedSofs, self.rootDir, _validate_owned_path, self.log
         )
         delete_pending_stale_files(self.conn, self.sessionId, self.rootDir, _validate_owned_path, self.log)
+        # A SOF FILE THAT EXISTS IS KEPT, SO THE OLD ONE STILL NAMES THE CALIBRATION THE SOF WAS BUILT ON
+        self._delete_sof_files(Path(self.sessionPath) / "sof", [*sorted(changedSofs), *consumers])
+        self._write_sof_files()
         print(
             f"{len(changedSofs)} SOF(S) USE OTHER CALIBRATIONS THAN BEFORE THE REFRESH AND WILL BE REDUCED AGAIN: "
             f"{', '.join(sorted(changedSofs))}"

@@ -192,6 +192,8 @@ def _recover_then_refresh_before_the_requeue(
 ) -> tuple[str, str, list[Path]]:
     """Leave the state of DY-2644: a calibration recovered, and a `prep --refresh` runs before any requeue.
 
+    The output of the refresh is left in ``capsys``.
+
     Return the standard and the stare, which were built on the fallback, and their stale products, all whole FITS files.
     """
     nearest, standard, stare, stale = _fall_back_then_recover(organiser)
@@ -200,7 +202,6 @@ def _recover_then_refresh_before_the_requeue(
     _record_recovery(organiser, nearest)
     assert pending_stale_files(organiser.conn, SESSION) == []
     organiser.prepare(refresh=True, report=False)
-    capsys.readouterr()
     return standard, stare, stale
 
 
@@ -226,6 +227,26 @@ def test_a_refresh_before_the_requeue_resets_the_dependents_of_the_changed_sof(
 
     # ASSERT: THE STARE KEEPS NO `pass` ON PRODUCTS BUILT FROM THE OLD STANDARD
     assert [_status_row(organiser, sof) for sof in (standard, stare)] == [{(None, None, None, 1)}] * 2
+
+
+def test_a_dependent_whose_own_frames_did_not_change_is_reset_only_as_a_consumer(
+    k4x_refreshable_workspace: data_organiser, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ARRANGE + ACT: THE STARE HOLDS THE SAME FRAMES AFTER THE REFRESH, SO ITS BACKUP STATUS ALONE WOULD BE RESTORED
+    organiser = k4x_refreshable_workspace
+    standard, stare, _ = _recover_then_refresh_before_the_requeue(organiser, capsys)
+
+    # ASSERT: ONLY THE STANDARD IS NAMED AS CHANGED, THE STARE IS RESET AS A SOF BUILT FROM IT, AND ITS PRODUCT IS GONE
+    lines = capsys.readouterr().out.splitlines()
+    changedLine = next(line for line in lines if "USE OTHER CALIBRATIONS" in line)
+    consumerLine = next(line for line in lines if "USE A PRODUCT THAT WILL BE REBUILT" in line)
+    assert standard in changedLine
+    assert stare not in changedLine
+    assert stare in consumerLine
+    assert _status_row(organiser, stare) == {(None, None, None, 1)}
+    stareProducts = _product_paths(organiser, stare)
+    assert stareProducts
+    assert not any(path.exists() for path in stareProducts)
 
 
 def test_a_refresh_where_no_calibration_match_changed_records_and_deletes_nothing(

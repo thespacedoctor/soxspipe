@@ -26,12 +26,12 @@ from contextlib import closing
 from pathlib import Path
 
 from soxspipe.commonutils.late_frame_rejoin import (
-    MAX_BOUND_VALUES,
+    clear_session_status,
     find_consumer_sofs,
     stale_product_paths,
-    status_columns,
 )
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
+from soxspipe.commonutils.sqlite_dataframe_writer import write_transaction
 from soxspipe.commonutils.stale_files_pending import write_stale_files_pending
 
 
@@ -62,6 +62,10 @@ def record_stale_products_of_changed_sofs(
     **Return:**
 
     - ``consumers`` -- the sorted names of the SOFs built from the changed SOFs, whose status was cleared
+
+    **Raises:**
+
+    - ``SqliteTransactionOpenError`` -- if the connection is inside a transaction when there is something to record
     """
     changed = sorted(set(changedSofs))
     if not changed:
@@ -70,23 +74,8 @@ def record_stale_products_of_changed_sofs(
     consumers = sorted(find_consumer_sofs(connection, sofMapTable, changed, log))
     affected = [*changed, *consumers]
     stalePaths = stale_product_paths(connection, affected, workspaceRoot, validateOwnedPath, log)
-    with closing(connection.cursor()) as cursor:
-        _clear_statuses(cursor, sessionId, consumers)
-        write_stale_files_pending(cursor, sessionId, stalePaths)
-    connection.commit()
+    with write_transaction(connection):
+        clear_session_status(connection, sofMapTable, consumers)
+        with closing(connection.cursor()) as cursor:
+            write_stale_files_pending(cursor, sessionId, stalePaths)
     return consumers
-
-
-def _clear_statuses(cursor: sqlite3.Cursor, sessionId: str, sofs: list[str]) -> None:
-    """*clear `status` and this session's `status_<id>` for the SOFs, leaving the other sessions' columns alone*"""
-    wanted = {"status", f"status_{sessionId}"}
-    columns = [column for column in status_columns(cursor.connection) if column in wanted]
-    assignments = ", ".join(f"{column} = NULL" for column in columns)
-    for start in range(0, len(sofs), MAX_BOUND_VALUES):
-        chunk = sofs[start : start + MAX_BOUND_VALUES]
-        placeholders = ", ".join("?" for _ in chunk)
-        # COLUMN NAMES CANNOT BE BOUND; EACH IS CHECKED BY validate_sql_identifier IN status_columns
-        cursor.execute(
-            f"UPDATE product_frames SET {assignments} WHERE sof IN ({placeholders});",  # noqa: S608
-            tuple(chunk),
-        )
