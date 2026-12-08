@@ -49,9 +49,6 @@ SCIENCE_GROUPS = [
     ("OBJECT,ASYNC", STARE_TECH, "stare_obj"),
     ("OBJECT,ASYNC", NOD_TECH, "nod_obj"),
     ("OBJECT,ASYNC", OFFSET_TECH, "offset_obj"),
-    ("STD,FLUX", GENOFFSET_TECH, "offset_std"),
-    ("STD,TELLURIC", GENOFFSET_TECH, "offset_std"),
-    ("OBJECT", GENOFFSET_TECH, "offset_obj"),
 ]
 CALIBRATION_GROUPS = {
     "UVB": [
@@ -81,8 +78,7 @@ CALIBRATION_GROUPS = {
 # THE RECIPES WHOSE SETS ARE COMPLETE, SO WRITTEN AS SOF FILES, ON EACH ARM. THE CALIBRATION MATCHER NEVER COMPLETES THE
 # SETS THAT NEED A NIR READ SPEED (X-SHOOTER NIR FRAMES HAVE NONE) OR A FLUX-STANDARD RESPONSE (IT LOOKS FOR SOXS'
 # `SLIT5.0` SLIT NAME), SO THIS LISTS WHAT THE GROUPING DELIVERS AND LEAVES THOSE SETS TO THE TICKETS THAT FIX THE
-# MATCHER. FOLLOW-UPS TO BE FILED (NO TICKET IDS YET): THE NIR READ-SPEED GAP OF THE MATCHER, AND ITS STD_FLUX
-# `SLIT5.0` GAP
+# MATCHER: DY-2694 (NIR READ SPEED) AND DY-2695 (`SLIT5.0`)
 WRITTEN_RECIPES = {
     "UVB": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
     "VIS": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
@@ -92,7 +88,6 @@ WRITTEN_RECIPES = {
 LEGACY_GROUPS = [
     ("FLAT,LAMP", "ECHELLE,SLIT", "mflat"),
     ("FLAT,LAMP", "ECHELLE,PINHOLE", "order_centres"),
-    ("DOME,FLAT", "ECHELLE,SLIT", "mflat"),
     ("WAVE,LAMP", "ECHELLE,MULTI-PINHOLE", "spat_solution"),
     ("WAVE,LAMP", "ECHELLE,PINHOLE", "disp_solution"),
     ("LAMP,WAVE", "ECHELLE,PINHOLE", "disp_solution"),
@@ -280,10 +275,20 @@ SOXS_MAP_TECHNIQUES = _techniques_by_recipe_and_type(yaml.safe_load((RESOURCES /
 XSH_MAP_TECHNIQUES = _techniques_by_recipe_and_type(yaml.safe_load((RESOURCES / "xsh_sof_map.yaml").read_text()))
 # WHERE THE X-SHOOTER MAP DIFFERS FROM THE SOXS MAP FOR A (RECIPE, FRAME TYPE) PAIR OF THE SOXS MAP (ITS TECHNIQUES, OR
 # NONE WHEN THE PAIR IS ABSENT). X-SHOOTER FLATS HAVE ONLY THE SLIT TECHNIQUE, SO `LAMP,FLAT` TAKES ANY TECHNIQUE AND
-# NEVER MAKES AN ORDER TABLE: THE ORDER DEFINITION FRAMES ARE `LAMP,ORDERDEF` (AND `LAMP,DORDERDEF`, `LAMP,QORDERDEF`)
+# NEVER MAKES AN ORDER TABLE: THE ORDER DEFINITION FRAMES ARE `LAMP,ORDERDEF` (AND `LAMP,DORDERDEF`, `LAMP,QORDERDEF`).
+# X-SHOOTER OFFSET FRAMES ARE `ECHELLE,SLIT,OFFSET` ONLY (`GENOFFSET` IS SOXS), AND `PREP` IGNORES THE `STD,SKY` FRAMES,
+# SO THE X-SHOOTER MAP HAS NO ROW FOR THEM (DY-2696)
 DOCUMENTED_XSH_DIFFERENCES = {
     ("mflat", "LAMP,FLAT"): frozenset({ANY_TECH}),
     ("order_centres", "LAMP,FLAT"): None,
+    ("offset_obj", "OBJECT"): frozenset({OFFSET_TECH}),
+    ("offset_obj", "OBJECT,ASYNC"): frozenset({OFFSET_TECH}),
+    ("offset_std", "STD"): frozenset({OFFSET_TECH}),
+    ("offset_std", "STD,FLUX"): frozenset({OFFSET_TECH}),
+    ("offset_std", "STD,TELLURIC"): frozenset({OFFSET_TECH}),
+    ("offset_std", "STD,SKY"): None,
+    ("nod_std", "STD,SKY"): None,
+    ("stare_std", "STD,SKY"): None,
 }
 
 
@@ -312,6 +317,49 @@ def test_the_xshooter_map_routes_the_uvb_and_format_check_frame_types_the_soxs_m
     # ASSERT
     assert xshOnlyTypes <= xshTypes
     assert xshOnlyTypes.isdisjoint(soxsTypes)
+
+
+def test_the_xshooter_map_has_no_row_for_a_frame_type_or_technique_no_xshooter_frame_carries() -> None:
+    # ARRANGE
+    unusedTypes = {"DOME,FLAT", "STD,SKY"}
+
+    # ACT
+    xshTypes = {dprType for _, dprType in XSH_MAP_TECHNIQUES}
+    xshTechniques = set().union(*XSH_MAP_TECHNIQUES.values())
+
+    # ASSERT
+    assert unusedTypes.isdisjoint(xshTypes)
+    assert GENOFFSET_TECH not in xshTechniques
+
+
+@pytest.mark.parametrize("rawInstrument", RAW_INSTRUMENTS)
+def test_frames_with_the_soxs_genoffset_technique_form_no_set(prepared_nights, rawInstrument) -> None:
+    # ARRANGE
+    workspace = prepared_nights[rawInstrument]
+    genoffsetFrames = _read(
+        workspace, "SELECT COUNT(*) AS n FROM raw_frames WHERE \"eso dpr tech\" = 'ECHELLE,SLIT,GENOFFSET'"
+    )
+
+    # ACT
+    groups = _grouped_sets(workspace)
+
+    # ASSERT
+    assert genoffsetFrames["n"].iloc[0] > 0
+    assert GENOFFSET_TECH not in set(groups["dprTech"])
+
+
+def test_dome_flat_frames_form_no_set(prepared_legacy_night) -> None:
+    # ARRANGE
+    domeFrames = _read(
+        prepared_legacy_night, "SELECT COUNT(*) AS n FROM raw_frames WHERE \"eso dpr type\" = 'DOME,FLAT'"
+    )
+
+    # ACT
+    groups = _grouped_sets(prepared_legacy_night)
+
+    # ASSERT
+    assert domeFrames["n"].iloc[0] > 0
+    assert "DOME,FLAT" not in set(groups["dprType"])
 
 
 @pytest.mark.parametrize(("dprType", "dprTech", "recipe"), LEGACY_GROUPS)
