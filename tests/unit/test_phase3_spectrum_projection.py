@@ -100,7 +100,7 @@ def test_a_spectrum_with_no_background_has_no_bgflux_column() -> None:
     assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL", "FLUX_COUNTS", "ERR_COUNTS"]
 
 
-def test_a_spectrum_with_boxcar_flux_has_flux_boxcar_after_bgflux_and_no_boxcar_counts() -> None:
+def test_a_spectrum_with_boxcar_flux_has_flux_boxcar_last_and_no_boxcar_counts() -> None:
     # ARRANGE
     spectrum = _calibrated_spectrum(hasBoxcar=True)
 
@@ -114,9 +114,9 @@ def test_a_spectrum_with_boxcar_flux_has_flux_boxcar_after_bgflux_and_no_boxcar_
         "ERR",
         "QUAL",
         "BGFLUX",
-        "FLUX_BOXCAR",
         "FLUX_COUNTS",
         "ERR_COUNTS",
+        "FLUX_BOXCAR",
     ]
     np.testing.assert_allclose(_row(projection, "FLUX_BOXCAR"), BOXCAR_FLUX, rtol=1e-6)
 
@@ -130,7 +130,7 @@ def test_flux_boxcar_has_the_flux_unit_and_a_ucd_without_the_main_tag() -> None:
 
     # ASSERT: TUCD IS phot.flux.density;em.wl, NOT meta.main, WHICH STAYS ON FLUX. THE UTYPE IS EMPTY, AS FOR EXPOSURE
     assert _column_cards(projection)["FLUX_BOXCAR"] == ("E", FLUX_UNIT, "phot.flux.density;em.wl", "")
-    assert projection.table.meta["TCOMM6"] == "robust boxcar extraction"
+    assert projection.table.meta["TCOMM8"] == "robust boxcar extraction"
 
 
 def test_a_nan_boxcar_flux_alone_is_zeroed_without_flagging_the_flux() -> None:

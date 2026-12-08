@@ -526,3 +526,31 @@ def test_a_boxcar_flux_that_is_not_zero_in_a_no_data_bin_is_a_failure(tmp_path: 
 
     # ASSERT
     assert any("FLUX_BOXCAR" in message and "QUAL" in message for message in failures)
+
+
+def test_a_boxcar_flux_with_another_comment_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE: THE SIX COLUMNS OF THE LAYOUT COME FIRST, SO FLUX_BOXCAR IS COLUMN 7
+    # ACT
+    failures = failure_messages(
+        tmp_path,
+        log,
+        columns={"FLUX_BOXCAR": _single(9.0e-17)},
+        columnCards={"FLUX_BOXCAR": BOXCAR_CARDS},
+        extension={"TCOMM7": "boxcar flux"},
+    )
+
+    # ASSERT
+    assert any("TCOMM7" in message and "robust boxcar extraction" in message for message in failures)
+
+
+def test_a_boxcar_flux_with_a_utype_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    cards = (FLUX_UNIT, "phot.flux.density;em.wl", "spec:Data.FluxAxis.Value")
+
+    # ACT
+    failures = failure_messages(
+        tmp_path, log, columns={"FLUX_BOXCAR": _single(9.0e-17)}, columnCards={"FLUX_BOXCAR": cards}
+    )
+
+    # ASSERT
+    assert any("TUTYP7" in message and "FLUX_BOXCAR" in message and "empty" in message for message in failures)

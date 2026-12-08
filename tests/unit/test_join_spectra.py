@@ -311,7 +311,7 @@ def test_the_joined_table_holds_the_phase_3_columns_in_order(joinSettings) -> No
     ]
 
 
-def test_the_boxcar_flux_sits_after_the_background_in_the_joined_table(joinSettings) -> None:
+def test_the_boxcar_flux_is_the_last_column_of_the_joined_table(joinSettings) -> None:
     # ARRANGE
     vis, nir = _vis_arm(hasBackground=True, hasBoxcar=True), _nir_arm(hasBackground=True, hasBoxcar=True)
 
@@ -325,10 +325,10 @@ def test_the_boxcar_flux_sits_after_the_background_in_the_joined_table(joinSetti
         "ERR",
         "QUAL",
         "BGFLUX",
-        "FLUX_BOXCAR",
         "FLUX_COUNTS",
         "ERR_COUNTS",
         "EXPOSURE",
+        "FLUX_BOXCAR",
     ]
 
 

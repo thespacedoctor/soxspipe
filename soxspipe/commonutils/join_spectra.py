@@ -45,6 +45,9 @@ if TYPE_CHECKING:
 # THE COLUMNS EACH ARM NEEDS TO BE JOINED
 REQUIRED_COLUMNS = (WAVE_COLUMN, FLUX_COLUMN, ERR_COLUMN, QUAL_COLUMN, FLUX_COUNTS_COLUMN, ERR_COUNTS_COLUMN)
 
+# THE COLUMNS THAT ARE JOINED, AND THE NIR SCALE APPLIED TO THEM, ONLY WHEN BOTH ARMS HAVE THEM
+OPTIONAL_COLUMNS = (BACKGROUND_COLUMN, FLUX_BOXCAR_COLUMN)
+
 # THE NAMES OF THE ARMS AND THE KINDS OF PRODUCT A JOIN PLAN CAN GIVE
 VIS_ARM = "VIS"
 NIR_ARM = "NIR"
@@ -261,9 +264,9 @@ class joined_spectrum:
 
     **Key Arguments:**
 
-    - ``table`` -- a data frame of plain float columns, ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` and
-      ``FLUX_BOXCAR`` (when both arms have each), ``FLUX_COUNTS``, ``ERR_COUNTS`` and ``EXPOSURE``. The UV-VIS bins come
-      first
+    - ``table`` -- a data frame of plain float columns, ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (when both
+      arms have it), ``FLUX_COUNTS``, ``ERR_COUNTS``, ``EXPOSURE`` and, last, ``FLUX_BOXCAR`` (when both arms have it).
+      The UV-VIS bins come first
     - ``scale`` -- the ``nir_scale`` that the NIR ``FLUX``, ``ERR``, ``BGFLUX`` and ``FLUX_BOXCAR`` were multiplied by.
       Record ``scale.value`` and ``scale.error`` as ``QC NIR SCALE`` and ``QC NIR SCALE ERR``
     - ``cutWavelengthNm`` -- the wavelength of the cut after it was snapped to a NIR bin edge (nm)
@@ -358,21 +361,26 @@ def _joined_columns(
     """
     import numpy as np
 
-    hasBackground = BACKGROUND_COLUMN in vis.spectrum.columns and BACKGROUND_COLUMN in nir.spectrum.columns
-    hasBoxcar = FLUX_BOXCAR_COLUMN in vis.spectrum.columns and FLUX_BOXCAR_COLUMN in nir.spectrum.columns
-    scaled = {FLUX_COLUMN, ERR_COLUMN, BACKGROUND_COLUMN, FLUX_BOXCAR_COLUMN}
+    shared = {name for name in OPTIONAL_COLUMNS if name in vis.spectrum.columns and name in nir.spectrum.columns}
+    scaled = {FLUX_COLUMN, ERR_COLUMN, *OPTIONAL_COLUMNS}
     names = [WAVE_COLUMN, FLUX_COLUMN, ERR_COLUMN, QUAL_COLUMN]
-    names += [BACKGROUND_COLUMN] if hasBackground else []
-    names += [FLUX_BOXCAR_COLUMN] if hasBoxcar else []
+    names += [BACKGROUND_COLUMN] if BACKGROUND_COLUMN in shared else []
     names += [FLUX_COUNTS_COLUMN, ERR_COUNTS_COLUMN]
     columns = {}
-    for name in names:
+
+    def add(name: str) -> None:
         visValues = np.asarray(vis.spectrum[name], dtype=np.int32 if name == QUAL_COLUMN else float)[isVisKept]
         nirValues = np.asarray(nir.spectrum[name], dtype=visValues.dtype)[isNirKept]
         columns[name] = np.concatenate([visValues, nirValues * factor if name in scaled else nirValues])
+
+    for name in names:
+        add(name)
     columns[EXPOSURE_COLUMN] = np.concatenate(
         [np.full(isVisKept.sum(), vis.exposureS), np.full(isNirKept.sum(), nir.exposureS)]
     )
+    # THE ROBUST BOXCAR FLUX COMES AFTER EVERY OLDER COLUMN, SO THEY KEEP THEIR PLACES (DY-1339)
+    if FLUX_BOXCAR_COLUMN in shared:
+        add(FLUX_BOXCAR_COLUMN)
     return columns
 
 

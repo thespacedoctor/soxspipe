@@ -3259,7 +3259,7 @@ class horne_extraction(base_util):
 
         - ``merged_orders`` -- the merged spectrum, with the quantity columns ``WAVE``, ``FLUX_COUNTS``,
           ``ERR_COUNTS`` (the square root of the variance, in electrons), ``SKY_COUNTS`` (if carried), ``SNR`` and, for
-          the not-flattened spectrum, ``FLUX_DENSITY_COUNTS``
+          the not-flattened spectrum, ``FLUX_DENSITY_COUNTS``, and last the robust boxcar ``FLUX_BOXCAR_COUNTS``
         - ``orderJoins`` -- the wavelength (nm) of each join after it was snapped to a bin edge, keyed
           ``"<red order>-<blue order>"``
         """
@@ -3302,8 +3302,6 @@ class horne_extraction(base_util):
         mergedOrders["FLUX_COUNTS"] = merged.values[FLUX_KEY].astype(np.float32) * u.electron
         # THE ERROR, NOT THE VARIANCE, SO THE COLUMN IS IN ELECTRONS (DY-2350)
         mergedOrders[ERR_COUNTS_COLUMN] = np.sqrt(merged.variance.astype(np.float32)) * u.electron
-        # THE ROBUST BOXCAR SUM IS RESAMPLED WITH THE SAME WEIGHTS AS THE FLUX, AND HAS NO ERROR COLUMN (DY-1339)
-        mergedOrders[FLUX_BOXCAR_COUNTS_COLUMN] = merged.values[BOXCAR_KEY].astype(np.float32) * u.electron
         if self.carrySkyCounts:
             # THE SKY IS RESAMPLED WITH THE SAME KEPT ROWS AND WEIGHTS AS THE FLUX. A RUN WITH NO SKY MODEL STAYS NAN
             sky = merged.values[SKY_KEY].astype(np.float32)
@@ -3316,6 +3314,9 @@ class horne_extraction(base_util):
         mergedOrders[QUAL_COLUMN] = np.where(merged.hasData, merged.flags, QUAL_NO_DATA).astype(np.int32)
         if self.notFlattened:
             mergedOrders["FLUX_DENSITY_COUNTS"] = merged.values[DENSITY_KEY].astype(np.float32) * u.electron / u.nm
+        # THE ROBUST BOXCAR SUM IS RESAMPLED WITH THE SAME WEIGHTS AS THE FLUX. IT HAS NO ERROR COLUMN, AND IT COMES
+        # AFTER EVERY OLDER COLUMN SO THEY KEEP THEIR PLACES (DY-1339)
+        mergedOrders[FLUX_BOXCAR_COUNTS_COLUMN] = merged.values[BOXCAR_KEY].astype(np.float32) * u.electron
 
         snappedJoins = {order_join_key(r, b): j for (r, b), j in zip(orderPairs, merged.joinWavelengths, strict=True)}
         return mergedOrders, snappedJoins

@@ -146,17 +146,8 @@ def _column_descriptors(isCalibrated: bool) -> dict[str, tuple[str, str, str, st
     }
 
 
-def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any]:
-    """*the arrays of the table from a merged spectrum, before they are cleaned, in the order of the table*
-
-    A spectrum in counts has its counts copied into ``FLUX`` and ``ERR``, and no count columns of its own. A stare
-    spectrum in counts has ``BGFLUX`` in counts too, from ``SKY_COUNTS`` and the aperture width of ``qc``, so the
-    columns share a unit. A calibrated spectrum has the ``BGFLUX`` column that the flux calibration wrote, or none.
-    """
-    import numpy as np
-
-    from soxspipe.commonutils.background_flux import background_counts
-
+def _require_source_columns(spectrum: Any, isCalibrated: bool) -> None:
+    """*raise ``Phase3SpectrumError`` when the spectrum lacks the SOXS error column or a column it needs*"""
     try:
         require_error_column(spectrum.columns, isSoxs=True)
     except ValueError as error:
@@ -165,6 +156,38 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
     missing = [name for name in needed if name not in spectrum.columns]
     if missing:
         raise Phase3SpectrumError(f"The spectrum lacks the column(s) {', '.join(missing)}, so it cannot be written.")
+
+
+def _background_array(spectrum: Any, isCalibrated: bool, qc: Any) -> Any:
+    """*the ``BGFLUX`` array of the spectrum, or None when it has none*
+
+    A calibrated spectrum has the ``BGFLUX`` column that the flux calibration wrote, or none. A stare spectrum in counts
+    gets it from ``SKY_COUNTS`` and the aperture width of ``qc``.
+    """
+    import numpy as np
+
+    from soxspipe.commonutils.background_flux import background_counts
+
+    if BACKGROUND_COLUMN in spectrum.columns:
+        return np.asarray(spectrum[BACKGROUND_COLUMN], dtype=np.float64)
+    if isCalibrated:
+        return None
+    try:
+        return background_counts(spectrum, qc)
+    except ValueError as error:
+        raise Phase3SpectrumError(str(error)) from error
+
+
+def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any]:
+    """*the arrays of the table from a merged spectrum, before they are cleaned, in the order of the table*
+
+    A spectrum in counts has its counts copied into ``FLUX`` and ``ERR``, and no count columns of its own. A stare
+    spectrum in counts has ``BGFLUX`` in counts too, so the columns share a unit (see ``_background_array``). The robust
+    boxcar ``FLUX_BOXCAR`` comes after every older column, ``EXPOSURE`` included, so they keep their places (DY-1339).
+    """
+    import numpy as np
+
+    _require_source_columns(spectrum, isCalibrated)
 
     def values(name: str) -> Any:
         return np.asarray(spectrum[name], dtype=np.float64)
@@ -179,23 +202,17 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
             else np.zeros(len(spectrum), dtype=np.int64)
         ),
     }
-    if BACKGROUND_COLUMN in spectrum.columns:
-        columns[BACKGROUND_COLUMN] = values(BACKGROUND_COLUMN)
-    elif not isCalibrated:
-        try:
-            background = background_counts(spectrum, qc)
-        except ValueError as error:
-            raise Phase3SpectrumError(str(error)) from error
-        if background is not None:
-            columns[BACKGROUND_COLUMN] = background
-    boxcarName = FLUX_BOXCAR_COLUMN if isCalibrated else FLUX_BOXCAR_COUNTS_COLUMN
-    if boxcarName in spectrum.columns:
-        columns[FLUX_BOXCAR_COLUMN] = values(boxcarName)
+    background = _background_array(spectrum, isCalibrated, qc)
+    if background is not None:
+        columns[BACKGROUND_COLUMN] = background
     if isCalibrated:
         columns[FLUX_COUNTS_COLUMN] = values(FLUX_COUNTS_COLUMN)
         columns[ERR_COUNTS_COLUMN] = values(ERR_COUNTS_COLUMN)
     if EXPOSURE_COLUMN in spectrum.columns:
         columns[EXPOSURE_COLUMN] = values(EXPOSURE_COLUMN)
+    boxcarName = FLUX_BOXCAR_COLUMN if isCalibrated else FLUX_BOXCAR_COUNTS_COLUMN
+    if boxcarName in spectrum.columns:
+        columns[FLUX_BOXCAR_COLUMN] = values(boxcarName)
     return columns
 
 
@@ -321,9 +338,9 @@ def _range_cards(table: Table) -> list[tuple[str, Any, str]]:
 def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None) -> phase3_spectrum:
     """*project a merged spectrum onto the one-row ``SPECTRUM v2.0`` table that ESO expects*
 
-    The columns are ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (a stare spectrum only), ``FLUX_BOXCAR`` (when the
-    spectrum has the robust boxcar extraction, DY-1339), ``FLUX_COUNTS``, ``ERR_COUNTS`` and ``EXPOSURE`` (a joined
-    spectrum only), each with its unit, UCD and UType (DY-2293). The arrays
+    The columns are ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (a stare spectrum only), ``FLUX_COUNTS``,
+    ``ERR_COUNTS``, ``EXPOSURE`` (a joined spectrum only) and, last, ``FLUX_BOXCAR`` (when the spectrum has the robust
+    boxcar extraction, DY-1339), each with its unit, UCD and UType (DY-2293). The arrays
     are trimmed to the range the response covers, the leading and trailing bins that have no usable value, and hold
     no NaN or infinity: a bin with a non-finite value gets 0 and ``QUAL_NO_DATA``. A spectrum in counts has the counts
     copied into ``FLUX`` and ``ERR`` (and ``FLUX_BOXCAR_COUNTS`` into ``FLUX_BOXCAR``) and no count columns. ``WAVE``

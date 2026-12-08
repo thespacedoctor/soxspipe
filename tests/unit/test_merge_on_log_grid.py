@@ -303,7 +303,7 @@ def test_no_sky_column_is_made_when_the_extractor_carries_no_sky_counts(log: obj
     merged, _ = extractor.merge_extracted_orders(_order(10, 1000.0, 400, 50.0))
 
     # ASSERT
-    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "FLUX_BOXCAR_COUNTS", "SNR", "QUAL"]
+    assert list(merged.columns) == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SNR", "QUAL", "FLUX_BOXCAR_COUNTS"]
 
 
 @pytest.mark.parametrize(("notFlattened", "hasDensity"), [("", False), ("_NOTFLAT", True)])
@@ -365,7 +365,7 @@ def test_the_boxcar_counts_are_merged_beside_the_optimal_counts(log: object) -> 
     np.testing.assert_allclose(_column(merged, "FLUX_COUNTS"), 50.0, rtol=1e-6)
     np.testing.assert_allclose(_column(merged, "FLUX_BOXCAR_COUNTS"), 80.0, rtol=1e-6)
     assert merged["FLUX_BOXCAR_COUNTS"].values.unit == u.electron
-    assert list(merged.columns)[:4] == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "FLUX_BOXCAR_COUNTS"]
+    assert list(merged.columns)[-1] == "FLUX_BOXCAR_COUNTS"
 
 
 def test_the_integrated_boxcar_flux_of_a_ramp_is_kept_through_the_merge(log: object) -> None:
@@ -387,6 +387,27 @@ def test_the_integrated_boxcar_flux_of_a_ramp_is_kept_through_the_merge(log: obj
     pixelUpper = orders["wavelengthMean"].values + 0.025
     overlap = np.clip(np.minimum(pixelUpper, upper) - np.maximum(pixelLower, lower), 0, None)
     assert integrated == pytest.approx((orders["extractedFluxBoxcarRobust"].values * overlap).sum(), rel=1e-4)
+
+
+def test_a_nan_boxcar_pixel_makes_the_same_bins_nan_as_a_nan_optimal_pixel_does(log: object) -> None:
+    # ARRANGE: ONE PIXEL IS NAN IN THE OPTIMAL FLUX IN ONE TABLE AND IN THE BOXCAR IN THE OTHER (DY-1339). THE
+    # EXTRACTION DROPS SUCH A ROW BEFORE THE MERGE, SO THIS PINS WHAT THE MERGE ITSELF DOES WITH ONE
+    extractor = _extractor(log, "NIR")
+    optimalNan = _order(10, 1000.0, 400, 50.0)
+    optimalNan.loc[200, "extractedFluxOptimal"] = np.nan
+    boxcarNan = _order(10, 1000.0, 400, 50.0)
+    boxcarNan.loc[200, "extractedFluxBoxcarRobust"] = np.nan
+
+    # ACT
+    optimalMerged, _ = extractor.merge_extracted_orders(optimalNan)
+    boxcarMerged, _ = extractor.merge_extracted_orders(boxcarNan)
+
+    # ASSERT: THE NAN REACHES THE SAME BINS, AND ONLY THE COLUMN THAT HELD IT
+    optimalBins = np.isnan(_column(optimalMerged, "FLUX_COUNTS"))
+    assert optimalBins.any()
+    np.testing.assert_array_equal(np.isnan(_column(boxcarMerged, "FLUX_BOXCAR_COUNTS")), optimalBins)
+    assert not np.isnan(_column(boxcarMerged, "FLUX_COUNTS")).any()
+    assert not np.isnan(_column(optimalMerged, "FLUX_BOXCAR_COUNTS")).any()
 
 
 def test_the_boxcar_counts_of_a_gap_bin_are_zero(log: object) -> None:
@@ -574,9 +595,9 @@ def test_the_no_data_bins_stay_reachable_after_the_merge_and_are_flagged_in_the_
         "WAVE",
         "FLUX_COUNTS",
         "ERR_COUNTS",
-        "FLUX_BOXCAR_COUNTS",
         "SKY_COUNTS",
         "SNR",
         "QUAL",
+        "FLUX_BOXCAR_COUNTS",
     ]
     np.testing.assert_array_equal(np.asarray(merged["QUAL"]) == 1, extractor.noDataBins)

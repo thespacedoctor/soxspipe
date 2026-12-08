@@ -45,8 +45,8 @@ def calibrated_arm_spectrum(
 
     The grid points are the bins of the fixed log grid from the bin that holds ``firstNm`` to the one that holds
     ``lastNm``. The columns are plain arrays in the order ``_flux_calibrated_columns`` writes them: ``WAVE``,
-    ``FLUX``, ``ERR``, ``BGFLUX`` (only with ``hasBackground``), ``FLUX_BOXCAR`` (only with ``hasBoxcar``),
-    ``FLUX_COUNTS``, ``ERR_COUNTS``, ``FLUX_BOXCAR_COUNTS`` (only with ``hasBoxcar``), ``SNR``, ``QUAL``. The boxcar
+    ``FLUX``, ``ERR``, ``BGFLUX`` (only with ``hasBackground``), ``FLUX_COUNTS``, ``ERR_COUNTS``, ``SNR``, ``QUAL``,
+    then ``FLUX_BOXCAR`` and ``FLUX_BOXCAR_COUNTS`` (only with ``hasBoxcar``). The boxcar
     columns are ``BOXCAR_FRACTION`` of the flux and of the counts.
     ``flux`` is a constant or a function of the wavelength; ``ERR`` is ``errorFraction`` of the flux; the counts are
     the flux divided by 2 (a response of 2), so a scale on ``FLUX`` shows as a change of the ratio to the counts.
@@ -58,12 +58,11 @@ def calibrated_arm_spectrum(
     columns = {"WAVE": wave, "FLUX": fluxValues, "ERR": errValues}
     if hasBackground:
         columns["BGFLUX"] = np.full(wave.shape, 3.0)
-    if hasBoxcar:
-        columns["FLUX_BOXCAR"] = fluxValues * BOXCAR_FRACTION
     columns["FLUX_COUNTS"] = fluxValues / 2.0
     columns["ERR_COUNTS"] = errValues / 2.0
-    if hasBoxcar:
-        columns["FLUX_BOXCAR_COUNTS"] = fluxValues / 2.0 * BOXCAR_FRACTION
     columns["SNR"] = np.full(wave.shape, 1.0 / errorFraction)
     columns["QUAL"] = np.zeros(wave.shape, dtype=np.int32)
+    if hasBoxcar:
+        columns["FLUX_BOXCAR"] = fluxValues * BOXCAR_FRACTION
+        columns["FLUX_BOXCAR_COUNTS"] = fluxValues / 2.0 * BOXCAR_FRACTION
     return pd.DataFrame(columns)

@@ -16,6 +16,7 @@ from soxspipe.commonutils.phase3_spectrum import phase3_spectrum
 from .settings import pipeline_settings
 
 PRODUCT_NAME = "SOXS_20260102T030405_STARE_ph3.fits"
+BOXCAR_COMMENT = "robust boxcar extraction"
 SPECTRUM_LENGTH = 6
 WAVE_START_NM = 600.0
 WAVE_STEP_NM = 0.5
@@ -138,7 +139,7 @@ def _spectrum_table(
     for index, (name, unit, ucd, utype) in enumerate(kept, start=1):
         unit, ucd, utype = (columnCards or {}).get(name, (unit, ucd, utype))
         table[name] = Column(arrays[name] if arrays[name].ndim == 2 else [arrays[name]], unit=unit)
-        tableCards[f"TCOMM{index}"] = f"{name} column"
+        tableCards[f"TCOMM{index}"] = BOXCAR_COMMENT if name == "FLUX_BOXCAR" else f"{name} column"
         tableCards[f"TUCD{index}"] = ucd
         tableCards[f"TUTYP{index}"] = utype
         if name == "WAVE":

@@ -84,14 +84,14 @@ The product has one table row. Each column holds one array. The columns are in t
 | `ERR` | `erg.cm**(-2).s**(-1).angstrom**(-1)` | `stat.error;phot.flux.density;em.wl;src.net;meta.main` | 1-sigma statistical error of `FLUX` |
 | `QUAL` | - | `meta.code.qual` | Quality bits, 0 is good |
 | `BGFLUX` | `erg.cm**(-2).s**(-1).angstrom**(-1)` | `phot.flux.density;em.wl;src.net` | Sky summed over the extraction aperture. Stare spectra only |
-| `FLUX_BOXCAR` | `erg.cm**(-2).s**(-1).angstrom**(-1)` | `phot.flux.density;em.wl` | Robust boxcar extraction |
 | `FLUX_COUNTS` | `count` | `phot.count;src.net` | Extracted counts |
 | `ERR_COUNTS` | `count` | `stat.error;phot.count;src.net` | 1-sigma error of `FLUX_COUNTS` |
 | `EXPOSURE` | `s` | `time.duration;obs.exposure` | Exposure time behind each bin. Joined spectra only |
+| `FLUX_BOXCAR` | `erg.cm**(-2).s**(-1).angstrom**(-1)` | `phot.flux.density;em.wl` | Robust boxcar extraction |
 
-`FLUX_BOXCAR` is the sum of the unmasked rectified pixels across the slit, with no object profile. It goes through the same response, extinction, scaling and join as `FLUX`, so it is in the same units. Its `TUCD` has no `meta.main`, because only `FLUX` and `ERR` are the main flux and error. It has no error column and no counts column in the product. The comment of the column (`TCOMM`) is `robust boxcar extraction`.
+`FLUX_BOXCAR` is the robust boxcar extraction (see [The robust boxcar columns](../utils/horne_extraction.md#the-robust-boxcar-columns)). It is in the same units as `FLUX`. Its `TUCD` has no `meta.main`, because only `FLUX` and `ERR` are the main flux and error. It has no error column and no counts column in the product. The comment of the column (`TCOMM`) is `robust boxcar extraction`.
 
-The flux of an `UNCALIBRATED` product is in counts. In that product, `FLUX_BOXCAR` is in counts too, and its `TUCD` is `phot.count`. The Phase 3 checker checks the unit, the `TUCD` and the format of `FLUX_BOXCAR`. It fails the product when `FLUX_BOXCAR` is not 0 in a bin with the no-data bit.
+The flux of an `UNCALIBRATED` product is in counts. In that product, `FLUX_BOXCAR` is in counts too, and its `TUCD` is `phot.count`. The Phase 3 checker checks the unit, the `TUCD`, the empty `TUTYP`, the `TCOMM` and the format of `FLUX_BOXCAR`. It fails the product when `FLUX_BOXCAR` is not 0 in a bin with the no-data bit.
 
 ### When the join fails
 
