@@ -229,9 +229,10 @@ def _validate_stale_path(
 ) -> Path:
     """*validate ``path`` against each allowed root in turn and return it resolved by the first that accepts it*
 
-    A root accepts a path only when the path is written below the resolved root, with no `..` and no link between
-    them, and its resolved target is below the same root. A path recorded below one root that leads into the other,
-    or out of both, is refused. Recorded paths are resolved when they are written, so a path that is not is not ours.
+    A root accepts a path only when the path is written below the resolved root (not as the root itself), with no `..`
+    and no link between them, and its resolved target is below the same root. A path recorded below one root that
+    leads into the other, or out of both, is refused. Recorded paths are resolved when they are written, so a path
+    that is not is not ours.
 
     **Raises:**
 
@@ -241,9 +242,16 @@ def _validate_stale_path(
     for root in allowedRoots:
         try:
             resolvedRoot = root.resolve()
-            if ".." in path.parts or path.parts[: len(resolvedRoot.parts)] != resolvedRoot.parts:
+            if (
+                ".." in path.parts
+                or len(path.parts) <= len(resolvedRoot.parts)
+                or path.parts[: len(resolvedRoot.parts)] != resolvedRoot.parts
+            ):
                 raise ValueError(f"it is not written below `{resolvedRoot}`")
-            return validateOwnedPath(path, root, "stale product path")
+            validated = validateOwnedPath(path, root, "stale product path")
+            if validated == resolvedRoot:
+                raise ValueError(f"it leads to `{resolvedRoot}` itself")
+            return validated
         except (OSError, ValueError) as rootError:
             error = rootError
     raise error

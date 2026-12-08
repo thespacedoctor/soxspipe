@@ -246,6 +246,46 @@ def test_a_recorded_path_outside_the_reduced_and_sof_directories_is_refused_and_
 
 
 @pytest.mark.parametrize("root", ["reduced", "sof"])
+def test_a_recorded_path_through_a_link_that_leaves_its_directory_is_refused_and_kept(
+    connection, linked, tmp_path, log, root
+) -> None:
+    # ARRANGE: THE LINK IS A DIRECTORY INSIDE THE ROOT, NOT THE FILE ITSELF, SO ONLY THE VALIDATION CAN REFUSE THE ROW
+    directory = dict(zip(("reduced", "sof"), linked, strict=True))[root]
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    target = _stale(elsewhere, "file.sof")
+    (directory / "dirlink").symlink_to(elsewhere)
+    write_stale_files_pending(connection.cursor(), SESSION, [directory / "dirlink" / "file.sof"])
+
+    # ACT
+    warnings = _drain(connection, tmp_path, log)
+
+    # ASSERT
+    assert target.exists()
+    assert _recorded(connection) == []
+    assert any("file.sof" in message and "not a safe path" in message for message in warnings)
+
+
+@pytest.mark.parametrize("root", ["reduced", "sof"])
+def test_a_recorded_path_that_is_the_directory_itself_is_refused_and_kept(
+    connection, linked, tmp_path, log, root
+) -> None:
+    # ARRANGE: THE ROW NAMES THE DIRECTORY, WHICH HOLDS A FILE THAT MUST SURVIVE
+    directory = dict(zip(("reduced", "sof"), linked, strict=True))[root]
+    kept = _stale(directory, "kept.fits")
+    write_stale_files_pending(connection.cursor(), SESSION, [directory])
+
+    # ACT
+    warnings = _drain(connection, tmp_path, log)
+
+    # ASSERT
+    assert directory.is_dir()
+    assert kept.exists()
+    assert _recorded(connection) == []
+    assert any(directory.name in message and "not a safe path" in message for message in warnings)
+
+
+@pytest.mark.parametrize("root", ["reduced", "sof"])
 def test_a_recorded_path_that_climbs_out_of_its_directory_is_refused_and_kept(
     connection, linked, tmp_path, log, root
 ) -> None:
