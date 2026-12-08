@@ -612,9 +612,29 @@ def test_prepare_report_describes_the_completed_isolated_workspace(tmp_path, log
     organiser.prepare(report=True)
 
     output = capsys.readouterr().out
-    assert "WORKSPACE FOR HAS BEEN PREPARED" in output
+    assert f"THE `{rootPath.name}` WORKSPACE HAS BEEN PREPARED FOR DATA-REDUCTION" in output
+    assert "WORKSPACE FOR HAS BEEN PREPARED" not in output
     assert "`misc/`: a lost-and-found archive" in output
     assert "`sessions/`: directory of data-reduction sessions" in output
+
+
+def test_prepare_on_the_current_folder_names_the_workspace_folder_in_both_headers(
+    tmp_path, log, monkeypatch, capsys
+) -> None:
+    """`prep .` names the folder it prepares in the opening header and in the report, never the dot."""
+    organiser = workspace_organiser(tmp_path, log=log)
+    rootPath = Path(organiser.rootDir)
+    harvestable_raw_fits(rootPath / "bias.fits")
+    monkeypatch.chdir(rootPath)
+    currentFolderOrganiser = data_organiser(log=log, rootDir=".", dbConnect=False)
+
+    currentFolderOrganiser.prepare(report=True)
+
+    output = capsys.readouterr().out
+    assert f"PREPARING THE `{rootPath.name}` WORKSPACE FOR DATA-REDUCTION\n\n" in output
+    assert f"THE `{rootPath.name}` WORKSPACE HAS BEEN PREPARED FOR DATA-REDUCTION\n\n" in output
+    assert "THE `.` WORKSPACE" not in output
+    assert "   - `raw/`: nested folders, ordered by date, containing raw-frames." in output
 
 
 def test_organiser_leaves_compressed_frames_compressed_without_an_uncompress_command(

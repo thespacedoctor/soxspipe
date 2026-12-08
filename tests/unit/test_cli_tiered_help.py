@@ -103,6 +103,24 @@ def test_the_first_glance_help_shows_the_forms_of_the_common_commands_only() -> 
     assert "soxspipe mbias" not in helpText
 
 
+def test_the_first_glance_help_example_runs_the_reductions_in_parallel() -> None:
+    # ACT
+    helpText = " ".join(_help(["--help"]).split())
+
+    # ASSERT
+    assert "soxspipe reduce all . -m" in helpText
+
+
+def test_the_multiprocess_flag_help_says_it_runs_reductions_in_parallel_and_not_that_it_is_experimental() -> None:
+    # ACT
+    helpText = " ".join(_help(["reduce", "all", "--help"]).split())
+
+    # ASSERT
+    assert "experimental" not in helpText.lower()
+    assert "use with caution" not in helpText
+    assert "run the reductions of each recipe in parallel" in helpText
+
+
 def test_help_all_lists_every_command_once_in_its_group() -> None:
     # ACT
     helpText = _help(["--help-all"])

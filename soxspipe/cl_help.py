@@ -83,7 +83,7 @@ SOF_EXAMPLE = "20260128T075112_NIR_3_STARE-OBJ_SLIT1_0_600_0S_SOXS_PAQS135626+04
 
 # ONE TO THREE EXAMPLES FOR EVERY COMMAND, KEYED BY ITS COMMAND PATH. A TEST RUNS EACH ONE THROUGH THE PARSER
 EXAMPLES = {
-    "": ("soxspipe prep .", "soxspipe reduce all .", "soxspipe list sof ."),
+    "": ("soxspipe prep .", "soxspipe reduce all . -m", "soxspipe list sof ."),
     "prep": ("soxspipe prep .", "soxspipe prep /data/soxs/night1", "soxspipe prep . --refresh"),
     "reduce": ("soxspipe reduce all .", f"soxspipe reduce sof {SOF_EXAMPLE} ."),
     "reduce all": ("soxspipe reduce all .", "soxspipe reduce all . -q", "soxspipe reduce all . -m -c 4"),

@@ -386,8 +386,7 @@ reduce.add_command(
             _flag(
                 "-m",
                 "--multiprocess",
-                "run reductions of recipe in parallel (experimental, use with caution and check your results "
-                "carefully if using this flag)",
+                "run the reductions of each recipe in parallel (set the number of workers with -c)",
             ),
             _flag("-b", "--batch", "reduce data in batches of <batchSize> recipes"),
             click.option(

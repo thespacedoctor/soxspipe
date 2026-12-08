@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+from soxspipe.commonutils.cli_colour import NAME_STYLE, log_print_styled, progress_bar_colour
 from soxspipe.commonutils.instrument_identifier import settings_with_identifier
 from soxspipe.commonutils.interrupted_run import (
     clear_interrupted_marker,
@@ -1226,7 +1227,10 @@ def _run_in_spawn_pool(function, inputDicts, poolSize, log, **kwargs):
     results = [None] * len(inputDicts)
     pending = list(range(len(inputDicts)))
     deadline = time.monotonic() + POOL_TIMEOUT_SECONDS
-    with tempfile.TemporaryDirectory() as markerDirectory, tqdm(total=len(inputDicts)) as progressBar:
+    with (
+        tempfile.TemporaryDirectory() as markerDirectory,
+        tqdm(total=len(inputDicts), colour=progress_bar_colour()) as progressBar,
+    ):
         task = _pool_task(function, inputDicts, log, kwargs, markerDirectory)
         while pending:
             if deadline - time.monotonic() <= 0:
@@ -1745,16 +1749,24 @@ def _run_recipe_bulk(  # noqa: PLR0915
 
     wrapperTurnOffMP = True
 
-    runningMessage = f"Running {len(inputDicts)} reductions for the {recipe.upper()} recipe in multiprocessing mode"
     if poolSize is not None:
         effectivePoolSize = poolSize
-        log.print(f"{runningMessage} with a pool size of {effectivePoolSize}...")
+        poolNote = ""
     elif "mflat" in recipe or "stare" in recipe or "nod" in recipe or "offset" in recipe:
         effectivePoolSize = 3
-        log.print(f"{runningMessage} with a pool size of {effectivePoolSize} to avoid memory issues...")
+        poolNote = " to avoid memory issues"
     else:
         effectivePoolSize = os.cpu_count() or 1
-        log.print(f"{runningMessage} with a pool size of {os.cpu_count()}...")
+        poolNote = ""
+    # ONLY THE CONSOLE GETS THE COLOUR; THE LOG FILES GET THE PLAIN LINE
+    log_print_styled(
+        log,
+        [
+            (f"Running {len(inputDicts)} reductions for the ", None),
+            (recipe.upper(), NAME_STYLE),
+            (f" recipe in multiprocessing mode with a pool size of {effectivePoolSize}{poolNote}...", None),
+        ],
+    )
 
     statusColumn = validate_sql_identifier(f"status_{sessionId}", "status column")
 

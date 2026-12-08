@@ -1,5 +1,6 @@
 """Fresh deterministic test-data factories."""
 
+from .console_logging import TerminalStream, add_console_handler
 from .dataframes import (
     dispersion_table,
     merged_spectrum,
@@ -22,7 +23,6 @@ from .files import (
     response_product_fits,
     sof_file,
 )
-from .log_grid import VIS_GRID_STEP_KMS, grid_point_nm
 from .frames import StubInputFrames, instrument_header, noise_frame_pair, synthetic_ccd
 from .late_frames import (
     calibration_chain_frames,
@@ -31,6 +31,7 @@ from .late_frames import (
     pinhole_frame,
     spatial_solution_arc,
 )
+from .log_grid import VIS_GRID_STEP_KMS, grid_point_nm
 from .merge_extractors import soxs_merge_extractor
 from .settings import logging_settings, pipeline_settings
 from .signals import synthetic_signal
@@ -47,7 +48,9 @@ __all__ = [
     "spatial_solution_arc",
     "illumination_scene",
     "StubInputFrames",
+    "TerminalStream",
     "WorkspaceLayout",
+    "add_console_handler",
     "dispersion_map_fits",
     "dispersion_table",
     "harvestable_raw_fits",

@@ -46,7 +46,7 @@
 
  Examples:
    soxspipe prep .
-   soxspipe reduce all .
+   soxspipe reduce all . -m
    soxspipe list sof .
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
@@ -149,8 +149,8 @@
 │ --help        -h                        Show this message and exit.                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
-│ --multiprocess  -m           run reductions of recipe in parallel (experimental, use with        │
-│                              caution and check your results carefully if using this flag)        │
+│ --multiprocess  -m           run the reductions of each recipe in parallel (set the number of    │
+│                              workers with -c)                                                    │
 │ --batch         -b           reduce data in batches of <batchSize> recipes                       │
 │ --cores         -c  <cores>  number of reductions to run in parallel (only with -m)              │
 │ --no-stack                   extract each frame or cycle on its own, not stacked (use -x to redo │
