@@ -37,7 +37,7 @@ UVB:
   dispersion-axis: x
   rotate-qc-plot: 90
   flip-qc-plot: 1
-  extinction: extinction_lasilla.fits
+  extinction: extinction_paranal.fits
   flux-standards: flux_standards.fits
             
 VIS:
@@ -79,7 +79,7 @@ VIS:
   dispersion-axis: x
   rotate-qc-plot: 90
   flip-qc-plot: 1
-  extinction: extinction_lasilla.fits
+  extinction: extinction_paranal.fits
   flux-standards: flux_standards.fits
 
 NIR:
@@ -115,6 +115,6 @@ NIR:
   dispersion-axis: x
   rotate-qc-plot: 90
   flip-qc-plot: 1
-  extinction: extinction_lasilla.fits
+  extinction: extinction_paranal.fits
   flux-standards: flux_standards.fits
 
