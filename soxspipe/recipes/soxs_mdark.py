@@ -14,6 +14,7 @@ Date Created
 import os
 import sys
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.toolkit import append_product, generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
@@ -251,8 +252,7 @@ class soxs_mdark(base_recipe):
             post_stack_clipping=True,
         )
 
-        maskedDataArray = np.ma.array(combined_noise.data, mask=combined_noise.mask)
-        masterRon = np.std(maskedDataArray)
+        masterRon = self._measure_master_ron(combined_noise)
 
         # FILL MASKED PIXELS WITH 0
         combined_noise.data = (
@@ -263,6 +263,33 @@ class soxs_mdark(base_recipe):
         combined_dark_mean.mask = combined_noise.mask
 
         return combined_dark_mean, masterMedianFluxLevel, meanFrameRon, masterRon
+
+    def _measure_master_ron(self, combinedNoise):
+        """*measure the read noise (e-) of the stacked, mean-subtracted dark frame*
+
+        SOXS and the X-Shooter UVB and VIS arms use the standard deviation of the unmasked pixels. An X-Shooter NIR
+        dark carries a smooth dark signal of about 200 e- across the frame, which that standard deviation would
+        measure as noise (130 e- against a raw read noise of 14 e-), so X-Shooter NIR uses the MAD sigma of the
+        differences between neighbouring pixels along a row, divided by the square root of two. The smooth signal
+        cancels in the differences, and a pair with a masked pixel is left out.
+
+        **Key Arguments:**
+
+        - ``combinedNoise`` -- the stacked master dark frame, with its bad-pixel mask
+
+        **Return:**
+
+        - ``masterRon`` -- the read noise (e-) of the stacked frame
+        """
+        import numpy as np
+
+        maskedDataArray = np.ma.array(combinedNoise.data, mask=combinedNoise.mask)
+        if self.arm != "NIR" or self.settings.get("instrument", SOXS_INSTRUMENT) == SOXS_INSTRUMENT:
+            return np.std(maskedDataArray)
+
+        differences = np.diff(maskedDataArray, axis=1).compressed()
+        madSigma = 1.4826 * np.median(np.abs(differences - np.median(differences)))
+        return float(madSigma / np.sqrt(2))
 
     def _record_dark_quality_checks(self, frame, masterMedianFluxLevel, meanFrameRon, masterRon):
         """*measure the master dark's quality checks and add them to the QC table*
