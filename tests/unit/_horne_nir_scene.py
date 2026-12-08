@@ -125,7 +125,7 @@ def build_extractor(
     log: object,
     tmp_path: Path,
     sky_tuning: dict | None = None,
-    inst: str = "SOXS",
+    inst: str = "soxs",
     arm: str = "NIR",
     arcRmsPx: float | None = 0.2,
     decoyOrders=(),

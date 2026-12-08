@@ -37,7 +37,7 @@ def _extractor(log: object, arm: str = "NIR", recipeSettings: dict | None = None
     variance mask before it resamples onto the log grid (see ``test_merge_on_log_grid``)."""
     extractor = object.__new__(horne_extraction)
     extractor.log = log
-    extractor.inst = "XSHOOTER"
+    extractor.inst = "xsh"
     extractor.arm = arm
     extractor.kw = lambda key: key
     extractor.notFlattened = ""

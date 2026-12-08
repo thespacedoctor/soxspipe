@@ -202,7 +202,7 @@ def test_stacking_ndit_frames_divides_the_per_frame_error_by_root_n_without_scal
     recipe.verbose = False
     recipe.debug = False
     recipe.arm = "NIR"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.recipeSettings = {"stacked-clipping-sigma": 50.0, "stacked-clipping-iterations": 1}
     monkeypatch.setattr(toolkit, "quicklook_image", lambda **_: None)
     data = _uniform(SKY_LEVEL)

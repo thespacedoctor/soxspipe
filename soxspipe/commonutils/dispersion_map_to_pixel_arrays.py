@@ -15,6 +15,7 @@ from os.path import expanduser
 from types import MappingProxyType
 from typing import NamedTuple
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
 from soxspipe.commonutils.polynomials import chebyshev_order_wavelength_polynomials
 from soxspipe.commonutils.wavelength_ramp import polynomial_wavelengths_nm, ramps_from_header
 
@@ -118,8 +119,10 @@ def _read_wavelength_ramps(resolvedPath, mtime):
     from astropy.io import fits
 
     header = fits.getheader(resolvedPath, 0)
+    rawInstrument = header.get("INSTRUME")
     isSoxsNirSpatialSolution = (
-        str(header.get("INSTRUME", "")).upper() == "SOXS"
+        rawInstrument is not None
+        and instrument_identifier(rawInstrument) == SOXS_INSTRUMENT
         and str(header.get("ESO SEQ ARM", "")).upper() == "NIR"
         and "MULTI-PINHOLE" in str(header.get("ESO PRO TECH", "")).upper()
     )

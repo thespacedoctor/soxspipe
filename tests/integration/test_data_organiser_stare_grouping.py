@@ -51,7 +51,7 @@ def _stare_frames(arm, obsId, count, firstSecond=0, exptime=300.0, tplStart="202
 
 def _stare_groups(tmp_path, log, frames):
     organiser = workspace_organiser(tmp_path, log=log)
-    organiser.instrument = "SOXS"
+    organiser.instrument = "soxs"
     organiser.conn = sqlite3.connect(":memory:")
     frames.to_sql("raw_frames_valid", organiser.conn, index=False)
     _, rawGroups = organiser.get_raw_frames_and_groups(

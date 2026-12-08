@@ -70,7 +70,7 @@ def _recipe(log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
     recipe.settings = pipeline_settings(tmpPath)
     recipe.kw = keyword_lookup(log=log, settings=recipe.settings).get
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.imageType = "OBJECT"
     recipe.reduceNodAsStare = True
     recipe.verbose = False

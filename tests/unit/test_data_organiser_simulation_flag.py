@@ -33,7 +33,7 @@ def _frames(*rows: dict) -> pd.DataFrame:
 def _soxs_organiser(tmp_path: Path, log: Any) -> data_organiser:
     """Return a SOXS organiser whose keyword lookup is set up."""
     organiser = workspace_organiser(tmp_path, log=log)
-    organiser._select_instrument(inst="SOXS")
+    organiser._select_instrument(inst="soxs")
     return organiser
 
 

@@ -15,6 +15,7 @@ from datetime import datetime
 from soxspipe.commonutils import _base_detect, detector_lookup, keyword_lookup
 from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
+from soxspipe.commonutils.instrument_identifier import instrument_identifier
 from soxspipe.commonutils.polynomials import chebyshev_order_xy_polynomials
 from soxspipe.commonutils.toolkit import (
     ORDER_CENTRES_MUST_BE_UNBINNED,
@@ -143,7 +144,7 @@ class detect_order_edges(_base_detect):
         self.axisBDeg = self.recipeSettings["disp-axis-deg"]
         self.orderDeg = self.recipeSettings["order-deg"]
 
-        self.inst = flatFrame.header[kw("INSTRUME")]
+        self.inst = instrument_identifier(flatFrame.header[kw("INSTRUME")])
         # SET IMAGE ORIENTATION
 
         # SET IMAGE ORIENTATION

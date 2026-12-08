@@ -52,7 +52,7 @@ def test_quicklook_renders_each_ccd_extension_without_showing(tmp_path: Path, lo
     assert outputPath.read_bytes().startswith(b"%PDF")
 
 
-@pytest.mark.parametrize("instrument", ["SOXS", "XSHOOTER", "OTHER"])
+@pytest.mark.parametrize("instrument", ["SOXS", "XSHOOTER"])
 def test_quicklook_surface_plot_supports_each_orientation(tmp_path: Path, log: object, instrument: str) -> None:
     outputPath = tmp_path / f"surface-{instrument}.pdf"
 

@@ -184,10 +184,10 @@ def test_generic_quality_checks_rejects_an_exclude_mask_of_the_wrong_shape(
 
 def test_calibration_path_honors_instrument_setting(log: object) -> None:
     defaultPath = toolkit.get_calibrations_path(log, {})
-    customPath = toolkit.get_calibrations_path(log, {"instrument": "xshooter"})
+    customPath = toolkit.get_calibrations_path(log, {"instrument": "xsh"})
 
     assert defaultPath.endswith("resources/static_calibrations/soxs")
-    assert customPath.endswith("resources/static_calibrations/xshooter")
+    assert customPath.endswith("resources/static_calibrations/xsh")
 
 
 @pytest.mark.parametrize(

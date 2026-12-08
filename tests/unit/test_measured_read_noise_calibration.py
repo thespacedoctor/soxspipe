@@ -40,7 +40,7 @@ def _recipe(log: Any, ron: float) -> base_recipe:
     recipe = base_recipe.__new__(base_recipe)
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.kw = lambda keyword: keyword
     recipe.detectorParams = {"ron": ron * u.electron}
     recipe.recipeSettings = {"subtract_background": False}

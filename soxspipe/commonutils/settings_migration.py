@@ -16,9 +16,10 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from soxspipe.commonutils.instrument_identifier import instrument_identifier
+
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = PACKAGE_DIR / "resources" / "settings_migrations.yaml"
-INSTRUMENTS = ("soxs", "xsh")
 PATH_SEPARATOR = "/"
 SUPERSEDED_KIND = "superseded"
 # THE KIND OF A DELETED KEY, AND THE `new` VALUE LOGGED FOR IT
@@ -66,14 +67,6 @@ class migration_result(NamedTuple):
     not_mappings: tuple[str, ...] = ()
 
 
-def _instrument_key(instrument: str) -> str:
-    """Return `soxs` or `xsh` for an instrument name as the data organiser spells it."""
-    key = str(instrument).lower()
-    if key not in INSTRUMENTS:
-        raise ValueError(f"unknown instrument `{instrument}`: expected one of {INSTRUMENTS}")
-    return key
-
-
 def _load_registry() -> dict[str, Any]:
     """Return the packaged registry of superseded defaults and removed settings."""
     from soxspipe.commonutils.yaml_loader import load_packaged_yaml
@@ -100,7 +93,7 @@ def superseded_defaults(instrument: str) -> tuple[superseded_default, ...]:
     entries = superseded_defaults("soxs")
     ```
     """
-    key = _instrument_key(instrument)
+    key = instrument_identifier(instrument)
     registry = _load_registry()
     return tuple(superseded_default(item["path"], item["old"], item["new"], item["ticket"]) for item in registry[key])
 
@@ -124,7 +117,7 @@ def removed_settings(instrument: str) -> tuple[removed_setting, ...]:
     entries = removed_settings("soxs")
     ```
     """
-    key = _instrument_key(instrument)
+    key = instrument_identifier(instrument)
     section = _load_registry().get(REMOVED_SECTION) or {}
     return tuple(removed_setting(item["path"], item["ticket"]) for item in section.get(key) or [])
 
@@ -379,7 +372,7 @@ def migrate_session_settings(yamlPath: str | os.PathLike[str], instrument: str, 
     """
     from soxspipe.commonutils.yaml_loader import load_packaged_yaml, load_yaml_file
 
-    key = _instrument_key(instrument)
+    key = instrument_identifier(instrument)
     # RESOLVE THE PATH, SO THE REWRITE REPLACES THE TARGET OF A SYMLINK AND NOT THE LINK
     resolvedPath = Path(yamlPath).resolve()
     # THE SESSION YAML IS A USER FILE THAT THIS CALL REWRITES, SO IT IS NEVER CACHED

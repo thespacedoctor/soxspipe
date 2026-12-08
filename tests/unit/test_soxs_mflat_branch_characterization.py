@@ -144,7 +144,7 @@ def test_x_shooter_order_table_filter_carries_object_key_only_for_a_tagged_lamp(
         qFlatFiles=[],
         domeFlatFiles=[],
     )
-    recipe.inst = "XSH"
+    recipe.inst = "xsh"
     filterCalls: list[dict[str, str]] = []
     recipe.inputFrames = _RecordingOrderTableCollection(str(orderPath), filterCalls)
 
@@ -230,7 +230,7 @@ def test_a_missing_dlamp_order_table_raises_instead_of_reusing_the_plain_lamps_t
         qFlatFiles=["qflat.fits"],
         domeFlatFiles=[],
     )
-    recipe.inst = "XSH"
+    recipe.inst = "xsh"
     recipe.inputFrames = _TaggedOrderTableCollection(
         {
             (("PRO_CATG", "ORDER_TAB_VIS"),): [str(untaggedSource)],
@@ -343,7 +343,7 @@ def _calib_frame(data: np.ndarray, *, dprType: str = "LAMP,D,Q") -> CCDData:
     return frame
 
 
-def _calib_recipe(log: Any, *, arm: str = "VIS", inst: str = "SOXS") -> soxs_mflat:
+def _calib_recipe(log: Any, *, arm: str = "VIS", inst: str = "soxs") -> soxs_mflat:
     """Return the small recipe state required by `calibrate_frame_set`."""
     recipe = soxs_mflat.__new__(soxs_mflat)
     recipe.log = log
@@ -391,7 +391,7 @@ def test_x_shooter_calibrate_frame_set_calibrates_lamp_flats_and_reports_no_dome
 ) -> None:
     """X-Shooter has no dome flats, so the dome collection is empty and the lamp flats calibrate."""
     # ARRANGE
-    recipe = _calib_recipe(log, arm="VIS", inst="XSH")
+    recipe = _calib_recipe(log, arm="VIS", inst="xsh")
     bias = _calib_frame(np.full((3, 3), 1.0))
     bias.header["MJDOBS"] = 0.0
     flat = _calib_frame(np.full((3, 3), 5.0))
@@ -432,7 +432,7 @@ def test_soxs_calibrate_frame_set_calibrates_the_dome_flats_it_finds(
 ) -> None:
     """A SOXS set carrying dome flats calibrates them and records their names, so the lookup keeps its purpose."""
     # ARRANGE
-    recipe = _calib_recipe(log, arm="VIS", inst="SOXS")
+    recipe = _calib_recipe(log, arm="VIS", inst="soxs")
     bias = _calib_frame(np.full((3, 3), 1.0))
     bias.header["MJDOBS"] = 0.0
     domeFlat = _calib_frame(np.full((3, 3), 7.0))
@@ -465,7 +465,7 @@ def test_x_shooter_calibrate_frame_set_raises_file_not_found_when_no_flats_are_g
 ) -> None:
     """With no flat frames of any lamp, an X-Shooter call reports the missing input, not a name error."""
     # ARRANGE
-    recipe = _calib_recipe(log, arm="VIS", inst="XSH")
+    recipe = _calib_recipe(log, arm="VIS", inst="xsh")
     recipe.inputFrames = _Collections(
         {
             _filters(PRO_CATG="MASTER_BIAS_VIS"): _Collection([], []),
@@ -487,7 +487,7 @@ def test_soxs_falls_back_to_the_nearest_raw_dark_when_no_master_or_off_lamp_dark
 ) -> None:
     """With no master dark and no off-lamp dark, SOXS falls back to raw `DARK`/`IMAGE` frames."""
     # ARRANGE
-    recipe = _calib_recipe(log, arm="NIR", inst="SOXS")
+    recipe = _calib_recipe(log, arm="NIR", inst="soxs")
     darkEarly = _calib_frame(np.full((3, 3), 2.0))
     darkEarly.header["MJDOBS"] = 5.0
     darkLate = _calib_frame(np.full((3, 3), 3.0))
@@ -531,7 +531,7 @@ def test_soxs_dark_detrends_and_records_every_flat_set(
 ) -> None:
     """A dark-carrying reduction retains every lamp set and matches each frame to its nearest dark."""
     # ARRANGE
-    recipe = _calib_recipe(log, arm="NIR", inst="SOXS")
+    recipe = _calib_recipe(log, arm="NIR", inst="soxs")
     darkEarly = _calib_frame(np.full((3, 3), 2.0))
     darkEarly.header["MJDOBS"] = 5.0
     darkLate = _calib_frame(np.full((3, 3), 3.0))
@@ -580,7 +580,7 @@ def test_soxs_falls_back_to_bias_only_subtraction_when_no_dark_exists_at_all(
 ) -> None:
     """With no master, off-lamp, or raw dark, `darkCollection` is `None` and only bias is subtracted."""
     # ARRANGE
-    recipe = _calib_recipe(log, arm="NIR", inst="SOXS")
+    recipe = _calib_recipe(log, arm="NIR", inst="soxs")
     bias = _calib_frame(np.full((3, 3), 1.0))
     bias.header["MJDOBS"] = 0.0
     flat = _calib_frame(np.full((3, 3), 10.0))
@@ -619,7 +619,7 @@ def test_nir_flat_lookup_falls_back_to_the_second_filter_when_the_first_finds_no
 ) -> None:
     """`FLAT,LAMP` is tried first; when it finds nothing, `LAMP,FLAT` is used instead."""
     # ARRANGE
-    recipe = _calib_recipe(log, arm="NIR", inst="SOXS")
+    recipe = _calib_recipe(log, arm="NIR", inst="soxs")
     bias = _calib_frame(np.full((3, 3), 1.0))
     bias.header["MJDOBS"] = 0.0
     flat = _calib_frame(np.full((3, 3), 10.0))
@@ -649,7 +649,7 @@ def test_soxs_uvb_vis_bias_subtracts_dome_flats_into_the_fourth_return_list(
 ) -> None:
     """With a bias, no dark, and dome flats, dome flats land in the fourth return value."""
     # ARRANGE
-    recipe = _calib_recipe(log, arm="VIS", inst="SOXS")
+    recipe = _calib_recipe(log, arm="VIS", inst="soxs")
     bias = _calib_frame(np.full((3, 3), 1.0))
     bias.header["MJDOBS"] = 0.0
     domeflat = _calib_frame(np.full((3, 3), 30.0))

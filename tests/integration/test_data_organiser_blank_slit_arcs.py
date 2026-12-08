@@ -29,7 +29,7 @@ def organiser(tmp_path, log):
     """A SOXS organiser on an empty workspace database, with default settings."""
     organiser = workspace_organiser(tmp_path, log=log)
     organiser.conn, _ = organiser._get_or_create_db_connection()
-    organiser.instrument = "SOXS"
+    organiser.instrument = "soxs"
     organiser.settings = {}
     yield organiser
     organiser.conn.close()
@@ -144,7 +144,7 @@ def test_a_second_pass_keeps_the_frame_ignored_and_does_not_warn_again(organiser
 
 def test_x_shooter_pinhole_frames_are_left_alone(organiser) -> None:
     # ARRANGE
-    organiser.instrument = "XSH"
+    organiser.instrument = "xsh"
     _insert_frame(organiser.conn, "xsh-mph.fits", arm="VIS", slit="BLANK")
     _insert_frame(organiser.conn, "xsh-ph.fits", arm="VIS", slit="BLANK", tech="ECHELLE,PINHOLE")
 

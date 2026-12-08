@@ -355,7 +355,7 @@ def test_the_integrated_flux_of_a_ramp_is_kept_through_the_merge(log: object) ->
 def test_an_instrument_other_than_soxs_keeps_the_linear_grid(log: object) -> None:
     # ARRANGE
     extractor = _extractor(log, "NIR")
-    extractor.inst = "XSHOOTER"
+    extractor.inst = "xsh"
 
     # ACT
     merged, _ = extractor.merge_extracted_orders(_order(10, 1000.0, 400, 50.0, scale=0.06))

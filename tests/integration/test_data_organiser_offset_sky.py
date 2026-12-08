@@ -19,7 +19,7 @@ FIXED_SKY_TECH = "ECHELLE,SLIT,OFFSET"
 GENERIC_TECH = "ECHELLE,SLIT,GENOFFSET"
 STARE_TECH = "ECHELLE,SLIT,STARE"
 NOD_TECH = "ECHELLE,SLIT,NODDING"
-INSTRUMENT = "SOXS"
+INSTRUMENT = "soxs"
 TPL_START = "2025-12-01T02:43:49"
 
 
@@ -134,7 +134,7 @@ def test_sky_frame_that_is_not_an_offset_spectrum_is_still_ignored(organiser, ar
 
 def test_offset_sky_frame_is_still_ignored_for_xshooter(organiser) -> None:
     # ARRANGE
-    organiser.instrument = "XSH"
+    organiser.instrument = "xsh"
     _insert_frame(organiser.conn, "xsh-sky.fits", tech=FIXED_SKY_TECH)
 
     # ACT
@@ -211,7 +211,7 @@ def test_ignored_frame_that_is_not_an_offset_sky_frame_is_not_reset(organiser) -
 
 def test_ignored_offset_sky_frame_stays_ignored_for_xshooter(organiser) -> None:
     # ARRANGE
-    organiser.instrument = "XSH"
+    organiser.instrument = "xsh"
     _insert_frame(organiser.conn, "xsh-sky.fits")
     _flag_as_the_old_rule_did(organiser, "xsh-sky.fits")
 

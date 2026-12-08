@@ -98,7 +98,7 @@ def vis_trace_frame(offsets: dict[float, float]) -> TraceFrame:
 
 def vis_sampling_detector(detector: detect_continuum, offsets: dict[float, float]) -> detect_continuum:
     """Return `detector` set up as a SOXS VIS detector that samples the synthetic frame with the real slice fitter."""
-    detector.inst = "SOXS"
+    detector.inst = "soxs"
     detector.arm = "VIS"
     detector.recipeName = "soxs-stare"
     detector.traceFrame = vis_trace_frame(offsets)

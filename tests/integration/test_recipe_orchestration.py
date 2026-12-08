@@ -570,7 +570,7 @@ def test_single_lamp_master_flat_records_stable_product_and_preserves_qc(
     recipe = soxs_mflat.__new__(soxs_mflat)
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
     recipe.inputFrames = FakeFrameCollection(filePathsByToken={"ORDER_TAB_VIS": [str(orderPath)]})
     recipe.recipeName = "soxs-mflat"
@@ -837,7 +837,7 @@ def test_multi_lamp_master_flat_stitches_independent_lamp_products(
     recipe = soxs_mflat.__new__(soxs_mflat)
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
     recipe.inputFrames = FakeFrameCollection(filePathsByToken={"ORDER_TAB_VIS": [str(orderPath)]})
     recipe.recipeName = "soxs-mflat"

@@ -87,7 +87,7 @@ def _quicklook_image(tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatc
 
 def _quicklook_image_surface(tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch) -> None:
     frame = np.arange(64, dtype=float).reshape(8, 8) + 20.0
-    toolkit.quicklook_image(log, frame, show=True, inst="SOXS", surfacePlot=True)
+    toolkit.quicklook_image(log, frame, show=True, inst="soxs", surfacePlot=True)
 
 
 def _plot_merged_spectrum_qc(tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch) -> None:

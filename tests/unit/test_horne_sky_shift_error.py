@@ -363,7 +363,7 @@ def test_a_skipped_vis_frame_of_an_arm_without_the_value_has_no_error_cards_and_
 
 def test_x_shooter_vis_writes_no_error_cards(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header(), inst="XSH")
+    extractor = build_extractor(log, tmp_path, night_header(), inst="xsh")
 
     # ACT
     _tune(extractor, build_sky_scene())

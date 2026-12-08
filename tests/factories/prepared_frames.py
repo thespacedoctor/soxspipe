@@ -95,7 +95,7 @@ def prepare_frame_recipe(
     *,
     badPixelMapName: str = "bpm.fits",
     arm: str = "VIS",
-    inst: str = "SOXS",
+    inst: str = "soxs",
     recipeName: str = "soxs-mbias",
     recipeSettings: dict[str, Any] | None = None,
 ) -> base_recipe:

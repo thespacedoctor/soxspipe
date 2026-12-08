@@ -583,7 +583,7 @@ def test_without_stacking_the_cosmic_ray_qc_is_reported_under_the_sof_name(
     monkeypatch.delattr(recipe, "report_output")
     recipe.verbose = False
     recipe.conn = None
-    recipe.inst = "XSHOOTER"
+    recipe.inst = "xsh"
     recipe.cosmicRayProduct = {
         "sofName": recipe.sofName,
         "fileName": f"{recipe.sofName}_LACOSMIC_MASK.fits",

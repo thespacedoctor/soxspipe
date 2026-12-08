@@ -101,7 +101,7 @@ def test_flag_poor_data_shares_one_timestamp_across_both_temperature_rows(
     """Both SOXS temperature rows record the same reduction timestamp."""
     # ARRANGE
     recipe = _recipe(log)
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorTemp = 82.5
     recipe.cptemp = 11.2
     recipe.recipeSettings = {}
@@ -148,7 +148,7 @@ def test_flag_poor_data_reads_the_clock_once_for_both_temperature_rows(
     """Both temperature rows come from a single clock read, not one each."""
     # ARRANGE
     recipe = _recipe(log)
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorTemp = 82.5
     recipe.cptemp = 11.2
     recipe.recipeSettings = {}
@@ -185,7 +185,7 @@ def test_flag_poor_data_temperature_rows_keep_their_values_and_columns(
     """The two temperature rows are appended verbatim, in the table's column order."""
     # ARRANGE
     recipe = _recipe(log)
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorTemp = 82.5
     recipe.cptemp = 11.2
     recipe.recipeSettings = {}
@@ -217,7 +217,7 @@ def test_flag_poor_data_adds_no_rows_for_a_non_soxs_instrument(log: Any) -> None
     """The temperature rows are SOXS-only; X-shooter gets neither."""
     # ARRANGE
     recipe = _recipe(log)
-    recipe.inst = "XSHOOTER"
+    recipe.inst = "xsh"
     recipe.recipeSettings = {}
     recipe.qc = qc_table()
 
@@ -356,7 +356,7 @@ def test_appending_every_qc_row_leaves_the_column_order_untouched(log: Any) -> N
     """Three separate QC methods append to one table without reordering it."""
     # ARRANGE
     recipe = _recipe(log)
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.detectorTemp = 82.5
     recipe.cptemp = 11.2
     recipe.recipeSettings = {}

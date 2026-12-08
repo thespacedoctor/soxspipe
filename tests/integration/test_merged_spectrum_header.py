@@ -49,7 +49,7 @@ def _recipe(recipeClass: type, tmp_path: Path, log: Any, monkeypatch: pytest.Mon
     recipe = recipeClass.__new__(recipeClass)
     recipe.log = log
     recipe.arm = "VIS"
-    recipe.inst = "SOXS"
+    recipe.inst = "soxs"
     recipe.settings = pipeline_settings(tmp_path)
     recipe.kw = keyword_lookup(log=log, settings=recipe.settings).get
     recipe.recipeName = "soxs-offset" if recipeClass is soxs_offset else "soxs-nod"

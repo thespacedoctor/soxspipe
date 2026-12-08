@@ -47,7 +47,7 @@ def _extractor(log: object) -> horne_extraction:
     that X-Shooter keeps; the SOXS log-wavelength merge is tested in ``test_merge_on_log_grid`` (DY-2348)."""
     extractor = object.__new__(horne_extraction)
     extractor.log = log
-    extractor.inst = "XSHOOTER"
+    extractor.inst = "xsh"
     extractor.notFlattened = ""
     extractor.recipeSettings = {}
     return extractor
@@ -117,7 +117,7 @@ def _configure_synthetic_orchestration(
     extractor.products = products
     extractor.kw = lambda key: key
     extractor.arm = "VIS"
-    extractor.inst = "SOXS"
+    extractor.inst = "soxs"
     extractor.twoDMap = {
         "WAVELENGTH": CCDData(np.ones((2, 3)), unit=u.nm),
         "SLIT": CCDData(np.zeros((2, 3)), unit=u.one),
@@ -825,16 +825,18 @@ def test_constructor_does_not_flag_a_fallback_when_the_trace_is_found(
 
 
 @pytest.mark.parametrize(
-    ("instrument", "expectedMeasurementOrder"),
+    ("headerValue", "identifier", "expectedMeasurementOrder"),
     [
-        pytest.param("SOXS", [4, 1], id="soxs-measures-i-before-r"),
-        pytest.param("XSHOOTER", [1, 4], id="xshooter-keeps-the-old-order"),
+        pytest.param("SOXS", "soxs", [4, 1], id="soxs-measures-i-before-r"),
+        pytest.param("XSHOOTER", "xsh", [1, 4], id="xshooter-keeps-the-old-order"),
+        pytest.param("SHOOT", "xsh", [1, 4], id="shoot-keeps-the-old-order"),
     ],
 )
 def test_skyline_tuning_after_the_no_trace_fallback_knows_the_instrument(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
-    instrument: str,
+    headerValue: str,
+    identifier: str,
     expectedMeasurementOrder: list[int],
 ) -> None:
     # ARRANGE
@@ -842,13 +844,13 @@ def test_skyline_tuning_after_the_no_trace_fallback_knows_the_instrument(
     extractor, _ = _construct_extractor(
         log,
         monkeypatch,
-        headerOverrides={"INSTRUME": instrument},
+        headerOverrides={"INSTRUME": headerValue},
         recipeName="soxs-stare",
         locationSetIndex=False,
         traceFound=False,
         noTraceFallback=True,
     )
-    assert extractor.inst == instrument
+    assert extractor.inst == identifier
     measuredOrders: list[int] = []
 
     def record_measurement(orderDF: pd.DataFrame, order: int, **kwargs: object) -> tuple[float, np.ndarray]:
@@ -874,7 +876,7 @@ def test_skyline_tuning_after_the_no_trace_fallback_knows_the_instrument(
 
 
 @pytest.mark.parametrize("noTraceFallback", [True, False], ids=["fallback-on", "fallback-off"])
-def test_constructor_accepts_a_no_trace_frame_without_an_instrument_keyword(
+def test_constructor_takes_the_settings_instrument_for_a_no_trace_frame_without_an_instrument_keyword(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
     noTraceFallback: bool,
@@ -892,7 +894,7 @@ def test_constructor_accepts_a_no_trace_frame_without_an_instrument_keyword(
     )
 
     # ASSERT
-    assert extractor.inst == ""
+    assert extractor.inst == "soxs"
     assert extractor.traceFallback is noTraceFallback
 
 
@@ -1570,7 +1572,7 @@ def test_extract_writes_the_soxs_merged_counts_without_rounding(
     The wavelength of the log grid is not rounded either (DY-2348). The returned spectrum keeps its Quantity columns.
     """
     # ACT
-    mergedTable, mergedSpectrum = _extract_and_snapshot_merged_table(log, monkeypatch, tmp_path, "SOXS", "ERR_COUNTS")
+    mergedTable, mergedSpectrum = _extract_and_snapshot_merged_table(log, monkeypatch, tmp_path, "soxs", "ERR_COUNTS")
 
     # ASSERT
     assert mergedTable.colnames == ["WAVE", "FLUX_COUNTS", "ERR_COUNTS", "SKY_COUNTS", "SNR", "FLUX_DENSITY_COUNTS"]
@@ -1594,7 +1596,7 @@ def test_extract_rounds_the_xshooter_merged_table_and_keeps_its_variance_column(
 ) -> None:
     """X-Shooter keeps the 2-decimal wavelength, the 3-decimal counts and its VARIANCE column (DY-2350)."""
     # ACT
-    mergedTable, mergedSpectrum = _extract_and_snapshot_merged_table(log, monkeypatch, tmp_path, "XSHOOTER", "VARIANCE")
+    mergedTable, mergedSpectrum = _extract_and_snapshot_merged_table(log, monkeypatch, tmp_path, "xsh", "VARIANCE")
 
     # ASSERT
     assert mergedTable.colnames == ["WAVE", "FLUX_COUNTS", "VARIANCE", "SKY_COUNTS", "SNR", "FLUX_DENSITY_COUNTS"]
@@ -2846,7 +2848,7 @@ def test_wavelength_tuning_shifts_only_the_orders_it_measures_and_leaves_vis_u_a
     # NO u/g TRANSFER COEFFICIENTS, SO u AND g STAY UNSHIFTED
     extractor._signed_order_dispersions = lambda *args: {}
     extractor.detectorParams = {}
-    extractor.inst = "SOXS"
+    extractor.inst = "soxs"
     # NO MAP FILE EXISTS, WHICH THE SOXS VIS PATH TOLERATES
     extractor.dispersionMap = "no-such-dispersion-map.fits"
 
@@ -4092,7 +4094,7 @@ def test_extract_merges_an_order_with_no_pixel_left_beside_its_neighbours_withou
     extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
     del extractor.merge_extracted_orders
     extractor.arm = "NIR"
-    extractor.inst = "XSHOOTER"
+    extractor.inst = "xsh"
     lowOrder = _spectrum_rows(10, [1000.00, 1000.06, 1000.12, 1000.18], [10.0, 12.0, 14.0, 16.0])
     emptyOrder = lowOrder.iloc[0:0].assign(order=11)
     highOrder = _spectrum_rows(12, [1000.24, 1000.30, 1000.36, 1000.42], [18.0, 20.0, 22.0, 24.0])

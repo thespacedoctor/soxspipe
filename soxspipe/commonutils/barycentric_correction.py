@@ -334,9 +334,9 @@ def with_soxs_velocity_cards(
     header = with_soxs_velocity_cards(header, self.onTargetFrames, self.settings, self.log)
     ```
     """
-    from soxspipe.commonutils.spectrum_columns import is_soxs_instrument
+    from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
 
-    if not is_soxs_instrument(settings.get("instrument", "soxs")):
+    if settings_instrument(settings) != SOXS_INSTRUMENT:
         return copy.deepcopy(header)
     return with_velocity_cards(header, entries, log)
 
