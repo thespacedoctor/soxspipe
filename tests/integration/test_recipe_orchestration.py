@@ -402,6 +402,7 @@ def test_master_dark_produce_product_preserves_qc_and_records_product(
     recipe.recipeName = "soxs-mdark"
     recipe.settings = pipeline_settings(tmp_path)
     recipe.workspaceRootPath = str(tmp_path)
+    recipe.recipeSettings = {"frame-clipping-sigma": 3, "frame-clipping-iterations": 3}
     recipe.qc = qc_table()
     originalQc = recipe.qc.copy(deep=True)
     recipe.products = _empty_products()
@@ -484,7 +485,20 @@ def test_master_dark_produce_product_preserves_qc_and_records_product(
         calls.append("write")
         return str(productPath)
 
+    def fake_plot(**kwargs: object) -> None:
+        assert kwargs["masterFrame"] is stackedFrame
+        assert kwargs["productPath"] == str(productPath)
+        assert kwargs["rawRon"] == measuredRawRon
+        assert kwargs["masterRon"] == 1.0
+        assert kwargs["masterMedianFluxLevel"] == 95.0
+        assert kwargs["rawFrameSample"]["frameRon"] == 3.0
+        assert kwargs["rawFrameSample"]["frameLevel"] == 95.0
+        # THE MASTER DARK IS RECORDED AFTER THE PLOT, SO IT STAYS THE LAST PRODUCT
+        assert recipe.products.empty
+        calls.append("plot")
+
     monkeypatch.setattr(recipe, "update_fits_keywords", fake_update_fits_keywords)
+    monkeypatch.setattr(recipe, "plot_dark_distribution_qc", fake_plot)
     darkModule = import_module("soxspipe.recipes.soxs_mdark")
     monkeypatch.setattr(
         darkModule,
@@ -550,6 +564,7 @@ def test_master_dark_produce_product_preserves_qc_and_records_product(
         "ron_qc",
         "keywords",
         "write",
+        "plot",
         "report",
         "clean_up",
     ]

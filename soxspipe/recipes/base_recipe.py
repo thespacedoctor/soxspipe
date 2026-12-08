@@ -3339,6 +3339,41 @@ class base_recipe:
         self.log.debug("completed the ``qc_median_flux_level`` method")
         return medianFlux
 
+    def frame_sigma_clip(self, data):
+        """*iteratively sigma-clip a raw frame with the recipe's frame-clipping settings*
+
+        **Key Arguments:**
+
+        - ``data`` -- the pixel array of the raw frame
+
+        **Return:**
+
+        - ``maskedFrame`` -- the frame as a masked array, with the clipped pixels masked
+        - ``lower`` -- the lower clipping limit, in the flux units of `data`
+        - ``upper`` -- the upper clipping limit, in the flux units of `data`
+
+        **Usage:**
+
+        ```python
+        maskedFrame, lower, upper = self.frame_sigma_clip(rawFrame.data)
+        ```
+        """
+        import numpy as np
+        from astropy.stats import sigma_clip
+
+        # UNPACK SETTINGS
+        clipping_lower_sigma = self.recipeSettings["frame-clipping-sigma"]
+        clipping_iteration_count = self.recipeSettings["frame-clipping-iterations"]
+
+        return sigma_clip(
+            data.astype(np.float32),
+            sigma=clipping_lower_sigma,
+            maxiters=clipping_iteration_count,
+            cenfunc="mean",
+            stdfunc="std",
+            return_bounds=True,
+        )
+
     def subtract_mean_flux_level(self, rawFrame):
         """*iteratively median sigma-clip raw bias data frames before calculating and removing the mean bias level*
 
@@ -3361,21 +3396,10 @@ class base_recipe:
         self.log.debug("starting the ``subtract_mean_flux_level`` method")
 
         import numpy as np
-        from astropy.stats import sigma_clip
 
         from soxspipe.commonutils import toolkit
 
-        # UNPACK SETTINGS
-        clipping_lower_sigma = self.recipeSettings["frame-clipping-sigma"]
-        clipping_iteration_count = self.recipeSettings["frame-clipping-iterations"]
-
-        maskedFrame = sigma_clip(
-            rawFrame.data.astype(np.float32),
-            sigma=clipping_lower_sigma,
-            maxiters=clipping_iteration_count,
-            cenfunc="mean",
-            stdfunc="std",
-        )
+        maskedFrame, _lower, _upper = self.frame_sigma_clip(rawFrame.data)
 
         rawFrame.mask = maskedFrame.mask
         # DETERMINE MEDIAN BIAS LEVEL
