@@ -172,9 +172,9 @@ def test_the_clip_reject_image_of_an_earlier_frame_is_not_kept_for_a_frame_with_
     # ACT
     rectify_orders(transformer, _frame(), None)
 
-    # ASSERT
+    # ASSERT: THE IMAGE IS GONE, NOT ZEROED, SO NO RESAMPLING PASS WAS SPENT ON IT
     for image in transformer.get_order_rectified():
-        assert not image[CLIP_REJECT_IMAGE].any()
+        assert CLIP_REJECT_IMAGE not in image
 
 
 FRAMES = 4

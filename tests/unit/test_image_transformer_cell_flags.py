@@ -147,3 +147,23 @@ def test_no_clip_rejects_in_any_order_gives_none(transformer) -> None:
 
     # ASSERT
     assert detectorMask is None
+
+
+def test_an_uncached_image_is_no_longer_rectified(transformer) -> None:
+    # ARRANGE
+    transformer.cache_image("flagged", np.ones((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=np.float32))
+    assert all("flagged" in image for image in transformer.get_order_rectified())
+
+    # ACT
+    transformer.uncache_image("flagged")
+
+    # ASSERT
+    assert all("flagged" not in image for image in transformer.get_order_rectified())
+
+
+def test_uncaching_an_image_that_was_never_cached_changes_nothing(transformer) -> None:
+    # ACT
+    transformer.uncache_image("never_cached")
+
+    # ASSERT
+    assert all("never_cached" not in image for image in transformer.get_order_rectified())

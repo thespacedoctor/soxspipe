@@ -367,6 +367,24 @@ class image_transformer(base_util):
         self.log.debug("completed the ``cache_image`` method")
         return orderCoverage
 
+    def uncache_image(self, imageName: str) -> None:
+        """*forget a cached image, so ``get_order_rectified`` no longer returns it*
+
+        **Key Arguments:**
+
+        - ``imageName`` -- the name the image was cached under. A name that was never cached is ignored
+
+        **Usage:**
+
+        ```python
+        transformer.uncache_image("clipRejects")
+        ```
+        """
+        self._cache_image_names.discard(imageName)
+        for orderTable in self.orderSlices:
+            if imageName in orderTable.columns:
+                orderTable.drop(columns=imageName, inplace=True)
+
     @staticmethod
     def flagged_cells(flaggedArea: np.ndarray) -> np.ndarray:
         """*the cells whose flagged area is large enough to flag them*
