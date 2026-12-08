@@ -3,11 +3,11 @@
 *the checks of the spectrum columns that the SOXS layout adds to the standard, and of the keywords that describe them*
 
 The standard fixes ``WAVE``, ``FLUX`` and ``ERR`` and leaves the other columns to the data provider. A SOXS spectrum has
-the layout that DY-2293 settled: ``QUAL``, ``BGFLUX`` (stare), ``FLUX_COUNTS``, ``ERR_COUNTS`` and ``EXPOSURE``
-(joined), each with a unit, a UCD, a UType and a format, and a flux in physical units or, with ``FLUXCAL`` set to
-``UNCALIBRATED``, in counts. The expected values below are written out here and not read from the writer, so a wrong
-writer cannot pass its own check. The enum values of the standard that the package already names, such as
-``FLUXCAL_ABSOLUTE`` and ``FLUXCAL_UNCALIBRATED``, are the exception: they are imported. The checks of the range
+the layout that DY-2293 settled: ``QUAL``, ``BGFLUX`` (stare), ``FLUX_COUNTS``, ``ERR_COUNTS``, ``EXPOSURE`` (joined)
+and ``FLUX_BOXCAR``, each with a unit, a UCD, a UType and a format, and a flux in physical units or, with
+``FLUXCAL`` set to ``UNCALIBRATED``, in counts. The expected values below are written out here and not read from the
+writer, so a wrong writer cannot pass its own check. The enum values of the standard that the package already names,
+such as ``FLUXCAL_ABSOLUTE`` and ``FLUXCAL_UNCALIBRATED``, are the exception: they are imported. The checks of the range
 keywords compare each with the table it describes.
 
 Author
@@ -20,7 +20,7 @@ Date Created
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE, FLUXCAL_UNCALIBRATED
 from soxspipe.commonutils.phase3_check_framework import (
@@ -52,6 +52,40 @@ MAIN_FLUX_TOKENS = {
 }
 ERROR_TOKEN = "stat.error"  # noqa: S105
 
+BOXCAR_RULE = "house rule, DY-1339"
+BOXCAR_COMMENT = "robust boxcar extraction"
+
+
+class FluxColumnRule(NamedTuple):
+    """*what the descriptors of a flux or error column must be*
+
+    ``tokens`` are the UCD tokens the column must hold, by ``FLUXCAL``. ``forbidden`` are UCD tokens it must not hold.
+    ``utype`` and ``comment`` are the exact ``TUTYP`` (empty allowed) and ``TCOMM`` of the column, or *None* when the
+    rule leaves them to other checks. ``source`` names the rule in the findings.
+    """
+
+    tokens: dict[str, tuple[str, ...]]
+    source: str
+    forbidden: tuple[str, ...] = ()
+    utype: str | None = None
+    comment: str | None = None
+
+
+# THE UCD OF THE ROBUST BOXCAR FLUX IS THE MAIN FLUX'S WITHOUT src.net AND meta.main, WHICH STAYS ON FLUX (DY-1339)
+FLUX_COLUMN_RULES = {
+    "FLUX": FluxColumnRule(MAIN_FLUX_TOKENS, LAYOUT_RULE),
+    "ERR": FluxColumnRule(
+        {fluxCal: (*tokens, ERROR_TOKEN) for fluxCal, tokens in MAIN_FLUX_TOKENS.items()}, LAYOUT_RULE
+    ),
+    "FLUX_BOXCAR": FluxColumnRule(
+        {FLUXCAL_ABSOLUTE: ("phot.flux.density", "em.wl"), FLUXCAL_UNCALIBRATED: ("phot.count",)},
+        BOXCAR_RULE,
+        forbidden=(MAIN_UCD_TAG,),
+        utype="",
+        comment=BOXCAR_COMMENT,
+    ),
+}
+
 # THE (UNIT, UCD, UTYPE) OF THE COLUMNS THAT DO NOT DEPEND ON FLUXCAL. None LEAVES A VALUE TO ANOTHER CHECK
 FIXED_DESCRIPTORS = {
     "QUAL": ("", "meta.code.qual", "spec:Data.FluxAxis.Accuracy.QualityStatus"),
@@ -69,13 +103,14 @@ COLUMN_FORMATS = {
     "ERR": "E",
     "QUAL": "J",
     "BGFLUX": "E",
+    "FLUX_BOXCAR": "E",
     "FLUX_COUNTS": "E",
     "ERR_COUNTS": "E",
     "EXPOSURE": "E",
 }
 
 # THE COLUMNS THAT HOLD A VALUE OF THE MAIN FLUX, WHICH A BIN WITH NO DATA SETS TO 0
-ZEROED_AT_NO_DATA = ("FLUX", "ERR", "BGFLUX", "FLUX_COUNTS", "ERR_COUNTS")
+ZEROED_AT_NO_DATA = ("FLUX", "ERR", "BGFLUX", "FLUX_BOXCAR", "FLUX_COUNTS", "ERR_COUNTS")
 # THE KEYWORDS THAT THE WRITER COMPUTES FROM THE ARRAYS ARE MATCHED TO THIS PRECISION. THE ABSOLUTE PART ONLY MATTERS
 # FOR A SNR NEAR 0
 RELATIVE_TOLERANCE = 1e-6
@@ -90,18 +125,41 @@ def _is_unit(unit: str, expected: str) -> bool:
 
 
 def _flux_findings(header: Header, name: str, index: int, fluxCal: str) -> list[Finding]:
-    """*return the findings for the unit and the UCD of the main flux or error, by what ``FLUXCAL`` says it holds*"""
+    """*return the findings for the descriptors of a flux or error column, by what ``FLUXCAL`` says it holds*
+
+    ``FLUX_COLUMN_RULES`` gives the rule of each column. The unit and the UCD tokens depend on ``FLUXCAL``. A rule can
+    also forbid UCD tokens and fix the UType and the comment (``TCOMM``) of the column.
+    """
+    rule = FLUX_COLUMN_RULES[name]
     expectedUnit = CALIBRATED_FLUX_UNIT if fluxCal == FLUXCAL_ABSOLUTE else COUNT_UNIT
     findings = []
     unit = header.get(f"TUNIT{index}")
     if unit is not None and not _is_unit(str(unit), expectedUnit):
         findings.append(
-            fail(f"TUNIT{index} of {name} is {unit!r}, FLUXCAL is '{fluxCal}', so it must be {expectedUnit!r}")
+            fail(
+                f"TUNIT{index} of {name} is {unit!r}, FLUXCAL is '{fluxCal}', so it must be {expectedUnit!r} "
+                f"({rule.source})"
+            )
         )
-    tokens = MAIN_FLUX_TOKENS[fluxCal] + ((ERROR_TOKEN,) if name == "ERR" else ())
     ucd = header.get(f"TUCD{index}")
-    if ucd is not None and not set(tokens) <= set(str(ucd).split(";")):
-        findings.append(fail(f"TUCD{index} of {name} is {ucd!r}, FLUXCAL is '{fluxCal}', so it must hold {tokens}"))
+    if ucd is not None:
+        present = set(str(ucd).split(";"))
+        findings.extend(
+            fail(f"TUCD{index} of {name} is {ucd!r}, it must not hold {token} ({rule.source})")
+            for token in rule.forbidden
+            if token in present
+        )
+        tokens = rule.tokens[fluxCal]
+        if not set(tokens) <= present:
+            message = f"TUCD{index} of {name} is {ucd!r}, FLUXCAL is '{fluxCal}', so it must hold {tokens}"
+            findings.append(fail(f"{message} ({rule.source})"))
+    utype = header.get(f"TUTYP{index}")
+    if rule.utype is not None and utype is not None and utype != rule.utype:
+        expected = repr(rule.utype) if rule.utype else "empty"
+        findings.append(fail(f"TUTYP{index} of {name} is {utype!r}, it must be {expected} ({rule.source})"))
+    comment = header.get(f"TCOMM{index}")
+    if rule.comment is not None and comment != rule.comment:
+        findings.append(fail(f"TCOMM{index} of {name} is {comment!r}, it must be {rule.comment!r} ({rule.source})"))
     return findings
 
 
@@ -145,7 +203,7 @@ def check_spectrum_column_descriptors(product: Phase3Product) -> list[Finding]:
     fluxCal = product.primary.get("FLUXCAL")
     findings = []
     for name, index in indexes.items():
-        if fluxCal in MAIN_FLUX_TOKENS and name in ("FLUX", "ERR"):
+        if fluxCal in MAIN_FLUX_TOKENS and name in FLUX_COLUMN_RULES:
             findings.extend(_flux_findings(header, name, index, fluxCal))
         if name in FIXED_DESCRIPTORS:
             findings.extend(_fixed_findings(header, name, index))

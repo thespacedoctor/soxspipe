@@ -39,8 +39,18 @@ def _wave() -> np.ndarray:
     return WAVE_START_NM + WAVE_STEP_NM * np.arange(BIN_COUNT)
 
 
-def _calibrated_spectrum(hasBackground: bool = True, hasExposure: bool = False) -> pd.DataFrame:
-    """A flux-calibrated merged spectrum: FLUX 4e-16 with ERR 2e-17 (a SNR of 20) and counts 100 with error 5."""
+BOXCAR_FLUX = 3.5e-16
+BOXCAR_COUNTS = 90.0
+
+
+def _calibrated_spectrum(
+    hasBackground: bool = True, hasExposure: bool = False, hasBoxcar: bool = False
+) -> pd.DataFrame:
+    """A flux-calibrated merged spectrum: FLUX 4e-16 with ERR 2e-17 (a SNR of 20) and counts 100 with error 5.
+
+    With ``hasBoxcar`` it also holds ``FLUX_BOXCAR`` (3.5e-16) and ``FLUX_BOXCAR_COUNTS`` (90), as the flux calibration
+    writes them (DY-1339).
+    """
     columns = {
         "WAVE": _wave(),
         "FLUX": np.full(BIN_COUNT, 4.0e-16),
@@ -48,8 +58,12 @@ def _calibrated_spectrum(hasBackground: bool = True, hasExposure: bool = False) 
     }
     if hasBackground:
         columns["BGFLUX"] = np.full(BIN_COUNT, 7.0e-17)
+    if hasBoxcar:
+        columns["FLUX_BOXCAR"] = np.full(BIN_COUNT, BOXCAR_FLUX)
     columns["FLUX_COUNTS"] = np.full(BIN_COUNT, 100.0)
     columns["ERR_COUNTS"] = np.full(BIN_COUNT, 5.0)
+    if hasBoxcar:
+        columns["FLUX_BOXCAR_COUNTS"] = np.full(BIN_COUNT, BOXCAR_COUNTS)
     columns["SNR"] = np.full(BIN_COUNT, 20.0)
     columns["QUAL"] = np.zeros(BIN_COUNT, dtype=np.int32)
     if hasExposure:
@@ -84,6 +98,63 @@ def test_a_spectrum_with_no_background_has_no_bgflux_column() -> None:
 
     # ASSERT
     assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL", "FLUX_COUNTS", "ERR_COUNTS"]
+
+
+def test_a_spectrum_with_boxcar_flux_has_flux_boxcar_last_and_no_boxcar_counts() -> None:
+    # ARRANGE
+    spectrum = _calibrated_spectrum(hasBoxcar=True)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+
+    # ASSERT: THE EXISTING COLUMNS KEEP THEIR ORDER, AND THE BOXCAR ERROR AND COUNTS ARE NOT IN THE PRODUCT (DY-1339)
+    assert projection.table.colnames == [
+        "WAVE",
+        "FLUX",
+        "ERR",
+        "QUAL",
+        "BGFLUX",
+        "FLUX_COUNTS",
+        "ERR_COUNTS",
+        "FLUX_BOXCAR",
+    ]
+    np.testing.assert_allclose(_row(projection, "FLUX_BOXCAR"), BOXCAR_FLUX, rtol=1e-6)
+
+
+def test_flux_boxcar_has_the_flux_unit_and_a_ucd_without_the_main_tag() -> None:
+    # ARRANGE
+    spectrum = _calibrated_spectrum(hasBoxcar=True)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+
+    # ASSERT: TUCD IS phot.flux.density;em.wl, NOT meta.main, WHICH STAYS ON FLUX. THE UTYPE IS EMPTY, AS FOR EXPOSURE
+    assert _column_cards(projection)["FLUX_BOXCAR"] == ("E", FLUX_UNIT, "phot.flux.density;em.wl", "")
+    assert projection.table.meta["TCOMM8"] == "robust boxcar extraction"
+
+
+def test_a_nan_boxcar_flux_alone_is_zeroed_without_flagging_the_flux() -> None:
+    # ARRANGE
+    spectrum = _with_bins(_calibrated_spectrum(hasBoxcar=True), [5], FLUX_BOXCAR=np.nan)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+
+    # ASSERT
+    assert _row(projection, "FLUX_BOXCAR")[5] == 0.0
+    assert _row(projection, "FLUX")[5] == pytest.approx(4.0e-16, rel=1e-6)
+    assert _row(projection, "QUAL")[5] == 0
+
+
+def test_a_no_data_bin_has_zero_boxcar_flux() -> None:
+    # ARRANGE
+    spectrum = _with_bins(_calibrated_spectrum(hasBoxcar=True), [4], FLUX=7.0e-16, QUAL=QUAL_NO_DATA)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+
+    # ASSERT
+    assert _row(projection, "FLUX_BOXCAR")[4] == 0.0
 
 
 def test_a_joined_spectrum_keeps_its_exposure_column_last() -> None:
@@ -349,6 +420,48 @@ def test_uncalibrated_counts_are_copied_into_flux_and_err_and_the_count_columns_
     assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL"]
     assert np.all(_row(projection, "FLUX") == 100.0)
     assert np.all(_row(projection, "ERR") == 5.0)
+
+
+def test_uncalibrated_boxcar_counts_are_copied_into_flux_boxcar_in_counts() -> None:
+    # ARRANGE
+    spectrum = _uncalibrated_spectrum(hasSky=False).assign(FLUX_BOXCAR_COUNTS=BOXCAR_COUNTS)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=False)
+
+    # ASSERT: THE UCD KEEPS NO meta.main, AND THE COUNTS COLUMN IS NOT CARRIED
+    assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL", "FLUX_BOXCAR"]
+    assert np.all(_row(projection, "FLUX_BOXCAR") == BOXCAR_COUNTS)
+    assert _column_cards(projection)["FLUX_BOXCAR"] == ("E", "count", "phot.count", "")
+
+
+def test_an_uncalibrated_nan_boxcar_flux_alone_is_zeroed_without_flagging_the_flux() -> None:
+    # ARRANGE
+    spectrum = _with_bins(
+        _uncalibrated_spectrum(hasSky=False).assign(FLUX_BOXCAR_COUNTS=BOXCAR_COUNTS), [5], FLUX_BOXCAR_COUNTS=np.nan
+    )
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=False)
+
+    # ASSERT
+    assert _row(projection, "FLUX_BOXCAR")[5] == 0.0
+    assert _row(projection, "FLUX")[5] == 100.0
+    assert _row(projection, "QUAL")[5] == 0
+
+
+def test_an_uncalibrated_no_data_bin_has_zero_flux_and_zero_boxcar_flux() -> None:
+    # ARRANGE
+    spectrum = _with_bins(
+        _uncalibrated_spectrum(hasSky=False).assign(FLUX_BOXCAR_COUNTS=BOXCAR_COUNTS), [4], QUAL=QUAL_NO_DATA
+    )
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=False)
+
+    # ASSERT
+    assert _row(projection, "FLUX")[4] == 0.0
+    assert _row(projection, "FLUX_BOXCAR")[4] == 0.0
 
 
 def test_uncalibrated_flux_and_err_are_in_counts() -> None:
@@ -672,6 +785,33 @@ def test_the_projection_round_trips_through_the_real_writer_and_passes_the_check
         assert "BUNIT" not in hdus[0].header
         assert hdus[0].header["SNR"] == pytest.approx(20.0, rel=1e-6)
         assert hdus[0].header["WAVELMIN"] == 700.5
+
+
+@pytest.mark.parametrize("isCalibrated", [True, False])
+def test_a_projection_with_a_boxcar_flux_passes_the_checker_and_keeps_the_boxcar_cards(
+    tmp_path: Path, log: object, isCalibrated: bool
+) -> None:
+    # ARRANGE
+    spectrum = (
+        _calibrated_spectrum(hasBoxcar=True)
+        if isCalibrated
+        else _uncalibrated_spectrum(hasSky=False).assign(FLUX_BOXCAR_COUNTS=BOXCAR_COUNTS)
+    )
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=isCalibrated)
+
+    # ACT
+    path = phase3_file_from_projection(tmp_path / PRODUCT_NAME, log, projection)
+    findings = check_phase3(path)
+
+    # ASSERT
+    assert [finding.message for finding in findings if finding.severity == FAILURE] == []
+    with fits.open(path) as hdus:
+        names = [column.name for column in hdus[1].columns]
+        index = names.index("FLUX_BOXCAR") + 1
+        header = hdus[1].header
+        assert header[f"TUCD{index}"] == ("phot.flux.density;em.wl" if isCalibrated else "phot.count")
+        assert header[f"TCOMM{index}"] == "robust boxcar extraction"
+        assert header[f"TFORM{index}"] == f"{header['NELEM']}E"
 
 
 def test_the_unit_strings_are_public_constants_with_the_values_of_dy_2293() -> None:

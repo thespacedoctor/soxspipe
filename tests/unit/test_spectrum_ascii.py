@@ -191,3 +191,30 @@ def test_ascii_writes_a_masked_cell_as_nan_not_blank(tmp_path, monkeypatch):
     # ASSERT
     lines = (tmp_path / "STEM.txt").read_text().splitlines()
     assert lines[3].split() == ["5000.20", "nan", "5.0"]
+
+
+def test_ascii_carries_the_boxcar_columns_of_a_flux_calibrated_spectrum_in_the_order_of_the_table(tmp_path):
+    # ARRANGE: THE TABLE THE FLUX CALIBRATION WRITES FOR A SPECTRUM WITH A ROBUST BOXCAR EXTRACTION (DY-1339)
+    table = Table(
+        {
+            "WAVE": [500.0, 500.02],
+            "FLUX": [1.4e-16, 3.2e-16],
+            "ERR": [2.8e-17, 6.4e-17],
+            "FLUX_COUNTS": [20.0, 40.0],
+            "ERR_COUNTS": [4.0, 8.0],
+            "SNR": [5.0, 5.0],
+            "FLUX_BOXCAR": [1.2e-16, 3.0e-16],
+            "FLUX_BOXCAR_COUNTS": [18.0, 38.0],
+        }
+    )
+    path = tmp_path / "STEM_SPECTRUM.fits"
+    table.write(path, format="fits")
+
+    # ACT
+    write_ascii_spectrum(str(path), ascii_spectrum_path(str(path)))
+
+    # ASSERT
+    lines = (tmp_path / "STEM_SPECTRUM.txt").read_text().splitlines()
+    assert lines[1] == "WAVE FLUX ERR FLUX_COUNTS ERR_COUNTS SNR FLUX_BOXCAR FLUX_BOXCAR_COUNTS"
+    assert lines[2].split()[6] == "1.2e-16"
+    assert lines[2].split()[7] == "18.0"

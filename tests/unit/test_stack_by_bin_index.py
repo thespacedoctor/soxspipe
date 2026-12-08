@@ -308,3 +308,18 @@ def test_a_wavelength_just_beyond_the_grid_tolerance_is_refused(nod: soxs_nod) -
     assert len(stacked) == 1
     with pytest.raises(ValueError, match="log-wavelength grid"):
         nod.stack_extractions([_spectrum([centre * (1.0 + 2.0e-6)], [1.0])])
+
+
+def test_the_stack_carries_the_median_of_the_boxcar_counts(nod: soxs_nod) -> None:
+    # ARRANGE: TWO SPECTRA WITH BOXCAR COUNTS THAT DIFFER FROM THE OPTIMAL COUNTS (DY-1339)
+    onGrid = _grid(FIRST_BIN, 3)
+    first = _spectrum(onGrid, [10.0, 10.0, 10.0]).assign(FLUX_BOXCAR_COUNTS=[100.0, 200.0, 300.0])
+    second = _spectrum(onGrid, [10.0, 10.0, 10.0]).assign(FLUX_BOXCAR_COUNTS=[102.0, 204.0, 306.0])
+
+    # ACT
+    stacked, filePath = nod.stack_extractions([first, second])
+
+    # ASSERT: THE STACK AND THE FILE HOLD THE PER-BIN MEDIAN, AS THEY DO FOR FLUX_COUNTS
+    assert list(stacked["FLUX_BOXCAR_COUNTS"]) == pytest.approx([101.0, 202.0, 303.0])
+    assert list(Table.read(filePath)["FLUX_BOXCAR_COUNTS"]) == pytest.approx([101.0, 202.0, 303.0])
+    assert list(stacked["FLUX_COUNTS"]) == pytest.approx([10.0, 10.0, 10.0])
