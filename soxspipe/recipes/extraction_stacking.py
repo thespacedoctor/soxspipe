@@ -53,6 +53,9 @@ NEAR_SLIT_EDGE_STANDARD_MESSAGE = (
     "setting. This recipe and its response curve are flagged as failed and will not be used to flux-calibrate "
     "other frames."
 )
+# THE QC NAMES THAT THE SLIT-EDGE FAILURES ARE STORED UNDER, SO `error_message` NAMES THE CHECK THAT FAILED THE RECIPE
+SLIT_EDGE_QC_MESSAGE = f"N ORDERS SLIT EDGE: {SLIT_EDGE_STANDARD_MESSAGE}"
+NEAR_SLIT_EDGE_QC_MESSAGE = f"N ORDERS NEAR SLIT EDGE: {NEAR_SLIT_EDGE_STANDARD_MESSAGE}"
 # THE LARGE-N VARIANCE OF THE MEDIAN OF GAUSSIAN SAMPLES IS THIS FACTOR TIMES THE VARIANCE OF THEIR MEAN
 MEDIAN_VARIANCE_FACTOR = math.pi / 2
 # X-SHOOTER, WHICH KEEPS LINEAR GRIDS, GROUPS THE BINS OF A STACK BY THEIR WAVELENGTH TO THIS MANY DECIMALS (NM)
@@ -550,3 +553,30 @@ class extraction_stacking(rectified_2d_output):
 
         self.log.debug("completed the ``stack_extractions`` method")
         return stackedSpectrum, filePath
+
+
+def slit_edge_failure(failure, slitEdgeSpill, nearSlitEdge):
+    """*combine the failure of a response curve with the slit-edge failures of a flux standard (DY-2642)*
+
+    The result goes to ``clean_up(forceFail=...)``, which stores a message in ``error_message``. A slit-edge failure
+    carries no flagged QC row, so its message is the only record of why the recipe failed. A message from the response
+    curve wins, as the first message does in ``soxs_stare._combine_failures``.
+
+    **Key Arguments:**
+
+    - ``failure`` -- the failure the response function reports: False, True or a message
+    - ``slitEdgeSpill`` -- True when the object spills over the slit edge
+    - ``nearSlitEdge`` -- True when the object is within the slit-end margin
+
+    **Return:**
+
+    - ``failure`` -- False when nothing failed, else the response message, or the slit-edge message(s), or True
+    """
+    if isinstance(failure, str):
+        return failure
+    messages = [
+        message
+        for isFailed, message in ((slitEdgeSpill, SLIT_EDGE_QC_MESSAGE), (nearSlitEdge, NEAR_SLIT_EDGE_QC_MESSAGE))
+        if isFailed
+    ]
+    return " ".join(messages) if messages else failure

@@ -425,7 +425,8 @@ def test_a_standard_that_spills_over_the_slit_edge_in_one_position_fails_the_rec
     _, failure = recipe._reduce_nod_positions(_stacks(), [], False, _tail_inputs())
 
     # ASSERT
-    assert failure is True
+    assert isinstance(failure, str)
+    assert "N ORDERS SLIT EDGE" in failure
 
 
 def test_a_standard_within_the_slit_end_margin_in_one_position_fails_the_recipe(
@@ -451,7 +452,8 @@ def test_a_standard_within_the_slit_end_margin_in_one_position_fails_the_recipe(
     _, failure = recipe._reduce_nod_positions(_stacks(), [], False, _tail_inputs())
 
     # ASSERT
-    assert failure is True
+    assert isinstance(failure, str)
+    assert "N ORDERS NEAR SLIT EDGE" in failure
 
 
 def _extract_methods(recipe: soxs_stare) -> list[Any]:

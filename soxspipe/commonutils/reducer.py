@@ -694,6 +694,28 @@ def _write_sof_statuses(cursor, statusColumn, passing, failing, errorMessages=No
         )
 
 
+def _with_forced_failure(qcTable, forcedFailure):
+    """*give the QC table a recipe returns the failure the recipe gave* ``clean_up``
+
+    A recipe can fail through ``clean_up(forceFail=...)`` with no QC row flagged. A ``-m`` worker has no database row
+    to read, so the failure travels back on the QC table (DY-2642).
+
+    **Key Arguments:**
+
+    - ``qcTable`` -- the QC table the recipe returned
+    - ``forcedFailure`` -- the ``forcedFailure`` of the recipe: *False*, *True* or a failure message
+
+    **Return:**
+
+    - ``qcTable`` -- the same table when the recipe did not fail, otherwise a copy with the failure in its ``attrs``
+    """
+    if not forcedFailure:
+        return qcTable
+    qcTable = qcTable.copy()
+    qcTable.attrs[FORCED_FAILURE_ATTR] = forcedFailure
+    return qcTable
+
+
 def run_recipe(log, recipe, sof, settings, overwrite, command=False, verbose=False, turnOffMP=False):
     """*execute a pipeline recipe*
 
@@ -858,6 +880,7 @@ def _run_recipe(log, recipe, sof, settings, overwrite, command, verbose, turnOff
         )
 
     productPath, qcTable = soxs_recipe.produce_product()
+    qcTable = _with_forced_failure(qcTable, getattr(soxs_recipe, "forcedFailure", False))
     del soxs_recipe
 
     log.debug("completed the ``run_recipe`` method")
@@ -1022,6 +1045,11 @@ WORKER_START_MESSAGE = "The reduction worker processes could not start, so this 
 WORKER_TIMEOUT_MESSAGE = (
     "The batch deadline passed before this reduction finished. Its worker process was stopped, or it never started."
 )
+# THE KEY OF THE FAILURE A RECIPE GAVE `clean_up`, IN THE `attrs` OF THE QC TABLE `run_recipe` RETURNS (DY-2642)
+FORCED_FAILURE_ATTR = "forced_failure"
+# THE ERROR MESSAGE OF A RECIPE THAT FAILED THROUGH `clean_up(forceFail=True)`, WHICH GAVE NO MESSAGE OF ITS OWN
+FORCED_FAILURE_MESSAGE = "The recipe marked itself as failed."
+
 # THE TIME A WORKER GETS TO EXIT AFTER SIGTERM BEFORE IT IS KILLED
 WORKER_STOP_SECONDS = 10
 
@@ -1048,6 +1076,9 @@ def _bulk_worker(
     - ``workspaceDirectory`` -- path to the root of the workspace
     - ``logQueue`` -- the queue that carries this worker's log records to the parent process
     - ``wrapperTurnOffMP`` -- turn off the multiprocessing inside the recipe. Default *True*.
+
+    A recipe can fail without a flagged QC row, through ``clean_up(forceFail=...)``. ``run_recipe`` then returns its
+    failure in the ``attrs`` of the QC table, and the worker reports ``fail`` (DY-2642).
 
     **Return:**
 
@@ -1090,6 +1121,10 @@ def _bulk_worker(
             returnDict["error_message"] = (
                 f"The following QC values are outside of acceptable limits: {', '.join(failedQcs)}."
             )
+        elif qcTable.attrs.get(FORCED_FAILURE_ATTR):
+            forcedFailure = qcTable.attrs[FORCED_FAILURE_ATTR]
+            returnDict["status"] = "fail"
+            returnDict["error_message"] = forcedFailure if isinstance(forcedFailure, str) else FORCED_FAILURE_MESSAGE
     except RecipePreviouslyFailedError as e:
         returnDict["status"] = "previous-fail"
         returnDict["error_message"] = str(e)

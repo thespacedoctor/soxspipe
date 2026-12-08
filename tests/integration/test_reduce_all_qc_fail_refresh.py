@@ -34,6 +34,7 @@ CALIBRATION_SOF = SOF_NAME
 DEPENDENT_SOF = "20261022T130000_VIS_NOD_STD_SOXS.sof"
 FAILED_CALIBRATION = "names the failed calibration"
 FALLBACK_CALIBRATION = "names the fallback calibration"
+SLIT_EDGE_MESSAGE = "N ORDERS SLIT EDGE: the standard star spills over the slit edge."
 
 
 class _Run:
@@ -42,6 +43,7 @@ class _Run:
     def __init__(self) -> None:
         self.events: list[tuple[str, Any]] = []
         self.calibrationQc = "fail"
+        self.calibrationForceFail: bool | str = False
 
     def failure_refreshes(self) -> int:
         return sum(1 for event, value in self.events if event == "refresh" and value is True)
@@ -116,8 +118,8 @@ def _install_recipe_body(monkeypatch: pytest.MonkeyPatch, workspace: Path, run: 
         _write_product(recipeRun, sofName)
         recipeRun.qc = pd.DataFrame({"qc_flag": [qcFlag], "qc_name": ["RON"]})
         qc = recipeRun.qc
-        recipeRun.clean_up()
-        return recipeRun.productPath, qc
+        recipeRun.clean_up(forceFail=False if sofName == DEPENDENT_SOF else run.calibrationForceFail)
+        return recipeRun.productPath, reducerModule._with_forced_failure(qc, recipeRun.forcedFailure)
 
     def run_in_process(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
         return [function(inputDict, log=log, **kwargs) for inputDict in inputDicts]
@@ -137,6 +139,25 @@ def test_the_dependent_of_a_calibration_that_failed_its_qc_runs_on_the_refreshed
     log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, run: _Run, multiprocess: bool
 ) -> None:
     # ARRANGE
+    _install_recipe_body(monkeypatch, workspace, run)
+
+    # ACT
+    _two_recipe_reducer(log, workspace).reduce(multiprocess=multiprocess)
+
+    # ASSERT
+    assert _stored(workspace, CALIBRATION_SOF)[0] == "fail"
+    assert run.failure_refreshes() == 1
+    assert run.dependent_sofs() == [FALLBACK_CALIBRATION]
+
+
+@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
+@pytest.mark.parametrize("forceFail", [True, SLIT_EDGE_MESSAGE], ids=["bare", "message"])
+def test_the_dependent_of_a_flux_standard_that_failed_through_force_fail_runs_on_the_refreshed_sof(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, run: _Run, multiprocess: bool, forceFail: bool | str
+) -> None:
+    # ARRANGE: THE RECIPE FAILS THROUGH `clean_up(forceFail=...)` AND ITS QC TABLE HAS NO ROW FLAGGED `fail` (DY-2642)
+    run.calibrationQc = "pass"
+    run.calibrationForceFail = forceFail
     _install_recipe_body(monkeypatch, workspace, run)
 
     # ACT

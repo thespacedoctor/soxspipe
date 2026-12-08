@@ -40,7 +40,12 @@ from soxspipe.commonutils.unusable_flat_pixels import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import NEAR_SLIT_EDGE_STANDARD_MESSAGE, SLIT_EDGE_STANDARD_MESSAGE, extraction_stacking
+from .extraction_stacking import (
+    NEAR_SLIT_EDGE_STANDARD_MESSAGE,
+    SLIT_EDGE_STANDARD_MESSAGE,
+    extraction_stacking,
+    slit_edge_failure,
+)
 from .nod_stare_stacking import nod_stare_stacking, reduction_inputs, response_inputs, stack_extraction
 
 if TYPE_CHECKING:
@@ -989,8 +994,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
             extractionNotes.append(("ERROR", NO_TRACE_STANDARD_MESSAGE))
 
         elif self.generateReponseCurve:
-            forceFailure = (
-                self._build_response(extraction, objectFrames) or extraction.slitEdgeSpill or extraction.nearSlitEdge
+            forceFailure = slit_edge_failure(
+                self._build_response(extraction, objectFrames), extraction.slitEdgeSpill, extraction.nearSlitEdge
             )
             if extraction.slitEdgeSpill:
                 self.log.error(SLIT_EDGE_STANDARD_MESSAGE)

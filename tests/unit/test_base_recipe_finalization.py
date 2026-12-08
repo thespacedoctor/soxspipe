@@ -241,6 +241,30 @@ def test_clean_up_names_no_recovered_sof_when_a_passing_recipe_fails(
     assert not any(recovered)
 
 
+@pytest.mark.parametrize(
+    ("qcFlag", "forceFail", "expected"),
+    [
+        ("pass", "N ORDERS SLIT EDGE: spill", "N ORDERS SLIT EDGE: spill"),
+        ("pass", True, True),
+        ("fail", False, True),
+        ("pass", False, False),
+    ],
+    ids=["message", "bare", "flagged-qc", "no-failure"],
+)
+def test_clean_up_leaves_the_failure_it_was_given_on_a_recipe_with_no_database_connection(
+    log: Any, tmp_path: Path, qcFlag: str, forceFail: bool | str, expected: bool | str
+) -> None:
+    """A `-m` recipe has no connection to record its failure in, so the reducer reads it from the recipe (DY-2642)."""
+    recipe = _recipe(
+        log=log, tmp_path=tmp_path, qc=pd.DataFrame({"qc_flag": [qcFlag], "qc_name": ["RON"]}), status=None
+    )
+    recipe.conn = None
+
+    recipe.clean_up(forceFail=forceFail)
+
+    assert recipe.forcedFailure == expected
+
+
 @pytest.mark.parametrize("previousStatus", ["pass", None])
 def test_clean_up_does_not_refresh_session_when_the_recipe_was_not_unfinished(
     log: Any,
