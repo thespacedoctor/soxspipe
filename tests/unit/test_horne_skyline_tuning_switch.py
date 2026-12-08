@@ -1,5 +1,5 @@
 """Contracts for the ``tune-wavelength-to-skylines`` recipe setting of the Horne extraction (DY-1154), and the
-``apply-flexure-model`` default beside it in the six SOXS observing recipes (DY-2486)."""
+``apply-flexure-model`` default beside it in the six observing recipes (DY-2486, DY-2668)."""
 
 from __future__ import annotations
 
@@ -115,7 +115,11 @@ def test_the_default_settings_files_have_every_extraction_recipe_block() -> None
         ("soxs_default_settings.yaml", "soxs-offset"),
         ("soxs_default_settings.yaml", "soxs-offset-std"),
         ("xsh_default_settings.yaml", "soxs-stare"),
+        ("xsh_default_settings.yaml", "soxs-stare-std"),
         ("xsh_default_settings.yaml", "soxs-nod"),
+        ("xsh_default_settings.yaml", "soxs-nod-std"),
+        ("xsh_default_settings.yaml", "soxs-offset"),
+        ("xsh_default_settings.yaml", "soxs-offset-std"),
     }
 
 
@@ -129,12 +133,9 @@ def test_each_extraction_recipe_block_tunes_to_skylines_by_default(fileName: str
 
 
 @pytest.mark.parametrize(("fileName", "recipe"), _extraction_blocks())
-def test_only_the_soxs_recipe_blocks_apply_the_flexure_model_by_default(fileName: str, recipe: str) -> None:
+def test_every_recipe_block_applies_the_flexure_model_by_default(fileName: str, recipe: str) -> None:
     # ACT
     settings = shipped_settings(fileName)
 
-    # ASSERT: X-SHOOTER HAS NO FLEXURE MODEL, SO ITS BLOCKS CARRY NO KEY
-    if fileName.startswith("soxs"):
-        assert settings[recipe][FLEXURE_SETTING] is True
-    else:
-        assert FLEXURE_SETTING not in settings[recipe]
+    # ASSERT: X-SHOOTER HAS NO FLEXURE MODEL IN ITS DETECTOR PARAMETERS, SO THE KEY HAS NO EFFECT THERE (DY-2668)
+    assert settings[recipe][FLEXURE_SETTING] is True
