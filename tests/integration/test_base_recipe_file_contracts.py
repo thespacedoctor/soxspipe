@@ -22,23 +22,26 @@ from tests.factories import (
     raw_fits,
     synthetic_ccd,
 )
+from tests.factories.bare_recipes import bare_recipe
 
 pytestmark = pytest.mark.integration
 
 
 def _recipe(tmp_path: Path, log: object) -> base_recipe:
-    recipe = object.__new__(base_recipe)
-    recipe.log = log
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.kw = keyword_lookup(log=log, settings=recipe.settings).get
-    recipe.qc = __import__("pandas").DataFrame(columns=["qc_name", "qc_value", "qc_comment", "to_header"])
-    recipe.sofName = False
-    recipe.startNightDate = "2024-01-02"
-    recipe.recipeName = "soxs-mbias"
-    recipe.outDir = str(tmp_path / "prepared")
-    recipe.workspaceRootPath = str(tmp_path)
-    recipe.inst = "xsh"
-    return recipe
+    settings = pipeline_settings(tmp_path)
+    return bare_recipe(
+        base_recipe,
+        log,
+        settings=settings,
+        kw=keyword_lookup(log=log, settings=settings).get,
+        qc=__import__("pandas").DataFrame(columns=["qc_name", "qc_value", "qc_comment", "to_header"]),
+        sofName=False,
+        startNightDate="2024-01-02",
+        recipeName="soxs-mbias",
+        outDir=str(tmp_path / "prepared"),
+        workspaceRootPath=str(tmp_path),
+        inst="xsh",
+    )
 
 
 def test_update_fits_keywords_records_recipe_provenance(
@@ -68,21 +71,23 @@ def test_update_fits_keywords_records_recipe_provenance(
             },
         ]
     )
-    recipe = base_recipe.__new__(base_recipe)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = keyword_lookup(log=log, settings={"instrument": "soxs"}).get
-    recipe.detectorParams = {}
-    recipe.imageType = "BIAS"
-    recipe.recipeName = "soxs-mbias"
-    recipe.settings = pipeline_settings(
-        tmp_path,
-        overrides={
-            "soxs-mbias": {
-                "frame-clipping-sigma": 3.0,
-                "stacking": {"method": "median"},
-            }
-        },
+    recipe = bare_recipe(
+        base_recipe,
+        log,
+        arm="VIS",
+        kw=keyword_lookup(log=log, settings={"instrument": "soxs"}).get,
+        detectorParams={},
+        imageType="BIAS",
+        recipeName="soxs-mbias",
+        settings=pipeline_settings(
+            tmp_path,
+            overrides={
+                "soxs-mbias": {
+                    "frame-clipping-sigma": 3.0,
+                    "stacking": {"method": "median"},
+                }
+            },
+        ),
     )
     recipe.recipeSettings = recipe.get_recipe_settings()
     recipe.rawFrames = type(
