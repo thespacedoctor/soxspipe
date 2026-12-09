@@ -269,6 +269,8 @@ def _measure_stare_reduction(
             "SKY_COUNTS",
             "SNR",
             "QUAL",
+            "FLUX_BOXCAR",
+            "FLUX_BOXCAR_COUNTS",
         ]
         merged_wave = np.asarray(spectrum_table["WAVE"], dtype=float)
         measured = {
