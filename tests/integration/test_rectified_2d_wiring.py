@@ -20,6 +20,7 @@ import pytest
 from soxspipe.commonutils.stack_counts import CountedStack, StackCounts
 from soxspipe.recipes import soxs_nod, soxs_offset
 from tests.factories import synthetic_ccd
+from tests.factories.bare_recipes import bare_recipe
 from tests.factories.flux_calibration import fake_flux_calibrator
 from tests.factories.science_flow import nod_flow_recipe, offset_flow_recipe, order_spy
 from tests.factories.stare_recipes import patch_stare, stare_recipe
@@ -192,22 +193,22 @@ class _FakeExtractor:
 
 def _extracting_nod(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[dict[str, Any]]]:
     """Return a nod recipe whose Horne extraction is a stand-in, with the keep step spied."""
-    recipe = soxs_nod.__new__(soxs_nod)
-    recipe.log = log
-    recipe.recipeSettings = {}
-    recipe.recipeName = "soxs-nod"
-    recipe.flatPassHandoffs = {}
-    recipe.extractionNotes = ()
-    recipe.slitEdgeSpill = False
-    recipe.twoDMap = "map.fits"
-    recipe.dispMap = "disp.fits"
-    recipe.settings = {}
-    recipe.scienceHeaders = []
-    recipe.sofName = "SOF"
-    recipe.startNightDate = "2024-01-02"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.qc = "qc"
+    recipe = bare_recipe(
+        soxs_nod,
+        log,
+        recipeSettings={},
+        recipeName="soxs-nod",
+        flatPassHandoffs={},
+        extractionNotes=(),
+        slitEdgeSpill=False,
+        twoDMap="map.fits",
+        dispMap="disp.fits",
+        settings={},
+        scienceHeaders=[],
+        sofName="SOF",
+        startNightDate="2024-01-02",
+        qc="qc",
+    )
     monkeypatch.setattr(import_module("soxspipe.commonutils"), "horne_extraction", _FakeExtractor)
     monkeypatch.setattr(recipe, "_extraction_read_noise", lambda frame: 3.0)
     monkeypatch.setattr(recipe, "_collect_extraction_notes", lambda *_: None)
@@ -425,18 +426,19 @@ def test_the_nod_and_offset_flux_calibrations_hand_their_factors_to_the_2d_spect
         (soxs_nod, "_flux_calibrate_nod_stack", "soxspipe.recipes.soxs_nod"),
         (soxs_offset, "_flux_calibrate_stack", "soxspipe.recipes.soxs_offset"),
     ]:
-        recipe = recipeClass.__new__(recipeClass)
-        recipe.log = log
-        recipe.settings = {}
-        recipe.arm = "VIS"
-        recipe.detectorParams = {"extinction": "extinction.dat"}
-        recipe.kw = lambda keyword: keyword
-        recipe.products = pd.DataFrame()
-        recipe.sofName = "SOF"
-        recipe.startNightDate = "2024-01-02"
-        recipe.recipeName = "soxs-nod"
-        recipe.debug = False
-        recipe.qc = None
+        recipe = bare_recipe(
+            recipeClass,
+            log,
+            settings={},
+            arm="VIS",
+            detectorParams={"extinction": "extinction.dat"},
+            kw=lambda keyword: keyword,
+            products=pd.DataFrame(),
+            sofName="SOF",
+            startNightDate="2024-01-02",
+            recipeName="soxs-nod",
+            qc=None,
+        )
         monkeypatch.setattr(recipe, "_merged_spectrum_header", lambda header=None: None)
         monkeypatch.setattr(import_module(moduleName), "get_calibrations_path", lambda **_: "/cal")
         monkeypatch.setattr(
