@@ -391,7 +391,8 @@ class soxs_spatial_solution(base_recipe):
         ```
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         master_bias = False
         dark = False
@@ -399,7 +400,7 @@ class soxs_spatial_solution(base_recipe):
 
         add_filters = {kw("PRO_CATG"): "MASTER_BIAS_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            master_bias = CCDData.read(
+            master_bias = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -412,7 +413,7 @@ class soxs_spatial_solution(base_recipe):
         # UVB/VIS DARK
         add_filters = {kw("PRO_CATG"): "MASTER_DARK_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            dark = CCDData.read(
+            dark = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -428,7 +429,7 @@ class soxs_spatial_solution(base_recipe):
         else:
             add_filters = {kw("DPR_TYPE"): "LAMP,WAVE", kw("DPR_TECH"): "IMAGE"}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            dark = CCDData.read(
+            dark = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -441,7 +442,7 @@ class soxs_spatial_solution(base_recipe):
         # UVB/VIS/NIR FLAT
         add_filters = {kw("PRO_CATG"): "MASTER_FLAT_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            master_flat = CCDData.read(
+            master_flat = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -466,7 +467,8 @@ class soxs_spatial_solution(base_recipe):
           or False when the set carries none
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         multi_pinhole_image = False
 
@@ -481,7 +483,7 @@ class soxs_spatial_solution(base_recipe):
 
         for add_filters in filter_list:
             for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-                multi_pinhole_image = CCDData.read(
+                multi_pinhole_image = read_ccd(
                     i,
                     hdu=0,
                     unit=u.electron,
@@ -508,7 +510,8 @@ class soxs_spatial_solution(base_recipe):
         Sets ``self.slit_arc`` to the raw frame, or None when there is none.
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         # DO WE HAVE A SLIT ARC?
         slit_arc = False
@@ -521,7 +524,7 @@ class soxs_spatial_solution(base_recipe):
             filter_list = [{kw("DPR_TYPE"): "LAMP,WAVE", kw("DPR_TECH"): "ECHELLE,SLIT"}]
         for add_filters in filter_list:
             for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-                slit_arc = CCDData.read(
+                slit_arc = read_ccd(
                     i,
                     hdu=0,
                     unit=u.electron,

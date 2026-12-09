@@ -562,22 +562,88 @@ def test_every_header_card_the_package_writes_goes_through_the_helper() -> None:
     assert offenders == []
 
 
-@pytest.mark.parametrize("recipeFile", ["soxs_nod.py", "soxs_offset.py"])
-def test_the_nodding_recipes_read_their_frames_through_read_ccd(recipeFile: str) -> None:
-    """`CCDData.read` called directly would show astropy's WCS notes that `read_ccd` ignores."""
+def test_every_frame_the_package_reads_goes_through_read_ccd() -> None:
+    """`CCDData.read` called directly would show astropy's WCS notes that `read_ccd` ignores (DY-2659)."""
     # ARRANGE
-    tree = ast.parse((PACKAGE_PATH / "recipes" / recipeFile).read_text())
+    directReads = []
 
     # ACT
-    directReads = [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "read"
-        and isinstance(node.func.value, ast.Name)
-        and node.func.value.id == "CCDData"
-    ]
+    for sourcePath in sorted(PACKAGE_PATH.rglob("*.py")):
+        tree = ast.parse(sourcePath.read_text())
+        isQuietReaderModule = sourcePath == PACKAGE_PATH / "commonutils" / "fits_headers.py"
+        quietReaderLines = {
+            line
+            for function in ast.walk(tree)
+            if isQuietReaderModule and isinstance(function, ast.FunctionDef) and function.name == "_read_ccd_quietly"
+            for line in range(function.lineno, function.end_lineno + 1)
+        }
+        directReads.extend(
+            f"{sourcePath.relative_to(PACKAGE_PATH)}:{node.lineno}"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "read"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "CCDData"
+            and node.lineno not in quietReaderLines
+        )
 
     # ASSERT
     assert directReads == []
+
+
+def _bad_pixel_map_with_header(calibrationPath: Path, **cards: Any) -> None:
+    """Write the all-good bad-pixel map `prepare_frame_recipe` expects, carrying the given header cards."""
+    calibrationPath.mkdir(parents=True, exist_ok=True)
+    header = fits.Header()
+    for keyword, value in cards.items():
+        header[keyword] = value
+    fits.PrimaryHDU(np.zeros((8, 8), dtype=np.int16), header=header).writeto(calibrationPath / "bpm.fits")
+
+
+def test_reading_the_bad_pixel_map_raises_no_notice_about_its_deprecated_wcs_keyword(log: Any, tmp_path: Path) -> None:
+    """A product that copied the raw `RADECSYS` card is read without astropy's note about it (DY-2659)."""
+    # ARRANGE
+    _bad_pixel_map_with_header(
+        tmp_path / "calibrations",
+        RADECSYS="FK5",
+        CTYPE1="RA---TAN",
+        CTYPE2="DEC--TAN",
+        CRVAL1=10.0,
+        CRVAL2=20.0,
+    )
+    recipe = prepare_frame_recipe(log, tmp_path)
+    frame = CCDData(np.zeros((8, 8)), unit=u.adu)
+
+    # ACT
+    raised = _raised_while(lambda: recipe._bad_pixel_mask(frame))
+
+    # ASSERT
+    assert _of_category(raised, FITSFixedWarning) == []
+
+
+def test_an_unknown_wcs_fix_raised_while_reading_the_bad_pixel_map_reaches_the_log(
+    log: Any, tmp_path: Path, warnings_logged: pytest.LogCaptureFixture
+) -> None:
+    """Only the known WCS notes are ignored; any other fix still reaches the `py.warnings` log (DY-2659)."""
+    # ARRANGE
+    _bad_pixel_map_with_header(
+        tmp_path / "calibrations",
+        CTYPE1="RA---TAN",
+        CTYPE2="DEC--TAN",
+        CRVAL1=10.0,
+        CRVAL2=20.0,
+        **{"DATE-OBS": "2024-01-02T03:04:05", "MJD-OBS": 1.0},
+    )
+    recipe = prepare_frame_recipe(log, tmp_path)
+    frame = CCDData(np.zeros((8, 8)), unit=u.adu)
+
+    # ACT
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")
+        logging.captureWarnings(True)
+        recipe._bad_pixel_mask(frame)
+
+    # ASSERT
+    logged = [record.getMessage() for record in warnings_logged.records if record.name == "py.warnings"]
+    assert any("MJD-OBS and DATE-OBS are inconsistent" in message for message in logged)
