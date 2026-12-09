@@ -209,3 +209,23 @@ def test_predicted_nod_product_path_is_predicted_under_the_workspace_root_of_the
 
     # ASSERT
     assert calls == [(SCIENCE_SOF, "soxs-nod", "", {"outputDir": "/data/out"})]
+
+
+@pytest.mark.parametrize(
+    ("settings", "isStandard", "recipeName"),
+    [
+        ({}, False, "soxs-stare"),
+        ({}, True, "soxs-stare-std"),
+        ({"soxs-nod": {KEY: True}}, False, "soxs-nod"),
+        ({"soxs-nod": {KEY: True}}, True, "soxs-stare-std"),
+        ({"soxs-nod-std": {KEY: True}}, True, "soxs-nod-std"),
+    ],
+)
+def test_unused_nod_recipe_name_is_the_mode_the_settings_do_not_reduce_in(
+    settings: dict, isStandard: bool, recipeName: str
+) -> None:
+    # ACT
+    result = _stare_mode().unused_nod_recipe_name(settings, isStandard)
+
+    # ASSERT
+    assert result == recipeName

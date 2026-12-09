@@ -146,6 +146,7 @@ def requeue_fallback_dependents(
     validateOwnedPath: Callable[[Path, Path, str], Path],
     log: PrintingLogger,
     *,
+    supersededFilepaths: frozenset[str] = frozenset(),
     instrument: str,
 ) -> tuple[dict[str, SetClaim], dict[str, SetClaim]]:
     """*queue the SOFs built on a fallback for a recovered calibration, and the SOFs built from them, to be built again*
@@ -170,6 +171,8 @@ def requeue_fallback_dependents(
     - ``workspaceRoot`` -- the workspace root; no file outside it is deleted
     - ``validateOwnedPath`` -- `data_organiser._validate_owned_path`, passed in to avoid a circular import
     - ``log`` -- logger
+    - ``supersededFilepaths`` -- the product rows the session never writes, which are never matched (see
+      `calibration_matching.refresh_calibration_matches`)
     - ``instrument`` -- the instrument identifier (`soxs` or `xsh`) of the workspace
 
     **Return:**
@@ -198,6 +201,7 @@ def requeue_fallback_dependents(
         sofMapTable,
         [filepath for filepaths in products.values() for filepath in filepaths],
         interruptedSofs,
+        supersededFilepaths=supersededFilepaths,
         instrument=instrument,
     )
     members = read_set_members(connection, sofMapTable) if uses else {}
