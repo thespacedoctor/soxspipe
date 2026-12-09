@@ -25,7 +25,7 @@ from soxspipe.commonutils.distribution_qc import (
     stats_table,
 )
 from soxspipe.commonutils.distribution_qc import finite_unmasked_pixels as _finite_unmasked_pixels
-from soxspipe.commonutils.master_qual import clipped_master_qual
+from soxspipe.commonutils.master_qual import clipped_master_qual, frame_bad_pixel_map
 from soxspipe.commonutils.toolkit import generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
@@ -409,7 +409,7 @@ class soxs_mbias(base_recipe):
         )
 
         # COPY THE BAD-PIXEL MASK OF THE FIRST FRAME: subtract_mean_flux_level REPLACES IT WITH THE CLIP MASK
-        badPixelMask = None if ccds[0].mask is None else np.array(ccds[0].mask, dtype=bool)
+        badPixelMask = frame_bad_pixel_map(ccds[0])
 
         # OPTIMISE: 33%
         # `strict=False` IS THE CURRENT BEHAVIOUR MADE EXPLICIT, NOT A CHANGE

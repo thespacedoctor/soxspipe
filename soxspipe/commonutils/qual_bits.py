@@ -42,6 +42,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
+
 QUAL_COLUMN = "QUAL"
 # THE COLUMN OF THE EXTRACTION TABLE THAT HOLDS THE BITS OF EACH SLICE
 SLICE_QUAL_COLUMN = "qual"
@@ -84,8 +86,6 @@ def bad_pixels(mask: Any) -> Any:
     - ``isBad`` -- boolean array, *True* where the value is not 0. A frame with no mask (*None*) has no bad pixel: the
       result is a scalar *False*, which broadcasts against any image
     """
-    import numpy as np
-
     if mask is None:
         return np.False_
     return np.asarray(mask) != 0
@@ -102,8 +102,6 @@ def no_data_mask(spectrum: Any) -> Any:
 
     - ``isNoData`` -- boolean array, *True* where ``QUAL`` has the ``QUAL_NO_DATA`` bit
     """
-    import numpy as np
-
     if QUAL_COLUMN not in spectrum.columns:
         return np.zeros(len(spectrum), dtype=bool)
     return (np.asarray(spectrum[QUAL_COLUMN], dtype=np.int64) & QUAL_NO_DATA).astype(bool)

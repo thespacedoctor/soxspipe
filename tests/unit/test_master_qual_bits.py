@@ -135,18 +135,60 @@ def test_label_unexplained_labels_only_masked_pixels_with_no_bit() -> None:
     assert labelled.tolist() == [[QUAL_BAD_PIXEL_MAP, QUAL_COLD_PIXEL, 0]]
 
 
-def test_clipped_master_qual_gives_every_masked_pixel_a_clip_bit_and_the_map_bit_too() -> None:
-    """A master bias or dark pixel in the bad-pixel map and clipped carries both reasons."""
+def test_clipped_master_qual_gives_a_map_only_pixel_only_the_map_bit() -> None:
+    """A masked pixel the bad-pixel map flags, with a value near the frame centre, carries only bit 1."""
     # ARRANGE
-    data = np.array([[8.0, -8.0, 0.0]])
-    mask = np.array([[True, True, False]])
-    badPixelMap = np.array([[True, False, True]])
+    data = np.array([[0.0, 1.0, -1.0, 0.5]])
+    mask = np.array([[True, False, False, False]])
+    badPixelMap = np.array([[True, False, False, False]])
 
     # ACT
     qual = clipped_master_qual(data, mask, badPixelMap)
 
     # ASSERT
-    assert qual.tolist() == [[QUAL_HOT_PIXEL | QUAL_BAD_PIXEL_MAP, QUAL_COLD_PIXEL, 0]]
+    assert qual.tolist() == [[QUAL_BAD_PIXEL_MAP, 0, 0, 0]]
+
+
+def test_clipped_master_qual_gives_a_clip_only_pixel_the_hot_or_cold_bit() -> None:
+    """A masked pixel outside the bad-pixel map was clipped, so it carries the hot or cold bit and not bit 1."""
+    # ARRANGE
+    data = np.array([[8.0, -8.0, 0.0, 0.5]])
+    mask = np.array([[True, True, False, False]])
+    badPixelMap = np.zeros((1, 4), dtype=bool)
+
+    # ACT
+    qual = clipped_master_qual(data, mask, badPixelMap)
+
+    # ASSERT
+    assert qual.tolist() == [[QUAL_HOT_PIXEL, QUAL_COLD_PIXEL, 0, 0]]
+
+
+def test_clipped_master_qual_gives_a_pixel_in_the_map_and_the_clip_only_the_map_bit() -> None:
+    """A clipped pixel the bad-pixel map also flags keeps only bit 1; a map pixel the stack left good stays 0."""
+    # ARRANGE
+    data = np.array([[8.0, -8.0, 0.0, 0.5]])
+    mask = np.array([[True, True, False, False]])
+    badPixelMap = np.array([[True, True, True, False]])
+
+    # ACT
+    qual = clipped_master_qual(data, mask, badPixelMap)
+
+    # ASSERT
+    assert qual.tolist() == [[QUAL_BAD_PIXEL_MAP, QUAL_BAD_PIXEL_MAP, 0, 0]]
+    check_qual_matches_mask(qual, mask)
+
+
+def test_clipped_master_qual_without_a_bad_pixel_map_labels_every_masked_pixel_hot_or_cold() -> None:
+    """With no bad-pixel map every masked pixel was clipped and still gets a non-zero bit."""
+    # ARRANGE
+    data = np.array([[8.0, -8.0, 0.0]])
+    mask = np.array([[True, True, False]])
+
+    # ACT
+    qual = clipped_master_qual(data, mask, None)
+
+    # ASSERT
+    assert qual.tolist() == [[QUAL_HOT_PIXEL, QUAL_COLD_PIXEL, 0]]
 
 
 def test_flat_master_qual_records_each_master_flat_reason() -> None:
@@ -202,7 +244,7 @@ def test_check_qual_matches_mask_raises_when_a_masked_pixel_has_no_bit() -> None
         check_qual_matches_mask(np.zeros((2, 2), dtype=MASTER_QUAL_DTYPE), mask)
 
 
-def test_read_reason_bits_keeps_image_bits_and_reads_a_boolean_qual_as_no_reason(tmp_path: Path) -> None:
+def test_read_reason_bits_keeps_image_bits_and_reads_a_boolean_qual_as_no_reason(log: Any, tmp_path: Path) -> None:
     """A new master gives its bits back; an older boolean QUAL records no reason."""
     # ARRANGE
     bits = np.array([[QUAL_HOT_PIXEL | QUAL_BAD_PIXEL_MAP, 0]], dtype=np.int32)
@@ -213,10 +255,38 @@ def test_read_reason_bits_keeps_image_bits_and_reads_a_boolean_qual_as_no_reason
     fits.HDUList([fits.PrimaryHDU(np.zeros((1, 2))), fits.ImageHDU(legacy, name="QUAL")]).writeto(oldPath)
 
     # ACT / ASSERT
-    assert read_reason_bits(str(newPath), (1, 2)).tolist() == bits.tolist()
-    assert read_reason_bits(str(oldPath), (1, 2)).tolist() == [[0, 0]]
-    with pytest.raises(ValueError, match="shape"):
-        read_reason_bits(str(newPath), (2, 2))
+    assert read_reason_bits(log, str(newPath), (1, 2)).tolist() == bits.tolist()
+    assert read_reason_bits(log, str(oldPath), (1, 2)).tolist() == [[0, 0]]
+
+
+def test_read_reason_bits_of_a_master_with_no_qual_extension_is_zeros(log: Any, tmp_path: Path) -> None:
+    """A master with no QUAL extension records no reason, as an older boolean master."""
+    # ARRANGE
+    path = tmp_path / "noqual.fits"
+    fits.HDUList([fits.PrimaryHDU(np.zeros((2, 3)))]).writeto(path)
+
+    # ACT
+    qual = read_reason_bits(log, str(path), (2, 3))
+
+    # ASSERT
+    assert qual.dtype == MASTER_QUAL_DTYPE
+    assert qual.tolist() == np.zeros((2, 3), dtype=int).tolist()
+
+
+def test_read_reason_bits_warns_and_gives_zeros_when_the_shape_differs(log: Any, tmp_path: Path) -> None:
+    """A QUAL image of the wrong shape is not used: the reader warns and records no reason."""
+    # ARRANGE
+    path = tmp_path / "wrong.fits"
+    bits = np.full((1, 2), QUAL_HOT_PIXEL, dtype=np.int32)
+    fits.HDUList([fits.PrimaryHDU(np.zeros((1, 2))), fits.ImageHDU(bits, name="QUAL")]).writeto(path)
+
+    # ACT
+    qual = read_reason_bits(log, str(path), (2, 2))
+
+    # ASSERT
+    assert qual.dtype == MASTER_QUAL_DTYPE
+    assert qual.tolist() == [[0, 0], [0, 0]]
+    assert any(level == "warning" and "shape" in message for level, message in log.messages)
 
 
 def _writer(log: Any) -> soxs_mbias:
@@ -277,6 +347,19 @@ def test_write_refuses_reason_bits_that_disagree_with_the_mask(log: Any, tmp_pat
     with pytest.raises(ValueError, match="disagree"):
         recipe._write(_frame(), str(tmp_path), filename="bad.fits", product=False, qual=np.zeros((6, 5), np.int32))
     assert not (tmp_path / "bad.fits").exists()
+
+
+def test_write_refuses_reason_bits_for_a_frame_with_no_mask(log: Any, tmp_path: Path) -> None:
+    """Reason bits need a frame mask to match, so a frame with no mask is not written."""
+    # ARRANGE
+    recipe = _writer(log)
+    frame = _frame()
+    frame.mask = None
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="no mask"):
+        recipe._write(frame, str(tmp_path), filename="nomask.fits", product=False, qual=np.zeros((6, 5), np.int32))
+    assert not (tmp_path / "nomask.fits").exists()
 
 
 def test_a_legacy_boolean_qual_reads_the_same_bad_pixels_as_before(tmp_path: Path) -> None:

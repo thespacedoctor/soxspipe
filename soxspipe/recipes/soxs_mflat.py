@@ -929,7 +929,7 @@ class soxs_mflat(base_recipe):
             if len(masters.files) == 0:
                 continue
             for path in masters.files_filtered(include_path=True):
-                upstreamQual |= read_reason_bits(path, shape)
+                upstreamQual |= read_reason_bits(self.log, path, shape)
         return upstreamQual
 
     def _find_master_bias(self, kw):
@@ -1642,7 +1642,7 @@ class soxs_mflat(base_recipe):
 
         # LOW-FLAT ORDER-EDGE PIXELS ARE MASKED BUT NOT COUNTED AS LOW-SENSITIVITY PIXELS
         orderEdgePixelMask = self._order_edge_pixel_mask(frame, orderSegments, originalBPM)
-        orderEdgeOnlyMask = orderEdgePixelMask & ~lowSensitivityPixelMask & ~(originalBPM == 1)
+        orderEdgeOnlyMask = orderEdgePixelMask & ~lowSensitivityPixelMask & ~bad_pixels(originalBPM)
         orderEdgePixelCount = orderEdgeOnlyMask.sum()
         self.orderEdgeOnlyMask = orderEdgeOnlyMask
 

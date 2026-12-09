@@ -113,30 +113,38 @@ def label_unexplained(qual: Any, data: Any, mask: Any) -> np.ndarray:
     return explained | hot_cold_bits(data, isMasked, which=explained == 0)
 
 
-def read_reason_bits(path: str, shape: tuple[int, ...]) -> np.ndarray:
+def read_reason_bits(log: Any, path: str, shape: tuple[int, ...]) -> np.ndarray:
     """*the image-mask reason bits of the ``QUAL`` image of a master calibration file*
 
     **Key Arguments:**
 
+    - ``log`` -- logger
     - ``path`` -- the path of the FITS file
     - ``shape`` -- the shape the image must have
 
     **Return:**
 
-    - ``qual`` -- int32 image of the reason bits. An older product with a boolean ``QUAL`` (an 8-bit image, as
-      astropy writes a mask) records no reason, so it gives 0 everywhere: its 1 is not ``QUAL_BAD_PIXEL_MAP``
-
-    Raises ``ValueError`` when the ``QUAL`` image does not have ``shape``.
+    - ``qual`` -- int32 image of the reason bits. A master that records no reason gives 0 everywhere: one with no
+      ``QUAL`` extension, or an older one with a boolean ``QUAL`` (an 8-bit image, as astropy writes a mask), whose 1
+      is not ``QUAL_BAD_PIXEL_MAP``. A ``QUAL`` image that does not have ``shape`` is not used: a warning is logged
+      and 0 is given everywhere
     """
     from astropy.io import fits
 
+    noReason = np.zeros(tuple(shape), dtype=MASTER_QUAL_DTYPE)
     with fits.open(path, memmap=False) as hdus:
+        if "QUAL" not in hdus:
+            return noReason
         stored = np.asarray(hdus["QUAL"].data)
     if stored.shape != tuple(shape):
-        raise ValueError(f"the QUAL image of {path} has shape {stored.shape}, the frame has shape {tuple(shape)}")
+        log.warning(
+            f"the QUAL image of {path} has shape {stored.shape}, the frame has shape {tuple(shape)}; "
+            "its reason bits are not carried over"
+        )
+        return noReason
     # A BOOLEAN QUAL IS AN 8-BIT IMAGE; REASON BITS ARE ALWAYS WRITTEN AS INT32
     if stored.dtype.itemsize == 1:
-        return np.zeros(stored.shape, dtype=MASTER_QUAL_DTYPE)
+        return noReason
     return (stored.astype(np.int64) & IMAGE_REASON_BITS).astype(MASTER_QUAL_DTYPE)
 
 
@@ -163,9 +171,9 @@ def check_qual_matches_mask(qual: Any, mask: Any) -> None:
 def clipped_master_qual(data: Any, mask: Any, badPixelMap: Any) -> np.ndarray:
     """*the ``QUAL`` reason bits of a master bias or dark*
 
-    These recipes replace each frame's bad-pixel map with its clip mask before stacking, so every masked pixel was
-    clipped: each gets the hot- or cold-pixel bit (``hot_cold_bits``), and a masked pixel the detector bad-pixel map
-    also flags gets ``QUAL_BAD_PIXEL_MAP`` as well.
+    A masked pixel the detector bad-pixel map flags carries only ``QUAL_BAD_PIXEL_MAP``, whether or not the stack clip
+    also masked it. Every other masked pixel was masked by the stack clip, and gets the hot- or cold-pixel bit
+    (``hot_cold_bits``).
 
     **Key Arguments:**
 
@@ -177,7 +185,18 @@ def clipped_master_qual(data: Any, mask: Any, badPixelMap: Any) -> np.ndarray:
 
     - ``qual`` -- int32 image, non-zero exactly where ``mask`` is set
     """
-    return hot_cold_bits(data, mask) | reason_bits(mask, {QUAL_BAD_PIXEL_MAP: badPixelMap})
+    inMap = bad_pixels(badPixelMap)
+    return reason_bits(mask, {QUAL_BAD_PIXEL_MAP: badPixelMap}) | hot_cold_bits(data, mask, which=~inMap)
+
+
+def frame_bad_pixel_map(frame: Any) -> np.ndarray | None:
+    """*a boolean copy of the mask of a prepared frame (its bad-pixel map), or None when it has no mask*
+
+    The master bias and dark take the copy before ``subtract_mean_flux_level`` replaces the mask with the clip mask.
+    """
+    if frame.mask is None:
+        return None
+    return np.array(frame.mask, dtype=bool)
 
 
 def flat_master_qual(

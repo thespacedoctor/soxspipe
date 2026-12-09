@@ -1167,13 +1167,13 @@ def generic_quality_checks(log, frame, settings, recipeName, qcTable, excludeMas
     utcnow = utcnow_string()
 
     # COUNT BAD-PIXELS
-    countedMask = frame.mask
+    countedMask = bad_pixels(frame.mask)
     if excludeMask is not None:
         if np.shape(excludeMask) != np.shape(frame.mask):
             raise ValueError(
                 f"excludeMask has shape {np.shape(excludeMask)} but the frame mask has shape {np.shape(frame.mask)}"
             )
-        countedMask = frame.mask & ~np.asarray(excludeMask, dtype=bool)
+        countedMask = countedMask & ~np.asarray(excludeMask, dtype=bool)
     badCount = countedMask.sum()
     totalPixels = np.size(frame.mask)
     percent = float(badCount) / float(totalPixels)

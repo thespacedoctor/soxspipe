@@ -24,7 +24,7 @@ from soxspipe.commonutils.distribution_qc import (
     stats_row,
     stats_table,
 )
-from soxspipe.commonutils.master_qual import clipped_master_qual
+from soxspipe.commonutils.master_qual import clipped_master_qual, frame_bad_pixel_map
 from soxspipe.commonutils.toolkit import append_product, generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
@@ -358,7 +358,7 @@ class soxs_mdark(base_recipe):
 
         # SAMPLE BEFORE subtract_mean_flux_level REPLACES THE BAD-PIXEL MASK WITH THE CLIP MASK AND SUBTRACTS THE LEVEL
         rawFrameSample = self._sample_raw_frame(ccds[0])
-        badPixelMask = None if ccds[0].mask is None else np.array(ccds[0].mask, dtype=bool)
+        badPixelMask = frame_bad_pixel_map(ccds[0])
 
         meanFluxLevels, rons, noiseFrames = zip(*[self.subtract_mean_flux_level(c) for c in ccds])
         masterMeanFluxLevel = np.mean(meanFluxLevels)
@@ -400,9 +400,7 @@ class soxs_mdark(base_recipe):
         - ``rawFrameSample`` -- dictionary with the keys `pixels` (flux of the finite pixels the frame's bad-pixel
           mask does not flag) and `clipLimits` (the lower and upper flux the frame clip masks beyond)
         """
-        import numpy as np
-
-        badPixelMask = None if rawFrame.mask is None else np.array(rawFrame.mask, dtype=bool)
+        badPixelMask = frame_bad_pixel_map(rawFrame)
         _clipped, lower, upper = self.frame_sigma_clip(rawFrame.data)
 
         return {

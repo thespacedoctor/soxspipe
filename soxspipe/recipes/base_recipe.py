@@ -2046,8 +2046,8 @@ class base_recipe:
         - ``product`` -- is this a recipe product?
         - ``maskToZero`` -- set masked pixels to zero before writing to file?
         - ``qual`` -- the int32 reason bits of a master calibration (see ``master_qual``), written as the ``QUAL``
-          image. They must be non-zero exactly where the frame mask is set, else ``ValueError`` is raised. Default
-          *None*: ``QUAL`` is the boolean mask, as astropy writes it
+          image. The frame must have a mask, and the bits must be non-zero exactly where it is set, else
+          ``ValueError`` is raised. Default *None*: ``QUAL`` is the boolean mask, as astropy writes it
 
         **Return:**
 
@@ -2070,6 +2070,10 @@ class base_recipe:
         from soxspipe.commonutils.phase3 import add_qc_to_header, basic_header_scrubbing, sort_keywords
 
         if qual is not None:
+            if frame.mask is None:
+                raise ValueError(
+                    "QUAL reason bits were given for a frame with no mask; a master calibration must carry its mask"
+                )
             check_qual_matches_mask(qual, frame.mask)
 
         # WRITE QCs TO HEADERS

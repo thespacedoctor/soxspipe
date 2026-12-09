@@ -105,7 +105,7 @@ def _stack_recipe(recipeClass: type, log: Any, dprType: str) -> Any:
 def test_master_bias_and_dark_record_clip_and_bad_pixel_map_bits(
     log: Any, recipeClass: type, dprType: str, combine: str
 ) -> None:
-    """The hot pixel carries hot and bad-pixel-map bits, the cold pixel the cold bit, and QUAL follows the mask."""
+    """The hot pixel in the map carries only the map bit, the cold pixel the cold bit, and QUAL follows the mask."""
     # ARRANGE
     recipe = _stack_recipe(recipeClass, log, dprType)
 
@@ -115,13 +115,13 @@ def test_master_bias_and_dark_record_clip_and_bad_pixel_map_bits(
     # ASSERT
     qual = recipe.masterQual
     assert qual.dtype == MASTER_QUAL_DTYPE
-    assert qual[HOT_PIXEL] == QUAL_HOT_PIXEL | QUAL_BAD_PIXEL_MAP
+    assert qual[HOT_PIXEL] == QUAL_BAD_PIXEL_MAP
     assert qual[COLD_PIXEL] == QUAL_COLD_PIXEL
     check_qual_matches_mask(qual, master.mask)
     # THE FRAME CLIP REPLACES THE BAD-PIXEL MAP, SO A NORMAL PIXEL IN THE MAP STAYS GOOD, AS BEFORE
     assert not master.mask[MAP_ONLY_PIXEL]
     assert qual[MAP_ONLY_PIXEL] == 0
-    assert set(np.unique(qual)) <= {0, QUAL_HOT_PIXEL, QUAL_COLD_PIXEL, QUAL_HOT_PIXEL | QUAL_BAD_PIXEL_MAP}
+    assert set(np.unique(qual)) <= {0, QUAL_HOT_PIXEL, QUAL_COLD_PIXEL, QUAL_BAD_PIXEL_MAP}
 
 
 def _orders() -> pd.DataFrame:
@@ -234,6 +234,7 @@ def test_upstream_master_bits_are_ored_and_a_boolean_master_adds_none(log: Any, 
         fits.HDUList([fits.PrimaryHDU(np.zeros((2, 2))), fits.ImageHDU(qual, name="QUAL")]).writeto(path)
         paths[name] = [str(path)]
     recipe = mflatModule.soxs_mflat.__new__(mflatModule.soxs_mflat)
+    recipe.log = log
     recipe.arm = "VIS"
     recipe.inputFrames = _Masters(paths)
 
