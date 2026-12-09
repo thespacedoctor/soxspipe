@@ -27,6 +27,7 @@ import pytest
 from soxspipe.recipes import soxs_disp_solution
 from soxspipe.recipes.base_recipe import base_recipe
 from tests.factories import pipeline_settings, prepared_fits, qc_row, qc_table
+from tests.factories.bare_recipes import bare_recipe
 from tests.integration.test_mapping_recipe_orchestration import (
     RoutedFrameCollection,
     _empty_products,
@@ -55,8 +56,7 @@ def _declared_tables() -> tuple[pd.DataFrame, pd.DataFrame]:
     return base_recipe._empty_qc_and_product_tables(base_recipe, pd)
 
 
-def _configure_recipe(
-    recipe: soxs_disp_solution,
+def _configured_recipe(
     log: Any,
     tmpPath: Path,
     *,
@@ -65,28 +65,29 @@ def _configure_recipe(
     routes: dict[frozenset[tuple[str, object]], tuple[str, ...]],
     settingOverrides: dict[str, Any] | None = None,
     polyOrders: Any = False,
-) -> None:
-    """Populate an unconstructed recipe with everything `produce_product` reads."""
-    recipe.log = log
-    recipe.arm = arm
-    recipe.inst = instrument
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.detectorParams = {}
-    recipe.inputFrames = RoutedFrameCollection(filePathsByFilters=routes)
-    recipe.recipeName = "soxs-disp-solution"
-    recipe.settings = pipeline_settings(
-        tmpPath,
-        overrides={"tune-pipeline": False, **(settingOverrides or {})},
+) -> soxs_disp_solution:
+    """Return an unconstructed recipe holding everything `produce_product` reads."""
+    return bare_recipe(
+        soxs_disp_solution,
+        log,
+        arm=arm,
+        inst=instrument,
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        detectorParams={},
+        inputFrames=RoutedFrameCollection(filePathsByFilters=routes),
+        recipeName="soxs-disp-solution",
+        settings=pipeline_settings(
+            tmpPath,
+            overrides={"tune-pipeline": False, **(settingOverrides or {})},
+        ),
+        recipeSettings={},
+        workspaceRootPath=str(tmpPath),
+        sofName="synthetic-dispersion",
+        startNightDate="2024-01-02",
+        polyOrders=polyOrders,
+        qc=qc_table(),
+        products=_empty_products(),
     )
-    recipe.recipeSettings = {}
-    recipe.workspaceRootPath = str(tmpPath)
-    recipe.sofName = "synthetic-dispersion"
-    recipe.startNightDate = "2024-01-02"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.polyOrders = polyOrders
-    recipe.qc = qc_table()
-    recipe.products = _empty_products()
 
 
 def _patch_reduction(
@@ -164,9 +165,7 @@ def test_a_master_dark_is_read_and_reaches_the_detrend(
     biasPath = prepared_fits(tmp_path / "MASTER_BIAS_VIS.fits", seed=11)
     darkPath = prepared_fits(tmp_path / "MASTER_DARK_VIS.fits", seed=13)
     pinholePath = prepared_fits(tmp_path / "PINHOLE_VIS.fits", seed=12)
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="VIS",
@@ -203,9 +202,7 @@ def test_the_nir_lamp_off_frame_overrides_a_master_dark(
     darkPath = prepared_fits(tmp_path / "MASTER_DARK_NIR.fits", seed=13)
     lampOffPath = prepared_fits(tmp_path / "LAMP_OFF_NIR.fits", seed=14)
     pinholePath = prepared_fits(tmp_path / "PINHOLE_NIR.fits", seed=12)
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="NIR",
@@ -241,9 +238,7 @@ def test_the_last_matching_pinhole_frame_is_the_one_reduced(
     # ARRANGE
     firstPath = prepared_fits(tmp_path / "PINHOLE_A_VIS.fits", seed=21)
     secondPath = prepared_fits(tmp_path / "PINHOLE_B_VIS.fits", seed=22)
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="VIS",
@@ -276,9 +271,7 @@ def test_an_xshooter_reduction_routes_the_fmtchk_filters(
     # ARRANGE
     lampOffPath = prepared_fits(tmp_path / "XSH_LAMP_OFF.fits", seed=31)
     pinholePath = prepared_fits(tmp_path / "XSH_PINHOLE.fits", seed=32)
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="NIR",
@@ -337,9 +330,7 @@ def test_saving_intermediate_products_writes_the_calibrated_pinhole_frame(
     """With the setting on, the calibrated frame is written and its path printed."""
     # ARRANGE
     pinholePath = prepared_fits(tmp_path / "PINHOLE_VIS.fits", seed=12)
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="VIS",
@@ -390,9 +381,7 @@ def _tuning_recipe(
 ) -> tuple[soxs_disp_solution, list[str], dict[str, Any], dict[str, Any]]:
     """Return a recipe configured for the `tune-pipeline` branch, with tuning stubbed."""
     pinholePath = prepared_fits(tmpPath / "PINHOLE_VIS.fits", seed=12)
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmpPath,
         arm="VIS",
@@ -534,9 +523,7 @@ def test_poly_orders_overrides_the_recipe_settings_degrees(
     """A four-digit `polyOrders` splits into the order and wavelength degree pairs."""
     # ARRANGE
     pinholePath = prepared_fits(tmp_path / "PINHOLE_VIS.fits", seed=12)
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="VIS",
@@ -572,9 +559,7 @@ def test_the_product_row_is_appended_to_the_tables_the_recipe_declares(
     # ARRANGE
     pinholePath = prepared_fits(tmp_path / "PINHOLE_VIS.fits", seed=12)
     productPath = tmp_path / "DISP_TAB_VIS.fits"
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="VIS",
@@ -621,9 +606,7 @@ def test_the_reduction_timestamp_renders_to_whole_seconds(
     """
     # ARRANGE
     pinholePath = prepared_fits(tmp_path / "PINHOLE_VIS.fits", seed=12)
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="VIS",
@@ -659,9 +642,7 @@ def test_the_reduction_reads_the_clock_exactly_once(
     """
     # ARRANGE
     pinholePath = prepared_fits(tmp_path / "PINHOLE_VIS.fits", seed=12)
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="VIS",
