@@ -17,6 +17,7 @@ from soxspipe.commonutils.on_target_frames import (
     build_on_target_frames,
     frame_accounting_cards,
     frames_named,
+    frames_without,
     product_template,
     programme_cards,
     read_on_target_frame,
@@ -278,6 +279,28 @@ def test_leaving_no_frames_out_gives_the_same_list_and_no_warning(log: Any) -> N
     # ASSERT
     assert kept == entries
     assert not _warnings(log)
+
+
+def test_frames_without_leaves_frames_out_with_no_warning(log: Any) -> None:
+    # ARRANGE
+    entries = tuple(_entry(log, name, mjd=61000.0 + index) for index, name in enumerate("abc"))
+    log.messages.clear()
+
+    # ACT
+    kept = frames_without(entries, ["b_raw.fits"])
+
+    # ASSERT
+    assert [entry.name for entry in kept] == ["a.fits", "c.fits"]
+    assert not _warnings(log)
+
+
+def test_frames_without_refuses_a_file_with_no_entry(log: Any) -> None:
+    # ARRANGE
+    entries = (_entry(log, "a"),)
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match=r"zzz\.fits"):
+        frames_without(entries, ["zzz.fits"])
 
 
 def test_only_the_positions_with_no_trace_leave_the_list_each_with_its_own_warning(log: Any) -> None:

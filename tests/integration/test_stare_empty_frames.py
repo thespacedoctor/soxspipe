@@ -82,8 +82,11 @@ def test_frames_with_no_object_are_left_out_of_the_stack(
     # THE PRODUCT HEADER LISTS ONLY THE FRAME IN THE STACK
     assert captured["keywords"] == [["raw-object-1.fits"]]
     assert [entry.sourceName for entry in recipe.onTargetFrames] == ["raw-object-1.fits"]
-    leftOut = [message for message in _warnings(log) if "left out of the stack" in message]
+    # ONE WARNING FOR EACH EMPTY FRAME, AND NO SUMMARY WARNING FROM THE ON-TARGET LIST
+    leftOut = [message for message in _warnings(log) if "left out" in message]
     assert len(leftOut) == 2
+    assert all("left out of the stack" in message for message in leftOut)
+    assert not any("on-target list" in message for message in _warnings(log))
     assert "raw-object-2.fits" in leftOut[0] and "1.5" in leftOut[0]
     assert "raw-object-3.fits" in leftOut[1]
     assert _qc_value(qcTable, "N FRAMES NO OBJECT") == 2

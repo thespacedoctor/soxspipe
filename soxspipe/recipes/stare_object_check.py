@@ -21,8 +21,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.object_presence import frame_presence, slit_profile_contrast, stacked_frame_mask
-from soxspipe.commonutils.on_target_frames import without_frames
-from soxspipe.commonutils.toolkit import utcnow_string
+from soxspipe.commonutils.on_target_frames import frames_without
+from soxspipe.commonutils.toolkit import twoD_disp_map_image_to_dataframe, utcnow_string
 
 if TYPE_CHECKING:
     from .nod_stare_stacking import reduction_inputs
@@ -75,18 +75,20 @@ class stare_object_check:
         presences = [
             self._frame_presence(frame, name, inputs, threshold) for frame, name in zip(frames, names, strict=True)
         ]
-        mask = stacked_frame_mask(presences)
         self._report_object_presence(presences, threshold, frames[0].header)
 
-        if all(mask):
-            return list(frames), rawFrames
+        keptFrames, keptNames, emptyNames = [], [], set()
+        for frame, presence, isKept in zip(frames, presences, stacked_frame_mask(presences), strict=True):
+            if isKept:
+                keptFrames.append(frame)
+                keptNames.append(presence.name)
+            else:
+                emptyNames.add(presence.name)
+        if not emptyNames:
+            return keptFrames, rawFrames
+        # `frames_without`, NOT `without_frames`: THE PER-FRAME WARNINGS ABOVE ALREADY NAME THESE FRAMES
         if self.onTargetFrames is not None:
-            emptyNames = [presence.name for presence, isKept in zip(presences, mask, strict=True) if not isKept]
-            self.onTargetFrames = without_frames(
-                self.onTargetFrames, emptyNames, "no object was detected in them", self.log
-            )
-        keptFrames = [frame for frame, isKept in zip(frames, mask, strict=True) if isKept]
-        keptNames = [presence.name for presence, isKept in zip(presences, mask, strict=True) if isKept]
+            self.onTargetFrames = frames_without(self.onTargetFrames, sorted(emptyNames))
         return keptFrames, keptNames
 
     def _frame_presence(self, frame: Any, name: str, inputs: reduction_inputs, threshold: float) -> frame_presence:
@@ -123,8 +125,6 @@ class stare_object_check:
 
         - ``contrast`` -- the object contrast, or NaN when it cannot be measured
         """
-        from soxspipe.commonutils.toolkit import twoD_disp_map_image_to_dataframe
-
         calibrations = (inputs.masterBias, inputs.dark, inputs.masterFlat)
         # `detrend` NEEDS AT LEAST ONE CALIBRATION. EACH IS A FRAME OR False, AND A FRAME HAS NO TRUTH VALUE
         hasCalibration = any(calibration is not False for calibration in calibrations)
@@ -173,16 +173,7 @@ class stare_object_check:
         empty = [presence for presence in presences if not presence.hasObject]
         isObjectDetected = len(empty) < len(presences)
         for presence in empty:
-            if isObjectDetected:
-                self.log.warning(
-                    f"No object was detected in {presence.name} (object contrast {presence.contrast:0.1f}, below "
-                    f"{threshold:g}), so it is left out of the stack."
-                )
-            else:
-                self.log.warning(
-                    f"No object was detected in {presence.name} (object contrast {presence.contrast:0.1f}, below "
-                    f"{threshold:g})."
-                )
+            self.log.warning(_no_object_message(presence, threshold, isLeftOut=isObjectDetected))
         if not isObjectDetected:
             self.log.warning(
                 f"No object was detected in any of the {len(presences)} frames, so all of them are stacked. The "
@@ -211,3 +202,22 @@ class stare_object_check:
             toHeader=True,
             obsDateUtc=obsDateUtc,
         )
+
+
+def _no_object_message(presence: frame_presence, threshold: float, isLeftOut: bool) -> str:
+    """*the warning for one frame with no object*
+
+    **Key Arguments:**
+
+    - ``presence`` -- the object test of the frame
+    - ``threshold`` -- the lowest object contrast of a frame that holds an object
+    - ``isLeftOut`` -- True when the frame is left out of the stack
+
+    **Return:**
+
+    - ``message`` -- the warning text
+    """
+    message = (
+        f"No object was detected in {presence.name} (object contrast {presence.contrast:0.1f}, below {threshold:g})"
+    )
+    return f"{message}, so it is left out of the stack." if isLeftOut else f"{message}."
