@@ -11,7 +11,10 @@ aperture and is far above the value for the slit.
 
 ``SPEC_SYE`` is the largest of the per-order ``SKY SHIFT O<n> ERR`` QCs, the uncertainty of the sky shift applied to
 each order (DY-2307, DY-2359). The extraction writes those QCs, and for a stack each one is already the largest over
-the frames or cycles. Both SOXS arms write them (DY-2359 VIS, DY-2360 NIR), so the rule is the same for both.
+the frames or cycles. Both SOXS arms write them (DY-2359 VIS, DY-2360 NIR), so the rule is the same for both. When
+every extraction of the spectrum applied the NIR telluric correction (``TELL CORR`` true), ``SPEC_SYE`` is the
+largest ``TELL CORR ERR`` instead, the error of that correction (DY-2462). When only some did, it is the larger of
+the two.
 
 A card that cannot be computed is left out, with one warning in the recipe log. ``SPEC_RES`` is mandatory, so the
 warning says the arm fails: the Phase 3 checker fails the missing card, and ``soxs-join`` treats the arm as a failed
@@ -38,6 +41,7 @@ from typing import Any
 
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, settings_instrument
 from soxspipe.commonutils.sky_shift_error import SKY_SHIFT_ERROR_QC_PATTERN
+from soxspipe.commonutils.telluric_correction import TELL_CORR_ERROR_QC, TELL_CORR_QC
 
 LAMRMS_CARD = "LAMRMS"
 LAMNLIN_CARD = "LAMNLIN"
@@ -179,20 +183,46 @@ def spec_res_cards(arm: str, slitName: Any, settings: Any, log: Any) -> Cards:
     return [(SPEC_RES_CARD, value, "Nominal resolving power from slit arcs")]
 
 
-def _largest_sky_shift_error_nm(qcTable: Any) -> float | None:
-    """*the largest finite ``SKY SHIFT O<n> ERR`` value in a QC table, or None when it has none*"""
+def _is_qc_table(qcTable: Any) -> bool:
+    """*True when the object is a QC data frame with name and value columns*"""
     import pandas as pd
 
-    if not isinstance(qcTable, pd.DataFrame) or not {"qc_name", "qc_value"} <= set(qcTable.columns):
+    return isinstance(qcTable, pd.DataFrame) and {"qc_name", "qc_value"} <= set(qcTable.columns)
+
+
+def _largest_qc_value(qcTable: Any, pattern: Any) -> float | None:
+    """*the largest finite value of the QC rows whose name matches a pattern, or None when there is none*"""
+    import pandas as pd
+
+    if not _is_qc_table(qcTable):
         return None
-    rows = qcTable.loc[qcTable["qc_name"].astype(str).str.fullmatch(SKY_SHIFT_ERROR_QC_PATTERN), "qc_value"]
+    rows = qcTable.loc[qcTable["qc_name"].astype(str).str.fullmatch(pattern), "qc_value"]
     values = pd.to_numeric(rows, errors="coerce")
     values = values[values.map(math.isfinite)]
     return float(values.max()) if len(values) else None
 
 
+def _telluric_correction_flags(qcTable: Any) -> list[bool]:
+    """*the ``TELL CORR`` flags of a QC table, one per extraction that reached the correction step*"""
+    if not _is_qc_table(qcTable):
+        return []
+    return [bool(value) for value in qcTable.loc[qcTable["qc_name"] == TELL_CORR_QC, "qc_value"]]
+
+
+def _systematic_error_nm(qcTable: Any) -> float | None:
+    """*the largest sky-shift error, or the telluric-correction error when every extraction was corrected*"""
+    skyNm = _largest_qc_value(qcTable, SKY_SHIFT_ERROR_QC_PATTERN)
+    flags = _telluric_correction_flags(qcTable)
+    tellNm = _largest_qc_value(qcTable, TELL_CORR_ERROR_QC) if any(flags) else None
+    if tellNm is None:
+        return skyNm
+    if all(flags) or skyNm is None:
+        return tellNm
+    return max(skyNm, tellNm)
+
+
 def spec_sye_cards(qcTable: Any, arm: str, log: Any) -> Cards:
-    """*the* ``SPEC_SYE`` *card: the largest* ``SKY SHIFT O<n> ERR`` *QC of the spectrum*
+    """*the* ``SPEC_SYE`` *card: the largest* ``SKY SHIFT O<n> ERR`` *QC, or* ``TELL CORR ERR`` *when corrected*
 
     **Key Arguments:**
 
@@ -213,7 +243,7 @@ def spec_sye_cards(qcTable: Any, arm: str, log: Any) -> Cards:
     cards = spec_sye_cards(self.qc, self.arm, self.log)
     ```
     """
-    largestNm = _largest_sky_shift_error_nm(qcTable)
+    largestNm = _systematic_error_nm(qcTable)
     if largestNm is None:
         log.warning(
             f"The {arm} spectrum has no SKY SHIFT O<n> ERR QC to take {SPEC_SYE_CARD} from, so {SPEC_SYE_CARD} is "

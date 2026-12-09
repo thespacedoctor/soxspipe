@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from soxspipe.commonutils.nir_sky_refit import order_sky_correction
     from soxspipe.commonutils.rectified_spectrum import RectifiedMerged, RectifiedOrder, RectifiedSpectrum
     from soxspipe.commonutils.slit_alignment import two_d_map_images
+    from soxspipe.commonutils.telluric_correction import telluric_correction
 
 # THE SLIT POSITION (ARCSEC) THE FULL-SLIT GRID IS CENTRED ON: THE MIDDLE OF THE SLIT, AS THE WCS OF THE 2D FILE ASSUMES
 SLIT_CENTRE_ARCSEC = 0.0
@@ -123,6 +124,7 @@ def build_full_slit_transformer(
     skyShiftsNm: Mapping[int | str, float] | None,
     skyCorrections: Mapping[int, order_sky_correction] | None,
     slitOffsetsArcsec: Mapping[int, float] | None = None,
+    telluricCorrection: telluric_correction | None = None,
 ) -> image_transformer:
     """*the full-slit transformer of a frame, with the sky shifts the extraction applied to its wavelengths*
 
@@ -146,6 +148,8 @@ def build_full_slit_transformer(
     - ``skyCorrections`` -- ``{order: correction}`` of the NIR global sky fit, or *None*
     - ``slitOffsetsArcsec`` -- ``{order: offset}`` in arcsec, the slit-illumination offset of each order (see
       ``slit_illumination_offsets.applied_offsets``), or *None*. An order with no offset is not shifted. Default *None*
+    - ``telluricCorrection`` -- the ``telluric_correction`` the extraction applied after the sky shifts (DY-2462), or
+      *None*. Default *None*
 
     **Return:**
 
@@ -172,7 +176,9 @@ def build_full_slit_transformer(
         fullSlit=True,
         orderSlitShiftsArcsec=slitOffsetsArcsec,
     )
-    transformer.apply_wavelength_shifts(shiftsNm=skyShiftsNm, corrections=skyCorrections)
+    transformer.apply_wavelength_shifts(
+        shiftsNm=skyShiftsNm, corrections=skyCorrections, telluricCorrection=telluricCorrection
+    )
     return transformer
 
 

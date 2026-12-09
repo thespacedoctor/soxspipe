@@ -80,16 +80,36 @@ def synthetic_map(log: object, monkeypatch: pytest.MonkeyPatch) -> None:
     install_synthetic_map(monkeypatch, lambda: DETECTOR_PARAMS)
 
 
-def _extractor(clipRejectMask: np.ndarray | None = None) -> SimpleNamespace:
-    """Return what the recipe reads from the extractor: the trace table, the map paths, the sky shifts and the clip."""
+def _extractor(clipRejectMask: np.ndarray | None = None, telluricCorrection: Any = None) -> SimpleNamespace:
+    """Return what the recipe reads from the extractor: the trace table, the map paths, the shifts and the clip."""
     return SimpleNamespace(
         orderPixelTable=pd.DataFrame({"order": [10, 11]}),
         twoDMapPath="map.fits",
         dispersionMap="coefficients.fits",
         skyShiftsNm={10: 0.125},
         skyCorrections=None,
+        telluricCorrection=telluricCorrection,
         clipRejectMask=clipRejectMask,
     )
+
+
+def test_the_telluric_correction_of_the_extraction_moves_the_wavelengths_of_the_2d_orders(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE: AN OFFSET OF 2 PX, WHICH THE 1D EXTRACTION REMOVED, TIMES THE PIXEL SCALE OF EACH COLUMN (DY-2462)
+    from soxspipe.commonutils.telluric_correction import telluric_correction
+
+    recipe = _Recipe(tmp_path, log)
+    plain = recipe._rectify_extraction(_extractor(), _frame())
+
+    # ACT
+    corrected = recipe._rectify_extraction(_extractor(telluricCorrection=telluric_correction(2.0, 0.1)), _frame())
+
+    # ASSERT
+    for order in (10, 11):
+        before = plain.skySubtracted[order].wavelength
+        scale = np.abs(np.gradient(before))
+        np.testing.assert_allclose(corrected.skySubtracted[order].wavelength, before - 2.0 * scale, atol=1e-9)
 
 
 def _frame(level: float = 7.0) -> CCDData:

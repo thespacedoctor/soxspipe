@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction, RectifiedMergedSet
     from soxspipe.commonutils.rectified_spectrum import RectifiedOrder
     from soxspipe.commonutils.slit_illumination_offsets import resolved_offset
+    from soxspipe.commonutils.telluric_correction import telluric_correction
     from soxspipe.commonutils.stack_counts import StackCounts
 
 
@@ -60,6 +61,7 @@ class extractor_geometry(Protocol):
     dispersionMap: str
     skyShiftsNm: Mapping[int | str, float] | None
     skyCorrections: Mapping[int, order_sky_correction] | None
+    telluricCorrection: telluric_correction | None
     clipRejectMask: np.ndarray | None
 
 
@@ -239,6 +241,7 @@ class rectified_2d_output:
             extractor.skyShiftsNm,
             extractor.skyCorrections,
             slitOffsetsArcsec=self._rectified_slit_offsets(),
+            telluricCorrection=extractor.telluricCorrection,
         )
         skySubtracted, noSkySub = _rectify_frames(
             transformer, frame, unsubtractedFrame, stackCounts, extractor.clipRejectMask

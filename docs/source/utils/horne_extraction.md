@@ -124,7 +124,7 @@ For a SOXS VIS or NIR spectrum, every order gets a `SKY SHIFT O<N> ERR` QC (in n
 
 The dispersion is the absolute value of the signed dispersion of the order (nm/px). The QC is rounded to 5 decimals. A nod or offset recipe extracts more than once (each nod position, each cycle), and the QC table keeps the largest value of each order over those extractions.
 
-The merged spectrum gets `SPEC_SYE`, the largest `SKY SHIFT O<N> ERR` of its orders, for both arms. In the VIS arm the g order usually sets it, so the gap in the u and g validation shows in the header. A NIR frame with an attached arc has the `untuned` value in every order, so its `SPEC_SYE` is that value. A spectrum with no `SKY SHIFT O<N> ERR` QC, for example one from an arm whose detector parameters have no `untuned` value, has no `SPEC_SYE`, and the recipe log has one warning for it. `SPEC_SYE` is recommended, not mandatory, in the ESO Phase 3 standard, so `soxspipe check-phase3` gives a warning for a spectrum without it. The checker fails a negative `SPEC_SYE`.
+The merged spectrum gets `SPEC_SYE`, the largest `SKY SHIFT O<N> ERR` of its orders, for both arms. A NIR spectrum whose wavelengths were corrected for the telluric-line shift of the star takes `TELL CORR ERR` instead (see section 5). In the VIS arm the g order usually sets it, so the gap in the u and g validation shows in the header. A NIR frame with an attached arc has the `untuned` value in every order, so its `SPEC_SYE` is that value. A spectrum with no `SKY SHIFT O<N> ERR` QC, for example one from an arm whose detector parameters have no `untuned` value, has no `SPEC_SYE`, and the recipe log has one warning for it. `SPEC_SYE` is recommended, not mandatory, in the ESO Phase 3 standard, so `soxspipe check-phase3` gives a warning for a spectrum without it. The checker fails a negative `SPEC_SYE`.
 
 #### SOXS NIR: one velocity across the orders
 
@@ -252,13 +252,13 @@ The flux calibration keeps a bin with bit 1 at flux 0 and `ERR` 0, and a stack l
 
 
 
-### 5 Telluric-line shift of the star (QC only)
+### 5 Telluric-line shift of the star
 
-After the sky-line tuning, the utility measures how far the telluric absorption lines of the star are from their catalogue wavelengths. It reports the result as QC values. It does not change any wavelength.
+After the sky-line tuning, the utility measures how far the telluric absorption lines of the star are from their catalogue wavelengths. It reports the result as QC values. In the NIR arm and the 5 arcsec slit it then corrects the wavelengths for the shift (see "Correction of the NIR wavelengths" below). In every other case the measurement changes no wavelength.
 
 The sky fills the slit evenly, so the tuning makes the wavelength scale right for light that enters at the centre of the slit. The telluric lines are carried by the star, so they enter the slit where the star is. The shift of the telluric lines is therefore the centring offset of the star across the slit width, plus any error that the sky-line tuning left. In a narrow slit the centring part is close to 0, so a narrow-slit value measures the tuning error only. In a 5 arcsec slit the star can sit up to about 1 Å from the slit centre.
 
-The utility uses the sky-tuned orders of the flattened extraction, before the orders are merged, before the flux calibration and before any barycentric correction. The not-flattened extraction measures nothing.
+The utility uses the sky-tuned orders of the flattened extraction, before the orders are merged, before the flux calibration and before any barycentric correction. The not-flattened extraction measures nothing. It applies the correction of the flattened extraction of the same frame, if there is one.
 
 The line list is `telluric_lines.fits` in the static calibrations. It holds telluric absorption lines from the HITRAN database (H₂O and O₂), in air wavelengths, for these bands:
 
@@ -301,7 +301,32 @@ A band counts as measured when it has at least 5 lines with a centroid error bel
 
 These three QCs always go to the header of the products. The QC table also holds `TELL SHIFT <band>`, `TELL SHIFT ERR <band>` and `TELL NLINES <band>` for each band. When no band is measured, `TELL SHIFT` and `TELL SHIFT ERR` read `not measured` and `TELL NLINES` is 0, as `SKY TUNING` reads when it is switched off. A nod or offset recipe keeps one set of these QCs for each extraction, and the last one wins, as `SKY SHIFT` does. The values have no acceptable range and never fail a recipe. A QC plot (`TELLURIC_SHIFT_QC_PLOT`) shows the shift of each line against wavelength, coloured by band, with the median marked.
 
-Set `measure-telluric-shift: False` in the recipe block of the settings file to switch the measurement off. The default is `True`. A settings file without the key measures. Any value other than `True` or `False` logs a warning, and the utility measures as if the value were `True`. An error inside the measurement is logged as a warning and the recipe goes on. A missing or malformed line list is logged as an error and the recipe also goes on. X-Shooter has no telluric line list, so it measures nothing.
+Set `measure-telluric-shift: False` in the recipe block of the settings file to switch the measurement off. The default is `True`. A settings file without the key measures. Any value other than `True` or `False` logs a warning, and the utility measures as if the value were `True`. An error inside the measurement is logged as a warning and the recipe goes on. A missing or malformed line list is logged as an error and the recipe also goes on. X-Shooter has no telluric line list, so it measures nothing. When the measurement is off, no correction is applied.
+
+#### Correction of the NIR wavelengths
+
+The shift of the star's telluric lines in the NIR is one constant offset in detector pixels for each extraction (DY-2288). A line reads `p` times the local pixel scale too red. Because the pixel scale grows toward the red, the shift in Å grows too. The utility fits `p` to the measured bands and subtracts `p` times the pixel scale (`pixelScaleNm`) from the wavelength of every pixel of every NIR order:
+
+- `p = Σ w_b d_b s_b / Σ w_b d_b²`, over the measured bands `b`. `s_b` is the band's median line shift, `e_b` its error, and `d_b` the median pixel scale at its measured lines. The weight is `w_b = 1 / (e_b² + (0.15 Å)²)`. The 0.15 Å is the error floor of the line list. Without it the 940 nm band, with the most lines, would set `p` alone.
+- The error of `p` is `σp = 1 / sqrt(Σ w_b d_b²)`.
+- One measured band is enough. When no band is measured, no wavelength changes.
+- The correction runs after the sky-line tuning and before the merge. The merged spectrum, the flux calibration, the response, the barycentric correction, Phase 3 and the rectified 2D spectrum all use the corrected wavelengths. The 2D spectrum adds the same correction to its wavelength layer, at the pixel scale of each column.
+
+The correction applies only in these cases:
+
+- The arm is NIR. The VIS arm has only the O₂ B band, so it is not corrected.
+- The slit is 5 arcsec wide. In a narrow slit the measured shift is close to the scatter of the method, and nobody has yet shown that it is a centring offset (DY-2464 is the test that would show it).
+- The recipe setting `apply-telluric-shift` is `True`. It sits in the `nir` block of the stare, nod and offset recipes and of their standard-star recipes, with a default of `True`. A settings file without the key applies nothing. Any value other than `True` or `False` logs a warning and applies nothing.
+
+**Emission that fills the slit moves with the correction.** The sky-line tuning was right for light that fills the slit, such as the emission lines of a host galaxy. The correction moves that light by the star's offset too. The correction is for the point source.
+
+The products record the correction:
+
+- `TELL CORR` (`T` or `F`) goes to the header whenever the shift was measured. A recipe with the `apply-telluric-shift` key also writes `F` when nothing was measured, so that `SPEC_SYE` of a stack can tell its uncorrected extractions apart.
+- When the correction is applied, the QC table also holds `TELL CORR PX` and `TELL CORR PX ERR` (the pixel offset and its error), `TELL CORR ERR` (see below) and `TELL CORR <band>`, the shift removed at each band that has catalogue lines in the orders. No band card goes to the header.
+- `TELL CORR ERR` is `σp` times the largest median pixel scale of the orders, combined in quadrature with 0.11 Å, the scatter between repeat extractions of one star that DY-2288 measured. When every extraction of a spectrum was corrected, `SPEC_SYE` is the largest `TELL CORR ERR` in place of the largest `SKY SHIFT O<N> ERR`. When only some were, `SPEC_SYE` is the larger of the two.
+
+An error inside the fit is logged as a warning, and the wavelengths stay as the sky-line tuning left them.
 
 ### Utility API
 

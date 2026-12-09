@@ -29,6 +29,8 @@ from .base_util import base_util
 if TYPE_CHECKING:
     import pandas as pd
 
+    from soxspipe.commonutils.telluric_correction import telluric_correction
+
 # DEGREE OF THE PER-ORDER POLYNOMIAL FIT OF SLIT POSITION VS WAVELENGTH USED TO
 # CENTRE THE RECTIFIED SLIT GRID ON THE OBJECT TRACE (CAPPED TO nValid - 1 WHEN
 # AN ORDER HAS FEWER TRACE POINTS THAN THIS DEGREE REQUIRES)
@@ -1072,6 +1074,7 @@ class image_transformer(base_util):
         self,
         shiftsNm: Mapping[int | str, float] | None = None,
         corrections: Mapping[int, Any] | None = None,
+        telluricCorrection: telluric_correction | None = None,
     ) -> None:
         """*Add skyline wavelength shifts to the cached wavelength layer of each order*
 
@@ -1090,6 +1093,9 @@ class image_transformer(base_util):
           keeps its analytic wavelengths. The correction is evaluated once, on the wavelengths of the first slit row,
           and added to every row. The layer is the same in every row (a rectified column has one wavelength), and the
           slope of the correction barely changes across the slit, so this is an approximation. Default *None*
+        - ``telluricCorrection`` -- the ``telluric_correction`` the extraction applied after the sky shifts (DY-2462),
+          added to every order on top of them, at the pixel scale of each column (the absolute gradient of the
+          column wavelengths). Default *None* adds nothing
 
         **Usage:**
 
@@ -1102,6 +1108,8 @@ class image_transformer(base_util):
         for order, orderTable in zip(self.uniqueOrders, self.orderSlices, strict=True):
             analytic = np.vstack(self._analyticWavelength[order]).T
             shift = self._wavelength_shift(order, analytic[0], shiftsNm or {}, corrections)
+            if telluricCorrection is not None:
+                shift = shift + telluricCorrection.correction_nm(_column_gradient_scale_nm(analytic[0]))
             orderTable["wavelength"] = list((analytic + shift).T)
 
         self.log.debug("completed the ``apply_wavelength_shifts`` method")
@@ -1419,6 +1427,24 @@ def _pixel_uniform_wavelength_edges(wavelengths, pixelX, pixelY, samplesPerPixel
 
     targets = np.arange(0.0, pathLength[keep][-1], 1.0 / samplesPerPixel)
     return np.interp(targets, pathLength[keep], wavelengths[keep])
+
+
+def _column_gradient_scale_nm(wavelengths: np.ndarray) -> np.ndarray:
+    """*Pixel scale (nm) of each column from the absolute gradient of the wavelengths, one-sided at the two ends*
+
+    An order of one column has no scale, so it gets 0 and is not moved.
+
+    **Key Arguments:**
+
+    - ``wavelengths`` -- 1D wavelengths of consecutive columns
+
+    **Return:**
+
+    - ``pixelScaleNm`` -- the absolute gradient of the wavelengths
+    """
+    if len(wavelengths) < 2:
+        return np.zeros(len(wavelengths))
+    return np.abs(np.gradient(np.asarray(wavelengths, dtype=float)))
 
 
 def _column_pixel_scale_nm(wavelengths: np.ndarray) -> np.ndarray:

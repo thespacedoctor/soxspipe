@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.detector_lookup import detector_lookup
-from soxspipe.commonutils.image_transformer import _column_pixel_scale_nm, image_transformer
+from soxspipe.commonutils.image_transformer import _column_gradient_scale_nm, _column_pixel_scale_nm, image_transformer
 from soxspipe.commonutils.nir_sky_refit import order_geometry, order_sky_correction
 from tests.unit._full_slit_scene import (
     ARCSEC_PER_PIXEL,
@@ -370,6 +370,24 @@ def test_a_row_by_row_sky_correction_uses_the_wavelengths_and_pixel_scale_of_the
     np.testing.assert_array_equal(after[1], before[1])
 
 
+def test_a_telluric_correction_moves_every_order_by_its_pixel_offset_on_top_of_the_sky_shifts(
+    full_slit_transformer,
+) -> None:
+    # ARRANGE: THE LAYER'S COLUMNS ARE 0.1 NM APART, SO AN OFFSET OF 2 PX IS -0.2 NM EVERYWHERE (DY-2462)
+    from soxspipe.commonutils.telluric_correction import telluric_correction
+
+    transformer = full_slit_transformer()
+    before = _wavelength_layers(transformer)
+
+    # ACT
+    transformer.apply_wavelength_shifts(shiftsNm={10: 0.5}, telluricCorrection=telluric_correction(2.0, 0.1))
+    after = _wavelength_layers(transformer)
+
+    # ASSERT
+    np.testing.assert_allclose(after[0], before[0] + 0.5 - 0.2, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(after[1], before[1] - 0.2, rtol=0, atol=1e-9)
+
+
 def test_empty_sky_corrections_fall_back_to_the_order_shifts(full_slit_transformer) -> None:
     # ARRANGE
     transformer = full_slit_transformer()
@@ -407,3 +425,18 @@ def test_full_slit_grid_is_centred_on_the_fixed_slit_centre(full_slit_transforme
     columns = slice(0, ORDER_COLUMNS)
     expected = 0.5 * flux[8, columns] + flux[9:32, columns].sum(axis=0) + 0.5 * flux[32, columns]
     np.testing.assert_allclose(rectified.sum(axis=0), expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("wavelengths", "expected"),
+    [([500.0, 500.2, 500.6], [0.2, 0.3, 0.4]), ([500.0], [0.0])],
+    ids=["one-sided-ends", "one-column-is-not-moved"],
+)
+def test_the_telluric_pixel_scale_is_the_absolute_column_gradient(
+    wavelengths: list[float], expected: list[float]
+) -> None:
+    # ACT
+    scale = _column_gradient_scale_nm(np.array(wavelengths[::-1]))
+
+    # ASSERT: THE SCALE IS POSITIVE WHATEVER THE DIRECTION OF THE WAVELENGTHS
+    np.testing.assert_allclose(scale, expected[::-1])
