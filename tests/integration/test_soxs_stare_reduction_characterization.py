@@ -36,6 +36,7 @@ from soxspipe.commonutils.slit_illumination import (
 from soxspipe.commonutils.slit_illumination_mask import flat_fit_ranges_from_result, overlap_exclude_mask
 from soxspipe.recipes import soxs_stare
 from tests.factories import qc_table, response_product_fits, synthetic_ccd
+from tests.factories.bare_recipes import bare_recipe
 from tests.factories.slit_illumination import write_map_images
 from tests.factories.stare_recipes import RECIPE_READ_NOISE, STARE_TECHNIQUE
 from tests.factories.stare_recipes import patch_stare as _patch_stare
@@ -770,13 +771,15 @@ def test_a_narrow_rotator_spread_or_missing_rotator_keywords_raise_no_warning(
 def test_the_slit_illumination_qcs_are_never_checked_against_an_acceptable_range(log: Any) -> None:
     """Flexure must not fail a science recipe: a QC with no `qc-acceptable-ranges` entry always passes."""
     # ARRANGE
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.inst = "xsh"
-    recipe.recipeName = "soxs-stare"
-    recipe.dateObs = "2024-01-02T03:04:05.678"
-    recipe.recipeSettings = {"qc-acceptable-ranges": {"RON": [0, 1]}}
-    recipe.qc = qc_table()
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        inst="xsh",
+        recipeName="soxs-stare",
+        dateObs="2024-01-02T03:04:05.678",
+        recipeSettings={"qc-acceptable-ranges": {"RON": [0, 1]}},
+        qc=qc_table(),
+    )
     for name, value in (("SLIT ILLUM OFFSET O11", 2.9), ("SLIT ILLUM APPLIED", 0), ("SLIT ILLUM N ORDERS", 0)):
         recipe.add_qc(qcName=name, qcValue=value, qcComment="x", reductionDateUtc="2024-01-02T04:05:06")
 

@@ -25,7 +25,7 @@ from soxspipe.commonutils import detector_lookup, keyword_lookup
 from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
-from soxspipe.commonutils.toolkit import quicklook_image, twoD_disp_map_image_to_dataframe
+from soxspipe.commonutils.toolkit import quicklook_image, read_spectral_format, twoD_disp_map_image_to_dataframe
 from soxspipe.commonutils.wavelength_keywords import slit_width_arcsec
 
 if TYPE_CHECKING:
@@ -643,6 +643,8 @@ class subtract_sky:
         self.mapDF, self.maskedOrders, self.coverageEdges = self._leave_out_excluded_pixels(
             self.mapDF, excludeMask, masterFlat, uncoveredMask
         )
+        # PIXELS OUTSIDE THEIR ORDER'S EXTRACTION WINDOW ARE NOT MODELLED EITHER, E.G. A GHOST BELOW WLMIN (DY-2661)
+        self.mapDF = self._leave_out_pixels_outside_order_windows(self.mapDF)
 
         quicklook_image(
             log=self.log,
@@ -781,6 +783,60 @@ class subtract_sky:
         if excludeMask is None:
             return mapDF, maskedOrders, coverageEdges
         return self._drop_excluded_pixels(mapDF, excludeMask), maskedOrders, coverageEdges
+
+    def _order_wavelength_windows(self) -> dict[int, tuple[float, float]]:
+        """*the wavelength window (nm) of each order that extraction keeps, from the spectral format table*
+
+        **Return:**
+
+        - ``windows`` -- ``{order: (WLMIN, WLMAX)}``. Where the table has no ``WLMIN`` column (SOXS NIR) the window is
+          the full order range, ``WLMINFUL``-``WLMAXFUL``, as it is for extraction
+        """
+        orderNums, waveLengthMin, waveLengthMax = read_spectral_format(
+            log=self.log, settings=self.settings, arm=self.arm, extended=False
+        )
+        return {
+            int(order): (float(wlMin), float(wlMax))
+            for order, wlMin, wlMax in zip(orderNums, waveLengthMin, waveLengthMax, strict=True)
+        }
+
+    def _leave_out_pixels_outside_order_windows(self, mapDF: pd.DataFrame) -> pd.DataFrame:
+        """*the map without the pixels whose wavelength is outside their order's WLMIN-WLMAX window*
+
+        Light outside the window is never extracted, so it is not modelled either. Such a pixel comes out of
+        ``subtract`` with its sky model and sky-subtracted data set to 0 and flagged, like an ``excludeMask`` pixel.
+        An order that the spectral format table does not list keeps all its pixels.
+
+        **Key Arguments:**
+
+        - ``mapDF`` -- the dispersion map dataframe, with ``order`` and ``wavelength`` columns
+
+        **Return:**
+
+        - ``keptMapDF`` -- a new dataframe holding the rows of ``mapDF`` inside their order's window
+
+        A window that leaves out every map pixel raises ``ValueError``.
+        """
+        import numpy as np
+        import pandas as pd
+
+        windows = pd.DataFrame.from_dict(
+            self._order_wavelength_windows(), orient="index", columns=["lower", "upper"], dtype=float
+        )
+        limits = windows.reindex(mapDF["order"].to_numpy(dtype=int))
+        lower, upper = limits["lower"].to_numpy(dtype=float), limits["upper"].to_numpy(dtype=float)
+        wavelength = mapDF["wavelength"].to_numpy(dtype=float)
+        # AN ORDER MISSING FROM THE TABLE HAS NaN LIMITS, AND A COMPARISON WITH NaN IS FALSE, SO ITS PIXELS STAY
+        isOutside = (wavelength < lower) | (wavelength > upper)
+        if len(mapDF) and isOutside.all():
+            raise ValueError(
+                "every pixel of the dispersion map is outside its order's WLMIN-WLMAX window, so no sky can be modelled"
+            )
+        self.log.print(
+            f"\n  Excluding {np.count_nonzero(isOutside)} pixels outside their order's WLMIN-WLMAX window "
+            "from the sky model\n"
+        )
+        return mapDF.loc[~isOutside]
 
     def _exclude_image(self, excludeMask):
         """*the exclude mask as a boolean image, checked against the shape of the object frame*

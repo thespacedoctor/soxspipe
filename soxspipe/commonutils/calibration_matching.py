@@ -418,7 +418,14 @@ def sql_like(series, pattern):
 
 
 def refresh_calibration_matches(
-    conn, calTypes=None, *, recipe=None, arm=None, interruptedSofs=frozenset(), instrument: str
+    conn,
+    calTypes=None,
+    *,
+    recipe=None,
+    arm=None,
+    interruptedSofs=frozenset(),
+    supersededFilepaths: frozenset[str] = frozenset(),
+    instrument: str,
 ):
     """*recompute the `calibration_matches` rows that the `cal_<type>` views read*
 
@@ -433,6 +440,8 @@ def refresh_calibration_matches(
       every other SOF are left as they are
     - ``interruptedSofs`` -- the SOF names whose last run was cut off before it recorded a verdict. Their `fail`
       products are matched, so a SOF that would use one waits for it (see `match_calibrations`)
+    - ``supersededFilepaths`` -- the `filepath` of every product row that the active session never writes (the
+      nod-mode rows of a nodding SOF that the session reduces as stare, or the reverse). They are never matched
     - ``instrument`` -- the instrument identifier (`soxs` or `xsh`) of the workspace
 
     **Raises:**
@@ -454,7 +463,7 @@ def refresh_calibration_matches(
     downstream = _read_downstream(conn, recipe, arm)
     matchesByType = {
         calType: match_calibrations(
-            _read_upstream(conn, rule), downstream, rule, interruptedSofs, instrument=instrument
+            _read_upstream(conn, rule, supersededFilepaths), downstream, rule, interruptedSofs, instrument=instrument
         )
         for calType, rule in ((calType, CALIBRATION_RULES[calType]) for calType in calTypes)
     }
@@ -471,14 +480,17 @@ def _read_downstream(conn, recipe, arm):
     return pd.read_sql(sqlQuery, con=conn, params=params)
 
 
-def _read_upstream(conn, rule):
-    """*the complete products of the rule's upstream recipes*"""
+def _read_upstream(conn, rule, supersededFilepaths: frozenset[str] = frozenset()):
+    """*the complete products of the rule's upstream recipes, less the superseded ones*"""
     placeholders = ", ".join("?" for _ in rule.upstreamRecipes)
     sqlQuery = (
         f"SELECT {_SELECT_COLUMNS} FROM product_frames "  # noqa: S608
         f"WHERE complete = 1 AND recipe IN ({placeholders})"
     )
-    return pd.read_sql(sqlQuery, con=conn, params=rule.upstreamRecipes)
+    upstream = pd.read_sql(sqlQuery, con=conn, params=rule.upstreamRecipes)
+    if not supersededFilepaths:
+        return upstream
+    return upstream[~upstream["filepath"].isin(supersededFilepaths)].reset_index(drop=True)
 
 
 def _replace_matches(conn, matchesByType, recipe, arm):
@@ -537,7 +549,15 @@ def _read_listed_filepaths(conn, sofMapTable, sofs):
     return listed
 
 
-def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedSofs=frozenset(), *, instrument: str):
+def find_fallback_dependents(
+    conn,
+    sofMapTable,
+    recoveredFilepaths,
+    interruptedSofs=frozenset(),
+    *,
+    supersededFilepaths: frozenset[str] = frozenset(),
+    instrument: str,
+):
     """*find the complete SOFs that were built without a calibration that has now recovered*
 
     A SOF is built without a calibration when that calibration did not pass at the time (it failed its QC, and the
@@ -551,6 +571,8 @@ def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedS
     - ``sofMapTable`` -- the current session's validated `sof_map_<id>` table
     - ``recoveredFilepaths`` -- the `filepath` of every product of the SOFs that recovered
     - ``interruptedSofs`` -- the SOFs of the session whose last run was cut off (see `match_calibrations`)
+    - ``supersededFilepaths`` -- the product rows the session never writes, which are never matched (see
+      `refresh_calibration_matches`)
     - ``instrument`` -- the instrument identifier (`soxs` or `xsh`) of the workspace
 
     **Return:**
@@ -573,7 +595,7 @@ def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedS
         if not set(rule.upstreamRecipes) & recoveredRecipes:
             continue
         matches = match_calibrations(
-            _read_upstream(conn, rule), downstream, rule, interruptedSofs, instrument=instrument
+            _read_upstream(conn, rule, supersededFilepaths), downstream, rule, interruptedSofs, instrument=instrument
         )
         listed = _read_listed_filepaths(conn, sofMapTable, sorted(matches["sof"].unique()))
         for sof, group in matches.groupby("sof"):

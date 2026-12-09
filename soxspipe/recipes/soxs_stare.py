@@ -192,7 +192,8 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         - ``filenameTemplate`` -- the filename template `filenamer` derives from the selected frame's header
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         kw = self.kw
         technique = self._science_technique
@@ -221,7 +222,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
 
         # HEADER-ONLY READ -- `filenamer` NEEDS THE HEADER (AND WCS) ONLY, SO
         # SKIP LOADING THE UNCERTAINTY, MASK AND FLAGS EXTENSIONS
-        frame = CCDData.read(framePath, hdu=0, unit=u.electron)
+        frame = read_ccd(framePath, hdu=0, unit=u.electron)
 
         templateStem, templateExtension = os.path.splitext(filenamer(log=self.log, frame=frame, settings=self.settings))
         return f"{templateStem}{self.productNameMarker}{templateExtension}"
@@ -1161,7 +1162,8 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         - ``master_flat`` -- the master flat, or False when none was supplied
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         master_bias = False
         master_flat = False
@@ -1169,7 +1171,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
 
         add_filters = {kw("PRO_CATG"): "MASTER_BIAS_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            master_bias = CCDData.read(
+            master_bias = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -1182,7 +1184,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         # MASTER DARK
         add_filters = {kw("PRO_CATG"): "MASTER_DARK_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            dark = CCDData.read(
+            dark = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -1196,7 +1198,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
             # NIR DARK
             add_filters = {kw("DPR_TYPE"): "OBJECT", kw("DPR_TECH"): "IMAGE"}
             for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-                dark = CCDData.read(
+                dark = read_ccd(
                     i,
                     hdu=0,
                     unit=u.electron,
@@ -1209,7 +1211,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         if "PAE" in self.settings and self.settings["PAE"]:
             add_filters = {kw("DPR_TYPE"): "FLAT,LAMP", kw("DPR_TECH"): "IMAGE"}
             for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-                dark = CCDData.read(
+                dark = read_ccd(
                     i,
                     hdu=0,
                     unit=u.electron,
@@ -1222,7 +1224,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         # UVB/VIS/NIR FLAT
         add_filters = {kw("PRO_CATG"): "MASTER_FLAT_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            master_flat = CCDData.read(
+            master_flat = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,

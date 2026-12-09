@@ -126,6 +126,7 @@ import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.subtract_sky import subtract_sky
 from tests.factories import instrument_header
 from tests.factories.shipped_settings import shipped_settings
+from tests.factories.sky_stubs import no_order_windows
 
 pytestmark = pytest.mark.unit
 
@@ -262,6 +263,7 @@ def run_default_subtractor(
             )
         )
         stack.enter_context(mock.patch.object(subtractSkyModule, "quicklook_image", lambda **_: None))
+        stack.enter_context(mock.patch.object(subtractSkyModule, "read_spectral_format", no_order_windows))
         stack.enter_context(mock.patch.object(subtractSkyModule, "filenamer", lambda **_: "SYNTHETIC.fits"))
         stack.enter_context(
             mock.patch.object(toolkit, "utility_setup", lambda **_: (str(workDir / "qc"), str(workDir / "products")))

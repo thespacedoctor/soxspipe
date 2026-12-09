@@ -16,6 +16,7 @@ import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.flat_slit_gradient import SCALE_KEY
 from soxspipe.commonutils.subtract_sky import subtract_sky
 from tests.factories import instrument_header
+from tests.factories.sky_stubs import no_order_windows
 
 pytestmark = pytest.mark.unit
 
@@ -50,6 +51,7 @@ def collaborators(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, 
     monkeypatch.setattr(subtractSkyModule, "twoD_disp_map_image_to_dataframe", unpack_map)
     monkeypatch.setattr(subtractSkyModule, "quicklook_image", lambda **kwargs: calls["quicklook"].append(kwargs))
     monkeypatch.setattr(subtractSkyModule, "filenamer", name_frame)
+    monkeypatch.setattr(subtractSkyModule, "read_spectral_format", no_order_windows)
     monkeypatch.setattr(toolkit, "utility_setup", setup_directories)
     return calls
 

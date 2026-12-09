@@ -17,6 +17,7 @@ from tests.factories import (
     raw_group_table,
     workspace_organiser,
 )
+from tests.factories.bare_recipes import bare_recipe
 
 pytestmark = pytest.mark.integration
 
@@ -154,17 +155,19 @@ def test_recipe_report_replaces_only_current_sof_qc_rows_in_workspace_database(t
         ignore_index=True,
     )
     existingRows[databaseColumns].to_sql("quality_control", connection, index=False)
-    recipe = base_recipe.__new__(base_recipe)
-    recipe.log = log
-    recipe.verbose = True
-    recipe.conn = connection
-    recipe.sofName = "current"
-    recipe.dateObs = "2024-01-02T03:04:05.678"
-    recipe.recipeName = "soxs-mbias"
-    recipe.inst = "xsh"
-    recipe.recipeSettings = {}
-    recipe.qc = qc_table()
-    recipe.products = product_table()
+    recipe = bare_recipe(
+        base_recipe,
+        log,
+        verbose=True,
+        conn=connection,
+        sofName="current",
+        dateObs="2024-01-02T03:04:05.678",
+        recipeName="soxs-mbias",
+        inst="xsh",
+        recipeSettings={},
+        qc=qc_table(),
+        products=product_table(),
+    )
 
     reported = recipe.report_output()
 
@@ -181,17 +184,19 @@ def test_recipe_report_keeps_the_old_qc_rows_when_the_new_rows_cannot_be_written
     currentQc = qc_table().assign(qc_order="-1", qc_flag="pass", sof_name="current.sof")
     databaseColumns = [column for column in currentQc.columns if column != "to_header"]
     currentQc.assign(qc_value=999.0)[databaseColumns].to_sql("quality_control", connection, index=False)
-    recipe = base_recipe.__new__(base_recipe)
-    recipe.log = log
-    recipe.verbose = True
-    recipe.conn = connection
-    recipe.sofName = "current"
-    recipe.dateObs = "2024-01-02T03:04:05.678"
-    recipe.recipeName = "soxs-mbias"
-    recipe.inst = "xsh"
-    recipe.recipeSettings = {}
-    recipe.qc = qc_table()
-    recipe.products = product_table()
+    recipe = bare_recipe(
+        base_recipe,
+        log,
+        verbose=True,
+        conn=connection,
+        sofName="current",
+        dateObs="2024-01-02T03:04:05.678",
+        recipeName="soxs-mbias",
+        inst="xsh",
+        recipeSettings={},
+        qc=qc_table(),
+        products=product_table(),
+    )
     originalToSql = pd.DataFrame.to_sql
 
     def write_rows_then_fail(table, cursor, keys, dataIter):

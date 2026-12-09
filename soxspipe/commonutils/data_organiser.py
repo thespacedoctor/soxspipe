@@ -3900,6 +3900,7 @@ class data_organiser:
             self.rootDir,
             _validate_owned_path,
             self.log,
+            supersededFilepaths=self._superseded_nod_product_filepaths(),
             instrument=self.instrument,
         )
         self.pinnedSofNames = {**self.pinnedSofNames, **fallbackSofs}
@@ -4110,6 +4111,7 @@ class data_organiser:
                                 recipe=recipe,
                                 arm=arm,
                                 interruptedSofs=interruptedSofs,
+                                supersededFilepaths=self._superseded_nod_product_filepaths(),
                                 instrument=self.instrument,
                             )
                             sqlQuery, sqlParams = self._calibration_completeness_select_query(
@@ -4140,7 +4142,12 @@ class data_organiser:
             c.execute(sqlQuery)
 
         # THE LOOP REFRESHED ONLY THE SOFS IT CHECKED; LEAVE THE `cal_<type>` VIEWS MATCHING THE FINAL STATE
-        refresh_calibration_matches(self.conn, interruptedSofs=interruptedSofs, instrument=self.instrument)
+        refresh_calibration_matches(
+            self.conn,
+            interruptedSofs=interruptedSofs,
+            supersededFilepaths=self._superseded_nod_product_filepaths(),
+            instrument=self.instrument,
+        )
 
         self.conn.commit()
         c.close()
@@ -4710,6 +4717,29 @@ class data_organiser:
                 settings = {}
             recipeName, productMarker = nod_recipe_name_and_marker(settings, isStandard=recipe == "nod_std")
         return recipe_directory_name(recipeName), productMarker
+
+    def _superseded_nod_product_filepaths(self) -> frozenset[str]:
+        """*list the nod standard product rows that the active session never writes, so no SOF is matched to one*
+
+        A regroup that turns ``reduce-as-stare`` on or off keeps the rows predicted for the other mode, at the same
+        ``mjd-obs`` as the rows of the mode in use (DY-2629). A row is superseded when it sits in the folder of the
+        recipe that the session's settings do not use for the SOF (see `stare_mode.unused_nod_recipe_name`). Only the
+        ``nod_std`` rows matter: no calibration rule reads a ``nod_obj`` product.
+
+        **Return:**
+
+        - ``supersededFilepaths`` -- the ``filepath`` of every superseded ``product_frames`` row
+        """
+        from soxspipe.commonutils.stare_mode import unused_nod_recipe_name
+        from soxspipe.commonutils.toolkit import recipe_directory_name
+
+        # WITHOUT SETTINGS THE ROWS ARE NAMED FOR NOD MODE, AND `_product_folder_and_marker` HAS ALREADY WARNED
+        settings = getattr(self, "settings", None) or {}
+        unusedFolder = recipe_directory_name(unused_nod_recipe_name(settings, isStandard=True))
+        rows = self.conn.execute(
+            "SELECT filepath FROM product_frames WHERE recipe = 'nod_std' AND filepath IS NOT NULL"
+        )
+        return frozenset(filepath for (filepath,) in rows if Path(filepath).parent.name == unusedFolder)
 
     def predict_product_frames(self, productTypes, rawGroups, recipe):
         """

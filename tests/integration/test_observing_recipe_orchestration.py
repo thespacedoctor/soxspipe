@@ -22,6 +22,7 @@ from tests.factories import (
     response_product_fits,
     synthetic_ccd,
 )
+from tests.factories.bare_recipes import bare_recipe
 from tests.factories.offset_frames import fixed_sky_run
 from tests.factories.recipe_routes import RouteCollection
 from tests.factories.recipe_routes import empty_products as _empty_products
@@ -66,41 +67,43 @@ def _spectrum_product(products: pd.DataFrame, path: Path) -> pd.DataFrame:
     return pd.concat([products, pd.DataFrame([row])], ignore_index=True)
 
 
-def _configure_nodding_recipe(
-    recipe: Any,
+def _nodding_recipe(
+    recipeClass: type,
     *,
     log: Any,
     tmp_path: Path,
     objectPaths: list[Path],
     technique: str,
-) -> None:
+) -> Any:
     routes = {
         _route(DPR_TYPE="OBJECT", DPR_TECH=technique): [str(path) for path in objectPaths],
         _route(PRO_CATG="ORDER_TAB_VIS"): [str(tmp_path / "ORDER_TAB_VIS.fits")],
         _route(PRO_CATG="DISP_TAB_VIS"): [str(tmp_path / "DISP_TAB_VIS.fits")],
         _route(PRO_CATG="DISP_IMAGE_VIS"): [str(tmp_path / "DISP_IMAGE_VIS.fits")],
     }
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.inst = "soxs"
-    recipe.kw = _keyword
-    recipe.detectorParams = {"ron": 3.0}
-    recipe.inputFrames = RouteCollection(routes)
-    recipe.recipeName = "soxs-offset" if "OFFSET" in technique else "soxs-nod"
-    recipe.recipeSettings = {"use_flat": False}
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.generateReponseCurve = False
-    recipe.sofName = "OBJECT_VIS"
-    recipe.startNightDate = "2024-01-02"
-    recipe.productDir = str(tmp_path)
-    recipe.qcDir = str(tmp_path / "qc")
-    recipe.filenameTemplate = "OBJECT_VIS.fits"
-    recipe.dateObs = "2024-01-02T03:04:05.678"
-    recipe.debug = False
-    recipe.qc = qc_table()
-    recipe.products = _empty_products()
-    # produce_product SETS THIS FROM THE RAW FRAMES; FALSE LETS THE EXTRACTOR USE ITS OWN FRAME HEADER
-    recipe.scienceHeaders = False
+    return bare_recipe(
+        recipeClass,
+        log,
+        arm="VIS",
+        inst="soxs",
+        kw=_keyword,
+        detectorParams={"ron": 3.0},
+        inputFrames=RouteCollection(routes),
+        recipeName="soxs-offset" if "OFFSET" in technique else "soxs-nod",
+        recipeSettings={"use_flat": False},
+        settings=pipeline_settings(tmp_path),
+        generateReponseCurve=False,
+        sofName="OBJECT_VIS",
+        startNightDate="2024-01-02",
+        productDir=str(tmp_path),
+        qcDir=str(tmp_path / "qc"),
+        filenameTemplate="OBJECT_VIS.fits",
+        dateObs="2024-01-02T03:04:05.678",
+        qc=qc_table(),
+        products=_empty_products(),
+        # produce_product SETS THIS FROM THE RAW FRAMES; FALSE LETS THE EXTRACTOR USE ITS OWN FRAME HEADER
+        scienceHeaders=False,
+    )
 
 
 def _record_nodding_passes(recipe: Any, monkeypatch: pytest.MonkeyPatch, tmpPath: Path) -> dict[str, list[Any]]:
@@ -337,23 +340,23 @@ def test_nod_cycle_extracts_both_difference_frames_without_flattening(
 
     nod_module = import_module("soxspipe.recipes.soxs_nod")
 
-    recipe = soxs_nod.__new__(soxs_nod)
-    recipe.log = log
-    recipe.detectorParams = {"ron": 3.0}
-    recipe.recipeName = "soxs-nod"
-    recipe.sofName = "SYNTHETIC"
-    recipe.debug = False
-    recipe.qc = qc_table().iloc[0:0].copy()
-    recipe.products = _empty_products()
-    recipe.settings = {"instrument": "soxs"}
-    recipe.recipeSettings = {"save_single_frame_extractions": False}
-    recipe.twoDMap = "two-d-map.fits"
-    recipe.dispMap = "dispersion-map.fits"
-    recipe.startNightDate = "2024-01-02"
-    recipe.turnOffMP = True
-    recipe.arm = "VIS"
-    recipe.kw = _keyword
-    recipe.productDir = str(tmp_path)
+    recipe = bare_recipe(
+        soxs_nod,
+        log,
+        detectorParams={"ron": 3.0},
+        recipeName="soxs-nod",
+        sofName="SYNTHETIC",
+        qc=qc_table().iloc[0:0].copy(),
+        products=_empty_products(),
+        settings={"instrument": "soxs"},
+        recipeSettings={"save_single_frame_extractions": False},
+        twoDMap="two-d-map.fits",
+        dispMap="dispersion-map.fits",
+        startNightDate="2024-01-02",
+        arm="VIS",
+        kw=_keyword,
+        productDir=str(tmp_path),
+    )
     # produce_product SETS THIS FROM THE RAW FRAMES; FALSE LETS THE EXTRACTOR USE ITS OWN FRAME HEADER
     recipe.scienceHeaders = False
     calls: list[dict[str, object]] = []
@@ -416,18 +419,20 @@ def test_nod_stack_extractions_writes_the_merged_fits_and_leaves_the_ascii_to_th
 
     from soxspipe.commonutils import toolkit
 
-    recipe = soxs_nod.__new__(soxs_nod)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.detectorParams = {"ron": 3.0, "log-wavelength-step-kms": 17.83}
-    recipe.recipeName = "soxs-nod"
-    recipe.sofName = "SYNTHETIC"
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.productDir = str(tmp_path)
-    recipe.qc = qc_table().iloc[0:0].copy()
-    recipe.products = _empty_products()
-    recipe.masterHeaderFrame = synthetic_ccd(shape=(3, 3), prepared=True)
-    recipe.update_fits_keywords = lambda **_: None
+    recipe = bare_recipe(
+        soxs_nod,
+        log,
+        arm="VIS",
+        detectorParams={"ron": 3.0, "log-wavelength-step-kms": 17.83},
+        recipeName="soxs-nod",
+        sofName="SYNTHETIC",
+        settings=pipeline_settings(tmp_path),
+        productDir=str(tmp_path),
+        qc=qc_table().iloc[0:0].copy(),
+        products=_empty_products(),
+        masterHeaderFrame=synthetic_ccd(shape=(3, 3), prepared=True),
+        update_fits_keywords=lambda **_: None,
+    )
     monkeypatch.setattr(
         toolkit,
         "add_snr_efficiency_qcs",
@@ -478,9 +483,8 @@ def test_nod_success_records_qc_and_characterizes_none_product_path(
         seed=42,
         headerOverrides={"ESO SEQ CUMOFF Y": -3.0},
     )
-    recipe = soxs_nod.__new__(soxs_nod)
-    _configure_nodding_recipe(
-        recipe,
+    recipe = _nodding_recipe(
+        soxs_nod,
         log=log,
         tmp_path=tmp_path,
         objectPaths=[frameA, frameB],
@@ -550,9 +554,8 @@ def test_offset_success_returns_extraction_and_records_qc(
     onHeader, offHeader = fixed_sky_run([(0.0, 0.0), (20.0, 20.0)])
     frameOn = _write_prepared_frame(tmp_path / "offset-on.fits", seed=43, headerOverrides=onHeader)
     frameOff = _write_prepared_frame(tmp_path / "offset-off.fits", seed=44, headerOverrides=offHeader)
-    recipe = soxs_offset.__new__(soxs_offset)
-    _configure_nodding_recipe(
-        recipe,
+    recipe = _nodding_recipe(
+        soxs_offset,
         log=log,
         tmp_path=tmp_path,
         objectPaths=[frameOn, frameOff],
@@ -626,9 +629,8 @@ def test_offset_two_cycles_extract_each_pair_before_final_stack(
         )
         for index, header in enumerate(headers)
     ]
-    recipe = soxs_offset.__new__(soxs_offset)
-    _configure_nodding_recipe(
-        recipe,
+    recipe = _nodding_recipe(
+        soxs_offset,
         log=log,
         tmp_path=tmp_path,
         objectPaths=paths,
@@ -703,9 +705,8 @@ def test_unbalanced_observing_inventory_fails_with_counts(
         )
         for index, header in enumerate(offsets)
     ]
-    recipe = recipeClass.__new__(recipeClass)
-    _configure_nodding_recipe(
-        recipe,
+    recipe = _nodding_recipe(
+        recipeClass,
         log=log,
         tmp_path=tmp_path,
         objectPaths=objectPaths,
@@ -735,35 +736,35 @@ def test_stare_success_returns_last_sky_path_and_records_products(
             "DPR_TECH": "ECHELLE,SLIT,STARE",
         },
     )
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = _keyword
-    recipe.detectorParams = {"ron": 3.0}
-    recipe.inputFrames = RouteCollection(
-        {
-            _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [str(objectPath)],
-            _route(PRO_CATG="ORDER_TAB_VIS"): [str(tmp_path / "ORDER_TAB_VIS.fits")],
-            _route(PRO_CATG="DISP_TAB_VIS"): [str(tmp_path / "DISP_TAB_VIS.fits")],
-            _route(PRO_CATG="DISP_IMAGE_VIS"): [str(tmp_path / "DISP_IMAGE_VIS.fits")],
-        }
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        arm="VIS",
+        kw=_keyword,
+        detectorParams={"ron": 3.0},
+        inputFrames=RouteCollection(
+            {
+                _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [str(objectPath)],
+                _route(PRO_CATG="ORDER_TAB_VIS"): [str(tmp_path / "ORDER_TAB_VIS.fits")],
+                _route(PRO_CATG="DISP_TAB_VIS"): [str(tmp_path / "DISP_TAB_VIS.fits")],
+                _route(PRO_CATG="DISP_IMAGE_VIS"): [str(tmp_path / "DISP_IMAGE_VIS.fits")],
+            }
+        ),
+        recipeName="soxs-stare",
+        recipeSettings={
+            "use_flat": False,
+            "sky-subtraction": {"subtract_sky": True},
+        },
+        settings=pipeline_settings(tmp_path),
+        generateReponseCurve=False,
+        sofName="OBJECT_VIS",
+        startNightDate="2024-01-02",
+        workspaceRootPath=str(tmp_path),
+        qcDir=str(tmp_path / "qc"),
+        filenameTemplate="OBJECT_VIS.fits",
+        qc=qc_table(),
+        products=_empty_products(),
     )
-    recipe.recipeName = "soxs-stare"
-    recipe.recipeSettings = {
-        "use_flat": False,
-        "sky-subtraction": {"subtract_sky": True},
-    }
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.generateReponseCurve = False
-    recipe.sofName = "OBJECT_VIS"
-    recipe.startNightDate = "2024-01-02"
-    recipe.workspaceRootPath = str(tmp_path)
-    recipe.qcDir = str(tmp_path / "qc")
-    recipe.filenameTemplate = "OBJECT_VIS.fits"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.qc = qc_table()
-    recipe.products = _empty_products()
     originalQc = recipe.qc.copy(deep=True)
     genericQc = qc_row(
         recipeName="soxs-stare",
@@ -1081,21 +1082,23 @@ def test_stare_uses_flux_standard_frames_when_object_frames_are_absent(
             "DPR_TECH": "ECHELLE,SLIT,STARE",
         },
     )
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = _keyword
-    recipe.detectorParams = {"ron": 3.0}
-    recipe.inputFrames = RouteCollection(
-        {
-            _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [],
-            _route(DPR_TYPE="OBJECT,ASYNC", DPR_TECH="ECHELLE,SLIT,STARE"): [],
-            _route(DPR_TYPE="STD,FLUX", DPR_TECH="ECHELLE,SLIT,STARE"): [str(standardPath)],
-        }
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        arm="VIS",
+        kw=_keyword,
+        detectorParams={"ron": 3.0},
+        inputFrames=RouteCollection(
+            {
+                _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [],
+                _route(DPR_TYPE="OBJECT,ASYNC", DPR_TECH="ECHELLE,SLIT,STARE"): [],
+                _route(DPR_TYPE="STD,FLUX", DPR_TECH="ECHELLE,SLIT,STARE"): [str(standardPath)],
+            }
+        ),
+        recipeSettings={"sky-subtraction": {"subtract_sky": False}},
+        settings=pipeline_settings(tmp_path),
+        generateReponseCurve=False,
     )
-    recipe.recipeSettings = {"sky-subtraction": {"subtract_sky": False}}
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.generateReponseCurve = False
 
     class StopAfterInputSelection(Exception):
         """Terminate the test at the first downstream orchestration boundary."""
@@ -1135,11 +1138,7 @@ def test_stare_selects_supported_non_object_fallbacks(
         seed=74,
         headerOverrides={"DPR_TYPE": frameType, "DPR_TECH": technique},
     )
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = _keyword
-    recipe.detectorParams = {"ron": 3.0}
+    recipe = bare_recipe(soxs_stare, log, arm="VIS", kw=_keyword, detectorParams={"ron": 3.0})
     routes = {
         _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [],
         _route(DPR_TYPE="OBJECT,ASYNC", DPR_TECH="ECHELLE,SLIT,STARE"): [],
@@ -1179,34 +1178,34 @@ def _stare_standard_recipe(
 
     Also returns the call log, the extractor arguments and the response arguments the fakes record.
     """
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = _keyword
-    recipe.detectorParams = {"ron": 3.0}
-    recipe.inputFrames = RouteCollection(
-        {
-            _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [],
-            _route(DPR_TYPE="OBJECT,ASYNC", DPR_TECH="ECHELLE,SLIT,STARE"): [],
-            _route(DPR_TYPE="STD,FLUX", DPR_TECH="ECHELLE,SLIT,STARE"): [str(path) for path in standardPaths],
-            _route(PRO_CATG="ORDER_TAB_VIS"): [str(tmp_path / "ORDER_TAB_VIS.fits")],
-            _route(PRO_CATG="DISP_TAB_VIS"): [str(tmp_path / "DISP_TAB_VIS.fits")],
-            _route(PRO_CATG="DISP_IMAGE_VIS"): [str(tmp_path / "DISP_IMAGE_VIS.fits")],
-        }
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        arm="VIS",
+        kw=_keyword,
+        detectorParams={"ron": 3.0},
+        inputFrames=RouteCollection(
+            {
+                _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [],
+                _route(DPR_TYPE="OBJECT,ASYNC", DPR_TECH="ECHELLE,SLIT,STARE"): [],
+                _route(DPR_TYPE="STD,FLUX", DPR_TECH="ECHELLE,SLIT,STARE"): [str(path) for path in standardPaths],
+                _route(PRO_CATG="ORDER_TAB_VIS"): [str(tmp_path / "ORDER_TAB_VIS.fits")],
+                _route(PRO_CATG="DISP_TAB_VIS"): [str(tmp_path / "DISP_TAB_VIS.fits")],
+                _route(PRO_CATG="DISP_IMAGE_VIS"): [str(tmp_path / "DISP_IMAGE_VIS.fits")],
+            }
+        ),
+        recipeName="soxs-stare",
+        recipeSettings={"use_flat": False, "sky-subtraction": {"subtract_sky": False}},
+        settings=pipeline_settings(tmp_path),
+        generateReponseCurve=False,
+        sofName="STANDARD_VIS",
+        startNightDate="2024-01-02",
+        workspaceRootPath=str(tmp_path),
+        qcDir=str(tmp_path / "qc"),
+        filenameTemplate="STANDARD_VIS.fits",
+        qc=qc_table(),
+        products=_empty_products(),
     )
-    recipe.recipeName = "soxs-stare"
-    recipe.recipeSettings = {"use_flat": False, "sky-subtraction": {"subtract_sky": False}}
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.generateReponseCurve = False
-    recipe.sofName = "STANDARD_VIS"
-    recipe.startNightDate = "2024-01-02"
-    recipe.workspaceRootPath = str(tmp_path)
-    recipe.qcDir = str(tmp_path / "qc")
-    recipe.filenameTemplate = "STANDARD_VIS.fits"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.qc = qc_table()
-    recipe.products = _empty_products()
     combinedFrame = synthetic_ccd(seed=73, prepared=True)
     calls: list[str] = []
     extractionArguments: list[dict[str, object]] = []
@@ -1382,15 +1381,16 @@ def test_stare_flux_calibration_refuses_object_frames_with_unequal_exposure_time
 ) -> None:
     """Flux calibration divides by one exposure time, so object frames of different length are refused (DY-1714)."""
     # ARRANGE
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.kw = _keyword
-    recipe.arm = "VIS"
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.recipeName = "soxs-stare"
-    recipe.sofName = "OBJECT_VIS"
-    recipe.startNightDate = "2024-01-02"
-    recipe.debug = False
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        kw=_keyword,
+        arm="VIS",
+        settings=pipeline_settings(tmp_path),
+        recipeName="soxs-stare",
+        sofName="OBJECT_VIS",
+        startNightDate="2024-01-02",
+    )
     frames = [
         synthetic_ccd(
             seed=70 + index, prepared=True, headerOverrides={"ARCFILE": f"SOXS.OBJ{index}.fits", "EXPTIME": exptime}
@@ -1439,33 +1439,33 @@ def test_stare_flux_calibrates_an_extracted_spectrum_when_response_exists(
     responsePath = response_product_fits(tmp_path / "RESP_TAB_VIS.fits")
     # THE CALIBRATOR OVERWRITES THE SPECTRUM TABLE THE EXTRACTOR WROTE, AND ADDS NO PRODUCT ROW (DY-2346)
     spectrumPath = tmp_path / "extracted.fits"
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = _keyword
-    recipe.detectorParams = {"ron": 3.0}
-    recipe.inputFrames = RouteCollection(
-        {
-            _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [str(objectPath)],
-            _route(PRO_CATG="ORDER_TAB_VIS"): [str(tmp_path / "ORDER_TAB_VIS.fits")],
-            _route(PRO_CATG="DISP_TAB_VIS"): [str(tmp_path / "DISP_TAB_VIS.fits")],
-            _route(PRO_CATG="DISP_IMAGE_VIS"): [str(tmp_path / "DISP_IMAGE_VIS.fits")],
-            _route(PRO_CATG="RESP_TAB_VIS"): [str(responsePath)],
-        }
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        arm="VIS",
+        kw=_keyword,
+        detectorParams={"ron": 3.0},
+        inputFrames=RouteCollection(
+            {
+                _route(DPR_TYPE="OBJECT", DPR_TECH="ECHELLE,SLIT,STARE"): [str(objectPath)],
+                _route(PRO_CATG="ORDER_TAB_VIS"): [str(tmp_path / "ORDER_TAB_VIS.fits")],
+                _route(PRO_CATG="DISP_TAB_VIS"): [str(tmp_path / "DISP_TAB_VIS.fits")],
+                _route(PRO_CATG="DISP_IMAGE_VIS"): [str(tmp_path / "DISP_IMAGE_VIS.fits")],
+                _route(PRO_CATG="RESP_TAB_VIS"): [str(responsePath)],
+            }
+        ),
+        recipeName="soxs-stare",
+        recipeSettings={"use_flat": False, "sky-subtraction": {"subtract_sky": False}},
+        settings=pipeline_settings(tmp_path),
+        generateReponseCurve=False,
+        sofName="OBJECT_VIS",
+        startNightDate="2024-01-02",
+        workspaceRootPath=str(tmp_path),
+        qcDir=str(tmp_path / "qc"),
+        filenameTemplate="OBJECT_VIS.fits",
+        qc=qc_table(),
+        products=_empty_products(),
     )
-    recipe.recipeName = "soxs-stare"
-    recipe.recipeSettings = {"use_flat": False, "sky-subtraction": {"subtract_sky": False}}
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.generateReponseCurve = False
-    recipe.sofName = "OBJECT_VIS"
-    recipe.startNightDate = "2024-01-02"
-    recipe.workspaceRootPath = str(tmp_path)
-    recipe.qcDir = str(tmp_path / "qc")
-    recipe.filenameTemplate = "OBJECT_VIS.fits"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.qc = qc_table()
-    recipe.products = _empty_products()
     combinedFrame = synthetic_ccd(seed=67, prepared=True)
     combinedFrame.header["HIERARCH ESO TEL AIRM END"] = 1.2
     combinedFrame.header["EXPTIME"] = 120.0
@@ -1573,23 +1573,23 @@ def _cycle_recipe(
     import soxspipe.commonutils as commonutils
 
     nodModule = import_module("soxspipe.recipes.soxs_nod")
-    recipe = recipeClass.__new__(recipeClass)
-    recipe.log = log
-    recipe.detectorParams = {"ron": 3.0}
-    recipe.recipeName = recipeName
-    recipe.sofName = "SYNTHETIC"
-    recipe.debug = False
-    recipe.qc = qc_table().iloc[0:0].copy()
-    recipe.products = _empty_products()
-    recipe.settings = {"instrument": "soxs"}
-    recipe.recipeSettings = {"save_single_frame_extractions": False}
-    recipe.twoDMap = "two-d-map.fits"
-    recipe.dispMap = "dispersion-map.fits"
-    recipe.startNightDate = "2024-01-02"
-    recipe.turnOffMP = True
-    recipe.arm = "VIS"
-    recipe.kw = _keyword
-    recipe.productDir = str(tmp_path)
+    recipe = bare_recipe(
+        recipeClass,
+        log,
+        detectorParams={"ron": 3.0},
+        recipeName=recipeName,
+        sofName="SYNTHETIC",
+        qc=qc_table().iloc[0:0].copy(),
+        products=_empty_products(),
+        settings={"instrument": "soxs"},
+        recipeSettings={"save_single_frame_extractions": False},
+        twoDMap="two-d-map.fits",
+        dispMap="dispersion-map.fits",
+        startNightDate="2024-01-02",
+        arm="VIS",
+        kw=_keyword,
+        productDir=str(tmp_path),
+    )
     # produce_product SETS THIS FROM THE RAW FRAMES; FALSE LETS THE EXTRACTOR USE ITS OWN FRAME HEADER
     recipe.scienceHeaders = False
     reports = iter(extractorNotes)
@@ -1726,18 +1726,19 @@ def test_nod_and_offset_merged_plots_both_receive_the_collected_notes(
 
     fluxPath = tmp_path / "FLUXCAL.fits"
     Table({"WAVE": [500.0], "FLUX": [2.5]}).write(fluxPath)
-    recipe = recipeClass.__new__(recipeClass)
-    recipe.log = log
-    recipe.products = _empty_products()
-    recipe.qcDir = str(tmp_path)
-    recipe.filenameTemplate = "OBJECT_VIS.fits"
-    recipe.dateObs = "2024-01-02T03:04:05.678"
-    recipe.arm = "VIS"
-    recipe.recipeName = "soxs-nod"
-    recipe.debug = False
-    recipe.qc = qc_table()
-    recipe.settings = {}
-    recipe.extractionNotes = ["[A1] WARNING: Order skipped: 12"]
+    recipe = bare_recipe(
+        recipeClass,
+        log,
+        products=_empty_products(),
+        qcDir=str(tmp_path),
+        filenameTemplate="OBJECT_VIS.fits",
+        dateObs="2024-01-02T03:04:05.678",
+        arm="VIS",
+        recipeName="soxs-nod",
+        qc=qc_table(),
+        settings={},
+        extractionNotes=["[A1] WARNING: Order skipped: 12"],
+    )
     plots: list[dict[str, object]] = []
     toolkit = import_module("soxspipe.commonutils.toolkit")
     monkeypatch.setattr(
@@ -1767,19 +1768,20 @@ def test_nod_and_offset_pass_the_2d_file_to_the_flux_calibrated_plot_only(
 
     fluxPath = tmp_path / "FLUXCAL.fits"
     Table({"WAVE": [500.0], "FLUX": [2.5]}).write(fluxPath)
-    recipe = recipeClass.__new__(recipeClass)
-    recipe.log = log
-    recipe.products = _empty_products()
-    recipe.qcDir = str(tmp_path)
-    recipe.filenameTemplate = "OBJECT_VIS.fits"
-    recipe.dateObs = "2024-01-02T03:04:05.678"
-    recipe.arm = "VIS"
-    recipe.recipeName = "soxs-nod"
-    recipe.debug = False
-    recipe.qc = qc_table()
-    recipe.settings = {}
-    recipe.extractionNotes = []
-    recipe.rectified2dPath = str(tmp_path / "OBJECT_VIS_2D.fits")
+    recipe = bare_recipe(
+        recipeClass,
+        log,
+        products=_empty_products(),
+        qcDir=str(tmp_path),
+        filenameTemplate="OBJECT_VIS.fits",
+        dateObs="2024-01-02T03:04:05.678",
+        arm="VIS",
+        recipeName="soxs-nod",
+        qc=qc_table(),
+        settings={},
+        extractionNotes=[],
+        rectified2dPath=str(tmp_path / "OBJECT_VIS_2D.fits"),
+    )
     plots: list[dict[str, object]] = []
     toolkit = import_module("soxspipe.commonutils.toolkit")
     monkeypatch.setattr(
@@ -1802,18 +1804,19 @@ def test_stare_passes_the_2d_file_to_the_flux_calibrated_plot_only(
 
     fluxPath = tmp_path / "FLUXCAL.fits"
     Table({"WAVE": [500.0], "FLUX": [2.5]}).write(fluxPath)
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.products = _empty_products()
-    recipe.qcDir = str(tmp_path)
-    recipe.filenameTemplate = "OBJECT_VIS.fits"
-    recipe.dateObs = "2024-01-02T03:04:05.678"
-    recipe.arm = "VIS"
-    recipe.recipeName = "soxs-stare"
-    recipe.debug = False
-    recipe.qc = qc_table()
-    recipe.settings = {}
-    recipe.rectified2dPath = str(tmp_path / "OBJECT_VIS_2D.fits")
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        products=_empty_products(),
+        qcDir=str(tmp_path),
+        filenameTemplate="OBJECT_VIS.fits",
+        dateObs="2024-01-02T03:04:05.678",
+        arm="VIS",
+        recipeName="soxs-stare",
+        qc=qc_table(),
+        settings={},
+        rectified2dPath=str(tmp_path / "OBJECT_VIS_2D.fits"),
+    )
     plots: list[dict[str, object]] = []
     toolkit = import_module("soxspipe.commonutils.toolkit")
     monkeypatch.setattr(
@@ -1837,17 +1840,18 @@ def test_stare_merged_plots_receive_the_extractors_notes(
 
     fluxPath = tmp_path / "FLUXCAL.fits"
     Table({"WAVE": [500.0], "FLUX": [2.5]}).write(fluxPath)
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.products = _empty_products()
-    recipe.qcDir = str(tmp_path)
-    recipe.filenameTemplate = "OBJECT_VIS.fits"
-    recipe.dateObs = "2024-01-02T03:04:05.678"
-    recipe.arm = "VIS"
-    recipe.recipeName = "soxs-stare"
-    recipe.debug = False
-    recipe.qc = qc_table()
-    recipe.settings = {}
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        products=_empty_products(),
+        qcDir=str(tmp_path),
+        filenameTemplate="OBJECT_VIS.fits",
+        dateObs="2024-01-02T03:04:05.678",
+        arm="VIS",
+        recipeName="soxs-stare",
+        qc=qc_table(),
+        settings={},
+    )
     plots: list[dict[str, object]] = []
     toolkit = import_module("soxspipe.commonutils.toolkit")
     monkeypatch.setattr(
