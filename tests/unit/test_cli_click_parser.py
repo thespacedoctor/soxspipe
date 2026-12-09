@@ -212,7 +212,14 @@ REFUSED_FORMS = [
 
 
 # KEYS FOR COMMANDS ADDED AFTER THE MOVE FROM DOCOPT, WITH THEIR VALUES WHEN THE COMMAND IS NOT USED
-ADDED_AFTER_DOCOPT = {"docs": False, "<command>": [], "completion": False, "<shell>": None, "--showplots": False}
+ADDED_AFTER_DOCOPT = {
+    "docs": False,
+    "<command>": [],
+    "completion": False,
+    "<shell>": None,
+    "--showplots": False,
+    "--noplots": False,
+}
 
 
 def _parse(argv: list[str]) -> dict[str, object]:

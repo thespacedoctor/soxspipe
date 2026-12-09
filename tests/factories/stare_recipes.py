@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from astropy import units as u
 
 from soxspipe.commonutils.stack_counts import CountedStack, counts_of_single_frame
 from soxspipe.recipes import soxs_stare
+from tests.factories.bare_recipes import bare_recipe
 from tests.factories.dataframes import qc_table
 from tests.factories.frames import synthetic_ccd
 from tests.factories.recipe_routes import RouteCollection, empty_products, keyword, route, write_prepared_frame
@@ -23,6 +25,8 @@ STARE_TECHNIQUE = "ECHELLE,SLIT,STARE"
 RECIPE_READ_NOISE = 5.5
 # THE STEP OF THE LOG-WAVELENGTH GRID OF THE VIS ARM, WHICH A STACK READS (KM/S PER UNBINNED PIXEL)
 LOG_STEP_KMS = 17.83
+# THE OBJECT CONTRAST OF A FRAME THAT CLEARLY HOLDS AN OBJECT (DY-2446)
+WELL_DETECTED_CONTRAST = 100.0
 
 
 def stare_recipe(
@@ -47,27 +51,29 @@ def stare_recipe(
         route(PRO_CATG=f"DISP_IMAGE_{arm}"): [str(tmpPath / f"DISP_IMAGE_{arm}.fits")],
         **(extraRoutes or {}),
     }
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.arm = arm
-    recipe.kw = keyword
-    recipe.detectorParams = {"ron": RECIPE_READ_NOISE * u.electron, "log-wavelength-step-kms": LOG_STEP_KMS}
-    recipe.inputFrames = RouteCollection(routes)
-    recipe.recipeName = "soxs-stare"
-    recipe.recipeSettings = (
-        recipeSettings if recipeSettings is not None else {"use_flat": True, "sky-subtraction": {"subtract_sky": False}}
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        arm=arm,
+        kw=keyword,
+        detectorParams={"ron": RECIPE_READ_NOISE * u.electron, "log-wavelength-step-kms": LOG_STEP_KMS},
+        inputFrames=RouteCollection(routes),
+        recipeName="soxs-stare",
+        recipeSettings=(
+            recipeSettings
+            if recipeSettings is not None
+            else {"use_flat": True, "sky-subtraction": {"subtract_sky": False}}
+        ),
+        settings={**pipeline_settings(tmpPath), **(settingsOverrides or {})},
+        generateReponseCurve=False,
+        sofName=f"OBJECT_{arm}",
+        startNightDate="2024-01-02",
+        workspaceRootPath=str(tmpPath),
+        qcDir=str(tmpPath / "qc"),
+        filenameTemplate=f"OBJECT_{arm}.fits",
+        qc=qc_table(),
+        products=empty_products(),
     )
-    recipe.settings = {**pipeline_settings(tmpPath), **(settingsOverrides or {})}
-    recipe.generateReponseCurve = False
-    recipe.sofName = f"OBJECT_{arm}"
-    recipe.startNightDate = "2024-01-02"
-    recipe.workspaceRootPath = str(tmpPath)
-    recipe.qcDir = str(tmpPath / "qc")
-    recipe.filenameTemplate = f"OBJECT_{arm}.fits"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.qc = qc_table()
-    recipe.products = empty_products()
     return recipe
 
 
@@ -79,8 +85,13 @@ def patch_stare(
     detrended: Any = None,
     skyResult: tuple[Any, Any, Any] | None = None,
     traceFallback: bool = False,
+    objectContrasts: Sequence[float] | None = None,
 ) -> dict[str, list[dict[str, object]]]:
-    """Stub every collaborator of `produce_product` and return the captured arguments."""
+    """Stub every collaborator of `produce_product` and return the captured arguments.
+
+    ``objectContrasts`` gives the object contrast of each frame the object test measures, in turn. Default *None*
+    gives every frame a contrast well above the threshold (DY-2446).
+    """
     captured: dict[str, list[dict[str, object]]] = {
         "stack": [],
         "detrend": [],
@@ -90,7 +101,13 @@ def patch_stare(
         "quicklook": [],
         "cleanUp": [],
         "ascii": [],
+        "contrast": [],
     }
+    contrasts = iter(objectContrasts) if objectContrasts is not None else None
+
+    def fake_contrast(frame: Any, inputs: object) -> float:
+        captured["contrast"].append({"frame": frame, "inputs": inputs})
+        return next(contrasts) if contrasts is not None else WELL_DETECTED_CONTRAST
 
     def fake_stack(**kwargs: object) -> CountedStack:
         result = synthetic_ccd(seed=510, prepared=True)
@@ -109,6 +126,7 @@ def patch_stare(
 
     monkeypatch.setattr(recipe, "clip_and_stack_with_counts", fake_stack)
     monkeypatch.setattr(recipe, "detrend", fake_detrend)
+    monkeypatch.setattr(recipe, "_object_contrast", fake_contrast)
     monkeypatch.setattr(recipe, "update_fits_keywords", lambda **_: None)
     monkeypatch.setattr(recipe, "_write", fake_write)
     monkeypatch.setattr(recipe, "report_output", lambda: recipe.qc)

@@ -19,6 +19,7 @@ import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.data_organiser import data_organiser
 from soxspipe.commonutils.stale_files_pending import pending_stale_files
 from soxspipe.recipes.base_recipe import RecipeProductExistsError, base_recipe
+from tests.factories.bare_recipes import bare_recipe
 from tests.integration.test_data_organiser_interrupted_calibration import (
     SESSION,
     _sof,
@@ -49,10 +50,12 @@ def _install_recipe_body(monkeypatch: pytest.MonkeyPatch, organiser: data_organi
     monkeypatch.setattr(toolkit, "add_recipe_logger", lambda log, productPath: log)
 
     def run_recipe(log: Any, recipe: str, sof: str, settings: dict, overwrite: bool, **kwargs: Any) -> None:
-        standIn = base_recipe.__new__(base_recipe)
-        standIn.recipeName = f"soxs-{recipe.replace('_', '-')}"
-        standIn.productNameMarker = ""
-        standIn.settings = {"workspace-root-dir": organiser.rootDir}
+        standIn = bare_recipe(
+            base_recipe,
+            log,
+            recipeName=f"soxs-{recipe.replace('_', '-')}",
+            settings={"workspace-root-dir": organiser.rootDir},
+        )
         try:
             standIn._resolve_product_path(log, sof, verbose=False, overwrite=overwrite)
         except RecipeProductExistsError:

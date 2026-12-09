@@ -226,7 +226,8 @@ def test_a_missing_multi_pinhole_frame_fails_on_its_date_before_any_detrend(
         recipe.produce_product()
 
     assert calls == []
-    assert not hasattr(recipe, "dateObs")
+    # THE BUILDER STARTS `dateObs` AT NONE, AS `__init__` DOES; `produce_product` NEVER REACHED THE FRAME'S DATE
+    assert recipe.dateObs is None
 
 
 def test_a_missing_order_table_fails_on_its_index_before_any_detrend(

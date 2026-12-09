@@ -21,7 +21,7 @@ from tests.factories.offset_frames import (
 )
 from tests.integration.test_observing_recipe_orchestration import (
     RouteCollection,
-    _configure_nodding_recipe,
+    _nodding_recipe,
     _route,
     _write_prepared_frame,
 )
@@ -51,8 +51,7 @@ def _recipe(tmpPath: Path, log: Any, frames: list[tuple[str, str, dict[str, obje
         )
         routes.setdefault(_route(DPR_TYPE=dprType, DPR_TECH=technique), []).append(str(path))
         names.append(f"frame-{index}.fits")
-    recipe = soxs_offset.__new__(soxs_offset)
-    _configure_nodding_recipe(recipe, log=log, tmp_path=tmpPath, objectPaths=[], technique=FIXED_SKY_TECHNIQUE)
+    recipe = _nodding_recipe(soxs_offset, log=log, tmp_path=tmpPath, objectPaths=[], technique=FIXED_SKY_TECHNIQUE)
     recipe.inputFrames = RouteCollection({**routes, **_calibration_routes(tmpPath)})
     return recipe, names
 

@@ -26,6 +26,7 @@ from soxspipe.commonutils.instrument_identifier import (
     settings_with_identifier,
 )
 from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, write_interrupted_marker
+from soxspipe.commonutils.qc_plot_switch import apply_qc_plot_setting, are_qc_plots_on, products_without_qc_plots
 from soxspipe.commonutils.recovered_pending import write_recovered_pending
 from soxspipe.commonutils.scratch import (
     absolute_path,
@@ -236,6 +237,7 @@ class base_recipe:
         self.turnOffMP = recipe_turns_off_multiprocessing(turnOffMP)
 
         choose_matplotlib_backend(self.debug)
+        apply_qc_plot_setting(self.settings)
 
         self.darkDetrendWarningIssued2 = False
 
@@ -749,6 +751,7 @@ class base_recipe:
         from astropy.nddata import CCDData
 
         from soxspipe.commonutils import toolkit
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         kw = self.kw
         dp = self.detectorParams
@@ -794,7 +797,7 @@ class base_recipe:
             self.log.critical(message)
             raise OSError(message)
 
-        bitMap = CCDData.read(bitMapPath, hdu=0, unit=u.dimensionless_unscaled)
+        bitMap = read_ccd(bitMapPath, hdu=0, unit=u.dimensionless_unscaled)
 
         # frame.flags = bitMap.data
 
@@ -2918,6 +2921,10 @@ class base_recipe:
         from tabulate import tabulate
 
         cosmicRaySofName = self._register_cosmic_ray_product()
+
+        if not are_qc_plots_on():
+            # `--noplots` OR THE `qc-plots` SETTING: NO QC PLOT WAS WRITTEN, SO NONE IS LISTED (DY-1327)
+            self.products = products_without_qc_plots(self.products)
 
         if not self.verbose:
             # REMOVE COLUMN FROM DATA FRAME

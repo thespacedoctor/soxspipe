@@ -22,6 +22,7 @@ from soxspipe.commonutils.stale_files_pending import STALE_FILES_PENDING_TABLE, 
 from soxspipe.commonutils.workspace_database import connect_workspace_database
 from soxspipe.recipes import base_recipe
 from soxspipe.recipes.base_recipe import RecipeProductExistsError
+from tests.factories.bare_recipes import bare_recipe
 from tests.integration.test_data_organiser_interrupted_calibration import (
     SESSION,
     _fall_back_then_recover,
@@ -94,10 +95,9 @@ def _rebuild(organiser: data_organiser, sof: str, monkeypatch: pytest.MonkeyPatc
     """Run the start of `soxs-stare-std` on the standard ``sof``: it raises `RecipeProductExistsError` over a stale
     product, and otherwise returns the path it would write."""
     monkeypatch.setattr(toolkit, "add_recipe_logger", lambda log, productPath: log)
-    recipe = base_recipe.__new__(base_recipe)
-    recipe.recipeName = "soxs-stare-std"
-    recipe.productNameMarker = ""
-    recipe.settings = {"workspace-root-dir": organiser.rootDir}
+    recipe = bare_recipe(
+        base_recipe, organiser.log, recipeName="soxs-stare-std", settings={"workspace-root-dir": organiser.rootDir}
+    )
     sofPath = Path(organiser.rootDir) / "sessions" / SESSION / "sof" / sof
     recipe._resolve_product_path(organiser.log, str(sofPath), verbose=False, overwrite=False)
     return Path(recipe.productPath)

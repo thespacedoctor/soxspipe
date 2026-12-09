@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from soxspipe.recipes import soxs_nod, soxs_offset
+from tests.factories.bare_recipes import bare_recipe
 
 JOINS = {"10-11": 11}
 
@@ -47,10 +48,7 @@ def nod_flow_recipe(log: Any, monkeypatch: pytest.MonkeyPatch, rectified: Any) -
 
     The stacked pass hands back ``rectified``, the merged 2D counts that ``produce_product`` writes at the end.
     """
-    recipe = soxs_nod.__new__(soxs_nod)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = lambda keyword: keyword
+    recipe = bare_recipe(soxs_nod, log, arm="VIS", kw=lambda keyword: keyword)
     frame = SimpleNamespace(header={})
     _stub_methods(
         recipe,
@@ -85,11 +83,7 @@ def offset_flow_recipe(log: Any, monkeypatch: pytest.MonkeyPatch, rectified: Any
 
     The stacked pass hands back ``rectified``, the merged 2D counts that ``produce_product`` writes at the end.
     """
-    recipe = soxs_offset.__new__(soxs_offset)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = lambda keyword: keyword
-    recipe.onTargetCandidates = ()
+    recipe = bare_recipe(soxs_offset, log, arm="VIS", kw=lambda keyword: keyword, onTargetCandidates=())
     frame = SimpleNamespace(header={})
     offsetModule = import_module("soxspipe.recipes.soxs_offset")
     monkeypatch.setattr(

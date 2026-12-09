@@ -128,6 +128,24 @@ order(s) 1 (r, 538.1-674.9 nm, 21% of slices)`, so the product folder also holds
 assertion failed before the reduction was measured (DY-2651). The test now reports every value before it asserts the
 product set, so the next run records the VIS values. The VIS centres above are still the local ones, awaiting the
 DY-2651 fix.
+
+Since 2026-12-09 the test also reads the rectified 2D spectrum, `<stem>_2D.fits`, and checks that the object sits at
+the same slit position on both sides of each order join, to 0.5 arcsec (DY-2654). This guards the DY-2647 per-order
+slit-illumination shift on real data. `tests/real_data/join_trace.py` holds the rule. A join is skipped when a window
+reaches into the 1340-1450 nm or 1800-1950 nm telluric band, or when its peak contrast is below 20. Single local arm64
+reductions of develop 949b1832 on the staged dataset give these offsets (arcsec):
+
+- VIS (`SLIT ILLUM APPLIED 0`, so DY-2647 does not move it): 2-3 at 432 nm +0.03, 3-1 at 540 nm +0.36, 1-4 at 673 nm
+  -0.05, contrast 249 to 293.
+- NIR (`SLIT ILLUM APPLIED 1`): the 11 checked joins read -0.25 to +0.04, contrast 103 to 351. Joins 15-14 at 1342 nm
+  (-5.81, contrast 191), 14-13 at 1442 nm (+0.09, contrast 70) and 11-10 at 1853 nm (+7.95, contrast 1.5) are
+  telluric and only reported.
+
+The VIS joins are report-only until DY-2711 is fixed. The gate archive holds no VIS calibrations from January 2026, so
+CI reduces the VIS frame with a spatial solution 146 days older than the science frame. With it, CI run 48319473689
+read -1.363, -1.795 and +0.498 arcsec at the three VIS joins (SLIT DRIFT -1.56 arcsec), and a local reduction with
+September 2025 calibrations reproduced them to 0.04 arcsec. No VIS order of this SLIT5.0 frame has a slit-illumination
+offset, so DY-2647 cannot correct them. The NIR joins stay asserted, and CI read all 11 within 0.25 arcsec.
 """
 
 from __future__ import annotations
@@ -140,6 +158,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from tests.real_data.join_trace import CHECKED, JoinTrace, join_problems, read_join_traces
 from tests.real_data.phase3_products import STARE_NIR_SOF, STARE_VIS_SOF
 from tests.real_data.reporting import report
 
@@ -153,6 +172,9 @@ DETECTED_FRACTION_ABS = 0.02
 # THE STEP OF THE LOG-LAMBDA GRID GROWS WITH WAVELENGTH, SO ITS MEDIAN FOLLOWS THE ENDS OF THE SPECTRUM.
 # 1E-4 NM IS 0.3% OF IT
 WAVE_STEP_ABS = 1e-4
+# THE OBJECT MUST SIT AT THE SAME SLIT POSITION, TO THIS MANY ARCSEC, ON BOTH SIDES OF EVERY CHECKED ORDER JOIN OF
+# THE RECTIFIED 2D SPECTRUM (DY-2647, DY-2654). `tests/real_data/join_trace.py` HOLDS THE RULE FOR WHICH JOINS COUNT
+JOIN_OFFSET_ABS = 0.5
 
 
 @dataclass(frozen=True)
@@ -176,6 +198,10 @@ class StareBaseline:
     detectedFraction: float
     # THE VIS OBJECT-TRACE PRODUCT IS NAMED FROM THE UPPER-CASED OBJECT NAME
     objtraceStem: str
+    # THE ORDER JOINS OF THE 2D SPECTRUM THAT ARE OUTSIDE THE TELLURIC BANDS AND CLEAR THE CONTRAST FLOOR
+    joinsChecked: int
+    # FALSE MAKES THE 2D JOIN CHECK OF THIS ARM REPORT-ONLY: ITS JOINS ARE REPORTED BUT NOT ASSERTED
+    isJoinAsserted: bool
 
 
 _VIS_STEM = STARE_VIS_SOF.removesuffix(".sof")
@@ -198,9 +224,13 @@ BASELINES = [
             fluxcalMedian=1.06113e-13,
             skyCountsMedian=35.1840,
             skyModelMedian=36.2115,
-            skyModelP90=136.610,
+            # DY-2661: PIXELS OUTSIDE AN ORDER'S WLMIN-WLMAX ARE LEFT OUT OF THE SKY MODEL, SO THE P90 ROSE FROM 136.610
+            skyModelP90=147.471,
             detectedFraction=0.931,
             objtraceStem=_VIS_STEM,
+            # VIS JOINS ARE REPORT-ONLY UNTIL DY-2711 IS FIXED (OLD SPATIAL SOLUTION MISALIGNS THEM)
+            joinsChecked=0,
+            isJoinAsserted=False,
         ),
         id="vis",
     ),
@@ -223,6 +253,9 @@ BASELINES = [
             skyModelP90=372.745,
             detectedFraction=0.972,
             objtraceStem=_NIR_STEM,
+            # 11 OF 14 JOINS: 15-14 (1342 NM), 14-13 (1442 NM) AND 11-10 (1853 NM) HAVE A WINDOW IN A TELLURIC BAND
+            joinsChecked=11,
+            isJoinAsserted=True,
         ),
         id="nir",
     ),
@@ -248,8 +281,11 @@ def _sky_model_levels(sky_model_path: Path) -> tuple[float, float]:
 
 def _measure_stare_reduction(
     reduced_workspace: Path, product_directory: Path, baseline: StareBaseline
-) -> dict[str, float]:
-    """Read every baselined value of one stare reduction, checking product structure on the way."""
+) -> tuple[dict[str, float], list[JoinTrace]]:
+    """Read every baselined value of one stare reduction, checking product structure on the way.
+
+    Also returns the slit position of the object on each side of every order join of the rectified 2D spectrum.
+    """
     stem = baseline.stem
     # ONE FILE HOLDS THE MERGED COUNTS AND THE FLUX-CALIBRATED COLUMNS, THE SKY AMONG THEM (DY-1361, DY-2346)
     with fits.open(product_directory / f"{stem}_SPECTRUM.fits") as spectrum_hdus:
@@ -269,6 +305,8 @@ def _measure_stare_reduction(
             "SKY_COUNTS",
             "SNR",
             "QUAL",
+            "FLUX_BOXCAR",
+            "FLUX_BOXCAR_COUNTS",
         ]
         merged_wave = np.asarray(spectrum_table["WAVE"], dtype=float)
         measured = {
@@ -298,18 +336,31 @@ def _measure_stare_reduction(
     qc_values = dict(qc_rows)
     measured["n orders"] = float(qc_values["N ORDERS"])
     measured["samples det frac"] = float(qc_values["SAMPLES DET FRAC"])
-    return measured
+
+    joins = read_join_traces(product_directory / f"{stem}_2D.fits", product_directory / f"{stem}_EXTRACTED_ORDERS.fits")
+    measured["joins checked"] = sum(join.status == CHECKED for join in joins)
+    return measured, joins
+
+
+def _report_join(join: JoinTrace) -> None:
+    report(
+        f"join {join.label}",
+        f"offset {join.offset:+.3f} arcsec (blue {join.bluePeak:+.3f}, red {join.redPeak:+.3f}), "
+        f"contrast {join.contrast:.1f}, {join.status}",
+    )
 
 
 @pytest.mark.parametrize("baseline", BASELINES)
 def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, baseline: StareBaseline) -> None:
     stem = baseline.stem
     product_directory = _stare_product_directory(reduced_workspace, stem)
-    measured = _measure_stare_reduction(reduced_workspace, product_directory, baseline)
+    measured, joins = _measure_stare_reduction(reduced_workspace, product_directory, baseline)
     # EVERY VALUE IS REPORTED BEFORE THE FIRST ASSERTION ON THE PRODUCTS OR THE BANDS, SO A FAILING RUN STILL
-    # RECORDS ALL OF THEM FOR THE NEXT RE-RECORD
+    # RECORDS ALL OF THEM FOR THE NEXT RE-RECORD. EVERY JOIN IS REPORTED, SKIPPED AND LOW-CONTRAST ONES INCLUDED
     for label, value in measured.items():
         report(label, value)
+    for join in joins:
+        _report_join(join)
 
     expected_products = {
         f"{stem}_SPECTRUM.fits",
@@ -344,3 +395,6 @@ def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, base
     # EVERY ORDER MUST BE PRESENT: A MISSING ORDER IS A FAILURE, NOT DRIFT
     assert measured["n orders"] == baseline.nOrders
     assert measured["samples det frac"] == pytest.approx(baseline.detectedFraction, abs=DETECTED_FRACTION_ABS)
+    # A JOIN THAT DROPS BELOW THE CONTRAST FLOOR MEANS THE 2D LOST THE OBJECT THERE, SO THE COUNT IS EXACT
+    problems = join_problems(joins, baseline.joinsChecked, JOIN_OFFSET_ABS, baseline.isJoinAsserted)
+    assert not problems, "\n".join(problems)

@@ -28,6 +28,7 @@ import pytest
 from soxspipe.recipes import soxs_spatial_solution
 from soxspipe.recipes.base_recipe import base_recipe
 from tests.factories import pipeline_settings, prepared_fits, qc_row, qc_table
+from tests.factories.bare_recipes import bare_recipe
 from tests.integration.test_mapping_recipe_orchestration import (
     RoutedFrameCollection,
     _empty_products,
@@ -53,8 +54,7 @@ def _declared_tables() -> tuple[pd.DataFrame, pd.DataFrame]:
     return base_recipe._empty_qc_and_product_tables(base_recipe, pd)
 
 
-def _configure_recipe(
-    recipe: soxs_spatial_solution,
+def _configured_recipe(
     log: Any,
     tmpPath: Path,
     *,
@@ -66,29 +66,31 @@ def _configure_recipe(
     useFlat: bool = True,
     debug: bool = False,
     create2DMap: bool = True,
-) -> None:
-    """Populate an unconstructed recipe with everything `produce_product` reads."""
-    recipe.log = log
-    recipe.arm = arm
-    recipe.inst = instrument
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.detectorParams = {}
-    recipe.inputFrames = RoutedFrameCollection(filePathsByFilters=routes)
-    recipe.recipeName = "soxs-spat-solution"
-    recipe.settings = pipeline_settings(
-        tmpPath,
-        overrides={"tune-pipeline": False, **(settingOverrides or {})},
+) -> soxs_spatial_solution:
+    """Return an unconstructed recipe holding everything `produce_product` reads."""
+    return bare_recipe(
+        soxs_spatial_solution,
+        log,
+        arm=arm,
+        inst=instrument,
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        detectorParams={},
+        inputFrames=RoutedFrameCollection(filePathsByFilters=routes),
+        recipeName="soxs-spat-solution",
+        settings=pipeline_settings(
+            tmpPath,
+            overrides={"tune-pipeline": False, **(settingOverrides or {})},
+        ),
+        recipeSettings={"use_flat": useFlat},
+        workspaceRootPath=str(tmpPath),
+        create2DMap=create2DMap,
+        polyOrders=polyOrders,
+        sofName="synthetic-spatial-solution",
+        startNightDate="2024-01-02",
+        debug=debug,
+        qc=qc_table(),
+        products=_empty_products(),
     )
-    recipe.recipeSettings = {"use_flat": useFlat}
-    recipe.workspaceRootPath = str(tmpPath)
-    recipe.create2DMap = create2DMap
-    recipe.polyOrders = polyOrders
-    recipe.sofName = "synthetic-spatial-solution"
-    recipe.startNightDate = "2024-01-02"
-    recipe.debug = debug
-    recipe.turnOffMP = True
-    recipe.qc = qc_table()
-    recipe.products = _empty_products()
 
 
 def _vis_recipe(log: Any, tmpPath: Path, **options: Any) -> soxs_spatial_solution:
@@ -100,8 +102,7 @@ def _vis_recipe(log: Any, tmpPath: Path, **options: Any) -> soxs_spatial_solutio
         _route(PRO_CATG="DISP_TAB_VIS"): (str(tmpPath / "DISP_TAB_VIS.fits"),),
         **options.pop("extraRoutes", {}),
     }
-    recipe = soxs_spatial_solution.__new__(soxs_spatial_solution)
-    _configure_recipe(recipe, log, tmpPath, arm="VIS", instrument="soxs", routes=routes, **options)
+    recipe = _configured_recipe(log, tmpPath, arm="VIS", instrument="soxs", routes=routes, **options)
     return recipe
 
 
@@ -250,9 +251,7 @@ def test_the_lamp_off_frame_overrides_a_master_dark_per_instrument(
     darkPath = prepared_fits(tmp_path / "MASTER_DARK_NIR.fits", seed=21)
     lampOffPath = prepared_fits(tmp_path / "LAMP_OFF_NIR.fits", seed=22)
     pinholePath = prepared_fits(tmp_path / "MULTI_PINHOLE_NIR.fits", seed=23)
-    recipe = soxs_spatial_solution.__new__(soxs_spatial_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="NIR",
@@ -327,9 +326,7 @@ def test_an_xshooter_reduction_reads_only_the_lamp_wave_spelling(
     """X-Shooter uses one filter each for the lamp-off, the pinhole and the slit arc."""
     # ARRANGE
     pinholePath = prepared_fits(tmp_path / "XSH_PINHOLE.fits", seed=41)
-    recipe = soxs_spatial_solution.__new__(soxs_spatial_solution)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="UVB",

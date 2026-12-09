@@ -4433,7 +4433,8 @@ def save_qc_plot(
     """*save a matplotlib figure as a QC PDF plot, and show it when `--showplots` is in use*
 
     Every recorded QC plot is saved through this function, so it is the one place that decides whether a QC plot
-    is shown (DY-1343). The PDF is the same whether or not the plot is shown.
+    is shown (DY-1343). The PDF is the same whether or not the plot is shown. When `--noplots` or the `qc-plots`
+    setting turned QC plots off, nothing is saved or shown (DY-1327).
 
     ``bboxInches=None`` means OMIT the `bbox_inches` keyword from the
     `plt.savefig` call entirely, not pass `bbox_inches=None` -- that is what
@@ -4450,7 +4451,7 @@ def save_qc_plot(
 
     **Return:**
 
-    - ``filePath`` -- the path the plot was saved to
+    - ``filePath`` -- the path the plot was saved to (returned also when QC plots are off and no file is written)
 
     **Usage:**
 
@@ -4462,7 +4463,10 @@ def save_qc_plot(
     import matplotlib.pyplot as plt
 
     from soxspipe.commonutils.qc_plot_display import show_qc_plot
+    from soxspipe.commonutils.qc_plot_switch import are_qc_plots_on
 
+    if not are_qc_plots_on():
+        return filePath
     kwargs = {"format": "pdf"}
     if dpi is not None:
         kwargs["dpi"] = dpi
