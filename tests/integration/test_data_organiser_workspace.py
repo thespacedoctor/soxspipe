@@ -367,6 +367,7 @@ def test_session_refresh_rebuilds_the_active_session_inventory(tmp_path, log, mo
         "_get_or_create_db_connection",
         lambda: (connection, False),
     )
+    monkeypatch.setattr(organiser, "_load_session_settings", lambda: calls.append("settings"))
     monkeypatch.setattr(organiser, "_select_instrument", lambda: calls.append("instrument"))
     monkeypatch.setattr(organiser, "build_sof_files", lambda **kwargs: calls.append("sofs"))
 
@@ -375,7 +376,7 @@ def test_session_refresh_rebuilds_the_active_session_inventory(tmp_path, log, mo
     assert reset is False
     assert organiser.sessionId == "base"
     assert organiser.sessionPath == str(sessionPath)
-    assert calls == ["instrument", "sofs"]
+    assert calls == ["settings", "instrument", "sofs"]
 
 
 def test_write_sof_files_writes_only_complete_new_inventories(tmp_path, log) -> None:

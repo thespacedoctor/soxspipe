@@ -293,6 +293,31 @@ def test_a_session_command_on_a_fresh_organiser_records_the_stare_mode_row_when_
     assert _unloaded_settings_warnings(log) == []
 
 
+def test_a_session_refresh_on_a_fresh_organiser_records_the_stare_mode_row_when_reduce_as_stare_is_on(
+    workspace_templates, tmp_path, log, monkeypatch, organisers
+) -> None:
+    # ARRANGE
+    organiser = _prepared(workspace_templates, tmp_path, log, monkeypatch, withDark=True)
+    organisers.append(organiser)
+    organiser.session_create("beta")
+    organiser.session_switch("science")
+    _set_reduce_as_stare(Path(organiser.sessionsDir), "beta")
+    organiser.session_switch("beta")
+    fresh = _fresh_organiser(tmp_path, log)
+    organisers.append(fresh)
+    log.messages.clear()
+
+    # ACT
+    fresh.session_refresh()
+
+    # ASSERT
+    stemFile = _nod_sof(organiser).replace(".sof", "_STAREMODE_SPECTRUM.fits")
+    stareRows = [row for row in _nod_obj_rows(fresh) if row[0] == stemFile]
+    assert stareRows
+    assert {row[1].split("/")[3] for row in stareRows} == {"soxs-stare"}
+    assert _unloaded_settings_warnings(log) == []
+
+
 def _nod_product_rows(organiser):
     """Return the NIR product rows of the nod object and nod standard SOFs, by recipe."""
     return {

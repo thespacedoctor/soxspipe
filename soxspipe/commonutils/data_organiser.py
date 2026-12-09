@@ -2551,6 +2551,8 @@ class data_organiser:
             )
         )
         self.sessionId = sessionId
+        # THE SETTINGS DECIDE THE PRODUCT NAMES OF A NODDING SOF THAT `reduce-as-stare` REDUCES AS STARE
+        self._load_session_settings()
 
         self.conn, reset = self._get_or_create_db_connection()
 
