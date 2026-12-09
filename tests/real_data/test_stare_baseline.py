@@ -128,6 +128,18 @@ order(s) 1 (r, 538.1-674.9 nm, 21% of slices)`, so the product folder also holds
 assertion failed before the reduction was measured (DY-2651). The test now reports every value before it asserts the
 product set, so the next run records the VIS values. The VIS centres above are still the local ones, awaiting the
 DY-2651 fix.
+
+Since 2026-12-09 the test also reads the rectified 2D spectrum, `<stem>_2D.fits`, and checks that the object sits at
+the same slit position on both sides of each order join, to 0.5 arcsec (DY-2654). This guards the DY-2647 per-order
+slit-illumination shift on real data. `tests/real_data/join_trace.py` holds the rule. A join is skipped when a window
+reaches into the 1340-1450 nm or 1800-1950 nm telluric band, or when its peak contrast is below 20. Single local arm64
+reductions of develop 949b1832 on the staged dataset give these offsets (arcsec):
+
+- VIS (`SLIT ILLUM APPLIED 0`, so DY-2647 does not move it): 2-3 at 432 nm +0.03, 3-1 at 540 nm +0.36, 1-4 at 673 nm
+  -0.05, contrast 249 to 293.
+- NIR (`SLIT ILLUM APPLIED 1`): the 11 checked joins read -0.25 to +0.04, contrast 103 to 351. Joins 15-14 at 1342 nm
+  (-5.81, contrast 191), 14-13 at 1442 nm (+0.09, contrast 70) and 11-10 at 1853 nm (+7.95, contrast 1.5) are
+  telluric and only reported.
 """
 
 from __future__ import annotations
