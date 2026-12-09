@@ -224,7 +224,8 @@ BASELINES = [
             fluxcalMedian=1.06113e-13,
             skyCountsMedian=35.1840,
             skyModelMedian=36.2115,
-            skyModelP90=136.610,
+            # DY-2661: PIXELS OUTSIDE AN ORDER'S WLMIN-WLMAX ARE LEFT OUT OF THE SKY MODEL, SO THE P90 ROSE FROM 136.610
+            skyModelP90=147.471,
             detectedFraction=0.931,
             objtraceStem=_VIS_STEM,
             # VIS JOINS ARE REPORT-ONLY UNTIL DY-2711 IS FIXED (OLD SPATIAL SOLUTION MISALIGNS THEM)

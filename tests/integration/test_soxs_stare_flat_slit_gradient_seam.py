@@ -25,6 +25,7 @@ import soxspipe.commonutils.set_of_files as set_of_files_module
 from soxspipe.recipes.base_recipe import base_recipe
 from soxspipe.recipes.soxs_stare import soxs_stare
 from tests.factories import instrument_header
+from tests.factories.sky_stubs import no_order_windows
 from tests.unit.test_soxs_stare_characterization import FrameInventory, _isolate, _stub_basics
 from tests.unit.test_subtract_sky_flat_slit_gradient import KEPT_RANGE, ORDER, _tilted_order
 
@@ -119,6 +120,7 @@ def _subtract(
         lambda **_: (mapTable.copy(), np.zeros(frame.shape, bool)),
     )
     monkeypatch.setattr(subtractSkyModule, "quicklook_image", lambda **_: None)
+    monkeypatch.setattr(subtractSkyModule, "read_spectral_format", no_order_windows)
     monkeypatch.setattr(subtractSkyModule, "filenamer", lambda **_: "SYNTHETIC.fits")
     monkeypatch.setattr(stareModule, "generic_quality_checks", lambda **kwargs: kwargs["qcTable"])
     monkeypatch.setattr(stareModule, "spectroscopic_image_quality_checks", lambda **kwargs: kwargs["qcTable"])
