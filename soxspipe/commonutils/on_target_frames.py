@@ -360,13 +360,41 @@ def without_frames(
     self.onTargetFrames = without_frames(self.onTargetFrames, namesB, "no object trace was found in them", self.log)
     ```
     """
+    kept = frames_without(entries, sourceNames)
+    dropped = [entry for entry in entries if entry not in kept]
+    if dropped:
+        log.warning(
+            f"{len(dropped)} frame{'s' if len(dropped) > 1 else ''} left out of the on-target list because "
+            f"{reason}: {', '.join(entry.name for entry in dropped)}."
+        )
+    return kept
+
+
+def frames_without(entries: Sequence[on_target_frame], sourceNames: Sequence[str]) -> tuple[on_target_frame, ...]:
+    """*leave frames out of the on-target list, with no warning*
+
+    For a caller that has already warned about each frame it leaves out. ``without_frames`` adds one warning.
+
+    **Key Arguments:**
+
+    - ``entries`` -- the on-target list
+    - ``sourceNames`` -- the file names of the frames to leave out
+
+    **Return:**
+
+    - ``kept`` -- the entries that remain, as they are, in the order of the list
+
+    **Raises:**
+
+    - ``ValueError`` -- when a file name has no entry
+
+    **Usage:**
+
+    ```python
+    self.onTargetFrames = frames_without(self.onTargetFrames, emptyNames)
+    ```
+    """
     dropped = _entries_named(entries, sourceNames)
-    if not dropped:
-        return tuple(entries)
-    log.warning(
-        f"{len(dropped)} frame{'s' if len(dropped) > 1 else ''} left out of the on-target list because "
-        f"{reason}: {', '.join(entry.name for entry in dropped)}."
-    )
     return tuple(entry for entry in entries if entry not in dropped)
 
 

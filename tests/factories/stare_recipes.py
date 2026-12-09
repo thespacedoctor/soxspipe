@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,8 @@ STARE_TECHNIQUE = "ECHELLE,SLIT,STARE"
 RECIPE_READ_NOISE = 5.5
 # THE STEP OF THE LOG-WAVELENGTH GRID OF THE VIS ARM, WHICH A STACK READS (KM/S PER UNBINNED PIXEL)
 LOG_STEP_KMS = 17.83
+# THE OBJECT CONTRAST OF A FRAME THAT CLEARLY HOLDS AN OBJECT (DY-2446)
+WELL_DETECTED_CONTRAST = 100.0
 
 
 def stare_recipe(
@@ -82,8 +85,13 @@ def patch_stare(
     detrended: Any = None,
     skyResult: tuple[Any, Any, Any] | None = None,
     traceFallback: bool = False,
+    objectContrasts: Sequence[float] | None = None,
 ) -> dict[str, list[dict[str, object]]]:
-    """Stub every collaborator of `produce_product` and return the captured arguments."""
+    """Stub every collaborator of `produce_product` and return the captured arguments.
+
+    ``objectContrasts`` gives the object contrast of each frame the object test measures, in turn. Default *None*
+    gives every frame a contrast well above the threshold (DY-2446).
+    """
     captured: dict[str, list[dict[str, object]]] = {
         "stack": [],
         "detrend": [],
@@ -93,7 +101,13 @@ def patch_stare(
         "quicklook": [],
         "cleanUp": [],
         "ascii": [],
+        "contrast": [],
     }
+    contrasts = iter(objectContrasts) if objectContrasts is not None else None
+
+    def fake_contrast(frame: Any, inputs: object) -> float:
+        captured["contrast"].append({"frame": frame, "inputs": inputs})
+        return next(contrasts) if contrasts is not None else WELL_DETECTED_CONTRAST
 
     def fake_stack(**kwargs: object) -> CountedStack:
         result = synthetic_ccd(seed=510, prepared=True)
@@ -112,6 +126,7 @@ def patch_stare(
 
     monkeypatch.setattr(recipe, "clip_and_stack_with_counts", fake_stack)
     monkeypatch.setattr(recipe, "detrend", fake_detrend)
+    monkeypatch.setattr(recipe, "_object_contrast", fake_contrast)
     monkeypatch.setattr(recipe, "update_fits_keywords", lambda **_: None)
     monkeypatch.setattr(recipe, "_write", fake_write)
     monkeypatch.setattr(recipe, "report_output", lambda: recipe.qc)
