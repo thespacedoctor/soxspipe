@@ -79,7 +79,7 @@ class CalibrationRule:
     - ``nirSlitFallback`` -- `(upstream slit, downstream slit)`: on NIR this upstream slit also serves this
       downstream slit
     - ``upstreamArms`` -- when set, only upstream products from these arms are used
-    - ``upstreamSlit`` -- when set, only upstream products with this slit are used
+    - ``upstreamWideSlit`` -- only upstream products taken through one of the instrument's wide slits are used
     - ``upstreamTagLike`` -- when set, only upstream products whose `eso pro catg` is SQL `LIKE` this pattern
     - ``downstreamRecipes`` -- when set, only downstream SOFs of these recipes get a match
     - ``excludedDownstreamRecipes`` -- downstream SOFs of these recipes never get a match
@@ -97,7 +97,7 @@ class CalibrationRule:
     waivedForDownstreamRecipes: tuple[str, ...] = ()
     nirSlitFallback: tuple[str, str] | None = None
     upstreamArms: tuple[str, ...] | None = None
-    upstreamSlit: str | None = None
+    upstreamWideSlit: bool = False
     upstreamTagLike: str | None = None
     downstreamRecipes: tuple[str, ...] | None = None
     excludedDownstreamRecipes: tuple[str, ...] = ()
@@ -115,17 +115,21 @@ class InstrumentMatching:
 
     **Key Arguments:**
 
+    - ``wideSlits`` -- the names of the wide slits, which the flux standards are observed through, in every arm
     - ``armsWithoutReadSpeed`` -- the arms whose raw frames carry no read-speed keyword, so `matchRospeed` is not
       used on them
     """
 
+    wideSlits: tuple[str, ...]
     armsWithoutReadSpeed: tuple[str, ...] = ()
 
 
-# KEYED BY THE INSTRUMENT IDENTIFIER (SEE `instrument_identifier`). X-SHOOTER NIR FRAMES HAVE NO READ-SPEED KEYWORD
+# KEYED BY THE INSTRUMENT IDENTIFIER (SEE `instrument_identifier`). X-SHOOTER NIR FRAMES HAVE NO READ-SPEED KEYWORD.
+# EVERY X-SHOOTER FLUX STANDARD OF THE UVB, VIS AND NIR ARMS IN THE TEST ARCHIVE (DY-2695) WAS TAKEN THROUGH THE
+# `5.0x11` SLIT (`ESO INS OPTI3`, `OPTI4` AND `OPTI5 NAME`)
 INSTRUMENT_MATCHING = {
-    SOXS_INSTRUMENT: InstrumentMatching(),
-    XSH_INSTRUMENT: InstrumentMatching(armsWithoutReadSpeed=(NIR_ARM,)),
+    SOXS_INSTRUMENT: InstrumentMatching(wideSlits=("SLIT5.0",)),
+    XSH_INSTRUMENT: InstrumentMatching(wideSlits=("5.0x11",), armsWithoutReadSpeed=(NIR_ARM,)),
 }
 
 
@@ -188,7 +192,7 @@ CALIBRATION_RULES = {
         CalibrationRule(
             calType="std_flux",
             upstreamRecipes=STD_RECIPES,
-            upstreamSlit="SLIT5.0",
+            upstreamWideSlit=True,
             upstreamTagLike="RESP_TAB%",
             excludedDownstreamRecipes=STD_RECIPES,
         ),
@@ -249,7 +253,7 @@ def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset(), 
       distance are broken by upstream `mjd-obs`, then `filepath`
     """
     matching = instrument_matching(instrument)
-    upstream = _eligible_upstream(upstream, rule, interruptedSofs)
+    upstream = _eligible_upstream(upstream, rule, interruptedSofs, matching)
     downstream = _eligible_downstream(downstream, rule)
     if upstream.empty or downstream.empty:
         return pd.DataFrame(columns=MATCH_COLUMNS)
@@ -271,7 +275,7 @@ def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset(), 
     return _post_filter(matches, rule)
 
 
-def _eligible_upstream(upstream, rule, interruptedSofs):
+def _eligible_upstream(upstream, rule, interruptedSofs, matching):
     """*keep the upstream products the rule can ever use: the passing and untested ones, and the interrupted ones*"""
     isInterrupted = (upstream["status"] == FAILED_STATUS) & upstream["sof"].isin(interruptedSofs)
     keep = (
@@ -282,8 +286,8 @@ def _eligible_upstream(upstream, rule, interruptedSofs):
     )
     if rule.upstreamArms is not None:
         keep &= upstream["eso seq arm"].isin(rule.upstreamArms)
-    if rule.upstreamSlit is not None:
-        keep &= upstream["slit"] == rule.upstreamSlit
+    if rule.upstreamWideSlit:
+        keep &= upstream["slit"].isin(matching.wideSlits)
     if rule.upstreamTagLike is not None:
         keep &= sql_like(upstream["eso pro catg"], rule.upstreamTagLike)
     if rule.rankByExptime:

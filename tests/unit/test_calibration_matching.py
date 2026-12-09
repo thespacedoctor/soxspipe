@@ -660,3 +660,39 @@ def test_soxs_nir_mdark_without_a_read_speed_matches_nothing(instrument):
 def test_an_instrument_other_than_soxs_and_xsh_has_no_matching_facts():
     with pytest.raises(ValueError, match="no calibration matching facts for instrument: 'xshooter'"):
         instrument_matching("xshooter")
+
+
+def test_xshooter_std_flux_uses_the_nearest_response_taken_through_the_x_shooter_wide_slit():
+    # ARRANGE
+    upstream = pd.DataFrame(
+        [
+            product("resp-wide", "stare_std", 90.0, slit="5.0x11", **{"eso pro catg": "RESP_TAB_VIS"}),
+            product("resp-wide-far", "nod_std", 20.0, slit="5.0x11", **{"eso pro catg": "RESP_TAB_VIS"}),
+            product("resp-narrow", "stare_std", 104.0, slit="0.9x11", **{"eso pro catg": "RESP_TAB_VIS"}),
+            product("resp-soxs-name", "stare_std", 105.0, slit="SLIT5.0", **{"eso pro catg": "RESP_TAB_VIS"}),
+        ]
+    )
+    downstream = pd.DataFrame([downstream_sof("stare.sof", "stare_obj", 105.0, slit="0.9x11")])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["std_flux"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"stare.sof": ["resp-wide"]}
+
+
+def test_soxs_std_flux_ignores_a_response_with_the_x_shooter_wide_slit_name():
+    # ARRANGE
+    upstream = pd.DataFrame(
+        [
+            product("resp-xsh-name", "stare_std", 104.0, slit="5.0x11", **{"eso pro catg": "RESP_TAB_VIS"}),
+            product("resp-soxs-name", "stare_std", 90.0, slit="SLIT5.0", **{"eso pro catg": "RESP_TAB_VIS"}),
+        ]
+    )
+    downstream = pd.DataFrame([downstream_sof("stare.sof", "stare_obj", 105.0)])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["std_flux"], instrument=SOXS_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"stare.sof": ["resp-soxs-name"]}

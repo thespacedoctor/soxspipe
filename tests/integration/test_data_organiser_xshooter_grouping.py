@@ -26,6 +26,7 @@ from tests.factories.xshooter_frames import (
     soxs_lamp_off_frames,
     xshooter_legacy_type_frames,
     xshooter_night_frames,
+    xshooter_wide_slit_standard_frames,
 )
 
 pytestmark = pytest.mark.integration
@@ -174,6 +175,17 @@ def prepared_soxs_lamp_off_night_fixture(tmp_path_factory: pytest.TempPathFactor
     scratch = tmp_path_factory.mktemp("night_soxs_lamp_off")
     with pytest.MonkeyPatch.context() as patch:
         organiser = _prepared_night(scratch, RecordingLogger(), patch, "SOXS", soxs_lamp_off_frames())
+        organiser.conn.close()
+    return Path(organiser.rootDir)
+
+
+@pytest.fixture(name="prepared_wide_slit_night", scope="module")
+def prepared_wide_slit_night_fixture(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Prepare the night whose flux standard is on the wide slit and return its workspace folder."""
+    scratch = tmp_path_factory.mktemp("night_wide_slit_standard")
+    with pytest.MonkeyPatch.context() as patch:
+        frames = xshooter_wide_slit_standard_frames("XSHOOTER")
+        organiser = _prepared_night(scratch, RecordingLogger(), patch, "XSHOOTER", frames)
         organiser.conn.close()
     return Path(organiser.rootDir)
 
@@ -427,3 +439,17 @@ def test_the_sky_standard_frames_are_flagged_to_ignore_and_form_no_set(prepared_
     assert len(skyFrames.index) > 0
     assert (skyFrames["ignore"] == 1).all()
     assert "STD,SKY" not in set(groups["dprType"])
+
+
+@pytest.mark.parametrize("arm", ARMS)
+def test_a_science_set_is_written_once_a_wide_slit_flux_standard_has_a_response(prepared_wide_slit_night, arm) -> None:
+    # ARRANGE
+    sets = _grouped_sets(prepared_wide_slit_night)
+    objectSets = sets[(sets["arm"] == arm) & (sets["recipe"] == "stare_obj")]
+
+    # ACT
+    written = _sof_files(prepared_wide_slit_night)
+
+    # ASSERT
+    assert len(objectSets) == 1
+    assert set(objectSets["sof"]) <= written
