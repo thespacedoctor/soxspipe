@@ -178,9 +178,11 @@ A join SOF that uses the spectrum of a rebuilt SOF is rebuilt too, and the DO pr
 | `order_centres` | `order_centres` | None. Only `mflat` SOFs get a match. | `mjd-obs` | 1 | None |
 | `mflat` | `mflat` | Same readout speed, same slit, and same binning and gain except on NIR. A `spat_solution` SOF skips the readout speed and slit matches. On NIR, a `SLIT5.0` SOF also accepts a `SLIT1.5` upstream product. | `mjd-obs` | 2 | A `spat_solution` SOF keeps only matches whose tag starts with `ORDER` |
 | `spat_solution` | `spat_solution` | None | `mjd-obs` | 2 | None |
-| `std_flux` | `stare_std`, `nod_std`, `offset_std` | Upstream slit is `SLIT5.0` and the tag starts with `RESP_TAB`. SOFs of the three standard-star recipes get no match. | `mjd-obs` | 1 | None |
+| `std_flux` | `stare_std`, `nod_std`, `offset_std` | Upstream slit is a wide slit and the tag starts with `RESP_TAB`. The wide slit is `SLIT5.0` for SOXS and `5.0x11` for X-Shooter. SOFs of the three standard-star recipes get no match. | `mjd-obs` | 1 | None |
 
 For `mdark`, the DO first keeps the candidates with the smallest exposure-time difference, then picks the nearest of these in time.
+
+X-Shooter NIR raw frames have no read-speed keyword. For X-Shooter, the DO does not use the readout speed match on the NIR arm. It still uses the match on the UVB and VIS arms, and for every arm of SOXS.
 
 #### Workspaces from an older version
 

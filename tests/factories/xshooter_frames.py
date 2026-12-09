@@ -18,6 +18,8 @@ NOD_TECH = "ECHELLE,SLIT,NODDING"
 OFFSET_TECH = "ECHELLE,SLIT,OFFSET"
 GENOFFSET_TECH = "ECHELLE,SLIT,GENOFFSET"
 FLUX_STANDARD_NAME = "FEIGE110"
+# THE SLIT EVERY X-SHOOTER FLUX STANDARD IS OBSERVED THROUGH, IN ALL THREE ARMS (`ESO INS OPTI3/4/5 NAME`)
+WIDE_SLIT = "5.0x11"
 
 
 @dataclass(frozen=True)
@@ -55,16 +57,25 @@ def _arm_templates(arm: str) -> list[_Template]:
         templates += [
             _Template(arm, "LAMP,DORDERDEF", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="UVB_Low_D2"),
             _Template(arm, "LAMP,QORDERDEF", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="UVB_High"),
-            _Template(arm, "LAMP,DFLAT", "ECHELLE,SLIT", 5, slit=slit, lamp="UVB_Low_D2", exptime=7.75),
-            _Template(arm, "LAMP,QFLAT", "ECHELLE,SLIT", 5, slit=slit, lamp="UVB_High", exptime=19.32),
         ]
     else:
         flatLamp = "NIR_FF" if isNir else "VIS_FF"
-        templates += [
-            _Template(arm, "LAMP,ORDERDEF", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp=flatLamp, hasOffFrames=isNir),
-            _Template(arm, "LAMP,FLAT", "ECHELLE,SLIT", 5, slit=slit, lamp=flatLamp, hasOffFrames=isNir),
+        templates.append(
+            _Template(arm, "LAMP,ORDERDEF", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp=flatLamp, hasOffFrames=isNir)
+        )
+    return templates + _flat_templates(arm, slit)
+
+
+def _flat_templates(arm: str, slit: str) -> list[_Template]:
+    """Return the slit flat templates of one arm, taken through ``slit``."""
+    if arm == "UVB":
+        return [
+            _Template(arm, "LAMP,DFLAT", "ECHELLE,SLIT", 5, slit=slit, lamp="UVB_Low_D2", exptime=7.75),
+            _Template(arm, "LAMP,QFLAT", "ECHELLE,SLIT", 5, slit=slit, lamp="UVB_High", exptime=19.32),
         ]
-    return templates
+    isNir = arm == "NIR"
+    flatLamp = "NIR_FF" if isNir else "VIS_FF"
+    return [_Template(arm, "LAMP,FLAT", "ECHELLE,SLIT", 5, slit=slit, lamp=flatLamp, hasOffFrames=isNir)]
 
 
 def _science_templates(arm: str) -> list[_Template]:
@@ -163,6 +174,26 @@ def xshooter_night_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
     """
     templates = [
         template for arm in ("UVB", "VIS", "NIR") for template in _arm_templates(arm) + _science_templates(arm)
+    ]
+    return _night_frames(templates, rawInstrument)
+
+
+def xshooter_wide_slit_standard_frames(rawInstrument: str = "XSHOOTER") -> pd.DataFrame:
+    """Return the raw frames of one night on all three arms whose flux standard is on the wide slit, as a real one is.
+
+    Each arm has the calibration templates of ``xshooter_night_frames``, a second set of flats and a stare flux
+    standard through the wide slit (the flats the standard needs), and a stare object through the narrow slit. The
+    object needs the response curve of the standard. ``rawInstrument`` is the `INSTRUME` card.
+    """
+    templates = [
+        template
+        for arm in ("UVB", "VIS", "NIR")
+        for template in (
+            *_arm_templates(arm),
+            *_flat_templates(arm, WIDE_SLIT),
+            _Template(arm, "STD,FLUX", STARE_TECH, 2, slit=WIDE_SLIT, objectName=FLUX_STANDARD_NAME),
+            _Template(arm, "OBJECT", STARE_TECH, 2, slit=_SLIT_ARMS[arm], objectName="AT2020xnd"),
+        )
     ]
     return _night_frames(templates, rawInstrument)
 

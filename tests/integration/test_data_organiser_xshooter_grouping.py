@@ -26,6 +26,7 @@ from tests.factories.xshooter_frames import (
     soxs_lamp_off_frames,
     xshooter_legacy_type_frames,
     xshooter_night_frames,
+    xshooter_wide_slit_standard_frames,
 )
 
 pytestmark = pytest.mark.integration
@@ -76,13 +77,12 @@ CALIBRATION_GROUPS = {
     ],
 }
 # THE RECIPES WHOSE SETS ARE COMPLETE, SO WRITTEN AS SOF FILES, ON EACH ARM. THE CALIBRATION MATCHER NEVER COMPLETES THE
-# SETS THAT NEED A NIR READ SPEED (X-SHOOTER NIR FRAMES HAVE NONE) OR A FLUX-STANDARD RESPONSE (IT LOOKS FOR SOXS'
-# `SLIT5.0` SLIT NAME), SO THIS LISTS WHAT THE GROUPING DELIVERS AND LEAVES THOSE SETS TO THE TICKETS THAT FIX THE
-# MATCHER: DY-2694 (NIR READ SPEED) AND DY-2695 (`SLIT5.0`)
+# SETS THAT NEED A FLUX-STANDARD RESPONSE (IT LOOKS FOR SOXS' `SLIT5.0` SLIT NAME), SO THIS LISTS WHAT THE GROUPING
+# DELIVERS AND LEAVES THOSE SETS TO THE TICKET THAT FIXES THE MATCHER: DY-2695
 WRITTEN_RECIPES = {
     "UVB": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
     "VIS": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
-    "NIR": ["mdark"],
+    "NIR": ["mdark", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
 }
 # (DPR TYPE, DPR TECH, RECIPE) OF THE FRAME TYPES THE v0.14.1 `typeMapXSH` GROUPED AND THE 2019-2021 ARCHIVE LACKS
 LEGACY_GROUPS = [
@@ -175,6 +175,17 @@ def prepared_soxs_lamp_off_night_fixture(tmp_path_factory: pytest.TempPathFactor
     scratch = tmp_path_factory.mktemp("night_soxs_lamp_off")
     with pytest.MonkeyPatch.context() as patch:
         organiser = _prepared_night(scratch, RecordingLogger(), patch, "SOXS", soxs_lamp_off_frames())
+        organiser.conn.close()
+    return Path(organiser.rootDir)
+
+
+@pytest.fixture(name="prepared_wide_slit_night", scope="module")
+def prepared_wide_slit_night_fixture(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Prepare the night whose flux standard is on the wide slit and return its workspace folder."""
+    scratch = tmp_path_factory.mktemp("night_wide_slit_standard")
+    with pytest.MonkeyPatch.context() as patch:
+        frames = xshooter_wide_slit_standard_frames("XSHOOTER")
+        organiser = _prepared_night(scratch, RecordingLogger(), patch, "XSHOOTER", frames)
         organiser.conn.close()
     return Path(organiser.rootDir)
 
@@ -428,3 +439,17 @@ def test_the_sky_standard_frames_are_flagged_to_ignore_and_form_no_set(prepared_
     assert len(skyFrames.index) > 0
     assert (skyFrames["ignore"] == 1).all()
     assert "STD,SKY" not in set(groups["dprType"])
+
+
+@pytest.mark.parametrize("arm", ARMS)
+def test_a_science_set_is_written_once_a_wide_slit_flux_standard_has_a_response(prepared_wide_slit_night, arm) -> None:
+    # ARRANGE
+    sets = _grouped_sets(prepared_wide_slit_night)
+    objectSets = sets[(sets["arm"] == arm) & (sets["recipe"] == "stare_obj")]
+
+    # ACT
+    written = _sof_files(prepared_wide_slit_night)
+
+    # ASSERT
+    assert len(objectSets) == 1
+    assert set(objectSets["sof"]) <= written

@@ -17,6 +17,7 @@ import pytest
 
 import soxspipe
 from soxspipe.commonutils.calibration_matching import CALIBRATION_RULES, refresh_calibration_matches
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 
 pytestmark = pytest.mark.integration
 
@@ -168,7 +169,7 @@ def test_new_views_agree_with_the_legacy_view_sql(conn, seed):
     conn.executescript(LEGACY_VIEWS.read_text())
 
     # ACT
-    refresh_calibration_matches(conn)
+    refresh_calibration_matches(conn, instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     for calType in CALIBRATION_RULES:
@@ -181,7 +182,7 @@ def test_the_seeded_products_exercise_every_calibration_type(conn):
     insert_products(conn, seeded_products(1))
 
     # ACT
-    refresh_calibration_matches(conn)
+    refresh_calibration_matches(conn, instrument=SOXS_INSTRUMENT)
 
     # ASSERT -- THE EQUIVALENCE TEST WOULD BE VACUOUS FOR A TYPE THAT NEVER MATCHES
     counts = dict(conn.execute("SELECT cal_type, COUNT(*) FROM calibration_matches GROUP BY cal_type"))
@@ -198,11 +199,11 @@ def test_a_scoped_refresh_replaces_only_that_recipe_and_arm(conn):
             product_row("mflat-vis", "mflat", 105.0, status=None, complete=0),
         ],
     )
-    refresh_calibration_matches(conn, ["mbias"])
+    refresh_calibration_matches(conn, ["mbias"], instrument=SOXS_INSTRUMENT)
     insert_products(conn, [product_row("bias-new", "mbias", 104.9)])
 
     # ACT
-    refresh_calibration_matches(conn, ["mbias"], recipe="disp_solution", arm="VIS")
+    refresh_calibration_matches(conn, ["mbias"], recipe="disp_solution", arm="VIS", instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert pairs(conn, "cal_mbias") == {("dsol-vis.sof", "bias-new"), ("mflat-vis.sof", "bias-old")}
@@ -214,11 +215,11 @@ def test_a_refresh_drops_matches_for_sofs_that_are_now_complete(conn):
         conn,
         [product_row("bias", "mbias", 100.0), product_row("dsol", "disp_solution", 105.0, status=None, complete=0)],
     )
-    refresh_calibration_matches(conn, ["mbias"])
+    refresh_calibration_matches(conn, ["mbias"], instrument=SOXS_INSTRUMENT)
     conn.execute("UPDATE product_frames SET complete = 1 WHERE recipe = 'disp_solution'")
 
     # ACT
-    refresh_calibration_matches(conn, ["mbias"])
+    refresh_calibration_matches(conn, ["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert pairs(conn, "cal_mbias") == set()
@@ -232,7 +233,7 @@ def test_the_views_expose_the_columns_the_sof_build_reads(conn):
     )
 
     # ACT
-    refresh_calibration_matches(conn, ["mbias"])
+    refresh_calibration_matches(conn, ["mbias"], instrument=SOXS_INSTRUMENT)
     row = conn.execute("SELECT sof, file, upstream_tag, filepath, upstream_status, complete FROM cal_mbias").fetchall()
 
     # ASSERT
@@ -250,7 +251,7 @@ def test_a_refresh_inside_a_legacy_transaction_leaves_it_to_the_caller(tmp_path)
     )
 
     # ACT
-    refresh_calibration_matches(connection, ["mbias"])
+    refresh_calibration_matches(connection, ["mbias"], instrument=SOXS_INSTRUMENT)
     connection.rollback()
 
     # ASSERT
@@ -261,7 +262,7 @@ def test_a_refresh_inside_a_legacy_transaction_leaves_it_to_the_caller(tmp_path)
 def test_an_unknown_calibration_type_is_rejected(conn):
     # ACT / ASSERT
     with pytest.raises(ValueError, match="bogus"):
-        refresh_calibration_matches(conn, ["bogus"])
+        refresh_calibration_matches(conn, ["bogus"], instrument=SOXS_INSTRUMENT)
 
 
 def test_a_single_calibration_type_may_be_named_as_a_string(conn):
@@ -272,7 +273,7 @@ def test_a_single_calibration_type_may_be_named_as_a_string(conn):
     )
 
     # ACT
-    refresh_calibration_matches(conn, "mbias")
+    refresh_calibration_matches(conn, "mbias", instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert pairs(conn, "cal_mbias") == {("dsol.sof", "bias")}

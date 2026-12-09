@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, XSH_INSTRUMENT
 from soxspipe.commonutils.late_frame_rejoin import MAX_BOUND_VALUES
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
@@ -70,14 +71,15 @@ class CalibrationRule:
     - ``calType`` -- the calibration type name (`cal_<calType>` is its view)
     - ``upstreamRecipes`` -- the recipes whose products can serve as this calibration
     - ``nearestCount`` -- how many of the nearest upstream product rows each downstream SOF keeps
-    - ``matchRospeed`` -- upstream readout speed must equal the downstream one
+    - ``matchRospeed`` -- upstream readout speed must equal the downstream one, except on the arms the instrument
+      gives no read speed (`InstrumentMatching.armsWithoutReadSpeed`)
     - ``matchBinningGainUnlessNir`` -- upstream binning and gain must equal the downstream ones, except on NIR
     - ``matchSlit`` -- upstream slit must equal the downstream one
     - ``waivedForDownstreamRecipes`` -- downstream recipes for which `matchRospeed` and `matchSlit` are waived
     - ``nirSlitFallback`` -- `(upstream slit, downstream slit)`: on NIR this upstream slit also serves this
       downstream slit
     - ``upstreamArms`` -- when set, only upstream products from these arms are used
-    - ``upstreamSlit`` -- when set, only upstream products with this slit are used
+    - ``upstreamWideSlit`` -- only upstream products taken through one of the instrument's wide slits are used
     - ``upstreamTagLike`` -- when set, only upstream products whose `eso pro catg` is SQL `LIKE` this pattern
     - ``downstreamRecipes`` -- when set, only downstream SOFs of these recipes get a match
     - ``excludedDownstreamRecipes`` -- downstream SOFs of these recipes never get a match
@@ -95,7 +97,7 @@ class CalibrationRule:
     waivedForDownstreamRecipes: tuple[str, ...] = ()
     nirSlitFallback: tuple[str, str] | None = None
     upstreamArms: tuple[str, ...] | None = None
-    upstreamSlit: str | None = None
+    upstreamWideSlit: bool = False
     upstreamTagLike: str | None = None
     downstreamRecipes: tuple[str, ...] | None = None
     excludedDownstreamRecipes: tuple[str, ...] = ()
@@ -105,6 +107,44 @@ class CalibrationRule:
 
 
 STD_RECIPES = ("stare_std", "nod_std", "offset_std")
+
+
+@dataclass(frozen=True)
+class InstrumentMatching:
+    """*the facts of one instrument that the calibration rules depend on*
+
+    **Key Arguments:**
+
+    - ``wideSlits`` -- the names of the wide slits, which the flux standards are observed through, in every arm
+    - ``armsWithoutReadSpeed`` -- the arms whose raw frames carry no read-speed keyword, so `matchRospeed` is not
+      used on them
+    """
+
+    wideSlits: tuple[str, ...]
+    armsWithoutReadSpeed: tuple[str, ...] = ()
+
+
+# KEYED BY THE INSTRUMENT IDENTIFIER (SEE `instrument_identifier`). X-SHOOTER NIR FRAMES HAVE NO READ-SPEED KEYWORD.
+# EVERY X-SHOOTER FLUX STANDARD OF THE UVB, VIS AND NIR ARMS IN THE TEST ARCHIVE (DY-2695) WAS TAKEN THROUGH THE
+# `5.0x11` SLIT (`ESO INS OPTI3`, `OPTI4` AND `OPTI5 NAME`)
+INSTRUMENT_MATCHING = {
+    SOXS_INSTRUMENT: InstrumentMatching(wideSlits=("SLIT5.0",)),
+    XSH_INSTRUMENT: InstrumentMatching(wideSlits=("5.0x11",), armsWithoutReadSpeed=(NIR_ARM,)),
+}
+
+
+def instrument_matching(instrument: str) -> InstrumentMatching:
+    """*return the `InstrumentMatching` of an instrument identifier*
+
+    **Raises:**
+
+    - ``ValueError`` -- for an identifier that is neither `soxs` nor `xsh`
+    """
+    try:
+        return INSTRUMENT_MATCHING[instrument]
+    except KeyError:
+        raise ValueError(f"no calibration matching facts for instrument: {instrument!r}") from None
+
 
 CALIBRATION_RULES = {
     rule.calType: rule
@@ -152,7 +192,7 @@ CALIBRATION_RULES = {
         CalibrationRule(
             calType="std_flux",
             upstreamRecipes=STD_RECIPES,
-            upstreamSlit="SLIT5.0",
+            upstreamWideSlit=True,
             upstreamTagLike="RESP_TAB%",
             excludedDownstreamRecipes=STD_RECIPES,
         ),
@@ -194,7 +234,7 @@ MATCH_COLUMNS = [
 ]
 
 
-def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset()):
+def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset(), *, instrument: str):
     """*pair each incomplete downstream SOF with its nearest upstream products under one rule*
 
     **Key Arguments:**
@@ -205,13 +245,15 @@ def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset()):
     - ``interruptedSofs`` -- the SOF names whose last run was cut off before it recorded a verdict (see
       `interrupted_run.interrupted_sofs`). An upstream product of one of them with status `fail` is matched, not
       passed over
+    - ``instrument`` -- the instrument identifier (`soxs` or `xsh`) whose facts the rule uses
 
     **Return:**
 
     - ``matches`` -- dataframe with `MATCH_COLUMNS`, one row per matched upstream product. Ties at equal
       distance are broken by upstream `mjd-obs`, then `filepath`
     """
-    upstream = _eligible_upstream(upstream, rule, interruptedSofs)
+    matching = instrument_matching(instrument)
+    upstream = _eligible_upstream(upstream, rule, interruptedSofs, matching)
     downstream = _eligible_downstream(downstream, rule)
     if upstream.empty or downstream.empty:
         return pd.DataFrame(columns=MATCH_COLUMNS)
@@ -222,7 +264,7 @@ def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset()):
 
     rows = []
     for _, sofs in downstream.groupby(_class_columns(rule), dropna=False, sort=False):
-        mask = _hard_match_mask(upstream, sofs.iloc[0], rule)
+        mask = _hard_match_mask(upstream, sofs.iloc[0], rule, matching)
         candidates = upstream[mask]
         if candidates.empty:
             continue
@@ -233,7 +275,7 @@ def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset()):
     return _post_filter(matches, rule)
 
 
-def _eligible_upstream(upstream, rule, interruptedSofs):
+def _eligible_upstream(upstream, rule, interruptedSofs, matching):
     """*keep the upstream products the rule can ever use: the passing and untested ones, and the interrupted ones*"""
     isInterrupted = (upstream["status"] == FAILED_STATUS) & upstream["sof"].isin(interruptedSofs)
     keep = (
@@ -244,8 +286,8 @@ def _eligible_upstream(upstream, rule, interruptedSofs):
     )
     if rule.upstreamArms is not None:
         keep &= upstream["eso seq arm"].isin(rule.upstreamArms)
-    if rule.upstreamSlit is not None:
-        keep &= upstream["slit"] == rule.upstreamSlit
+    if rule.upstreamWideSlit:
+        keep &= upstream["slit"].isin(matching.wideSlits)
     if rule.upstreamTagLike is not None:
         keep &= sql_like(upstream["eso pro catg"], rule.upstreamTagLike)
     if rule.rankByExptime:
@@ -282,7 +324,7 @@ def _equals(series, value):
     return series.notna() & (series == value)
 
 
-def _hard_match_mask(upstream, sof, rule):
+def _hard_match_mask(upstream, sof, rule, matching):
     """*the upstream products that pass every hard match for one downstream match class*"""
     arm = sof["eso seq arm"]
     recipe = sof["recipe"]
@@ -292,7 +334,7 @@ def _hard_match_mask(upstream, sof, rule):
     mask &= upstream["recipe_order"] < sof["recipe_order"]
 
     isWaived = recipe in rule.waivedForDownstreamRecipes
-    if rule.matchRospeed and not isWaived:
+    if rule.matchRospeed and not isWaived and arm not in matching.armsWithoutReadSpeed:
         mask &= _equals(upstream["rospeed"], sof["rospeed"])
     if rule.matchBinningGainUnlessNir and arm != NIR_ARM:
         mask &= _equals(upstream["binning"], sof["binning"]) & _equals(upstream["gain"], sof["gain"])
@@ -375,7 +417,9 @@ def sql_like(series, pattern):
     return series.map(lambda value: isinstance(value, str) and compiled.fullmatch(value) is not None).astype(bool)
 
 
-def refresh_calibration_matches(conn, calTypes=None, *, recipe=None, arm=None, interruptedSofs=frozenset()):
+def refresh_calibration_matches(
+    conn, calTypes=None, *, recipe=None, arm=None, interruptedSofs=frozenset(), instrument: str
+):
     """*recompute the `calibration_matches` rows that the `cal_<type>` views read*
 
     The rows for each type are replaced in one savepoint, so a reader never sees a half-written type. On a
@@ -389,6 +433,7 @@ def refresh_calibration_matches(conn, calTypes=None, *, recipe=None, arm=None, i
       every other SOF are left as they are
     - ``interruptedSofs`` -- the SOF names whose last run was cut off before it recorded a verdict. Their `fail`
       products are matched, so a SOF that would use one waits for it (see `match_calibrations`)
+    - ``instrument`` -- the instrument identifier (`soxs` or `xsh`) of the workspace
 
     **Raises:**
 
@@ -408,7 +453,9 @@ def refresh_calibration_matches(conn, calTypes=None, *, recipe=None, arm=None, i
 
     downstream = _read_downstream(conn, recipe, arm)
     matchesByType = {
-        calType: match_calibrations(_read_upstream(conn, rule), downstream, rule, interruptedSofs)
+        calType: match_calibrations(
+            _read_upstream(conn, rule), downstream, rule, interruptedSofs, instrument=instrument
+        )
         for calType, rule in ((calType, CALIBRATION_RULES[calType]) for calType in calTypes)
     }
     _replace_matches(conn, matchesByType, recipe, arm)
@@ -490,7 +537,7 @@ def _read_listed_filepaths(conn, sofMapTable, sofs):
     return listed
 
 
-def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedSofs=frozenset()):
+def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedSofs=frozenset(), *, instrument: str):
     """*find the complete SOFs that were built without a calibration that has now recovered*
 
     A SOF is built without a calibration when that calibration did not pass at the time (it failed its QC, and the
@@ -504,6 +551,7 @@ def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedS
     - ``sofMapTable`` -- the current session's validated `sof_map_<id>` table
     - ``recoveredFilepaths`` -- the `filepath` of every product of the SOFs that recovered
     - ``interruptedSofs`` -- the SOFs of the session whose last run was cut off (see `match_calibrations`)
+    - ``instrument`` -- the instrument identifier (`soxs` or `xsh`) of the workspace
 
     **Return:**
 
@@ -524,7 +572,9 @@ def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedS
     for calType, rule in CALIBRATION_RULES.items():
         if not set(rule.upstreamRecipes) & recoveredRecipes:
             continue
-        matches = match_calibrations(_read_upstream(conn, rule), downstream, rule, interruptedSofs)
+        matches = match_calibrations(
+            _read_upstream(conn, rule), downstream, rule, interruptedSofs, instrument=instrument
+        )
         listed = _read_listed_filepaths(conn, sofMapTable, sorted(matches["sof"].unique()))
         for sof, group in matches.groupby("sof"):
             unused = group["filepath"].isin(recoveredFilepaths) & ~group["filepath"].isin(listed.get(sof, set()))

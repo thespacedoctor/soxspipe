@@ -145,6 +145,8 @@ def requeue_fallback_dependents(
     workspaceRoot: str | os.PathLike,
     validateOwnedPath: Callable[[Path, Path, str], Path],
     log: PrintingLogger,
+    *,
+    instrument: str,
 ) -> tuple[dict[str, SetClaim], dict[str, SetClaim]]:
     """*queue the SOFs built on a fallback for a recovered calibration, and the SOFs built from them, to be built again*
 
@@ -168,6 +170,7 @@ def requeue_fallback_dependents(
     - ``workspaceRoot`` -- the workspace root; no file outside it is deleted
     - ``validateOwnedPath`` -- `data_organiser._validate_owned_path`, passed in to avoid a circular import
     - ``log`` -- logger
+    - ``instrument`` -- the instrument identifier (`soxs` or `xsh`) of the workspace
 
     **Return:**
 
@@ -195,6 +198,7 @@ def requeue_fallback_dependents(
         sofMapTable,
         [filepath for filepaths in products.values() for filepath in filepaths],
         interruptedSofs,
+        instrument=instrument,
     )
     members = read_set_members(connection, sofMapTable) if uses else {}
     queued, blocked, memberless = _partition_uses(uses, members, interruptedSofs)
