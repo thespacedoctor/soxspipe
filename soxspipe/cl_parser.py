@@ -225,6 +225,14 @@ SHOW_PLOTS = _flag(
     "--showplots",
     "show each QC plot in a window as it is saved; the run waits until you close it (serial runs only)",
 )
+NO_PLOTS = _flag(
+    None,
+    "--noplots",
+    "write no QC plots and list none as products, for a faster run (overrides the `qc-plots` setting)",
+)
+NOPLOTS_WITH_SHOWPLOTS_MESSAGE = (
+    "--noplots and --showplots cannot be used together: --noplots saves no QC plot to show."
+)
 SHOWPLOTS_SERIAL_MESSAGE = (
     "--showplots needs a serial run: it cannot be used with -m/--multiprocess, -w/--watch or the watch daemon."
 )
@@ -262,6 +270,7 @@ def _recipe_command(name: str, helpText: str, extraOptions: Sequence[Decorator] 
             settings_option,
             *extraOptions,
             SHOW_PLOTS,
+            NO_PLOTS,
         ],
     )
 
@@ -395,6 +404,7 @@ reduce.add_command(
             settings_option,
             NO_STACK,
             SHOW_PLOTS,
+            NO_PLOTS,
         ],
     )
 )
@@ -411,6 +421,7 @@ reduce.add_command(
             settings_option,
             NO_STACK,
             SHOW_PLOTS,
+            NO_PLOTS,
         ],
     )
 )
@@ -698,12 +709,14 @@ def parse_command_line(argv: Sequence[str]) -> dict[str, object]:
     arguments = _legacy_arguments(arguments_from_context(result))
     if arguments["--showplots"] and (arguments["--multiprocess"] or arguments["--watch"]):
         _refuse_showplots()
+    if arguments["--showplots"] and arguments["--noplots"]:
+        _refuse_showplots(NOPLOTS_WITH_SHOWPLOTS_MESSAGE)
     return arguments
 
 
-def _refuse_showplots() -> None:
+def _refuse_showplots(message: str = SHOWPLOTS_SERIAL_MESSAGE) -> None:
     """*print why `--showplots` cannot be used in this run, and exit with status 1*"""
-    click.echo(f"Error: {SHOWPLOTS_SERIAL_MESSAGE}", err=True)
+    click.echo(f"Error: {message}", err=True)
     raise SystemExit(1)
 
 

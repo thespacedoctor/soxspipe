@@ -222,6 +222,29 @@ def _exit_if_nod_product_exists(settings, inputFrames, isRequested):
     _exit_if_product_exists(predicted_nod_product_path(settings, inputFrames, isRequested))
 
 
+def _settings_with_command_line_switches(a: dict, settings: dict) -> dict:
+    """*return the settings with the `--no-stack` and `--noplots` overrides applied; an option wins over the file*
+
+    **Key Arguments:**
+
+    - ``a`` -- the unpacked command-line arguments (`nostackFlag`, `noplotsFlag`)
+    - ``settings`` -- the settings dictionary. It is not changed
+
+    **Return:**
+
+    - ``settings`` -- the settings to run with
+    """
+    if a["nostackFlag"]:
+        from soxspipe.commonutils.stacking_override import settings_without_stacking
+
+        settings = settings_without_stacking(settings)
+    if a["noplotsFlag"]:
+        from soxspipe.commonutils.qc_plot_switch import settings_without_qc_plots
+
+        settings = settings_without_qc_plots(settings)
+    return settings
+
+
 def main(arguments=None):
     """
     *The main function used when `cl_utils.py` is run as a single script from the cl, or when installed as a cl command*
@@ -373,10 +396,7 @@ def main(arguments=None):
 
     verbose = a["verboseFlag"]
 
-    if a["nostackFlag"]:
-        from soxspipe.commonutils.stacking_override import settings_without_stacking
-
-        settings = settings_without_stacking(settings)
+    settings = _settings_with_command_line_switches(a, settings)
 
     try:
         # PACK UP SOME OF THE CL SWITCHES INTO SETTINGS DICTIONARY
