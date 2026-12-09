@@ -30,7 +30,7 @@ def _recipe(
     monkeypatch: pytest.MonkeyPatch,
     contrasts: list[float] | None,
     extraSettings: dict[str, object] | None = None,
-):
+) -> tuple[Any, dict[str, list[Any]]]:
     """A stare recipe with three object frames, whose object test measures the given contrasts in turn."""
     paths = [
         str(
@@ -66,7 +66,9 @@ def _qc_value(qcTable: Any, name: str) -> Any:
     return values[0]
 
 
-def test_frames_with_no_object_are_left_out_of_the_stack(log: Any, tmp_path: Path, monkeypatch) -> None:
+def test_frames_with_no_object_are_left_out_of_the_stack(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # ARRANGE
     recipe, captured = _recipe(log, tmp_path, monkeypatch, [DETECTED, EMPTY, EMPTY])
 
@@ -89,7 +91,9 @@ def test_frames_with_no_object_are_left_out_of_the_stack(log: Any, tmp_path: Pat
     assert captured["cleanUp"] == [{"forceFail": False}]
 
 
-def test_every_frame_is_stacked_with_a_warning_when_none_holds_an_object(log: Any, tmp_path: Path, monkeypatch) -> None:
+def test_every_frame_is_stacked_with_a_warning_when_none_holds_an_object(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # ARRANGE
     recipe, captured = _recipe(log, tmp_path, monkeypatch, [EMPTY, EMPTY, EMPTY])
 
@@ -107,7 +111,7 @@ def test_every_frame_is_stacked_with_a_warning_when_none_holds_an_object(log: An
     assert captured["cleanUp"] == [{"forceFail": False}]
 
 
-def test_a_frame_at_the_threshold_is_stacked(log: Any, tmp_path: Path, monkeypatch) -> None:
+def test_a_frame_at_the_threshold_is_stacked(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # ARRANGE
     recipe, captured = _recipe(log, tmp_path, monkeypatch, [DETECTED, DEFAULT_MIN_CONTRAST, EMPTY])
 
@@ -119,7 +123,9 @@ def test_a_frame_at_the_threshold_is_stacked(log: Any, tmp_path: Path, monkeypat
     assert captured["keywords"] == [["raw-object-1.fits", "raw-object-2.fits"]]
 
 
-def test_a_frame_whose_contrast_cannot_be_measured_is_stacked(log: Any, tmp_path: Path, monkeypatch) -> None:
+def test_a_frame_whose_contrast_cannot_be_measured_is_stacked(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # ARRANGE
     recipe, captured = _recipe(log, tmp_path, monkeypatch, [DETECTED, float("nan"), EMPTY])
 
@@ -131,7 +137,9 @@ def test_a_frame_whose_contrast_cannot_be_measured_is_stacked(log: Any, tmp_path
     assert any("raw-object-2.fits could not be measured" in message for message in _warnings(log))
 
 
-def test_the_object_test_is_off_when_the_setting_is_null(log: Any, tmp_path: Path, monkeypatch) -> None:
+def test_the_object_test_is_off_when_the_setting_is_null(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # ARRANGE
     recipe, captured = _recipe(log, tmp_path, monkeypatch, [EMPTY, EMPTY, EMPTY], {MIN_CONTRAST_SETTING: None})
 
@@ -144,7 +152,9 @@ def test_the_object_test_is_off_when_the_setting_is_null(log: Any, tmp_path: Pat
     assert "OBJECT DETECTED" not in set(qcTable["qc_name"])
 
 
-def test_each_frame_extracted_on_its_own_is_tested_and_never_left_out(log: Any, tmp_path: Path, monkeypatch) -> None:
+def test_each_frame_extracted_on_its_own_is_tested_and_never_left_out(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # ARRANGE
     recipe, captured = _recipe(
         log, tmp_path, monkeypatch, [DETECTED, EMPTY, DETECTED], {"stack_before_extraction": False}

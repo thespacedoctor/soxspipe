@@ -17,20 +17,27 @@ ORDERS = (11, 12, 13, 14)
 PIXELS_PER_ORDER = 40000
 SKY_LEVEL = 200.0
 SKY_NOISE = 15.0
+# GAUSSIAN FWHM TO SIGMA
+FWHM_TO_SIGMA = 2.355
+# A CONTRAST CLEARLY ABOVE, AND ONE CLEARLY BELOW, ANY SENSIBLE THRESHOLD
+CLEAR_OBJECT_CONTRAST = 50
+SKY_ONLY_CONTRAST = 5
 
 
-def _frame_pixels(objectPeak: float, seed: int = 1, objectCentre: float = 0.0, seeingArcsec: float = 0.6):
+def _frame_pixels(
+    objectPeak: float, seed: int = 1, objectCentre: float = 0.0, seeingArcsec: float = 0.6
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Pixels of a frame of flat sky with noise, and a Gaussian object of the given peak (e-) on the slit."""
     rng = np.random.default_rng(seed)
     slitPosition = np.tile(rng.uniform(-SLIT_LENGTH / 2, SLIT_LENGTH / 2, PIXELS_PER_ORDER), len(ORDERS))
     order = np.repeat(ORDERS, PIXELS_PER_ORDER)
-    sigma = seeingArcsec / 2.355
+    sigma = seeingArcsec / FWHM_TO_SIGMA
     objectFlux = objectPeak * np.exp(-0.5 * ((slitPosition - objectCentre) / sigma) ** 2)
     flux = SKY_LEVEL + objectFlux + rng.normal(0.0, SKY_NOISE, slitPosition.size)
     return flux, slitPosition, order
 
 
-def _contrast(flux, slitPosition, order) -> float:
+def _contrast(flux: np.ndarray, slitPosition: np.ndarray, order: np.ndarray) -> float:
     return slit_profile_contrast(flux, slitPosition, order, SLIT_LENGTH, BIN_WIDTH, SLIT_END_MARGIN)
 
 
@@ -42,7 +49,7 @@ def test_a_frame_with_a_bright_object_has_a_high_contrast() -> None:
     contrast = _contrast(*pixels)
 
     # ASSERT
-    assert contrast > 50
+    assert contrast > CLEAR_OBJECT_CONTRAST
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3, 4, 5])
@@ -54,7 +61,7 @@ def test_a_frame_of_sky_only_has_a_low_contrast(seed: int) -> None:
     contrast = _contrast(*pixels)
 
     # ASSERT
-    assert contrast < 5
+    assert contrast < SKY_ONLY_CONTRAST
 
 
 def test_a_faint_object_below_the_pixel_noise_passes_the_default_threshold() -> None:
@@ -77,7 +84,7 @@ def test_an_object_off_the_slit_centre_is_found() -> None:
     contrast = _contrast(*pixels)
 
     # ASSERT
-    assert contrast > 50
+    assert contrast > CLEAR_OBJECT_CONTRAST
 
 
 def test_nan_pixels_and_pixels_beyond_the_slit_are_ignored() -> None:
