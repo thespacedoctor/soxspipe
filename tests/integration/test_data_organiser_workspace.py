@@ -355,6 +355,7 @@ def test_move_misc_files_keeps_workspace_metadata_and_moves_unrelated_files(tmp_
 @pytest.mark.parametrize("failure", [True, False])
 def test_session_refresh_rebuilds_the_active_session_inventory(tmp_path, log, monkeypatch, failure: bool) -> None:
     """Refreshing an active session rebuilds its SOFs for either status transition."""
+    # ARRANGE
     organiser = workspace_organiser(tmp_path, log=log)
     sessionPath = Path(organiser.sessionsDir) / "base"
     sessionPath.mkdir()
@@ -367,15 +368,18 @@ def test_session_refresh_rebuilds_the_active_session_inventory(tmp_path, log, mo
         "_get_or_create_db_connection",
         lambda: (connection, False),
     )
+    monkeypatch.setattr(organiser, "_load_session_settings", lambda: calls.append("settings"))
     monkeypatch.setattr(organiser, "_select_instrument", lambda: calls.append("instrument"))
     monkeypatch.setattr(organiser, "build_sof_files", lambda **kwargs: calls.append("sofs"))
 
+    # ACT
     reset = organiser.session_refresh(silent=True, failure=failure)
 
+    # ASSERT
     assert reset is False
     assert organiser.sessionId == "base"
     assert organiser.sessionPath == str(sessionPath)
-    assert calls == ["instrument", "sofs"]
+    assert calls == ["settings", "instrument", "sofs"]
 
 
 def test_write_sof_files_writes_only_complete_new_inventories(tmp_path, log) -> None:

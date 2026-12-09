@@ -4509,6 +4509,11 @@ def get_skylines_dataframe(log, settings, arm, minBrightnessVIS=5, minBrightness
 
     dat = Table.read(skylines, format="fits")
     skylinesDF = dat.to_pandas()
+    # THE X-SHOOTER TABLE NAMES THE FLAG `isolated`
+    if "isolated" in skylinesDF.columns:
+        if "ISOLATED" in skylinesDF.columns:
+            raise ValueError(f"the sky-line table `{skylines}` has both an `isolated` and an `ISOLATED` column")
+        skylinesDF = skylinesDF.rename(columns={"isolated": "ISOLATED"})
     skylinesDF["WAVELENGTH"] = skylinesDF["WAVELENGTH"].astype(float)
     skylinesDF["FLUX"] = skylinesDF["FLUX"].astype(float)
     if "ISOLATED" in skylinesDF.columns:
