@@ -35,7 +35,12 @@ from soxspipe.commonutils.group_minimum_frames import (
     loose_keys,
     setup_and_night_frames,
 )
-from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier, settings_with_identifier
+from soxspipe.commonutils.instrument_identifier import (
+    SOXS_INSTRUMENT,
+    XSH_INSTRUMENT,
+    instrument_identifier,
+    settings_with_identifier,
+)
 from soxspipe.commonutils.interrupted_run import (
     INTERRUPTED_MESSAGE,
     ensure_interrupted_runs_table,
@@ -4599,6 +4604,18 @@ class data_organiser:
         rawGroups["sof"] = rawGroups["sof"].str.replace("MBIAS_0_0S_", "MBIAS_")
         rawGroups["sof"] = rawGroups["sof"].str.replace("DISP_SOLUTION.*?_PINHOLE", "DSOL_PINHOLE", regex=True)
         rawGroups["sof"] = rawGroups["sof"].str.replace("SPAT_SOLUTION.*?_MULTPIN", "SSOL_MULTPIN", regex=True)
+        if self.instrument == XSH_INSTRUMENT:
+            # THE PATTERNS ABOVE NEED THE SOXS MASK NAMES, WHICH X-SHOOTER LACKS (`PIN_0_5`, `PIN_ROW`), SO ITS ARC
+            # NAMES TAKE THE SAME SHORT FORMS THROUGH THE RECIPE NAME ALONE AND KEEP THEIR LAMP AND MASK. A SCIENCE
+            # NAME IS NEVER TOUCHED, WHATEVER THE OBJECT IS CALLED (DY-2700)
+            for arcRecipe, longName, shortName in (
+                ("disp_solution", "DISP_SOLUTION", "DSOL"),
+                ("spat_solution", "SPAT_SOLUTION", "SSOL"),
+            ):
+                isArcRecipe = rawGroups["recipe"] == arcRecipe
+                rawGroups.loc[isArcRecipe, "sof"] = rawGroups.loc[isArcRecipe, "sof"].str.replace(
+                    longName, shortName, regex=False
+                )
         rawGroups["sof"] = rawGroups["sof"].str.replace("ORDER_CENTRES", "OLOC", regex=True)
         if recipe in ["mbias", "mdark"]:
             rawGroups["complete"] = 1
