@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from soxspipe.commonutils.phase3_check import FAILURE, WARNING, check_phase3
-from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
+from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA
 from tests.factories.phase3_products import (
     COUNT_ERR_CARDS,
     COUNT_FLUX_CARDS,
@@ -340,7 +340,7 @@ def test_the_snr_leaves_out_the_flagged_bins(tmp_path: Path, log: object) -> Non
     flux = _single(1.0e-16)
     flux[0] = 1.0e-14
     qual = np.zeros(SPECTRUM_LENGTH, dtype=np.int32)
-    qual[0] = 2
+    qual[0] = QUAL_MASKED_PIXEL
 
     # ACT
     failures = failure_messages(tmp_path, log, columns={"FLUX": flux, "QUAL": qual}, primary={"SNR": 10.0})

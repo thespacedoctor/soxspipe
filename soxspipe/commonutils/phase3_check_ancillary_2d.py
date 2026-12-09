@@ -5,13 +5,14 @@
 ``check_ancillary_links`` in ``phase3_check_file`` finds the file that each ``ASSONi`` card names, and calls
 ``rectified_2d_findings`` for each FITS file. The rules are those of ``rectified_spectrum_file``, which writes the file
 (DY-2366): an empty primary HDU, then the ``FLUX``, ``ERR`` and ``QUAL`` images in that order, all of one 2D shape; no
-NaN in ``FLUX`` or ``ERR``; an ``ERR`` of 0 or more; ``QUAL`` an integer image with the bits 1, 2, 8 and 16, the ones a
-2D spectrum uses; a ``BUNIT`` on ``FLUX`` and ``ERR``; one ``AWAV-LOG`` by ``SLIT`` WCS on every image; and an
-``ORIGFILE`` that is the name of the file, or the name without the ``_FAILED`` that follows ``_ph3`` for a file that the
-rename of a failed product hit. A file gets these rules when its ``PRODCATG`` or the ``ASSOC`` card that links it is
-``ANCILLARY.2DSPECTRUM``, and a ``PRODCATG`` that is another one is a failure. The ``FLUXCAL`` and ``SPECSYS`` of the
-file are compared with those of the product, and a difference is a warning. A file that cannot be opened is left to the
-link check, and a file that opens but whose data cannot be read is a failure.
+NaN in ``FLUX`` or ``ERR``; an ``ERR`` of 0 or more; ``QUAL`` an integer image with only the bits a 2D spectrum uses
+(``QUAL_NO_DATA``, ``QUAL_MASKED_PIXEL``, ``QUAL_CLIP_REJECTED`` and ``QUAL_STACK_REJECTED``); a ``BUNIT`` on ``FLUX``
+and ``ERR``; one ``AWAV-LOG`` by ``SLIT`` WCS on every image; and an ``ORIGFILE`` that is the name of the file, or the
+name without the ``_FAILED`` that follows ``_ph3`` for a file that the rename of a failed product hit. A file gets these
+rules when its ``PRODCATG`` or the ``ASSOC`` card that links it is ``ANCILLARY.2DSPECTRUM``, and a ``PRODCATG`` that is
+another one is a failure. The ``FLUXCAL`` and ``SPECSYS`` of the file are compared with those of the product, and a
+difference is a warning. A file that cannot be opened is left to the link check, and a file that opens but whose data
+cannot be read is a failure.
 
 Author
 : David Young
@@ -51,6 +52,10 @@ if TYPE_CHECKING:
 IMAGE_NAMES = [FLUX_EXTNAME, ERR_EXTNAME, QUAL_EXTNAME]
 UNIT_IMAGE_NAMES = [FLUX_EXTNAME, ERR_EXTNAME]
 DEFINED_QUAL_BITS = QUAL_NO_DATA | QUAL_MASKED_PIXEL | QUAL_STACK_REJECTED | QUAL_CLIP_REJECTED
+# THE DEFINED BITS AS THE FAILURE MESSAGE LISTS THEM, LOWEST FIRST
+DEFINED_QUAL_BIT_LIST = ", ".join(
+    str(1 << n) for n in range(DEFINED_QUAL_BITS.bit_length()) if DEFINED_QUAL_BITS >> n & 1
+)
 
 # THE WCS CARDS THAT EVERY IMAGE OF THE FILE SHARES, AND THE CARDS THAT MUST HAVE A GIVEN TEXT
 WCS_CARDS = ("CTYPE1", "CUNIT1", "CRPIX1", "CRVAL1", "CDELT1", "CTYPE2", "CUNIT2", "CRPIX2", "CRVAL2", "CDELT2")
@@ -98,7 +103,9 @@ def _value_findings(prefix: str, hdus: HDUList) -> list[Finding]:
     if not np.issubdtype(qual.dtype, np.integer):
         findings.append(fail(f"{prefix} has a QUAL image of type {qual.dtype}, it must be an integer image"))
     elif np.any(qual.astype(np.int64) & ~DEFINED_QUAL_BITS):
-        findings.append(fail(f"{prefix} has a QUAL value with a bit that is not defined (the bits are 1, 2, 8 and 16)"))
+        findings.append(
+            fail(f"{prefix} has a QUAL value with a bit that is not defined (the bits are {DEFINED_QUAL_BIT_LIST})")
+        )
     return findings
 
 

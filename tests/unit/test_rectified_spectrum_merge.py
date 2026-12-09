@@ -1,7 +1,7 @@
 """The rectified orders of an arm merge into one 2D array at the joins of the 1D merge (DY-2365).
 
 Each slit row of the 2D array is the 1D merge of that row's pixels: the same grid, the same cuts at the same joins, the
-same squared-weight variance. A bin with no pixel left has flux 0, variance 0 and ``QUAL`` bit 1.
+same squared-weight variance. A bin with no pixel left has flux 0, variance 0 and ``QUAL_NO_DATA``.
 """
 
 from __future__ import annotations
@@ -71,12 +71,13 @@ def _one_dimensional_merge(orders: list[RectifiedOrder], joins: list[float], row
     return merge_orders_on_log_grid(pixels, joins, STEP_KMS)
 
 
-def test_the_stack_reject_bit_is_the_next_bit_after_the_slit_edge() -> None:
-    # ARRANGE, ACT
-    bits = [QUAL_NO_DATA, QUAL_MASKED_PIXEL, QUAL_SLIT_EDGE, QUAL_STACK_REJECTED]
+def test_the_stack_reject_bit_is_the_last_bit_of_the_cascade() -> None:
+    # ARRANGE, ACT: THE STACK REJECT IS SET LAST, ON THE MERGED GRID, SO IT HAS THE HIGHEST BIT (DY-1322)
+    bits = [QUAL_MASKED_PIXEL, QUAL_SLIT_EDGE, QUAL_NO_DATA, QUAL_STACK_REJECTED]
 
     # ASSERT
-    assert bits == [1, 2, 4, 8]
+    assert bits == sorted(bits)
+    assert max(bits) == QUAL_STACK_REJECTED
 
 
 def test_every_slit_row_is_the_one_dimensional_merge_of_its_pixels_at_the_same_join() -> None:
@@ -217,7 +218,7 @@ def test_a_bin_that_loses_every_pixel_has_the_no_data_bit_and_one_that_loses_som
     assert np.all(merged.qual[0] == 0)
 
 
-def test_a_bad_pixel_sets_bit_2_on_the_bins_it_overlaps_and_on_no_other() -> None:
+def test_a_bad_pixel_sets_masked_pixel_bit_on_the_bins_it_overlaps_and_on_no_other() -> None:
     # ARRANGE: COLUMN 100 (1001.0 NM) OF SLIT ROW 3 IS A BAD PIXEL
     badPixel = np.zeros((SLIT_ROWS, 500), dtype=bool)
     badPixel[3, 100] = True
@@ -233,7 +234,7 @@ def test_a_bad_pixel_sets_bit_2_on_the_bins_it_overlaps_and_on_no_other() -> Non
     assert list(np.flatnonzero(merged.qual.any(axis=1))) == [3]
 
 
-def test_a_clip_reject_sets_bit_16_and_not_bit_2_on_the_bins_it_overlaps_and_on_no_other() -> None:
+def test_a_clip_reject_sets_clip_rejected_not_masked_pixel_on_the_bins_it_overlaps_only() -> None:
     # ARRANGE: COLUMN 100 (1001.0 NM) OF SLIT ROW 3 IS A PIXEL THE RESIDUAL CLIP REJECTED
     clipRejected = np.zeros((SLIT_ROWS, 500), dtype=bool)
     clipRejected[3, 100] = True
@@ -250,7 +251,7 @@ def test_a_clip_reject_sets_bit_16_and_not_bit_2_on_the_bins_it_overlaps_and_on_
     assert not (merged.qual & QUAL_MASKED_PIXEL).any()
 
 
-def test_a_bad_pixel_and_a_clip_reject_in_one_cell_set_bits_2_and_16() -> None:
+def test_a_bad_pixel_and_a_clip_reject_in_one_cell_set_masked_pixel_and_clip_rejected() -> None:
     # ARRANGE
     badPixel = np.zeros((SLIT_ROWS, 500), dtype=bool)
     clipRejected = np.zeros((SLIT_ROWS, 500), dtype=bool)
@@ -271,7 +272,7 @@ def _clipped_block(clipped: float, frames: float = 4.0) -> tuple[np.ndarray, np.
     return clippedFrames, np.full((SLIT_ROWS, 500), frames)
 
 
-def test_a_cell_with_more_than_half_of_its_frames_clipped_sets_bit_8_on_the_bins_it_overlaps_and_on_no_other() -> None:
+def test_a_cell_with_over_half_its_frames_clipped_sets_stack_rejected_on_the_bins_it_overlaps_only() -> None:
     # ARRANGE: THE STACK CLIPPED 3 OF THE 4 FRAMES IN A BLOCK OF CELLS OF SLIT ROW 1 AROUND 1002.0 NM
     clipped, contributing = _clipped_block(3.0)
     order = _order(1000.0, 500, level=10.0, clippedFrames=clipped, contributingFrames=contributing)
@@ -288,7 +289,7 @@ def test_a_cell_with_more_than_half_of_its_frames_clipped_sets_bit_8_on_the_bins
 
 
 @pytest.mark.parametrize("clipped", [1.0, 2.0])
-def test_a_cell_with_half_or_fewer_of_its_frames_clipped_has_no_bit_8(clipped: float) -> None:
+def test_a_cell_with_half_or_fewer_of_its_frames_clipped_has_no_stack_rejected_bit(clipped: float) -> None:
     # ARRANGE: ONE OF FOUR FRAMES, AND TWO OF FOUR. "MORE THAN HALF" LEAVES BOTH UNFLAGGED
     clippedFrames, contributing = _clipped_block(clipped)
     order = _order(1000.0, 500, level=10.0, clippedFrames=clippedFrames, contributingFrames=contributing)

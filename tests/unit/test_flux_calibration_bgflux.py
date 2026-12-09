@@ -130,7 +130,7 @@ def test_an_xshooter_spectrum_keeps_its_columns_and_gets_no_bgflux(tmp_path, log
 
 
 def test_bgflux_of_a_bin_with_no_data_outside_the_response_range_is_zero_not_nan(tmp_path, log, monkeypatch) -> None:
-    # ARRANGE: THE RESPONSE COVERS 500 AND 600 NM ONLY, AND THE BIN AT 700 NM HAS NO DATA (QUAL BIT 1, DY-2352)
+    # ARRANGE: THE RESPONSE COVERS 500 AND 600 NM ONLY, AND THE BIN AT 700 NM HAS NO DATA (QUAL_NO_DATA, DY-2352)
     spectrum = merged_spectrum(
         [500.0, 600.0, 700.0], [20.0, 40.0, 0.0], [16.0, 64.0, 0.0], [2.5, 2.5, 0.0], qual=[0, 0, QUAL_NO_DATA]
     )

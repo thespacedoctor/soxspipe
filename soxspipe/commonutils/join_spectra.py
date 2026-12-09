@@ -146,8 +146,9 @@ def _check_roles(visArm: arm_spectrum, nirArm: arm_spectrum) -> None:
 def _window_flux(arm: arm_spectrum, settings: join_settings) -> np.ndarray:
     """*the clipped flux of the good bins of an arm in the scale windows*
 
-    A bin is good when its ``QUAL`` is 0 (this leaves out the bins with bit 1, which hold flux 0), its flux is finite,
-    and it lies in no telluric region. The flux is sigma-clipped about its median with the MAD-based standard deviation.
+    A bin is good when its ``QUAL`` is 0 (this leaves out the bins with ``QUAL_NO_DATA``, which hold flux 0), its flux
+    is finite, and it lies in no telluric region. The flux is sigma-clipped about its median with the MAD-based standard
+    deviation.
 
     **Key Arguments:**
 
@@ -412,7 +413,7 @@ def join_spectra(visArm: arm_spectrum, nirArm: arm_spectrum, settings: join_sett
     (``measure_nir_scale``), which is not put into the counts. The scale is measured from ``FLUX`` alone, so the boxcar
     flux has no effect on it. The cut is at ``joinWavelengthNm`` snapped to the nearest NIR bin edge. The UV-VIS bins
     that end at or below it and the NIR bins that start at or above it make the spectrum, each on its own grid. A bin
-    with no data (``QUAL`` bit 1) keeps flux 0 and error 0 through the scale. ``EXPOSURE`` is the exposure time of the
+    with no data (``QUAL_NO_DATA``) keeps flux 0 and error 0 through the scale. ``EXPOSURE`` is the exposure time of the
     arm that a bin comes from. The inputs are not changed.
 
     **Key Arguments:**

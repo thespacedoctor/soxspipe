@@ -78,7 +78,7 @@ The utility makes two checks of the object against that slit end.
 
 Set the margin, in arcsec, with `slit-end-margin-arcsec` in the `vis` and `nir` blocks of `soxs-stare-std` and `soxs-nod-std`. The default is 1.2 for VIS, which is above the largest measured move of 1.1 arcsec. The default is `null` for NIR, which switches the check off, because the move of the NIR slit image has not been measured. A settings file without the key does not check the margin. The value must be `null` or a finite number above 0. `soxspipe prep` adds the key to the `soxspipe.yaml` of an existing workspace and keeps a value that you chose.
 
-The utility converts the margin from arcsec to rows with the slit scale of each order, so the margin is the same on the sky for every order. Only the flat-fielded extraction of a flux standard that builds a response curve checks the margin. Science frames, the `QUAL` bit 4, and the spill check do not change.
+The utility converts the margin from arcsec to rows with the slit scale of each order, so the margin is the same on the sky for every order. Only the flat-fielded extraction of a flux standard that builds a response curve checks the margin. Science frames, the `QUAL_SLIT_EDGE` bit, and the spill check do not change.
 
 The utility checks a margin that is less than half a row as half a row (about 0.14 arcsec for VIS).
 
@@ -234,18 +234,21 @@ Both columns come after every other column of their table, so the older columns 
 
 The merged spectrum of a SOXS arm has a `QUAL` column of integers. 0 means a good bin. The bits add up when a bin has more than one reason.
 
-| Bit | Value | Meaning |
-|-----|-------|---------|
-| 1 | 1 | No data: no pixel overlaps the bin (for example the gap between two orders), or the variance clip left out every pixel that overlaps it. Flux and `ERR_COUNTS` are 0 and `SNR` is NaN. |
-| 2 | 2 | A pixel that contributes to the bin was masked in its slice: a bad pixel, or a cosmic ray in the detector mask. |
-| 4 | 4 | The slit edge cuts the object in a slice that contributes to the bin. |
-| 16 | 16 | The residual clip of the optimal extraction (Horne 1986 step 8) rejected a pixel that contributes to the bin. The clip leaves the pixel out of the optimal sum only. |
+| Name | Value | Value before DY-1322 | Meaning |
+|-----|-------|----------------------|---------|
+| `QUAL_MASKED_PIXEL` | 32 | 2 | A pixel that contributes to the bin was masked in its slice: a bad pixel, or a cosmic ray in the detector mask. |
+| `QUAL_CLIP_REJECTED` | 64 | 16 | The residual clip of the optimal extraction (Horne 1986 step 8) rejected a pixel that contributes to the bin. The clip leaves the pixel out of the optimal sum only. |
+| `QUAL_SLIT_EDGE` | 128 | 4 | The slit edge cuts the object in a slice that contributes to the bin. |
+| `QUAL_NO_DATA` | 256 | 1 | No data: no pixel overlaps the bin (for example the gap between two orders), or the variance clip left out every pixel that overlaps it. Flux and `ERR_COUNTS` are 0 and `SNR` is NaN. |
+| `QUAL_STACK_REJECTED` | 512 | 8 | A stack of spectra has a row for the bin that cannot contribute to it. |
 
-A bin that loses only some of its pixels to the variance clip keeps the others and gets no bit 1. Bits 2, 4 and 16 come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked or clip-rejected pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. A pixel that the clip rejects sets bit 16 and not bit 2, so bit 2 keeps its meaning of a pixel that the detector mask flagged. The merge adds no row and drops no row. Bit 8 (stacks that rejected frames) is not set yet.
+The bit values rise in the order the reduction sets them. Values 1 to 16 are the reasons a master calibration flags a pixel (see `soxspipe/commonutils/qual_bits.py`), and a merged spectrum does not carry them. Products written before DY-1322 use the older values in the third column.
 
-The rectified 2D spectrum (`_2D.fits`) has bit 16 too. The extraction finds the clip rejects on its own rectified grid, which is centred on the object, and the 2D spectrum uses the fixed full-slit grid. The extraction therefore maps its rejects back to detector pixels: a pixel is a reject when at least half of its area lies in rejected cells. The full-slit rectification then flags a cell when more than 0.2 of its area is rejected pixels, the same rule as for bad pixels (bit 2), and the merge to the log-wavelength grid gives a bin bit 16 when any overlapping cell has it. The 2D QC panel draws the cells with bit 16 in orange, like the cells with bit 2.
+A bin that loses only some of its pixels to the variance clip keeps the others and gets no `QUAL_NO_DATA`. `QUAL_MASKED_PIXEL`, `QUAL_SLIT_EDGE` and `QUAL_CLIP_REJECTED` come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked or clip-rejected pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. A pixel that the clip rejects sets `QUAL_CLIP_REJECTED` and not `QUAL_MASKED_PIXEL`, so `QUAL_MASKED_PIXEL` keeps its meaning of a pixel that the detector mask flagged. The merge adds no row and drops no row.
 
-The flux calibration keeps a bin with bit 1 at flux 0 and `ERR` 0, and a stack leaves such a bin out of its median and variance. A bin that has bit 1 in every frame of the stack keeps its row with bit 1.
+The rectified 2D spectrum (`_2D.fits`) has `QUAL_CLIP_REJECTED` too. The extraction finds the clip rejects on its own rectified grid, which is centred on the object, and the 2D spectrum uses the fixed full-slit grid. The extraction therefore maps its rejects back to detector pixels: a pixel is a reject when at least half of its area lies in rejected cells. The full-slit rectification then flags a cell when more than 0.2 of its area is rejected pixels, the same rule as for bad pixels (`QUAL_MASKED_PIXEL`), and the merge to the log-wavelength grid gives a bin `QUAL_CLIP_REJECTED` when any overlapping cell has it. The 2D QC panel draws the cells with `QUAL_CLIP_REJECTED` in orange, like the cells with `QUAL_MASKED_PIXEL`.
+
+The flux calibration keeps a bin with `QUAL_NO_DATA` at flux 0 and `ERR` 0, and a stack leaves such a bin out of its median and variance. A bin that has `QUAL_NO_DATA` in every frame of the stack keeps its row with `QUAL_NO_DATA`.
 
 
 

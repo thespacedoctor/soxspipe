@@ -115,7 +115,7 @@ def test_two_windows_measure_the_scale_over_the_bins_of_both(joinSettings) -> No
 
 @pytest.mark.parametrize("bit", [QUAL_NO_DATA, QUAL_MASKED_PIXEL, QUAL_SLIT_EDGE, STACK_REJECTED])
 def test_a_bin_with_any_qual_bit_is_left_out_of_the_scale(joinSettings, bit: int) -> None:
-    # ARRANGE: HALF THE UV-VIS BINS IN THE WINDOWS CARRY THE BIT AND A FLUX OF 0 (BIT 1 IS FLUX 0) OR 1000
+    # ARRANGE: HALF THE UV-VIS BINS IN THE WINDOWS CARRY THE BIT AND A FLUX OF 0 (QUAL_NO_DATA IS FLUX 0) OR 1000
     vis, nir = _vis(100.0), _nir(50.0)
     flagged = np.flatnonzero(_in_windows(vis, joinSettings.scaleWindowsNm))[::2]
     vis.loc[flagged, "QUAL"] = bit

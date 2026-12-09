@@ -312,7 +312,7 @@ def test_limits_ignore_the_no_data_bit_and_cells_that_are_not_finite() -> None:
     flux[2, 2] = np.nan
     flux[3, 3] = np.inf
     qual[4, 4] = QUAL_MASKED_PIXEL
-    isGood = np.isfinite(flux) & ((qual & 1) == 0)
+    isGood = np.isfinite(flux) & ((qual & QUAL_NO_DATA) == 0)
     assert isGood.sum() == flux.size - 4
     isKept = isGood & ((qual & QUAL_MASKED_PIXEL) == 0)
 

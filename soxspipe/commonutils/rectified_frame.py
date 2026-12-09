@@ -9,13 +9,13 @@ the joins of the 1D merge.
 
 Three cell flags come from the frame:
 
-- the bad-pixel mask gives ``QUAL`` bit 2, as the transformer flags a cell where the flagged area exceeds 0.2
-- the pixels that the residual clip of the optimal extraction rejected give ``QUAL`` bit 16, by the same rule (see
-  ``horne_extraction.detector_clip_rejects``, which maps the rejects back to detector pixels)
-- the stack counts give ``QUAL`` bit 8. At each pixel the sigma clip of the stack removed some frames of the ones that
-  contributed (see ``stack_counts``). A cell takes the area-weighted mean of both counts over its pixels, and has bit 8
-  when the clipped frames are more than half of the contributing frames. Several spectra that are averaged (the nod
-  positions of a SOF reduced as stare) add their counts first, and the test is on the sums
+- the bad-pixel mask gives ``QUAL_MASKED_PIXEL``, as the transformer flags a cell where the flagged area exceeds 0.2
+- the pixels that the residual clip of the optimal extraction rejected give ``QUAL_CLIP_REJECTED``, by the same rule
+  (see ``horne_extraction.detector_clip_rejects``, which maps the rejects back to detector pixels)
+- the stack counts give ``QUAL_STACK_REJECTED``. At each pixel the sigma clip of the stack removed some frames of the
+  ones that contributed (see ``stack_counts``). A cell takes the area-weighted mean of both counts over its pixels, and
+  has ``QUAL_STACK_REJECTED`` when the clipped frames are more than half of the contributing frames. Several spectra
+  that are averaged (the nod positions of a SOF reduced as stare) add their counts first, and the test is on the sums
 
 ``calibrate_rectified`` then turns the merged counts into the spectrum to write, with the factors of the 1D flux
 calibration (see ``flux_calibration.calibration_factors``).
@@ -85,7 +85,8 @@ def combine_shifted_counts(
     - ``combined`` -- the ``StackCounts`` of the combined frame, as float32 arrays. They are pseudo-counts, not whole
       frames: where the shifted half has a source, each frame of the pair is counted twice (in the pooled counts and in
       the shifted copy of them), so ``contributing`` is about double the frames of the pair and ``clipped`` is double
-      the clipped frames. Only their ratio, the clipped fraction, has a meaning, and it is what ``QUAL`` bit 8 tests
+      the clipped frames. Only their ratio, the clipped fraction, has a meaning, and it is what ``QUAL_STACK_REJECTED``
+      tests
 
     **Usage:**
 
@@ -277,12 +278,12 @@ def rectify_orders(
       *None*, for a frame that is not a stack: it is one frame, which no clip removed
     - ``clipRejects`` -- boolean image of the detector, *True* for each pixel the residual clip of the extraction
       rejected. Default *None* for none. A cell is flagged when more than ``FLAGGED_AREA_LIMIT`` of its area is
-      rejected, and the merge sets ``QUAL`` bit 16 on the bins it overlaps
+      rejected, and the merge sets ``QUAL_CLIP_REJECTED`` on the bins it overlaps
 
     **Return:**
 
     - ``orders`` -- the ``RectifiedOrder`` of each order number. Each holds the cell means of the two counts, from which
-      the merge sets ``QUAL`` bit 8
+      the merge sets ``QUAL_STACK_REJECTED``
 
     **Usage:**
 
@@ -420,7 +421,7 @@ class _PlacedPositions(NamedTuple):
 def _place_positions(merged: Sequence[RectifiedMerged], first: int, bins: int) -> _PlacedPositions:
     """*lay the merged positions on the grid of their union, with zero where a position is not there or has no data*
 
-    A position contributes to a cell when the cell has data (``QUAL`` bit 1 is clear) and a finite flux. Its flux,
+    A position contributes to a cell when the cell has data (``QUAL_NO_DATA`` is clear) and a finite flux. Its flux,
     variance, bits and counts are left out of the cell otherwise.
 
     **Key Arguments:**
@@ -458,10 +459,11 @@ def mean_merged(merged: Sequence[RectifiedMerged], stepKms: float) -> RectifiedM
     in each. The 1D stack of two spectra is their mean, with the variance of a mean (sum of variances over N squared),
     so the 2D array is built the same way, and summing its slit rows gives the 1D flux. The positions can cover
     different bins, so the result is on the union of their grids. A cell takes the mean of the positions that
-    contribute to it (they have data and a finite flux), and every bit that a contributor carries, except bit 8. A bin
-    that no position contributes to has bit 1 alone, with flux 0 and variance 0.
+    contribute to it (they have data and a finite flux), and every bit that a contributor carries, except
+    ``QUAL_STACK_REJECTED``. A bin that no position contributes to has ``QUAL_NO_DATA`` alone, with flux 0 and variance
+    0.
 
-    ``QUAL`` bit 8 is set on the pooled frames: the clipped frames of the contributing positions added, and the
+    ``QUAL_STACK_REJECTED`` is set on the pooled frames: the clipped frames of the contributing positions added, and the
     contributing frames of those positions added, and the cell has the bit when the first sum is more than half of the
     second (see ``rectified_spectrum.stack_rejected_cells``). A position with no bin in a cell, or no data there, adds
     none of its frames and does not flag the cell.

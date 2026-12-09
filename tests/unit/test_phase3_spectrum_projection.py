@@ -274,7 +274,7 @@ def test_qual_is_a_32_bit_integer_column() -> None:
 
     # ASSERT
     assert _row(projection, "QUAL").dtype == np.int32
-    assert _row(projection, "QUAL").tolist() == [6] * 5 + [0] * 5
+    assert _row(projection, "QUAL").tolist() == [QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE] * 5 + [0] * 5
 
 
 def _with_bins(spectrum: pd.DataFrame, indexes: list[int], **values: float) -> pd.DataFrame:

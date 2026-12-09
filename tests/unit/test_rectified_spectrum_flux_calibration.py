@@ -2,7 +2,7 @@
 
 The factors are those of the 1D flux calibration, applied through the same formula. The response depends on wavelength
 only, so every slit row of a column takes the same factor. ``FLUX`` and ``ERR`` hold no NaN: a cell with no data, or
-with no response factor, has flux 0, error 0 and ``QUAL`` bit 1.
+with no response factor, has flux 0, error 0 and ``QUAL_NO_DATA``.
 """
 
 from __future__ import annotations
@@ -109,7 +109,7 @@ def test_a_binned_spectrum_is_scaled_to_counts_per_unbinned_pixel_before_the_fac
     np.testing.assert_allclose(binned.err, unbinned.err / 2.0, rtol=1e-12)
 
 
-def test_a_cell_with_no_data_stays_0_with_bit_1_even_where_the_factor_is_nan() -> None:
+def test_a_cell_with_no_data_stays_0_with_no_data_bit_even_where_the_factor_is_nan() -> None:
     # ARRANGE: THE RESPONSE IS NAN IN THE LAST COLUMN, WHICH IS ALSO NO DATA IN SLIT ROW 0
     qual = np.zeros((SLIT_ROWS, BINS), dtype=np.int32)
     qual[0, 3] = QUAL_NO_DATA
@@ -127,7 +127,7 @@ def test_a_cell_with_no_data_stays_0_with_bit_1_even_where_the_factor_is_nan() -
     assert spectrum.qual[0, 3] == QUAL_NO_DATA
 
 
-def test_a_column_past_the_response_range_has_flux_0_error_0_and_bit_1_in_every_row() -> None:
+def test_a_column_past_the_response_range_has_flux_0_error_0_and_no_data_bit_in_every_row() -> None:
     # ARRANGE
     qual = np.full((SLIT_ROWS, BINS), QUAL_MASKED_PIXEL, dtype=np.int32)
     response = np.array([np.nan, 1.0e3, 1.0e3, 1.0e3])
@@ -208,8 +208,8 @@ def test_factors_with_the_wrong_number_of_columns_are_refused() -> None:
         flux_calibrate_rectified(_merged(), np.full(BINS, 1.0e3), np.ones(BINS + 1), EXPOSURE_TIME)
 
 
-def test_an_uncalibrated_cell_whose_error_is_not_finite_has_flux_0_error_0_and_bit_1() -> None:
-    # ARRANGE: A NEGATIVE VARIANCE IN CELL (0, 1) AND A NAN FLUX IN CELL (1, 2), BOTH WITH BIT 2 SET
+def test_an_uncalibrated_cell_whose_error_is_not_finite_has_flux_0_error_0_and_no_data_bit() -> None:
+    # ARRANGE: A NEGATIVE VARIANCE IN CELL (0, 1) AND A NAN FLUX IN CELL (1, 2), BOTH WITH QUAL_MASKED_PIXEL SET
     variance = np.full((SLIT_ROWS, BINS), 16.0)
     variance[0, 1] = -4.0
     flux = _merged().flux.copy()

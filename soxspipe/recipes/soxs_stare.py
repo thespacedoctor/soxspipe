@@ -740,7 +740,7 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         - ``isFinal`` -- *False* for the spectrum of one frame on its own (``_F<n>``), which stays topocentric and has
           no 2D spectrum. Default *True*
         - ``stackCounts`` -- the frames the clip of the stack removed and the frames that contributed at each pixel, for
-          ``QUAL`` bit 8 of the 2D spectrum. Default *None*
+          ``QUAL_STACK_REJECTED`` of the 2D spectrum. Default *None*
 
         **Return:**
 

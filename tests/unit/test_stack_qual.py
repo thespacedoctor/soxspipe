@@ -1,8 +1,9 @@
-"""A stack leaves out the bins with bit 1 and combines the other QUAL bits per bin (DY-2352).
+"""A stack leaves out the bins with ``QUAL_NO_DATA`` and combines the other QUAL bits per bin (DY-2352).
 
-A bin with bit 1 holds flux 0 and error 0. Taking its 0 into the median would pull the stack down, and weighting it
-by 1/sigma^2 would give it infinite weight. A bin takes bits 2 and 4 from the spectra that contribute to it. A bin
-that no spectrum contributes to keeps its row with bit 1, flux 0 and error 0.
+A bin with ``QUAL_NO_DATA`` holds flux 0 and error 0. Taking its 0 into the median would pull the stack down, and
+weighting it by 1/sigma^2 would give it infinite weight. A bin takes ``QUAL_MASKED_PIXEL`` and ``QUAL_SLIT_EDGE`` from
+the spectra that contribute to it. A bin that no spectrum contributes to keeps its row with ``QUAL_NO_DATA``, flux 0 and
+error 0.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ def nod(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> soxs_nod:
 
 
 def _flagged_spectrum(first: int, fluxes: list[float], qual: list[int], variances: list[float] | None = None):
-    """Return a merged spectrum whose rows with bit 1 hold flux 0, error 0 and no SNR, as the merge writes them."""
+    """Return a merged spectrum whose ``QUAL_NO_DATA`` rows hold flux 0, error 0 and no SNR, as merged."""
     count = len(fluxes)
     qual = np.asarray(qual, dtype=np.int32)
     isNoData = (qual & QUAL_NO_DATA) != 0
@@ -39,7 +40,9 @@ def _flagged_spectrum(first: int, fluxes: list[float], qual: list[int], variance
     return spectrum
 
 
-def test_a_bin_with_bit_1_in_one_spectrum_takes_the_value_of_the_other_not_the_mean_with_zero(nod: soxs_nod) -> None:
+def test_a_bin_with_no_data_bit_in_one_spectrum_takes_the_value_of_the_other_not_the_mean_with_zero(
+    nod: soxs_nod,
+) -> None:
     # ARRANGE: BIN 1 HAS NO DATA IN SPECTRUM A. SPECTRUM B HOLDS 20 WITH A VARIANCE OF 16
     first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0, 10.0], [0, QUAL_NO_DATA, 0])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 20.0, 10.0], [0, 0, 0], [4.0, 16.0, 4.0])
@@ -53,7 +56,9 @@ def test_a_bin_with_bit_1_in_one_spectrum_takes_the_value_of_the_other_not_the_m
     assert list(stacked["QUAL"]) == [0, QUAL_STACK_REJECTED, 0]
 
 
-def test_a_bin_with_bit_1_in_every_spectrum_keeps_its_row_with_zero_flux_error_and_bit_1(nod: soxs_nod) -> None:
+def test_a_bin_with_no_data_bit_in_every_spectrum_keeps_its_row_with_zero_flux_error_and_no_data_bit(
+    nod: soxs_nod,
+) -> None:
     # ARRANGE: BIN 1 IS IN THE GAP BETWEEN TWO ORDERS IN BOTH SPECTRA
     first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0, 10.0], [0, QUAL_NO_DATA, 0])
     second = _flagged_spectrum(FIRST_BIN, [20.0, 0.0, 20.0], [0, QUAL_NO_DATA, 0])
@@ -78,13 +83,13 @@ def test_a_bin_that_only_some_spectra_cover_takes_the_value_of_those_that_do(nod
     # ACT
     stacked, _ = nod.stack_extractions([first, second])
 
-    # ASSERT: A SPECTRUM WITH NO ROW IN A BIN IS NOT REJECTED THERE, SO THE END BINS HAVE NO BIT 8
+    # ASSERT: A SPECTRUM WITH NO ROW IN A BIN IS NOT REJECTED THERE, SO THE END BINS HAVE NO QUAL_STACK_REJECTED
     assert list(stacked["FLUX_COUNTS"]) == pytest.approx([10.0, 20.0, 30.0])
     assert list(stacked["QUAL"]) == [0, 0, 0]
 
 
-def test_bits_2_and_4_of_every_contributing_spectrum_reach_the_bin(nod: soxs_nod) -> None:
-    # ARRANGE: THE TWO SPECTRA CARRY DIFFERENT BITS IN BIN 0, AND ONLY SPECTRUM A CARRIES BIT 2 IN BIN 1
+def test_masked_pixel_and_slit_edge_of_every_contributing_spectrum_reach_the_bin(nod: soxs_nod) -> None:
+    # ARRANGE: THE TWO SPECTRA CARRY DIFFERENT BITS IN BIN 0, AND ONLY SPECTRUM A CARRIES QUAL_MASKED_PIXEL IN BIN 1
     first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0, 10.0], [QUAL_MASKED_PIXEL, QUAL_MASKED_PIXEL, 0])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 10.0, 10.0], [QUAL_SLIT_EDGE, 0, 0])
 
@@ -103,12 +108,14 @@ def test_the_bits_of_a_bin_that_a_spectrum_has_no_data_in_do_not_reach_the_stack
     # ACT
     stacked, _ = nod.stack_extractions([first, second])
 
-    # ASSERT: THE BIN LOST ONE SPECTRUM, SO IT HAS BIT 8 AND NOT THE BITS OF THE SPECTRUM WITH NO DATA
+    # ASSERT: THE BIN LOST ONE SPECTRUM, SO IT HAS QUAL_STACK_REJECTED AND NOT THE BITS OF THE SPECTRUM WITH NO DATA
     assert list(stacked["QUAL"]) == [0, QUAL_STACK_REJECTED]
     assert list(stacked["FLUX_COUNTS"]) == pytest.approx([10.0, 20.0])
 
 
-def test_a_stack_of_three_leaves_out_the_spectrum_with_bit_1_when_it_counts_its_contributors(nod: soxs_nod) -> None:
+def test_a_stack_of_three_leaves_out_the_spectrum_with_no_data_bit_when_it_counts_its_contributors(
+    nod: soxs_nod,
+) -> None:
     # ARRANGE: THREE SPECTRA, THE THIRD HAS NO DATA IN THE BIN. TWO REMAIN, SO THE MEDIAN IS THE MEAN
     spectra = [
         _flagged_spectrum(FIRST_BIN, [10.0], [0], [9.0]),

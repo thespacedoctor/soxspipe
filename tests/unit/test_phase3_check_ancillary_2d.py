@@ -15,6 +15,14 @@ import pytest
 from astropy.io import fits
 
 from soxspipe.commonutils.phase3_check import FAILURE, WARNING, check_phase3
+from soxspipe.commonutils.qual_bits import (
+    QUAL_BAD_PIXEL_MAP,
+    QUAL_CLIP_REJECTED,
+    QUAL_MASKED_PIXEL,
+    QUAL_NO_DATA,
+    QUAL_SLIT_EDGE,
+    QUAL_STACK_REJECTED,
+)
 from tests.factories.phase3_products import PRODUCT_NAME, finding_messages, phase3_spectrum_file, rewrite_product
 from tests.factories.rectified_2d_files import product_2d_file
 
@@ -134,7 +142,7 @@ def test_a_negative_err_value_is_a_failure(tmp_path: Path, log: object) -> None:
     assert _mentions(failures, "ERR", "negative")
 
 
-@pytest.mark.parametrize("value", [4, 32, -1])
+@pytest.mark.parametrize("value", [QUAL_SLIT_EDGE, QUAL_BAD_PIXEL_MAP, QUAL_STACK_REJECTED << 1, -1])
 def test_a_qual_value_with_a_bit_that_a_2d_file_does_not_use_is_a_failure(
     tmp_path: Path, log: object, value: int
 ) -> None:
@@ -149,9 +157,18 @@ def test_a_qual_value_with_a_bit_that_a_2d_file_does_not_use_is_a_failure(
     assert _mentions(failures, "QUAL", "bit")
 
 
-@pytest.mark.parametrize("value", [1, 2, 8, 16, 2 | 16 | 8])
+@pytest.mark.parametrize(
+    "value",
+    [
+        QUAL_NO_DATA,
+        QUAL_MASKED_PIXEL,
+        QUAL_STACK_REJECTED,
+        QUAL_CLIP_REJECTED,
+        QUAL_MASKED_PIXEL | QUAL_CLIP_REJECTED | QUAL_STACK_REJECTED,
+    ],
+)
 def test_a_qual_value_made_of_the_bits_a_2d_file_uses_is_accepted(tmp_path: Path, log: object, value: int) -> None:
-    # ARRANGE: BITS 1, 2, 8 AND 16 (THE RESIDUAL CLIP REJECT, DY-2626)
+    # ARRANGE: THE BITS A 2D SPECTRUM SETS, THE RESIDUAL CLIP REJECT (DY-2626) INCLUDED
     def add_bits(hdus: fits.HDUList) -> None:
         hdus["QUAL"].data[2, 3] = value
 

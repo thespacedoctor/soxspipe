@@ -123,18 +123,21 @@ def read_reason_bits(path: str, shape: tuple[int, ...]) -> np.ndarray:
 
     **Return:**
 
-    - ``qual`` -- int32 image of the reason bits. An older product with a boolean ``QUAL`` records no reason, so it
-      gives 0 everywhere
+    - ``qual`` -- int32 image of the reason bits. An older product with a boolean ``QUAL`` (an 8-bit image, as
+      astropy writes a mask) records no reason, so it gives 0 everywhere: its 1 is not ``QUAL_BAD_PIXEL_MAP``
 
     Raises ``ValueError`` when the ``QUAL`` image does not have ``shape``.
     """
     from astropy.io import fits
 
     with fits.open(path, memmap=False) as hdus:
-        qual = np.asarray(hdus["QUAL"].data).astype(np.int64)
-    if qual.shape != tuple(shape):
-        raise ValueError(f"the QUAL image of {path} has shape {qual.shape}, the frame has shape {tuple(shape)}")
-    return (qual & IMAGE_REASON_BITS).astype(MASTER_QUAL_DTYPE)
+        stored = np.asarray(hdus["QUAL"].data)
+    if stored.shape != tuple(shape):
+        raise ValueError(f"the QUAL image of {path} has shape {stored.shape}, the frame has shape {tuple(shape)}")
+    # A BOOLEAN QUAL IS AN 8-BIT IMAGE; REASON BITS ARE ALWAYS WRITTEN AS INT32
+    if stored.dtype.itemsize == 1:
+        return np.zeros(stored.shape, dtype=MASTER_QUAL_DTYPE)
+    return (stored.astype(np.int64) & IMAGE_REASON_BITS).astype(MASTER_QUAL_DTYPE)
 
 
 def check_qual_matches_mask(qual: Any, mask: Any) -> None:

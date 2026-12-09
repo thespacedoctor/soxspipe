@@ -1,9 +1,9 @@
 """Each extracted slice carries the QUAL bits of its pixels (DY-2352).
 
-Bit 2: a pixel that contributes to the slice was masked (bad pixel or cosmic ray in the input mask). Bit 4: the object
-is cut off by the slit edge in the slice. Bit 16: the residual clip of the extraction rejected a pixel that contributes
-to the slice (DY-2626). A pixel contributes when it is on the order and, for the optimal extraction, has weight in the
-object profile.
+``QUAL_MASKED_PIXEL``: a pixel that contributes to the slice was masked (bad pixel or cosmic ray in the input mask).
+``QUAL_SLIT_EDGE``: the object is cut off by the slit edge in the slice. ``QUAL_CLIP_REJECTED``: the residual clip of
+the extraction rejected a pixel that contributes to the slice (DY-2626). A pixel contributes when it is on the order
+and, for the optimal extraction, has weight in the object profile.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def test_an_unmasked_slice_has_no_bits() -> None:
     assert result["qual"].tolist() == [0, 0, 0]
 
 
-def test_a_masked_pixel_with_profile_weight_sets_bit_2_on_its_slice_only() -> None:
+def test_a_masked_pixel_with_profile_weight_sets_masked_pixel_bit_on_its_slice_only() -> None:
     # ARRANGE: ROW 2 OF THE MIDDLE SLICE IS A MASKED BAD PIXEL
     slices, images = _three_slices()
     images["mask"][2, 1] = True
@@ -68,7 +68,7 @@ def test_a_masked_pixel_with_profile_weight_sets_bit_2_on_its_slice_only() -> No
     assert result["qual"].tolist() == [0, QUAL_MASKED_PIXEL, 0]
 
 
-def test_a_pixel_the_residual_clip_rejects_sets_bit_16_and_not_bit_2() -> None:
+def test_a_pixel_the_residual_clip_rejects_sets_clip_rejected_bit_and_not_masked_pixel_bit() -> None:
     # ARRANGE: A COSMIC RAY IN ROW 2 OF THE MIDDLE SLICE IS NOT IN THE INPUT MASK, BUT THE EXTRACTION REJECTS IT
     slices, images = _three_slices()
     images["fluxRaw"][2, 1] += COSMIC_RAY
@@ -80,7 +80,7 @@ def test_a_pixel_the_residual_clip_rejects_sets_bit_16_and_not_bit_2() -> None:
     assert result["qual"].tolist() == [0, QUAL_CLIP_REJECTED, 0]
 
 
-def test_a_masked_pixel_and_a_clip_reject_in_one_slice_set_bits_2_and_16() -> None:
+def test_a_masked_pixel_and_a_clip_reject_in_one_slice_set_masked_pixel_and_clip_rejected() -> None:
     # ARRANGE: ROW 1 IS A MASKED BAD PIXEL AND ROW 2 A COSMIC RAY THE CLIP REJECTS, BOTH IN THE MIDDLE SLICE
     slices, images = _three_slices()
     images["mask"][1, 1] = True
@@ -166,7 +166,7 @@ def test_the_bits_stay_with_their_slice_when_the_slices_are_sorted_by_wavelength
     assert result["qual"].tolist() == [0, 0, QUAL_MASKED_PIXEL]
 
 
-def test_a_masked_pixel_sets_bit_2_in_a_boxcar_extraction() -> None:
+def test_a_masked_pixel_sets_masked_pixel_bit_in_a_boxcar_extraction() -> None:
     # ARRANGE
     slices, images = _three_slices()
     images["mask"][2, 1] = True
@@ -226,14 +226,14 @@ def _extract(slices: pd.DataFrame, images: dict[str, np.ndarray], log: object, *
     return _extract_order(slices, images, log, **kwargs).extractions
 
 
-def test_a_slice_cut_off_by_the_slit_edge_gets_bit_4(log: object) -> None:
+def test_a_slice_cut_off_by_the_slit_edge_gets_slit_edge_bit(log: object) -> None:
     # ARRANGE
     slices, images = _spill_images()
 
     # ACT
     result = _extract(slices, images, log)
 
-    # ASSERT: THE SLICES THE SPILL TEST FLAGS ARE THE ONES WITH BIT 4
+    # ASSERT: THE SLICES THE SPILL TEST FLAGS ARE THE ONES WITH QUAL_SLIT_EDGE
     assert result["slitEdgeTruncated"].any()
     np.testing.assert_array_equal((result["qual"] & QUAL_SLIT_EDGE) != 0, result["slitEdgeTruncated"])
 
@@ -247,12 +247,13 @@ def test_a_slice_with_a_masked_pixel_and_a_slit_edge_cut_gets_both_bits(log: obj
     # ACT
     result = _extract(slices, images, log)
 
-    # ASSERT: THE CLIP MAY REJECT A NEIGHBOUR OF THE MASKED CORE, SO ONLY BITS 2 AND 4 ARE PINNED
+    # ASSERT: THE CLIP MAY REJECT A NEIGHBOUR OF THE MASKED CORE, SO ONLY QUAL_MASKED_PIXEL AND QUAL_SLIT_EDGE
+    # ARE PINNED
     row = result.loc[np.isclose(result["wavelengthMean"], 600.0 - 0.1 * 40)].iloc[0]
     assert row["qual"] & (QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE) == QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE
 
 
-def test_a_slice_the_slit_edge_does_not_cut_gets_no_bit_4(log: object) -> None:
+def test_a_slice_the_slit_edge_does_not_cut_gets_no_slit_edge_bit(log: object) -> None:
     # ARRANGE: A BOXCAR-ONLY EXTRACTION MEASURES NO SPILL
     slices, images = _spill_images()
 

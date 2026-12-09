@@ -49,15 +49,27 @@ def _mask(*pixels: tuple[int, int], shape: tuple[int, int] = (3, 3)) -> np.ndarr
     return mask
 
 
-def test_registry_adds_five_image_reason_bits_above_the_spectrum_bits() -> None:
-    """The spectrum bits keep their values and the five image bits are distinct single bits from 32 up."""
+def test_the_bit_values_rise_along_the_reduction_cascade() -> None:
+    """The bits set first in the cascade have the lowest values: prep, masters, extraction, merge, stack."""
     # ARRANGE
-    imageBits = [QUAL_BAD_PIXEL_MAP, QUAL_HOT_PIXEL, QUAL_COLD_PIXEL, QUAL_LOW_SENSITIVITY, QUAL_ORDER_EDGE]
+    cascade = [
+        QUAL_BAD_PIXEL_MAP,
+        QUAL_HOT_PIXEL,
+        QUAL_COLD_PIXEL,
+        QUAL_LOW_SENSITIVITY,
+        QUAL_ORDER_EDGE,
+        qual_bits.QUAL_MASKED_PIXEL,
+        qual_bits.QUAL_CLIP_REJECTED,
+        qual_bits.QUAL_SLIT_EDGE,
+        qual_bits.QUAL_NO_DATA,
+        qual_bits.QUAL_STACK_REJECTED,
+    ]
+
+    # ACT
+    imageBits = cascade[:5]
 
     # ASSERT
-    assert (qual_bits.QUAL_NO_DATA, qual_bits.QUAL_MASKED_PIXEL, qual_bits.QUAL_SLIT_EDGE) == (1, 2, 4)
-    assert (qual_bits.QUAL_STACK_REJECTED, qual_bits.QUAL_CLIP_REJECTED) == (8, 16)
-    assert imageBits == [32, 64, 128, 256, 512]
+    assert cascade == [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]
     assert sum(imageBits) == IMAGE_REASON_BITS
 
 
