@@ -52,6 +52,8 @@ def _recipe(log: object) -> soxs_mflat:
     recipe.products = pd.DataFrame()
     recipe.dateObs = "2024-01-01T00:00:00"
     recipe.debug = False
+    # THE MASTERS OF THESE DOUBLES ARE NOT ON DISK, SO THEY RECORD NO QUAL REASON BITS (DY-1322)
+    recipe._upstream_master_qual = lambda kw, shape: np.zeros(shape, dtype=np.int32)
     return recipe
 
 
@@ -387,7 +389,7 @@ def test_stitch_uv_mflats_scales_d_lamp_and_uses_the_selected_order_edge(
 
     monkeypatch.setattr(mflatModule, "detect_order_edges", FakeEdges)
     captured: dict[str, object] = {}
-    recipe.mask_low_sens_pixels = lambda frame, orderTablePath: (
+    recipe.mask_low_sens_pixels = lambda frame, orderTablePath, inheritedQual=None: (
         captured.update({"orderTablePath": orderTablePath}) or frame
     )
     orderFluxes = pd.DataFrame({"order": [10, 11], "_QLAMP": [10.0, 5.0], "_DLAMP": [9.0, 10.0]})
@@ -437,7 +439,7 @@ def test_stitch_uv_mflats_stitches_the_lamp_edge_masks_and_keeps_the_final_edge_
 
     monkeypatch.setattr(mflatModule, "detect_order_edges", FakeEdges)
 
-    def fake_mask(frame: CCDData, orderTablePath: str) -> CCDData:
+    def fake_mask(frame: CCDData, orderTablePath: str, inheritedQual: np.ndarray | None = None) -> CCDData:
         recipe.orderEdgeOnlyMask = finalEdges.copy()
         recipe.qc = mflatModule.append_qc(
             recipe.qc,

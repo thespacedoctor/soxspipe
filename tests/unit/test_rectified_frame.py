@@ -111,7 +111,7 @@ def test_a_bad_pixel_sets_the_masked_pixel_bit_of_the_cells_it_falls_in_and_no_o
     assert not ((merged.qual & QUAL_STACK_REJECTED) > 0).any()
 
 
-def test_a_clip_reject_in_a_detector_pixel_sets_bit_16_in_the_cells_it_falls_in_and_not_bit_2(
+def test_a_clip_reject_in_a_detector_pixel_sets_clip_rejected_bit_in_the_cells_it_falls_in_and_not_masked_pixel_bit(
     full_slit_transformer,
 ) -> None:
     # ARRANGE: THE RESIDUAL CLIP REJECTED THE PIXEL AT DETECTOR ROW 18 (THE SLIT CENTRE), COLUMN 10 (501.0 NM IN
@@ -123,7 +123,7 @@ def test_a_clip_reject_in_a_detector_pixel_sets_bit_16_in_the_cells_it_falls_in_
     # ACT
     merged = _rectify_and_merge(transformer, _frame(), JOINS, clipRejects=clipRejects)
 
-    # ASSERT: THE CELLS OF ORDER 10 AROUND THE PIXEL CARRY BIT 16, AND NOTHING ELSE DOES
+    # ASSERT: THE CELLS OF ORDER 10 AROUND THE PIXEL CARRY QUAL_CLIP_REJECTED, AND NOTHING ELSE DOES
     inOrder10 = merged.wavelength < 550.0
     flagged = ((merged.qual & QUAL_CLIP_REJECTED) > 0)[:, inOrder10]
     assert flagged.any()
@@ -133,7 +133,7 @@ def test_a_clip_reject_in_a_detector_pixel_sets_bit_16_in_the_cells_it_falls_in_
     assert not ((merged.qual & QUAL_MASKED_PIXEL) > 0).any()
 
 
-def test_no_clip_rejects_set_no_bit_16(full_slit_transformer) -> None:
+def test_no_clip_rejects_set_no_clip_rejected_bit(full_slit_transformer) -> None:
     # ARRANGE
     transformer = full_slit_transformer()
 
@@ -200,7 +200,7 @@ def test_a_cell_is_stack_rejected_when_more_than_half_of_its_contributing_frames
     # ACT
     merged = _rectify_and_merge(transformer, _frame(), JOINS, _counts_at_one_block(3.0))
 
-    # ASSERT: BIT 8 ONLY, AND ONLY NEXT TO THE PIXEL
+    # ASSERT: QUAL_STACK_REJECTED ONLY, AND ONLY NEXT TO THE PIXEL
     flagged = ((merged.qual & QUAL_STACK_REJECTED) > 0)[:, merged.wavelength < 550.0]
     assert flagged.any()
     assert abs(merged.wavelength[merged.wavelength < 550.0][np.argwhere(flagged)[:, 1]] - 501.0).max() < 0.2
@@ -609,14 +609,14 @@ def test_the_mean_leaves_out_a_position_with_no_data_and_does_not_flag_the_cell_
     # ARRANGE: THE SECOND POSITION HAS NO DATA IN THE FIRST CELL, AND NEITHER HAS ANY IN THE SECOND
     from soxspipe.commonutils.rectified_frame import mean_merged
 
-    first = _merged_row([10.0, 0.0, 5.0], [4.0, 0.0, 1.0], [2, QUAL_NO_DATA, 0])
+    first = _merged_row([10.0, 0.0, 5.0], [4.0, 0.0, 1.0], [QUAL_MASKED_PIXEL, QUAL_NO_DATA, 0])
     second = _merged_row([0.0, 0.0, 7.0], [0.0, 0.0, 1.0], [QUAL_NO_DATA, QUAL_NO_DATA, 0])
 
     # ACT
     mean = mean_merged([first, second], STEP_KMS)
 
-    # ASSERT: ONE CONTRIBUTOR GIVES ITS OWN VALUES AND BITS, NONE GIVES BIT 1 ALONE, TWO GIVE THE MEAN. A POSITION
-    # THAT IS NOT THERE IS NOT A CLIPPED FRAME
+    # ASSERT: ONE CONTRIBUTOR GIVES ITS OWN VALUES AND BITS, NONE GIVES THE NO-DATA BIT ALONE, TWO GIVE THE MEAN. A
+    # POSITION THAT IS NOT THERE IS NOT A CLIPPED FRAME
     assert mean.flux[0, 0] == 10.0
     assert mean.variance[0, 0] == 4.0
     assert mean.qual[0, 0] == QUAL_MASKED_PIXEL

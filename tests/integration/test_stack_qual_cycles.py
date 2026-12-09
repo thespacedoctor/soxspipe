@@ -1,8 +1,9 @@
-"""A nod or offset stack sets QUAL bit 8 on a bin where one cycle's spectrum has a row but no data (DY-2353).
+"""A nod or offset stack sets ``QUAL_STACK_REJECTED`` on a bin where one cycle's spectrum has a row but no data
+(DY-2353).
 
 The nod and offset recipes extract each cycle on its own and stack the cycle spectra, so a bin that one of N cycles
-cannot contribute to has bit 8 whatever N is. These tests run the real per-cycle loops of `soxs_nod` and
-`soxs_offset` with stubbed extractions.
+cannot contribute to has ``QUAL_STACK_REJECTED`` whatever N is. These tests run the real per-cycle loops of `soxs_nod`
+and `soxs_offset` with stubbed extractions.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ ORDER_JOINS = {"10-11": 1}
 
 
 def _cycle_spectrum(fluxes: list[float], qual: list[int]) -> pd.DataFrame:
-    """Return the order-merged spectrum of one cycle, whose bins with bit 1 hold flux 0 as the merge writes them."""
+    """Return the order-merged spectrum of one cycle, whose ``QUAL_NO_DATA`` bins hold flux 0, as the merge writes."""
     count = len(fluxes)
     qual = np.asarray(qual, dtype=np.int32)
     flux = np.where((qual & QUAL_NO_DATA) != 0, 0.0, fluxes)
@@ -50,7 +51,7 @@ def _cycle_spectrum(fluxes: list[float], qual: list[int]) -> pd.DataFrame:
     )
 
 
-def test_a_three_cycle_nod_bin_that_loses_one_cycle_gets_bit_8(
+def test_a_three_cycle_nod_bin_that_loses_one_cycle_gets_stack_rejected_bit(
     log: Any,
     tmp_path: Path,
     passthrough_snr_qcs: None,  # noqa: F811
@@ -71,7 +72,7 @@ def test_a_three_cycle_nod_bin_that_loses_one_cycle_gets_bit_8(
     assert list(stacked["QUAL"]) == [0, QUAL_STACK_REJECTED, 0]
 
 
-def test_a_nod_stack_with_every_cycle_in_every_bin_has_no_bit_8(
+def test_a_nod_stack_with_every_cycle_in_every_bin_has_no_stack_rejected_bit(
     log: Any,
     tmp_path: Path,
     passthrough_snr_qcs: None,  # noqa: F811
@@ -109,7 +110,7 @@ def test_a_nod_cycle_with_no_trace_is_not_a_rejected_spectrum(
     assert list(stacked["QUAL"]) == [0, 0]
 
 
-def test_a_two_cycle_offset_bin_that_loses_one_cycle_gets_bit_8(
+def test_a_two_cycle_offset_bin_that_loses_one_cycle_gets_stack_rejected_bit(
     log: Any,
     tmp_path: Path,
     passthrough_snr_qcs: None,  # noqa: F811
@@ -128,7 +129,7 @@ def test_a_two_cycle_offset_bin_that_loses_one_cycle_gets_bit_8(
     assert list(stacked["QUAL"]) == [0, QUAL_STACK_REJECTED, 0]
 
 
-def test_a_one_cycle_offset_stack_has_no_bit_8(
+def test_a_one_cycle_offset_stack_has_no_stack_rejected_bit(
     log: Any,
     tmp_path: Path,
     passthrough_snr_qcs: None,  # noqa: F811

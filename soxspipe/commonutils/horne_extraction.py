@@ -3377,8 +3377,8 @@ class horne_extraction(base_util):
         dispersion axis of the frame. Each order is cut at its join with the next order, the join snapped to a bin
         edge, and bins that an order covers only in part are dropped. A bin that no pixel overlaps, such as a bin in
         the gap between two orders, has flux 0, error 0 and SNR NaN: nothing is interpolated across it. The
-        ``noDataBins`` attribute keeps the mask of these bins for the QUAL column (bit 1, DY-2352); the merged
-        spectrum has no column for it. The extracted-orders table is not changed.
+        ``noDataBins`` attribute keeps the mask of these bins for the QUAL column (``QUAL_NO_DATA``, DY-2352); the
+        merged spectrum has no column for it. The extracted-orders table is not changed.
 
         **Key Arguments:**
 

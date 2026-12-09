@@ -1658,7 +1658,9 @@ class subtract_sky:
 
         # CONVERT TO BOOLEAN MASK AND MERGE WITH BPM
         nonOrderMask = ma.make_mask(nonOrderMask)
-        combinedMask = (nonOrderMask == 1) | (frame.mask == 1)
+        from soxspipe.commonutils.qual_bits import bad_pixels
+
+        combinedMask = (nonOrderMask == 1) | bad_pixels(frame.mask)
         frame.mask = nonOrderMask == 1
 
         # ORIENT EVERY IMAGE PANEL LIKE THE OTHER QC PLOTS, AND FRAME THE ORDER WHERE IT LANDS
@@ -3702,7 +3704,9 @@ class subtract_sky:
 
         # CONVERT TO BOOLEAN MASK AND MERGE WITH BPM
         nonOrderMask = ma.make_mask(nonOrderMask)
-        combinedMask = (nonOrderMask == 1) | (objectFrame.mask == 1)
+        from soxspipe.commonutils.qual_bits import bad_pixels
+
+        combinedMask = (nonOrderMask == 1) | bad_pixels(objectFrame.mask)
 
         # ORIENT THE IMAGE AS THE OTHER QC PLOTS DO
         rotatedImg = self._qc_display_image(objectFrame.data)

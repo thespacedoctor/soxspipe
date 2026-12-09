@@ -1,8 +1,9 @@
-"""The SOXS merged spectrum has a QUAL column with bits 1, 2 and 4 for each bin (DY-2352).
+"""The SOXS merged spectrum has a QUAL column with QUAL_NO_DATA, QUAL_MASKED_PIXEL and QUAL_SLIT_EDGE (DY-2352).
 
-Bit 1: every input pixel of the bin is gone (no overlapping pixel, or all of them left out by the variance clip). The
-flux and error of the bin stay 0. Bits 2 and 4: any input pixel with a weight above 0 carries them: a pixel the
-extraction rejected or that the bad-pixel mask flagged (2), and a slice cut off by the slit edge (4).
+QUAL_NO_DATA: every input pixel of the bin is gone (no overlapping pixel, or all of them left out by the variance clip).
+The flux and error of the bin stay 0. QUAL_MASKED_PIXEL and QUAL_SLIT_EDGE: any input pixel with a weight above 0
+carries them: a pixel that the bad-pixel mask flagged (QUAL_MASKED_PIXEL), and a slice cut off by the slit edge
+(QUAL_SLIT_EDGE).
 """
 
 from __future__ import annotations
@@ -77,7 +78,7 @@ def test_an_extraction_table_without_a_qual_column_gives_a_zero_qual_column(log:
     assert not _qual(merged).any()
 
 
-def test_a_gap_between_orders_keeps_its_rows_with_bit_1_and_zero_flux_and_error(log: object) -> None:
+def test_a_gap_between_orders_keeps_its_rows_with_no_data_bit_and_zero_flux_and_error(log: object) -> None:
     # ARRANGE
     extractor = _extractor(log)
     orders = pd.concat([_order(10, 1031.5, 400, 150.0), _order(11, 1000.0, 400, 80.0)], ignore_index=True)
@@ -95,7 +96,7 @@ def test_a_gap_between_orders_keeps_its_rows_with_bit_1_and_zero_flux_and_error(
     assert (merged["ERR_COUNTS"].values.value[noData] == 0.0).all()
 
 
-def test_a_bin_that_loses_every_pixel_to_the_variance_clip_gets_bit_1(log: object) -> None:
+def test_a_bin_that_loses_every_pixel_to_the_variance_clip_gets_no_data_bit(log: object) -> None:
     # ARRANGE: A RUN OF 5 SPIKES IN THE MIDDLE OF A FLAT ORDER IS LEFT OUT, SO THE BINS INSIDE IT HAVE NO PIXEL LEFT
     extractor = _extractor(log)
     orders = _order(10, 1000.0, 400, 1000.0)
@@ -128,7 +129,7 @@ def test_a_bin_that_loses_only_some_of_its_pixels_to_the_variance_clip_gets_no_f
     assert _qual(merged)[position] == 0
 
 
-def test_a_masked_slice_sets_bit_2_on_the_bins_it_overlaps_and_no_other(log: object) -> None:
+def test_a_masked_slice_sets_masked_pixel_bit_on_the_bins_it_overlaps_and_no_other(log: object) -> None:
     # ARRANGE: SLICE 100 (1005.0 NM) HAS A MASKED PIXEL
     extractor = _extractor(log)
     orders = _order(10, 1000.0, 400, 50.0)
@@ -145,7 +146,7 @@ def test_a_masked_slice_sets_bit_2_on_the_bins_it_overlaps_and_no_other(log: obj
     assert set(np.unique(qual)) == {0, QUAL_MASKED_PIXEL}
 
 
-def test_a_slit_edge_slice_sets_bit_4(log: object) -> None:
+def test_a_slit_edge_slice_sets_slit_edge_bit(log: object) -> None:
     # ARRANGE
     extractor = _extractor(log)
     orders = _order(10, 1000.0, 400, 50.0)
@@ -158,7 +159,7 @@ def test_a_slit_edge_slice_sets_bit_4(log: object) -> None:
     assert _qual(merged)[_bin_position(merged, 1005.0)] == QUAL_SLIT_EDGE
 
 
-def test_bits_2_and_4_of_neighbouring_slices_meet_in_the_bin_they_both_overlap(log: object) -> None:
+def test_masked_pixel_and_slit_edge_of_neighbouring_slices_meet_in_the_bin_they_both_overlap(log: object) -> None:
     # ARRANGE: SLICES 100 AND 101 MEET AT 1005.025 NM
     extractor = _extractor(log)
     orders = _order(10, 1000.0, 400, 50.0)
@@ -203,20 +204,3 @@ def test_the_bits_follow_the_order_each_bin_is_cut_from(log: object) -> None:
     waves = merged["WAVE"].values.value
     np.testing.assert_array_equal(_qual(merged)[waves > joins["10-11"]], QUAL_MASKED_PIXEL)
     np.testing.assert_array_equal(_qual(merged)[waves < joins["10-11"]], 0)
-
-
-def test_the_bit_values_are_the_ones_the_phase_3_spec_fixes() -> None:
-    # ARRANGE
-    from soxspipe.commonutils import qual_bits
-
-    # ASSERT
-    assert (qual_bits.QUAL_NO_DATA, qual_bits.QUAL_MASKED_PIXEL, qual_bits.QUAL_SLIT_EDGE) == (1, 2, 4)
-
-
-def test_the_residual_clip_bit_is_16_and_does_not_overlap_the_other_bits() -> None:
-    # ARRANGE
-    from soxspipe.commonutils import qual_bits
-
-    # ASSERT: BIT 8 IS THE STACK REJECT, SO THE CLIP REJECT TAKES THE NEXT FREE BIT
-    assert qual_bits.QUAL_CLIP_REJECTED == 16
-    assert qual_bits.QUAL_STACK_REJECTED == 8

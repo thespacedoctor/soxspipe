@@ -1,9 +1,10 @@
-"""A stack sets QUAL bit 8 on a bin where a frame has a row but cannot contribute, and carries the other bits (DY-2353).
+"""A stack sets ``QUAL_STACK_REJECTED`` on a bin where a frame has a row but cannot contribute, and carries the other
+bits (DY-2353).
 
-A frame is rejected from a bin when its spectrum has a row there but no data (bit 1) or a flux that is not finite. A
-spectrum with no row in the bin is not rejected there. A bin that no frame contributes to has bit 1 alone: its frames
-were empty before the stack, and the stack left no frame out. Bits 1, 2 and 4 of the contributing spectra reach the
-stack by bitwise OR.
+A frame is rejected from a bin when its spectrum has a row there but no data (``QUAL_NO_DATA``) or a flux that is not
+finite. A spectrum with no row in the bin is not rejected there. A bin that no frame contributes to has ``QUAL_NO_DATA``
+alone: its frames were empty before the stack, and the stack left no frame out. ``QUAL_NO_DATA``, ``QUAL_MASKED_PIXEL``
+and ``QUAL_SLIT_EDGE`` of the contributing spectra reach the stack by bitwise OR.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ def stare(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> soxs_sta
     return _recipe(soxs_stare, log, tmp_path, monkeypatch, "soxs")
 
 
-def test_bit_8_is_not_set_when_every_spectrum_contributes_to_every_bin(nod: soxs_nod) -> None:
+def test_stack_rejected_bit_is_not_set_when_every_spectrum_contributes_to_every_bin(nod: soxs_nod) -> None:
     # ARRANGE
     first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0, 10.0], [0, 0, 0])
     second = _flagged_spectrum(FIRST_BIN, [20.0, 20.0, 20.0], [0, 0, 0])
@@ -45,7 +46,7 @@ def test_bit_8_is_not_set_when_every_spectrum_contributes_to_every_bin(nod: soxs
     assert list(stacked["QUAL"]) == [0, 0, 0]
 
 
-def test_bit_8_is_set_on_a_bin_where_one_spectrum_has_no_data(nod: soxs_nod) -> None:
+def test_stack_rejected_bit_is_set_on_a_bin_where_one_spectrum_has_no_data(nod: soxs_nod) -> None:
     # ARRANGE: BIN 1 HAS NO DATA IN SPECTRUM A ONLY
     first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0, 10.0], [0, QUAL_NO_DATA, 0])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 20.0, 10.0], [0, 0, 0])
@@ -57,7 +58,7 @@ def test_bit_8_is_set_on_a_bin_where_one_spectrum_has_no_data(nod: soxs_nod) -> 
     assert list(stacked["QUAL"]) == [0, QUAL_STACK_REJECTED, 0]
 
 
-def test_a_bin_that_a_spectrum_has_no_row_for_has_no_bit_8(nod: soxs_nod) -> None:
+def test_a_bin_that_a_spectrum_has_no_row_for_has_no_stack_rejected_bit(nod: soxs_nod) -> None:
     # ARRANGE: SPECTRUM A COVERS BINS 0 TO 1, SPECTRUM B COVERS BINS 1 TO 2
     first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [0, 0])
     second = _flagged_spectrum(FIRST_BIN + 1, [30.0, 30.0], [0, 0])
@@ -69,7 +70,7 @@ def test_a_bin_that_a_spectrum_has_no_row_for_has_no_bit_8(nod: soxs_nod) -> Non
     assert list(stacked["QUAL"]) == [0, 0, 0]
 
 
-def test_bit_8_is_set_on_a_bin_where_a_spectrum_has_a_nan_flux(nod: soxs_nod) -> None:
+def test_stack_rejected_bit_is_set_on_a_bin_where_a_spectrum_has_a_nan_flux(nod: soxs_nod) -> None:
     # ARRANGE
     first = _flagged_spectrum(FIRST_BIN, [10.0, np.nan], [0, 0])
     second = _flagged_spectrum(FIRST_BIN, [20.0, 20.0], [0, 0])
@@ -82,7 +83,7 @@ def test_bit_8_is_set_on_a_bin_where_a_spectrum_has_a_nan_flux(nod: soxs_nod) ->
     assert list(stacked["FLUX_COUNTS"]) == pytest.approx([15.0, 20.0])
 
 
-def test_bit_8_is_set_in_a_stack_of_three_when_one_spectrum_has_no_data(nod: soxs_nod) -> None:
+def test_stack_rejected_bit_is_set_in_a_stack_of_three_when_one_spectrum_has_no_data(nod: soxs_nod) -> None:
     # ARRANGE: THE THIRD SPECTRUM HAS NO DATA IN BIN 0, SO TWO OF THE THREE CONTRIBUTE
     spectra = [
         _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [0, 0]),
@@ -97,7 +98,7 @@ def test_bit_8_is_set_in_a_stack_of_three_when_one_spectrum_has_no_data(nod: sox
     assert list(stacked["QUAL"]) == [QUAL_STACK_REJECTED, 0]
 
 
-def test_a_bin_with_no_data_in_every_spectrum_has_bit_1_alone(nod: soxs_nod) -> None:
+def test_a_bin_with_no_data_in_every_spectrum_has_no_data_bit_alone(nod: soxs_nod) -> None:
     # ARRANGE
     first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0], [0, QUAL_NO_DATA])
     second = _flagged_spectrum(FIRST_BIN, [20.0, 0.0], [0, QUAL_NO_DATA])
@@ -109,7 +110,9 @@ def test_a_bin_with_no_data_in_every_spectrum_has_bit_1_alone(nod: soxs_nod) -> 
     assert list(stacked["QUAL"]) == [0, QUAL_NO_DATA]
 
 
-def test_bit_8_joins_the_bits_2_and_4_of_the_spectra_that_contribute(nod: soxs_nod) -> None:
+def test_stack_rejected_bit_joins_the_masked_pixel_and_slit_edge_bits_of_the_spectra_that_contribute(
+    nod: soxs_nod,
+) -> None:
     # ARRANGE: SPECTRUM C HAS NO DATA IN BIN 0, SO ONLY A AND B CARRY THEIR BITS INTO IT
     first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [QUAL_MASKED_PIXEL, 0])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [QUAL_SLIT_EDGE, 0])
@@ -122,8 +125,8 @@ def test_bit_8_joins_the_bits_2_and_4_of_the_spectra_that_contribute(nod: soxs_n
     assert list(stacked["QUAL"]) == [QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE | QUAL_STACK_REJECTED, 0]
 
 
-def test_an_input_bit_8_reaches_the_stack(nod: soxs_nod) -> None:
-    # ARRANGE: AN INPUT THAT IS ALREADY A STACK CARRIES BIT 8 IN BIN 0
+def test_an_input_stack_rejected_bit_reaches_the_stack(nod: soxs_nod) -> None:
+    # ARRANGE: AN INPUT THAT IS ALREADY A STACK CARRIES QUAL_STACK_REJECTED IN BIN 0
     first = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [QUAL_STACK_REJECTED, 0])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 10.0], [0, 0])
 
@@ -145,7 +148,7 @@ def test_a_position_with_no_spectrum_is_not_a_rejected_frame(nod: soxs_nod) -> N
     assert list(stacked["QUAL"]) == [0, 0]
 
 
-def test_the_stare_stack_of_a_nodding_sof_sets_bit_8_too(stare: soxs_stare) -> None:
+def test_the_stare_stack_of_a_nodding_sof_sets_stack_rejected_bit_too(stare: soxs_stare) -> None:
     # ARRANGE
     first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0], [0, QUAL_NO_DATA])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 20.0], [0, 0])
@@ -157,7 +160,7 @@ def test_the_stare_stack_of_a_nodding_sof_sets_bit_8_too(stare: soxs_stare) -> N
     assert list(stacked["QUAL"]) == [0, QUAL_STACK_REJECTED]
 
 
-def test_the_written_stack_holds_bit_8(nod: soxs_nod) -> None:
+def test_the_written_stack_holds_stack_rejected_bit(nod: soxs_nod) -> None:
     # ARRANGE
     first = _flagged_spectrum(FIRST_BIN, [10.0, 0.0], [0, QUAL_NO_DATA])
     second = _flagged_spectrum(FIRST_BIN, [10.0, 20.0], [0, 0])
@@ -171,7 +174,7 @@ def test_the_written_stack_holds_bit_8(nod: soxs_nod) -> None:
 
 @pytest.mark.parametrize("badFlux", [np.nan, np.inf, -np.inf])
 def test_a_row_whose_flux_is_not_finite_passes_none_of_its_bits_to_the_bin(nod: soxs_nod, badFlux: float) -> None:
-    # ARRANGE: SPECTRUM A HAS A NON-FINITE FLUX AND BIT 2 IN BIN 0, SO IT DOES NOT CONTRIBUTE THERE
+    # ARRANGE: SPECTRUM A HAS A NON-FINITE FLUX AND QUAL_MASKED_PIXEL IN BIN 0, SO IT DOES NOT CONTRIBUTE THERE
     first = _flagged_spectrum(FIRST_BIN, [badFlux, 10.0], [QUAL_MASKED_PIXEL, 0])
     second = _flagged_spectrum(FIRST_BIN, [20.0, 20.0], [0, 0])
 
@@ -182,7 +185,7 @@ def test_a_row_whose_flux_is_not_finite_passes_none_of_its_bits_to_the_bin(nod: 
     assert list(stacked["QUAL"]) == [QUAL_STACK_REJECTED, 0]
 
 
-def test_a_bin_with_a_nan_flux_in_every_spectrum_has_bit_1_alone_and_holds_zero(nod: soxs_nod) -> None:
+def test_a_bin_with_a_nan_flux_in_every_spectrum_has_no_data_bit_alone_and_holds_zero(nod: soxs_nod) -> None:
     # ARRANGE
     first = _flagged_spectrum(FIRST_BIN, [10.0, np.nan], [0, 0])
     second = _flagged_spectrum(FIRST_BIN, [20.0, np.nan], [0, 0])

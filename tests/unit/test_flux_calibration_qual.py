@@ -1,6 +1,7 @@
-"""The flux calibration carries QUAL and leaves out the bins with bit 1 (DY-2352).
+"""The flux calibration carries QUAL and leaves out the bins with ``QUAL_NO_DATA`` (DY-2352).
 
-A bin with bit 1 has no data: its flux and error are 0. The calibration keeps them 0, even where its factors are NaN.
+A bin with ``QUAL_NO_DATA`` has no data: its flux and error are 0. The calibration keeps them 0, even where its factors
+are NaN.
 """
 
 from __future__ import annotations
@@ -52,7 +53,9 @@ def test_a_spectrum_without_a_qual_column_gets_none_from_the_calibration(tmp_pat
     assert "QUAL" not in table.columns
 
 
-def test_a_bin_with_bit_1_outside_the_response_range_keeps_flux_and_error_zero_not_nan(tmp_path, log, monkeypatch):
+def test_a_bin_with_no_data_bit_outside_the_response_range_keeps_flux_and_error_zero_not_nan(
+    tmp_path, log, monkeypatch
+):
     # ARRANGE: THE BIN AT 700 NM HAS NO DATA AND NO RESPONSE FACTOR
     # ACT
     table = _calibrate(tmp_path, log, monkeypatch, qual=[0, 0, QUAL_NO_DATA])
@@ -65,7 +68,7 @@ def test_a_bin_with_bit_1_outside_the_response_range_keeps_flux_and_error_zero_n
 
 
 def test_a_bin_with_data_outside_the_response_range_is_still_nan(tmp_path, log, monkeypatch):
-    # ARRANGE: ONLY BIT 1 LEAVES A BIN OUT. THIS BIN HAS DATA BUT NO RESPONSE FACTOR
+    # ARRANGE: ONLY QUAL_NO_DATA LEAVES A BIN OUT. THIS BIN HAS DATA BUT NO RESPONSE FACTOR
     # ACT
     table = _calibrate(tmp_path, log, monkeypatch, qual=[0, 0, 0], flux=[20.0, 40.0, 30.0])
 
@@ -74,7 +77,7 @@ def test_a_bin_with_data_outside_the_response_range_is_still_nan(tmp_path, log, 
     assert np.isnan(table["ERR"][2])
 
 
-def test_the_bits_other_than_bit_1_do_not_stop_a_bin_from_being_calibrated(tmp_path, log, monkeypatch):
+def test_the_bits_other_than_no_data_bit_do_not_stop_a_bin_from_being_calibrated(tmp_path, log, monkeypatch):
     # ARRANGE
     # ACT
     table = _calibrate(tmp_path, log, monkeypatch, qual=[QUAL_MASKED_PIXEL, QUAL_SLIT_EDGE, QUAL_NO_DATA])
@@ -85,7 +88,7 @@ def test_the_bits_other_than_bit_1_do_not_stop_a_bin_from_being_calibrated(tmp_p
     assert list(table["QUAL"]) == [QUAL_MASKED_PIXEL, QUAL_SLIT_EDGE, QUAL_NO_DATA]
 
 
-def test_a_bin_with_bit_1_and_other_bits_is_left_out_too(tmp_path, log, monkeypatch):
+def test_a_bin_with_no_data_bit_and_other_bits_is_left_out_too(tmp_path, log, monkeypatch):
     # ARRANGE
     # ACT
     table = _calibrate(tmp_path, log, monkeypatch, qual=[0, 0, QUAL_NO_DATA | QUAL_MASKED_PIXEL])

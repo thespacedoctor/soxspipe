@@ -33,6 +33,7 @@ from soxspipe.commonutils.instrument_identifier import (
 from soxspipe.commonutils.polynomials import (
     chebyshev_order_xy_polynomials,
 )
+from soxspipe.commonutils.qual_bits import bad_pixels
 from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
 from soxspipe.commonutils.workspace_paths import CURRENT_DIRECTORY_ROOTS, expand_workspace_root, path_under_root
 
@@ -1166,13 +1167,13 @@ def generic_quality_checks(log, frame, settings, recipeName, qcTable, excludeMas
     utcnow = utcnow_string()
 
     # COUNT BAD-PIXELS
-    countedMask = frame.mask
+    countedMask = bad_pixels(frame.mask)
     if excludeMask is not None:
         if np.shape(excludeMask) != np.shape(frame.mask):
             raise ValueError(
                 f"excludeMask has shape {np.shape(excludeMask)} but the frame mask has shape {np.shape(frame.mask)}"
             )
-        countedMask = frame.mask & ~np.asarray(excludeMask, dtype=bool)
+        countedMask = countedMask & ~np.asarray(excludeMask, dtype=bool)
     badCount = countedMask.sum()
     totalPixels = np.size(frame.mask)
     percent = float(badCount) / float(totalPixels)
@@ -1318,7 +1319,7 @@ def spectroscopic_image_quality_checks(log, frame, orderTablePath, settings, rec
     mask = _inner_order_mask(frame, orderTablePixels, axisA, axisB)
 
     # COMBINE MASK WITH THE BAD PIXEL MASK
-    mask = (mask == 1) | (frame.mask == 1)
+    mask = (mask == 1) | bad_pixels(frame.mask)
 
     # PLOT ONE OF THE MASKED FRAMES TO CHECK
     maskedFrame = ma.array(frame.data, mask=mask)

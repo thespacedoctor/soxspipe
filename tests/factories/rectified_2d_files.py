@@ -61,7 +61,7 @@ def rectified_2d_file(destination: Path, arm: str, isSkySubtracted: bool = True)
 
 
 def product_2d_spectrum(isCalibrated: bool = True) -> RectifiedSpectrum:
-    """Return a 2D spectrum of 5 slit rows by 8 bins with one cell of bit 1 and one of bit 2."""
+    """Return a 2D spectrum of 5 slit rows by 8 bins, one cell ``QUAL_NO_DATA`` and one ``QUAL_MASKED_PIXEL``."""
     shape = (SLIT_ROWS, BINS)
     qual = np.zeros(shape, dtype=np.int32)
     qual[0, 0] = QUAL_NO_DATA

@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from soxspipe.commonutils.flux_calibration import load_response_factors
+from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
 from soxspipe.commonutils.rectified_spectrum import RectifiedOrder, flux_calibrate_rectified, merge_rectified_orders
 from tests.factories import merged_spectrum
 from tests.factories.flux_calibration import EXPOSURE_TIME, RESPONSE, WAVES, calibrate_spectrum, write_response
@@ -54,7 +55,7 @@ def test_a_slit_row_of_the_calibrated_2d_spectrum_is_the_1d_calibration_of_its_c
     )
 
     # ASSERT: FLUX AND ERR AT EVERY BIN WITH DATA, AND THE RESPONSE REALLY CHANGES ALONG THE ROW
-    hasData = (merged.qual[row] & 1) == 0
+    hasData = (merged.qual[row] & QUAL_NO_DATA) == 0
     assert hasData.sum() > 1000
     np.testing.assert_allclose(twoD.flux[row][hasData], np.asarray(oneD["FLUX"])[hasData], rtol=1e-5)
     np.testing.assert_allclose(twoD.err[row][hasData], np.asarray(oneD["ERR"])[hasData], rtol=1e-5)

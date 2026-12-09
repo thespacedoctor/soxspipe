@@ -18,6 +18,7 @@ from astropy.io import fits
 
 from soxspipe.commonutils.horne_extraction import horne_extraction
 from soxspipe.commonutils.log_wavelength_grid import LOG_GRID_ORIGIN_NM, SPEED_OF_LIGHT_KMS
+from soxspipe.commonutils.qual_bits import QUAL_NO_DATA
 from tests.factories import product_table, soxs_merge_extractor
 from tests.unit.test_horne_extraction_helpers import _configure_synthetic_orchestration
 
@@ -465,7 +466,7 @@ def test_the_written_merged_spectrum_keeps_the_exact_grid_and_the_empty_gap_bins
     inGap = (wave > 1020.1) & (wave < 1031.4)
     assert (table["FLUX_COUNTS"][inGap] == 0).all()
     assert np.isnan(table["SNR"][inGap]).all()
-    assert (table["QUAL"][inGap] == 1).all()
+    assert (table["QUAL"][inGap] == QUAL_NO_DATA).all()
     assert (table["QUAL"][~inGap & (table["FLUX_COUNTS"] != 0)] == 0).all()
     assert len(table) == len(merged)
     assert tableHeader["EXTNAME"] == "SPECTRUM"
@@ -600,4 +601,4 @@ def test_the_no_data_bins_stay_reachable_after_the_merge_and_are_flagged_in_the_
         "QUAL",
         "FLUX_BOXCAR_COUNTS",
     ]
-    np.testing.assert_array_equal(np.asarray(merged["QUAL"]) == 1, extractor.noDataBins)
+    np.testing.assert_array_equal(np.asarray(merged["QUAL"]) == QUAL_NO_DATA, extractor.noDataBins)

@@ -15,20 +15,20 @@ overlap weights as the 1D spectrum. The variance of a cell is the sum of the squ
 
 ``QUAL`` uses the 1D bit meanings (see ``qual_bits``), except the slit-edge bit, which 2D does not use:
 
-- bit 1, ``QUAL_NO_DATA``: no pixel is left for the cell (off the order, in a gap between orders, outside the slit grid,
+- ``QUAL_NO_DATA``: no pixel is left for the cell (off the order, in a gap between orders, outside the slit grid,
   past the response range), or none of its pixels is finite. The cell holds flux 0 and error 0
-- bit 2, ``QUAL_MASKED_PIXEL``: a bad pixel contributed to the cell
-- bit 8, ``QUAL_STACK_REJECTED``: the stack clip removed more than half of the contributing frames of the cell
-- bit 16, ``QUAL_CLIP_REJECTED``: a pixel that the residual clip of the optimal extraction rejected contributed to the
+- ``QUAL_MASKED_PIXEL``: a bad pixel contributed to the cell
+- ``QUAL_STACK_REJECTED``: the stack clip removed more than half of the contributing frames of the cell
+- ``QUAL_CLIP_REJECTED``: a pixel that the residual clip of the optimal extraction rejected contributed to the
   cell
 
-Bits 2 and 16 reach an output cell when any input cell that overlaps it with a weight above 0 carries them. Bit 8 comes
-from the frame counts: each input cell holds the number of frames the clip removed and the number that contributed, the
-two counts are resampled to the output cell like the flux, and the output cell has bit 8 when its clipped frames are
-more than half of its contributing frames (see ``stack_rejected_cells``). The counts are floats, and only their ratio
-has a meaning: a resampled cell holds a mean, and the counts of a shifted and added nod pair are pseudo-counts (see
-``rectified_frame.combine_shifted_counts``). A caller that adds the counts of several spectra takes the same test on the
-sums. No array that this module returns holds NaN.
+``QUAL_MASKED_PIXEL`` and ``QUAL_CLIP_REJECTED`` reach an output cell when any input cell that overlaps it with a weight
+above 0 carries them. ``QUAL_STACK_REJECTED`` comes from the frame counts: each input cell holds the number of frames
+the clip removed and the number that contributed, the two counts are resampled to the output cell like the flux, and the
+output cell has ``QUAL_STACK_REJECTED`` when its clipped frames are more than half of its contributing frames (see
+``stack_rejected_cells``). The counts are floats, and only their ratio has a meaning: a resampled cell holds a mean, and
+the counts of a shifted and added nod pair are pseudo-counts (see ``rectified_frame.combine_shifted_counts``). A caller
+that adds the counts of several spectra takes the same test on the sums. No array that this module returns holds NaN.
 
 Flux calibration is applied column by column with the factors of the 1D flux calibration, through the same formula. A
 run with no response stays in counts.
@@ -75,7 +75,7 @@ class RectifiedOrder:
       over its pixels. A float, so it can be a fraction of a frame
     - ``contributingFrames`` -- the number of frames that went into the clip in each cell, the area-weighted mean over
       its pixels. A frame that an input mask left out does not count. A float, like ``clippedFrames``. Only the ratio of
-      the two counts is used (``QUAL`` bit 8)
+      the two counts is used (``QUAL_STACK_REJECTED``)
     - ``pixelScale`` -- the width of each column in wavelength (nm). Default *None* takes the half difference of the
       neighbouring column wavelengths as the extraction does, which leaves the two end columns out
     - ``badPixel`` -- *True* for each cell a bad pixel contributed to. Default *None* has no bad cell
@@ -101,16 +101,16 @@ class RectifiedMerged:
 
     - ``firstIndex`` -- the grid index of the first bin
     - ``wavelength`` -- the grid point of each bin (nm), one per column
-    - ``flux`` -- the flux of each cell (electrons), shape ``(slit rows, bins)``, 0 where ``qual`` has bit 1
-    - ``variance`` -- the variance of each cell, 0 where ``qual`` has bit 1
+    - ``flux`` -- the flux of each cell (electrons), shape ``(slit rows, bins)``, 0 where ``qual`` has ``QUAL_NO_DATA``
+    - ``variance`` -- the variance of each cell, 0 where ``qual`` has ``QUAL_NO_DATA``
     - ``qual`` -- the ``QUAL`` bits of each cell, ``int32``
     - ``joinWavelengths`` -- the wavelength (nm) of each join after it was snapped to a bin edge, from red to blue
-    - ``clippedFrames`` -- the frames the stack clip removed in each cell, 0 where ``qual`` has bit 1
-    - ``contributingFrames`` -- the frames that went into the clip in each cell, 0 where ``qual`` has bit 1. A merge of
-      several spectra holds the sum of their counts
+    - ``clippedFrames`` -- the frames the stack clip removed in each cell, 0 where ``qual`` has ``QUAL_NO_DATA``
+    - ``contributingFrames`` -- the frames that went into the clip in each cell, 0 where ``qual`` has ``QUAL_NO_DATA``.
+      A merge of several spectra holds the sum of their counts
 
     The two counts are float pseudo-counts, not whole frames: a cell holds a resampled mean, and a shifted and added nod
-    pair counts each frame twice. Only their ratio has a meaning, and it is what ``QUAL`` bit 8 tests.
+    pair counts each frame twice. Only their ratio has a meaning, and it is what ``QUAL_STACK_REJECTED`` tests.
     """
 
     firstIndex: int
@@ -231,7 +231,7 @@ def _pixel_scale(order: RectifiedOrder) -> np.ndarray:
 def _row_flags(order: RectifiedOrder, row: int) -> np.ndarray | None:
     """*the ``QUAL`` bits of the cells of one slit row of an order, or *None* when no cell carries one*
 
-    Bit 8 is not here: it comes from the merged frame counts.
+    ``QUAL_STACK_REJECTED`` is not here: it comes from the merged frame counts.
     """
     from soxspipe.commonutils.qual_bits import QUAL_CLIP_REJECTED, QUAL_MASKED_PIXEL
 
@@ -343,8 +343,10 @@ class RectifiedSpectrum:
     - ``firstIndex`` -- the grid index of the first bin
     - ``wavelength`` -- the grid point of each bin (nm), one per column, in the frame of the extraction
     - ``flux`` -- the flux of each cell, shape ``(slit rows, bins)``. Flux calibrated (erg/s/cm2/Angstrom, as in the
-      1D spectrum) or, when ``isCalibrated`` is *False*, the flat-fielded counts (electrons). 0 where ``qual`` has bit 1
-    - ``err`` -- the error (the standard deviation) of each cell, in the units of ``flux``, 0 where ``qual`` has bit 1
+      1D spectrum) or, when ``isCalibrated`` is *False*, the flat-fielded counts (electrons). 0 where ``qual`` has
+      ``QUAL_NO_DATA``
+    - ``err`` -- the error (the standard deviation) of each cell, in the units of ``flux``, 0 where ``qual`` has
+      ``QUAL_NO_DATA``
     - ``qual`` -- the ``QUAL`` bits of each cell, ``int32``
     - ``isCalibrated`` -- *True* when a response was applied
     - ``joinWavelengths`` -- the wavelength (nm) of each join after it was snapped to a bin edge, from red to blue
@@ -362,7 +364,7 @@ class RectifiedSpectrum:
 def _spectrum_without_nan(
     merged: RectifiedMerged, flux: np.ndarray, err: np.ndarray, isCalibrated: bool
 ) -> RectifiedSpectrum:
-    """*the spectrum with flux 0, error 0 and ``QUAL`` bit 1 in every cell that has no data or no finite value*
+    """*the spectrum with flux 0, error 0 and ``QUAL_NO_DATA`` in every cell that has no data or no finite value*
 
     **Key Arguments:**
 
@@ -464,7 +466,7 @@ def flux_calibrate_rectified(
     calibration (``flux_calibration``): they are scaled to counts per unbinned pixel, divided by the exposure time and
     multiplied by the extinction and response factors of the cell's column. A column has one wavelength, so every slit
     row of it takes the same factors. A cell with no data stays 0. A cell whose factors give a value that is not finite,
-    such as a column past the response range, gets flux 0, error 0 and ``QUAL`` bit 1.
+    such as a column past the response range, gets flux 0, error 0 and ``QUAL_NO_DATA``.
 
     **Key Arguments:**
 

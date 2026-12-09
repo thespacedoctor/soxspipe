@@ -2036,6 +2036,7 @@ class base_recipe:
         overwrite=True,
         product=True,
         maskToZero=False,
+        qual=None,
     ):
         """*write frame to disk at the specified location*
 
@@ -2047,6 +2048,9 @@ class base_recipe:
         - ``overwrite`` -- if a file exists at the filepath then choose to overwrite the file. Default: True
         - ``product`` -- is this a recipe product?
         - ``maskToZero`` -- set masked pixels to zero before writing to file?
+        - ``qual`` -- the int32 reason bits of a master calibration (see ``master_qual``), written as the ``QUAL``
+          image. The frame must have a mask, and the bits must be non-zero exactly where it is set, else
+          ``ValueError`` is raised. Default *None*: ``QUAL`` is the boolean mask, as astropy writes it
 
         **Return:**
 
@@ -2062,8 +2066,18 @@ class base_recipe:
         """
         self.log.debug("starting the ``write`` method")
 
+        import numpy as np
+
         from soxspipe.commonutils.atomic_fits import write_hdulist_atomically
+        from soxspipe.commonutils.master_qual import MASTER_QUAL_DTYPE, check_qual_matches_mask
         from soxspipe.commonutils.phase3 import add_qc_to_header, basic_header_scrubbing, sort_keywords
+
+        if qual is not None:
+            if frame.mask is None:
+                raise ValueError(
+                    "QUAL reason bits were given for a frame with no mask; a master calibration must carry its mask"
+                )
+            check_qual_matches_mask(qual, frame.mask)
 
         # WRITE QCs TO HEADERS
         add_qc_to_header(frame.header, self.qc)
@@ -2096,6 +2110,9 @@ class base_recipe:
 
         HDUList = frame.to_hdu(hdu_mask="QUAL", hdu_uncertainty="ERRS", hdu_flags=None)
         HDUList[0].name = "FLUX"
+        # ASTROPY WRITES THE MASK AS UINT8 0 OR 1, SO THE REASON BITS REPLACE IT (DY-1322)
+        if qual is not None:
+            HDUList["QUAL"].data = np.asarray(qual, dtype=MASTER_QUAL_DTYPE)
         HDUList.verify("fix")
         # WRITE VIA A TEMPORARY NAME, SO A KILLED RUN NEVER LEAVES A PARTIAL FILE AT THE FINAL PATH (DY-1697)
         if product:

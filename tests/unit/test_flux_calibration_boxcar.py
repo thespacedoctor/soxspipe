@@ -84,7 +84,7 @@ def test_no_flux_boxcar_when_the_spectrum_has_no_boxcar_counts(tmp_path, log, mo
 
 
 def test_flux_boxcar_is_nan_outside_the_response_range_and_zero_in_a_no_data_bin(tmp_path, log, monkeypatch) -> None:
-    # ARRANGE: THE RESPONSE COVERS 500 AND 600 NM ONLY. THE BIN AT 800 NM HAS NO DATA (QUAL BIT 1). THE BIN AT 700 NM
+    # ARRANGE: THE RESPONSE COVERS 500 AND 600 NM ONLY. THE BIN AT 800 NM HAS NO DATA (QUAL_NO_DATA). THE BIN AT 700 NM
     # HAS DATA BUT NO RESPONSE
     spectrum = merged_spectrum(
         [500.0, 600.0, 700.0, 800.0],

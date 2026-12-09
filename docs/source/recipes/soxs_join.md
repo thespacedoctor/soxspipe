@@ -128,7 +128,7 @@ The recipe writes the products into the `reduced/<night>/soxs-join` workspace di
 
 Each product has a preview, `<ph3 stem>_preview.png`. It is a `1200 x 480 pix` image with one panel. It shows `FLUX` as a line and `ERR` as a band against `WAVE`.
 
-Bins with no data (`QUAL` bit 1) are gaps in the line. Bins with any other `QUAL` bit are marked with a dot. The title reads `<OBJECT> | <arm> | FLUXCAL <state>`, with `UV-VIS + NIR` as the arm of a joined product.
+Bins with no data (`QUAL_NO_DATA`) are gaps in the line. Bins with any other `QUAL` bit are marked with a dot. The title reads `<OBJECT> | <arm> | FLUXCAL <state>`, with `UV-VIS + NIR` as the arm of a joined product.
 
 The recipe draws the preview from the table that it writes, so the picture shows the values in the file. The product header links the preview with `ASSON1`, `ASSOC1` (`ANCILLARY.PREVIEW`) and `ASSOM1` (the md5 sum of the image).
 
