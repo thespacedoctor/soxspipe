@@ -22,6 +22,7 @@ from astropy.io import fits
 from soxspipe.commonutils.order_join_levels import join_ratio, levels_from_ratios, order_levels_hdus
 from soxspipe.recipes import soxs_nod
 from tests.factories import synthetic_ccd
+from tests.factories.bare_recipes import bare_recipe
 from tests.factories.stare_recipes import patch_stare, stare_recipe
 
 pytestmark = pytest.mark.integration
@@ -54,23 +55,23 @@ def _fake_extractor(captured: list[dict[str, Any]]) -> type:
 
 def _nod(log: Any, monkeypatch: pytest.MonkeyPatch, captured: list[dict[str, Any]]) -> Any:
     """Return a nod recipe whose Horne extraction is a stand-in."""
-    recipe = soxs_nod.__new__(soxs_nod)
-    recipe.log = log
-    recipe.recipeSettings = {}
-    recipe.recipeName = "soxs-nod"
-    recipe.flatPassHandoffs = {}
-    recipe.extractionNotes = ()
-    recipe.slitEdgeSpill = False
-    recipe.twoDMap = "map.fits"
-    recipe.dispMap = "disp.fits"
-    recipe.settings = LEVEL_SETTINGS
-    recipe.scienceHeaders = []
-    recipe.sofName = "SOF"
-    recipe.startNightDate = "2024-01-02"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.qc = "qc"
-    recipe.generateReponseCurve = False
+    recipe = bare_recipe(
+        soxs_nod,
+        log,
+        recipeSettings={},
+        recipeName="soxs-nod",
+        flatPassHandoffs={},
+        extractionNotes=(),
+        slitEdgeSpill=False,
+        twoDMap="map.fits",
+        dispMap="disp.fits",
+        settings=LEVEL_SETTINGS,
+        scienceHeaders=[],
+        sofName="SOF",
+        startNightDate="2024-01-02",
+        qc="qc",
+        generateReponseCurve=False,
+    )
     monkeypatch.setattr(import_module("soxspipe.commonutils"), "horne_extraction", _fake_extractor(captured))
     monkeypatch.setattr(recipe, "_extraction_read_noise", lambda frame: 3.0)
     monkeypatch.setattr(recipe, "_collect_extraction_notes", lambda *_: None)
