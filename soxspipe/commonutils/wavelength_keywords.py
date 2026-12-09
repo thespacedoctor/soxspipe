@@ -58,6 +58,8 @@ WAVE_NLINES_QC_CARD = "ESO QC WAVE NLINES"
 JH_SUFFIX = "JH"
 # A SLIT NAME CARRIES ITS WIDTH IN ARCSEC, FOR EXAMPLE SLIT1.5
 SLIT_PATTERN = re.compile(r"SLIT(\d+(?:\.\d+)?)")
+# THE TEXT VALUES OF A TELL CORR QC THAT MEAN True (A FITS HEADER WRITES A LOGICAL AS T OR F)
+TRUE_FLAG_TEXTS = ("TRUE", "T")
 
 Cards = list[tuple[str, Any, str]]
 
@@ -202,11 +204,27 @@ def _largest_qc_value(qcTable: Any, pattern: Any) -> float | None:
     return float(values.max()) if len(values) else None
 
 
+def _is_true_flag(value: Any) -> bool:
+    """*whether a ``TELL CORR`` value means True: a bool or numpy bool, the number 1, or the text ``True`` or ``T``*
+
+    ``bool()`` is not used because the text ``False`` is truthy. Any other value reads as False.
+    """
+    import numpy as np
+
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().upper() in TRUE_FLAG_TEXTS
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        return value == 1
+    return False
+
+
 def _telluric_correction_flags(qcTable: Any) -> list[bool]:
     """*the ``TELL CORR`` flags of a QC table, one per extraction that reached the correction step*"""
     if not _is_qc_table(qcTable):
         return []
-    return [bool(value) for value in qcTable.loc[qcTable["qc_name"] == TELL_CORR_QC, "qc_value"]]
+    return [_is_true_flag(value) for value in qcTable.loc[qcTable["qc_name"] == TELL_CORR_QC, "qc_value"]]
 
 
 def _systematic_error_nm(qcTable: Any) -> float | None:

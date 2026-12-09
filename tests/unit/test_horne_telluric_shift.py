@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -375,6 +376,32 @@ def test_a_failed_fit_is_logged_and_leaves_the_wavelengths_unchanged(
     pd.testing.assert_frame_equal(corrected, before)
     warnings = [message for level, message in log.messages if level == "warning"]
     assert any("offset fit exploded" in message for message in warnings)
+
+
+@pytest.mark.parametrize(
+    ("pixelScaleNm", "isShiftNan"),
+    [(np.nan, False), (0.0, False), (PIXEL_SCALE_NM, True)],
+    ids=["nan-pixel-scale", "zero-pixel-scale", "nan-band-shift"],
+)
+def test_a_non_finite_fit_input_leaves_the_wavelengths_unchanged_and_records_false(
+    log: object, tmp_path: Path, pixelScaleNm: float, isShiftNan: bool
+) -> None:
+    # ARRANGE
+    orders = _scaled_orders(log).assign(pixelScaleNm=pixelScaleNm)
+    before = orders.copy(deep=True)
+    extractor = _correctable_extractor(log, tmp_path)
+    result = extractor._measure_telluric_shift(orders, "NIR")
+    if isShiftNan:
+        result = replace(result, bands=result.bands.assign(shiftNm=np.nan))
+
+    # ACT
+    corrected = extractor._apply_telluric_shift(orders, "NIR", result)
+
+    # ASSERT
+    pd.testing.assert_frame_equal(corrected, before)
+    assert bool(extractor.qc.set_index("qc_name").loc["TELL CORR", "qc_value"]) is False
+    assert extractor.telluricCorrection is None
+    assert extractor.flatPassHandoff.telluricCorrection is None
 
 
 @pytest.mark.parametrize(

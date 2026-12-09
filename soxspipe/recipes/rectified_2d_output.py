@@ -49,8 +49,8 @@ if TYPE_CHECKING:
     from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction, RectifiedMergedSet
     from soxspipe.commonutils.rectified_spectrum import RectifiedOrder
     from soxspipe.commonutils.slit_illumination_offsets import resolved_offset
-    from soxspipe.commonutils.telluric_correction import telluric_correction
     from soxspipe.commonutils.stack_counts import StackCounts
+    from soxspipe.commonutils.telluric_correction import telluric_correction
 
 
 class extractor_geometry(Protocol):

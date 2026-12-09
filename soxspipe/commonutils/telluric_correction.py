@@ -130,11 +130,18 @@ def correction_wanted(recipeSettings: Mapping[str, Any], arm: str, slitName: Any
 
 
 def _pixel_scale_at(orderSpectra: pd.DataFrame, order: Any, wavelengthNm: np.ndarray) -> np.ndarray:
-    """*the pixel scale (nm) of one order interpolated at the given wavelengths*"""
+    """*the pixel scale (nm) of one order interpolated at the given wavelengths, NaN when the order has none*"""
     import numpy as np
+    import pandas as pd
 
     rows = orderSpectra.loc[orderSpectra["order"] == order].sort_values("wavelengthMean", kind="stable")
-    return np.interp(wavelengthNm, rows["wavelengthMean"].to_numpy(float), rows["pixelScaleNm"].to_numpy(float))
+    wavelengths = rows["wavelengthMean"].to_numpy(float)
+    scales = pd.to_numeric(rows["pixelScaleNm"], errors="coerce").to_numpy(float)
+    # A NaN SCALE WOULD SPREAD TO ITS NEIGHBOURS IN np.interp, SO ONLY FINITE PIXELS ARE INTERPOLATED
+    isFinite = np.isfinite(wavelengths) & np.isfinite(scales)
+    if not isFinite.any():
+        return np.full(np.shape(wavelengthNm), np.nan)
+    return np.interp(wavelengthNm, wavelengths[isFinite], scales[isFinite])
 
 
 def _catalogue_band_scales_nm(orderSpectra: pd.DataFrame, lines: pd.DataFrame) -> dict[str, float]:
@@ -147,12 +154,16 @@ def _catalogue_band_scales_nm(orderSpectra: pd.DataFrame, lines: pd.DataFrame) -
         inside = lines.loc[(lines["WAVELENGTH"] > low) & (lines["WAVELENGTH"] < high)]
         for band, values in inside.groupby("BAND", sort=False):
             at = _pixel_scale_at(orderSpectra, order, values["WAVELENGTH"].to_numpy(float))
-            scales.setdefault(str(band), []).extend(at.tolist())
-    return {band: float(np.median(values)) for band, values in scales.items()}
+            scales.setdefault(str(band), []).extend(at[np.isfinite(at)].tolist())
+    return {band: float(np.median(values)) for band, values in scales.items() if values}
 
 
 def _measured_band_terms(result: telluric_shift_result, orderSpectra: pd.DataFrame) -> pd.DataFrame:
-    """*one row per measured band: its shift ``s``, error ``e`` and median dispersion ``d`` of its gated lines (nm)*"""
+    """*one row per measured band: its shift ``s``, error ``e`` and median dispersion ``d`` of its gated lines (nm)*
+
+    A band whose ``s``, ``e`` or ``d`` is not finite, or whose ``d`` is not positive, is left out: it would make the
+    fitted offset NaN or infinite.
+    """
     import numpy as np
     import pandas as pd
 
@@ -167,13 +178,19 @@ def _measured_band_terms(result: telluric_shift_result, orderSpectra: pd.DataFra
                 _pixel_scale_at(orderSpectra, order, orderLines["lineNm"].to_numpy(float))
                 for order, orderLines in bandLines.groupby("order", sort=True)
             ]
+            or [np.array([], dtype=float)]
         )
-        rows.append({"band": band.band, "s": band.shiftNm, "e": band.errorNm, "d": float(np.median(scales))})
-    return pd.DataFrame(rows, columns=["band", "s", "e", "d"])
+        scales = scales[np.isfinite(scales)]
+        dispersion = float(np.median(scales)) if scales.size else np.nan
+        rows.append({"band": band.band, "s": band.shiftNm, "e": band.errorNm, "d": dispersion})
+    terms = pd.DataFrame(rows, columns=["band", "s", "e", "d"])
+    values = terms[["s", "e", "d"]].apply(pd.to_numeric, errors="coerce").to_numpy(float)
+    isValid = np.isfinite(values).all(axis=1) & (values[:, 2] > 0)
+    return terms.loc[isValid].reset_index(drop=True)
 
 
 def fit_telluric_correction(
-    result: telluric_shift_result, orderSpectra: pd.DataFrame, lines: pd.DataFrame
+    result: telluric_shift_result, orderSpectra: pd.DataFrame, lines: pd.DataFrame, log: Any
 ) -> telluric_correction | None:
     """*fit one pixel offset to the measured telluric bands of an extraction*
 
@@ -183,23 +200,38 @@ def fit_telluric_correction(
     - ``orderSpectra`` -- the extracted orders the shift was measured on (``order``, ``wavelengthMean``,
       ``pixelScaleNm``)
     - ``lines`` -- the telluric line list of the arm (``BAND``, ``WAVELENGTH``)
+    - ``log`` -- logger. A measured band that cannot be used, or a fit that is not finite, logs a warning
 
     **Return:**
 
-    - ``correction`` -- the ``telluric_correction``, or *None* when no band passed the gate
+    - ``correction`` -- the ``telluric_correction``, or *None* when no band passed the gate, no measured band has a
+      finite shift, error and positive pixel scale, or the fitted offset or its error is not finite
     """
     import numpy as np
+    import pandas as pd
 
+    nMeasured = int(result.bands["isMeasured"].sum())
     terms = _measured_band_terms(result, orderSpectra)
     if terms.empty:
+        if nMeasured:
+            log.warning(
+                "The telluric-line shift is not applied: no measured band has a finite shift, error and positive "
+                "pixel scale"
+            )
         return None
     weights = 1.0 / (terms["e"].to_numpy(float) ** 2 + LINE_LIST_FLOOR_NM**2)
     dispersions = terms["d"].to_numpy(float)
     normal = float(np.sum(weights * dispersions**2))
     offsetPx = float(np.sum(weights * dispersions * terms["s"].to_numpy(float)) / normal)
     offsetErrorPx = float(1.0 / np.sqrt(normal))
-    largestScaleNm = float(orderSpectra.groupby("order")["pixelScaleNm"].median().max())
+    orderScalesNm = pd.to_numeric(orderSpectra["pixelScaleNm"], errors="coerce").groupby(orderSpectra["order"])
+    largestScaleNm = float(orderScalesNm.median().max())
     errorNm = float(np.hypot(offsetErrorPx * largestScaleNm, REPEATABILITY_SCATTER_NM))
+    if not np.isfinite([normal, offsetPx, errorNm]).all():
+        log.warning(
+            f"The telluric-line shift is not applied: the fit is not finite (offset {offsetPx} px, error {errorNm} nm)"
+        )
+        return None
     bandShiftsNm = {band: offsetPx * scale for band, scale in _catalogue_band_scales_nm(orderSpectra, lines).items()}
     return telluric_correction(offsetPx, offsetErrorPx, bandShiftsNm, errorNm)
 
@@ -251,7 +283,8 @@ def record_correction_qcs(
     """
     from soxspipe.commonutils.toolkit import append_qc
 
-    def add(table: pd.DataFrame, name: str, value: Any, comment: str, unit: str | None, toHeader: bool) -> pd.DataFrame:
+    def add(table: pd.DataFrame, row: tuple[str, Any, str, str | None, bool]) -> pd.DataFrame:
+        name, value, comment, unit, toHeader = row
         return append_qc(
             table,
             recipeName=recipeName,
@@ -265,37 +298,39 @@ def record_correction_qcs(
         )
 
     qcTable = add(
-        qcTable, TELL_CORR_QC, correction is not None, "Telluric-line shift applied to wavelengths", None, True
+        qcTable, (TELL_CORR_QC, correction is not None, "Telluric-line shift applied to wavelengths", None, True)
     )
     if correction is None:
         return qcTable
-    qcTable = add(qcTable, "TELL CORR PX", round(correction.offsetPx, PX_DECIMALS), "Pixel offset removed", "px", False)
-    qcTable = add(
-        qcTable,
-        "TELL CORR PX ERR",
-        round(correction.offsetErrorPx, PX_DECIMALS),
-        "Error of the pixel offset, line-list floor included",
-        "px",
-        False,
-    )
-    qcTable = add(
-        qcTable,
-        TELL_CORR_ERROR_QC,
-        round(correction.errorNm, NM_DECIMALS),
-        "Systematic error of the corrected wavelengths",
-        "nm",
-        False,
-    )
-    for band, shiftNm in correction.bandShiftsNm.items():
-        qcTable = add(
-            qcTable,
-            f"TELL CORR {band}",
-            round(shiftNm, NM_DECIMALS),
-            "Wavelength shift removed in the band",
+    for row in _correction_table_rows(correction):
+        qcTable = add(qcTable, row)
+    return qcTable
+
+
+def _correction_table_rows(correction: telluric_correction) -> list[tuple[str, Any, str, str | None, bool]]:
+    """*the table-only QC rows (name, value, comment, unit, to header) of an applied correction*"""
+    rows = [
+        ("TELL CORR PX", round(correction.offsetPx, PX_DECIMALS), "Pixel offset removed", "px", False),
+        (
+            "TELL CORR PX ERR",
+            round(correction.offsetErrorPx, PX_DECIMALS),
+            "Error of the pixel offset, line-list floor included",
+            "px",
+            False,
+        ),
+        (
+            TELL_CORR_ERROR_QC,
+            round(correction.errorNm, NM_DECIMALS),
+            "Systematic error of the corrected wavelengths",
             "nm",
             False,
-        )
-    return qcTable
+        ),
+    ]
+    rows += [
+        (f"TELL CORR {band}", round(shiftNm, NM_DECIMALS), "Wavelength shift removed in the band", "nm", False)
+        for band, shiftNm in correction.bandShiftsNm.items()
+    ]
+    return rows
 
 
 def telluric_correction_summary(correction: telluric_correction) -> str:

@@ -164,8 +164,9 @@ SKY_TUNING_SWITCHED_OFF_QC_VALUE = "skipped: switched off"
 SKY_TUNING_GLOBAL_QC_VALUE = "skylines-global"
 SKY_TUNING_PER_ORDER_QC_VALUE = "skylines-per-order"
 
-# THE RECIPE SETTING THAT SWITCHES THE TELLURIC-LINE SHIFT QC OFF WHEN IT IS False (DY-1969). THE QC IS
-# INFORMATIONAL: IT NEVER CHANGES A WAVELENGTH AND NEVER FAILS A RECIPE
+# THE RECIPE SETTING THAT SWITCHES THE TELLURIC-LINE SHIFT MEASUREMENT OFF WHEN IT IS False (DY-1969). THE MEASUREMENT
+# NEVER FAILS A RECIPE. WITH IT OFF THERE IS NO SHIFT TO APPLY, SO THE NIR TELLURIC CORRECTION (DY-2462) CHANGES NO
+# WAVELENGTH EITHER
 TELLURIC_SHIFT_SETTING = "measure-telluric-shift"
 
 # A NIR SKY LINE MUST STAND OUT FROM ITS SURROUNDINGS BY THIS MANY TIMES THE SAMPLE-TO-SAMPLE NOISE (DY-1968)
@@ -459,6 +460,8 @@ class horne_extraction(base_util):
         self.orderLevelFactors = orderLevelFactors
         self.slitEndMarginArcsec = slitEndMarginArcsec
         self.nearSlitEdgeOrders = []
+        # THE telluric_correction THE LAST EXTRACTION APPLIED, SET BY _apply_telluric_shift (DY-2462)
+        self.telluricCorrection = None
 
         if notFlattened and flatPass is None:
             raise ValueError(
@@ -1460,12 +1463,14 @@ class horne_extraction(base_util):
             return None
         try:
             lines = load_telluric_lines(self.log, self.settings, arm)
-            correction = None if lines is None else tc.fit_telluric_correction(result, extractedOrdersDF, lines)
+            correction = (
+                None if lines is None else tc.fit_telluric_correction(result, extractedOrdersDF, lines, self.log)
+            )
         except Exception as error:  # noqa: BLE001 - A FAILED FIT LEAVES THE SKYLINE WAVELENGTHS AS THEY ARE
             self.log.warning(f"The telluric-line shift could not be applied: {error!r}")
             return None
         if correction is None:
-            self.log.print("\tTelluric-line shift not applied: no telluric band passed the gate")
+            self.log.print("\tTelluric-line shift not applied: no telluric band passed the gate with a finite fit")
         return correction
 
     def _slit_name(self, arm: str) -> str | None:
