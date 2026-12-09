@@ -749,6 +749,7 @@ class base_recipe:
         from astropy.nddata import CCDData
 
         from soxspipe.commonutils import toolkit
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         kw = self.kw
         dp = self.detectorParams
@@ -794,7 +795,7 @@ class base_recipe:
             self.log.critical(message)
             raise OSError(message)
 
-        bitMap = CCDData.read(bitMapPath, hdu=0, unit=u.dimensionless_unscaled)
+        bitMap = read_ccd(bitMapPath, hdu=0, unit=u.dimensionless_unscaled)
 
         # frame.flags = bitMap.data
 
