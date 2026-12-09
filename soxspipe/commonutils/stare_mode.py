@@ -106,8 +106,38 @@ def nod_recipe_name_and_marker(settings: dict, isStandard: bool, isRequested: bo
     ```
     """
     isStare = reduces_nod_as_stare(settings, isStandard, isRequested)
-    recipeName = ("soxs-stare" if isStare else "soxs-nod") + ("-std" if isStandard else "")
-    return recipeName, NOD_STARE_MARKER if isStare else ""
+    return _nod_mode_recipe_name(isStare, isStandard), NOD_STARE_MARKER if isStare else ""
+
+
+def unused_nod_recipe_name(settings: dict, isStandard: bool) -> str:
+    """*name the recipe whose products of a nodding SOF the settings never write: the mode that is not in use*
+
+    A regroup that turns ``reduce-as-stare`` on or off keeps the product rows predicted for the other mode, so this
+    names the recipe, and so the folder, of those rows.
+
+    **Key Arguments:**
+
+    - ``settings`` -- the settings dictionary
+    - ``isStandard`` -- True for a standard-star SOF
+
+    **Return:**
+
+    - ``recipeName`` -- ``soxs-nod`` when the settings reduce as stare, else ``soxs-stare``, with ``-std`` added for a
+      standard
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.stare_mode import unused_nod_recipe_name
+    recipeName = unused_nod_recipe_name(settings, isStandard=True)
+    ```
+    """
+    return _nod_mode_recipe_name(not reduces_nod_as_stare(settings, isStandard), isStandard)
+
+
+def _nod_mode_recipe_name(isStare: bool, isStandard: bool) -> str:
+    """*name the recipe of one mode of a nodding SOF: ``soxs-stare`` or ``soxs-nod``, ``-std`` for a standard*"""
+    return ("soxs-stare" if isStare else "soxs-nod") + ("-std" if isStandard else "")
 
 
 def predicted_nod_product_path(settings, inputFrames, isRequested=False):
