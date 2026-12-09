@@ -18,6 +18,7 @@ from astropy.nddata import CCDData, StdDevUncertainty
 import soxspipe.commonutils.toolkit as toolkit
 from soxspipe.commonutils.subtract_sky import subtract_sky
 from tests.factories import instrument_header
+from tests.factories.sky_stubs import no_order_windows
 
 pytestmark = pytest.mark.unit
 
@@ -47,6 +48,7 @@ def collaborators(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         lambda **_: (MAP_TABLE.copy(), np.zeros(FRAME_SHAPE, dtype=bool)),
     )
     monkeypatch.setattr(subtractSkyModule, "quicklook_image", lambda **_: None)
+    monkeypatch.setattr(subtractSkyModule, "read_spectral_format", no_order_windows)
     monkeypatch.setattr(subtractSkyModule, "filenamer", lambda **_: "SYNTHETIC.fits")
     monkeypatch.setattr(toolkit, "utility_setup", lambda **_: (str(tmp_path / "qc"), str(tmp_path / "products")))
 
