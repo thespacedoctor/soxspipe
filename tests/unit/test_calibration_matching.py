@@ -83,7 +83,7 @@ def test_mbias_matches_the_nearest_bias_in_mjd():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": ["bias-near"]}
@@ -102,7 +102,7 @@ def test_mbias_requires_matching_rospeed_binning_and_gain_on_vis():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": ["bias-far-but-right"]}
@@ -118,7 +118,7 @@ def test_nir_waives_the_binning_and_gain_match():
     )
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": ["nir-bias"]}
@@ -135,7 +135,7 @@ def test_a_null_hard_match_value_never_matches():
     )
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matches.empty
@@ -160,7 +160,7 @@ def test_upstream_must_be_complete_passing_same_arm_and_earlier_in_the_cascade()
     )
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": ["bias-null-status"]}
@@ -178,7 +178,7 @@ def test_nearest_is_found_on_either_side_and_beyond_both_array_edges(target, exp
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", target)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": [expected]}
@@ -196,7 +196,7 @@ def test_ties_break_by_earlier_mjd_then_filepath():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": ["bias-before-a"]}
@@ -210,7 +210,7 @@ def test_tie_break_considers_tied_rows_outside_the_k_window():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": ["bias-a"]}
@@ -222,8 +222,12 @@ def test_empty_upstream_or_downstream_gives_no_matches():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
 
     # ACT
-    noUpstream = match_calibrations(upstream.iloc[0:0], downstream, CALIBRATION_RULES["mbias"])
-    noDownstream = match_calibrations(upstream, downstream.iloc[0:0], CALIBRATION_RULES["mbias"])
+    noUpstream = match_calibrations(
+        upstream.iloc[0:0], downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT
+    )
+    noDownstream = match_calibrations(
+        upstream, downstream.iloc[0:0], CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT
+    )
 
     # ASSERT
     assert noUpstream.empty
@@ -237,7 +241,7 @@ def test_a_match_row_carries_the_view_columns():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0, complete=-1)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matches.to_dict("records") == [
@@ -276,7 +280,7 @@ def test_mdark_ranks_by_exptime_before_mjd_and_requires_rospeed():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0, **nir(exptime=300.0))])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": ["dark-far-right-exptime"]}
@@ -293,7 +297,7 @@ def test_mdark_keeps_both_exptimes_tied_in_distance_then_picks_by_mjd():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0, **nir(exptime=300.0))])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": ["dark-longer"]}
@@ -305,7 +309,7 @@ def test_mdark_uses_only_nir_darks():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0, exptime=300.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matches.empty
@@ -323,7 +327,7 @@ def test_disp_solution_serves_only_order_centres_and_spat_solution():
     )
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["disp_solution"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["disp_solution"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"ocen.sof": ["dsol"], "ssol.sof": ["dsol"]}
@@ -337,7 +341,7 @@ def test_order_centres_serves_only_mflat():
     )
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["order_centres"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["order_centres"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"mflat.sof": ["ocen"]}
@@ -357,7 +361,7 @@ def test_mflat_keeps_the_two_nearest_rows_with_matching_slit_and_rospeed():
     downstream = pd.DataFrame([downstream_sof("stare.sof", "stare_obj", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mflat"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mflat"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"stare.sof": ["flat-near-mflat", "flat-near-order"]}
@@ -376,7 +380,7 @@ def test_mflat_for_spat_solution_waives_slit_and_rospeed_and_keeps_only_order_ta
     downstream = pd.DataFrame([downstream_sof("ssol.sof", "spat_solution", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mflat"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mflat"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT -- RANKED FIRST, THEN FILTERED, SO THE FAR ORDER TABLE NEVER RE-ENTERS
     assert matched_files(matches) == {"ssol.sof": ["flat-order"]}
@@ -400,8 +404,8 @@ def test_mflat_on_nir_lets_a_slit1p5_flat_serve_a_slit5p0_set():
     visDownstream = pd.DataFrame([downstream_sof("vis-wide.sof", "stare_obj", 105.0, slit="SLIT5.0")])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mflat"])
-    visMatches = match_calibrations(visUpstream, visDownstream, CALIBRATION_RULES["mflat"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mflat"], instrument=SOXS_INSTRUMENT)
+    visMatches = match_calibrations(visUpstream, visDownstream, CALIBRATION_RULES["mflat"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"wide.sof": ["nir-flat-1.5"]}
@@ -420,7 +424,7 @@ def test_spat_solution_keeps_the_two_nearest_rows_with_no_mode_match():
     downstream = pd.DataFrame([downstream_sof("stare.sof", "stare_obj", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["spat_solution"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["spat_solution"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"stare.sof": ["ssol-a", "ssol-b"]}
@@ -444,7 +448,7 @@ def test_std_flux_uses_the_nearest_wide_slit_response_from_any_std_recipe():
     )
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["std_flux"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["std_flux"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"stare.sof": ["resp-nod"]}
@@ -469,7 +473,7 @@ def test_std_flux_skips_a_failed_nearer_response_for_the_nearest_passing_one():
     downstream = pd.DataFrame([downstream_sof("nod.sof", "nod_obj", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["std_flux"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["std_flux"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"nod.sof": ["resp-stare-near"]}
@@ -486,7 +490,7 @@ def test_a_null_filepath_among_tied_candidates_does_not_break_the_tie_break():
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT -- A NULL PATH SORTS FIRST, AS IN SQLITE
     assert matched_files(matches) == {"dsol.sof": ["bias-no-path"]}
@@ -503,7 +507,7 @@ def test_rows_with_no_mjd_obs_are_never_matched():
     )
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matched_files(matches) == {"dsol.sof": ["bias"]}
@@ -531,7 +535,11 @@ def test_an_interrupted_upstream_product_is_matched_as_a_failed_row_so_its_depen
 
     # ACT
     matches = match_calibrations(
-        upstream, downstream, CALIBRATION_RULES["mbias"], interruptedSofs=frozenset({"bias-near.sof"})
+        upstream,
+        downstream,
+        CALIBRATION_RULES["mbias"],
+        interruptedSofs=frozenset({"bias-near.sof"}),
+        instrument=SOXS_INSTRUMENT,
     )
 
     # ASSERT
@@ -544,7 +552,7 @@ def test_an_upstream_product_that_failed_its_qc_is_still_passed_over_for_the_nex
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0)])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"])
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mbias"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert _statuses(matches) == [["bias-far", "pass"]]
@@ -557,7 +565,11 @@ def test_an_interrupted_sof_whose_status_is_not_fail_does_not_block_the_match():
 
     # ACT
     matches = match_calibrations(
-        upstream, downstream, CALIBRATION_RULES["mbias"], interruptedSofs=frozenset({"bias-near.sof"})
+        upstream,
+        downstream,
+        CALIBRATION_RULES["mbias"],
+        interruptedSofs=frozenset({"bias-near.sof"}),
+        instrument=SOXS_INSTRUMENT,
     )
 
     # ASSERT
@@ -571,7 +583,11 @@ def test_an_interrupted_product_beyond_the_nearest_matches_does_not_block_the_ma
 
     # ACT
     matches = match_calibrations(
-        upstream, downstream, CALIBRATION_RULES["mbias"], interruptedSofs=frozenset({"bias-far.sof"})
+        upstream,
+        downstream,
+        CALIBRATION_RULES["mbias"],
+        interruptedSofs=frozenset({"bias-far.sof"}),
+        instrument=SOXS_INSTRUMENT,
     )
 
     # ASSERT
@@ -591,7 +607,11 @@ def test_an_interrupted_product_among_the_nearest_two_is_matched_beside_the_pass
 
     # ACT
     matches = match_calibrations(
-        upstream, downstream, CALIBRATION_RULES["spat_solution"], interruptedSofs=frozenset({"ssol-1.sof"})
+        upstream,
+        downstream,
+        CALIBRATION_RULES["spat_solution"],
+        interruptedSofs=frozenset({"ssol-1.sof"}),
+        instrument=SOXS_INSTRUMENT,
     )
 
     # ASSERT
@@ -644,22 +664,28 @@ def test_xshooter_vis_still_requires_a_matching_read_speed():
     assert matched_files(matches) == {"dsol.sof": ["bias-fast"]}
 
 
-@pytest.mark.parametrize("instrument", [{}, {"instrument": SOXS_INSTRUMENT}], ids=["default", "soxs"])
-def test_soxs_nir_mdark_without_a_read_speed_matches_nothing(instrument):
+def test_soxs_nir_mdark_without_a_read_speed_matches_nothing():
     # ARRANGE
     upstream = pd.DataFrame([product("dark", "mdark", 104.0, **nir(exptime=300.0, rospeed=None))])
     downstream = pd.DataFrame([downstream_sof("dsol.sof", "disp_solution", 105.0, **nir(exptime=300.0, rospeed=None))])
 
     # ACT
-    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"], **instrument)
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mdark"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert matches.empty
 
 
 def test_an_instrument_other_than_soxs_and_xsh_has_no_matching_facts():
-    with pytest.raises(ValueError, match="no calibration matching facts for instrument: 'xshooter'"):
-        instrument_matching("xshooter")
+    # ARRANGE: THE RAW `INSTRUME` VALUE, NOT THE IDENTIFIER
+    rawInstrument = "xshooter"
+
+    # ACT
+    with pytest.raises(ValueError, match="no calibration matching facts for instrument: 'xshooter'") as raised:
+        instrument_matching(rawInstrument)
+
+    # ASSERT
+    assert isinstance(raised.value, ValueError)
 
 
 def test_xshooter_std_flux_uses_the_nearest_response_taken_through_the_x_shooter_wide_slit():

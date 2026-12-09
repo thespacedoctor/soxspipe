@@ -8,7 +8,7 @@ import pytest
 
 from soxspipe.commonutils import calibration_matching
 from soxspipe.commonutils.calibration_matching import PRODUCT_COLUMNS, find_fallback_dependents
-from soxspipe.commonutils.instrument_identifier import XSH_INSTRUMENT
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, XSH_INSTRUMENT
 
 pytestmark = pytest.mark.unit
 
@@ -62,7 +62,7 @@ def test_a_recovered_product_that_a_complete_sof_does_not_list_is_reported_as_un
     connection.execute(f"INSERT INTO {SOF_MAP} VALUES (?, './product/spat-b')", ("OTHER.sof",))  # noqa: S608
 
     # ACT
-    uses = find_fallback_dependents(connection, SOF_MAP, ["./product/spat-a"])
+    uses = find_fallback_dependents(connection, SOF_MAP, ["./product/spat-a"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert [(use.sof, use.calType, use.recovered, sorted(use.nowUses)) for use in uses] == [
@@ -75,14 +75,14 @@ def test_a_sof_that_already_lists_the_recovered_product_is_not_reported(connecti
     connection.execute(f"INSERT INTO {SOF_MAP} VALUES (?, './product/spat-a')", (STANDARD_SOF,))  # noqa: S608
 
     # ACT
-    uses = find_fallback_dependents(connection, SOF_MAP, ["./product/spat-a"])
+    uses = find_fallback_dependents(connection, SOF_MAP, ["./product/spat-a"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert uses == []
 
 
 def test_no_recovered_product_reports_nothing(connection) -> None:
-    assert find_fallback_dependents(connection, SOF_MAP, []) == []
+    assert find_fallback_dependents(connection, SOF_MAP, [], instrument=SOXS_INSTRUMENT) == []
 
 
 def test_a_recovered_product_that_is_not_among_the_nearest_matches_is_not_reported(connection) -> None:
@@ -90,7 +90,7 @@ def test_a_recovered_product_that_is_not_among_the_nearest_matches_is_not_report
     _product(connection, "spat-far", "spat_solution", 5, 500.0)
 
     # ACT
-    uses = find_fallback_dependents(connection, SOF_MAP, ["./product/spat-far"])
+    uses = find_fallback_dependents(connection, SOF_MAP, ["./product/spat-far"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert uses == []
@@ -101,7 +101,7 @@ def test_a_sof_that_is_not_complete_is_not_reported(connection) -> None:
     connection.execute("UPDATE product_frames SET complete = 0 WHERE sof = ?", (STANDARD_SOF,))
 
     # ACT
-    uses = find_fallback_dependents(connection, SOF_MAP, ["./product/spat-a"])
+    uses = find_fallback_dependents(connection, SOF_MAP, ["./product/spat-a"], instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert uses == []
@@ -113,7 +113,7 @@ def test_more_recovered_products_than_one_query_can_bind_are_all_read(connection
     recovered = ["./product/none-1", "./product/none-2", "./product/spat-a"]
 
     # ACT
-    uses = find_fallback_dependents(connection, SOF_MAP, recovered)
+    uses = find_fallback_dependents(connection, SOF_MAP, recovered, instrument=SOXS_INSTRUMENT)
 
     # ASSERT
     assert [use.sof for use in uses] == [STANDARD_SOF]
@@ -127,7 +127,7 @@ def test_the_instrument_decides_whether_a_nir_dark_without_a_read_speed_matches(
     connection.execute(f"INSERT INTO {SOF_MAP} VALUES (?, './product/other')", ("DSOL.sof",))  # noqa: S608
 
     # ACT
-    soxsUses = find_fallback_dependents(connection, SOF_MAP, ["./product/dark"])
+    soxsUses = find_fallback_dependents(connection, SOF_MAP, ["./product/dark"], instrument=SOXS_INSTRUMENT)
     xshUses = find_fallback_dependents(connection, SOF_MAP, ["./product/dark"], instrument=XSH_INSTRUMENT)
 
     # ASSERT

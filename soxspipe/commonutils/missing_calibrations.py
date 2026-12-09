@@ -9,7 +9,7 @@ Date Created
 : September 28, 2026
 """
 
-from soxspipe.commonutils.calibration_matching import CALIBRATION_RULES
+from soxspipe.commonutils.calibration_matching import CALIBRATION_RULES, instrument_matching
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
 
 CALIBRATION_DESCRIPTIONS = {
@@ -39,9 +39,10 @@ INTERRUPTED = "interrupted, waiting for"
 # THE RAISED EXCEPTION'S OWN TEXT INSTEAD, SO THIS PREFIX IS HOW classify_missing_reason TELLS THE TWO APART
 QC_FAILURE_MESSAGE_PREFIX = "QC values outside of acceptable limits:"
 
-# CALIBRATION TYPES WHOSE `cal_<type>` MATCH HARD-GATES A CANDIDATE UPSTREAM PRODUCT ON READOUT SPEED (BOTH ARMS)
-# AND, ON VIS ONLY, ON BINNING AND GAIN TOO. TAKEN FROM CALIBRATION_RULES SO THE REPORT NEVER DRIFTS FROM THE
-# MATCHER. EVERY OTHER TYPE IS LEFT ARM-ONLY, SINCE ITS MATCH DOES NOT REQUIRE THESE TO BE EQUAL
+# CALIBRATION TYPES WHOSE `cal_<type>` MATCH HARD-GATES A CANDIDATE UPSTREAM PRODUCT ON READOUT SPEED (EXCEPT ON THE
+# ARMS THE INSTRUMENT GIVES NO READ SPEED, SEE `InstrumentMatching`) AND, ON VIS ONLY, ON BINNING AND GAIN TOO. TAKEN
+# FROM CALIBRATION_RULES SO THE REPORT NEVER DRIFTS FROM THE MATCHER. EVERY OTHER TYPE IS LEFT ARM-ONLY, SINCE ITS
+# MATCH DOES NOT REQUIRE THESE TO BE EQUAL
 ROSPEED_GATED_TYPES = frozenset(calType for calType, rule in CALIBRATION_RULES.items() if rule.matchRospeed)
 VIS_BINNING_GATED_TYPES = frozenset(
     calType for calType, rule in CALIBRATION_RULES.items() if rule.matchBinningGainUnlessNir
@@ -241,12 +242,13 @@ def describe_missing(positionsByType, reasonsByType=None):
     return ", ".join(labels)
 
 
-def calibration_match_clause(calibrationType, arm, binning, rospeed, gain):
+def calibration_match_clause(calibrationType, arm, binning, rospeed, gain, *, instrument: str):
     """*build the extra `WHERE` clause and params that mirror one `cal_<type>` view's hard-match rules*
 
-    `mbias`, `mdark` and `mflat` gate on readout speed (both arms), and `mbias` and `mflat` on VIS binning and
-    gain too; see `ROSPEED_GATED_TYPES`/`VIS_BINNING_GATED_TYPES`. A `None` context value (not known for this group)
-    is never gated on, since a false exclusion is worse than the coarser arm-only match it replaces.
+    `mbias`, `mdark` and `mflat` gate on readout speed, except on the arms the instrument gives no read speed
+    (``instrument`` says which), and `mbias` and `mflat` on VIS binning and gain too; see
+    `ROSPEED_GATED_TYPES`/`VIS_BINNING_GATED_TYPES`. A `None` context value (not known for this group) is never
+    gated on, since a false exclusion is worse than the coarser arm-only match it replaces.
 
     **Return:**
 
@@ -255,7 +257,8 @@ def calibration_match_clause(calibrationType, arm, binning, rospeed, gain):
     """
     clause = ""
     params = []
-    if calibrationType in ROSPEED_GATED_TYPES and rospeed is not None:
+    hasReadSpeed = arm not in instrument_matching(instrument).armsWithoutReadSpeed
+    if calibrationType in ROSPEED_GATED_TYPES and rospeed is not None and hasReadSpeed:
         clause += " AND rospeed = ?"
         params.append(rospeed)
     if calibrationType in VIS_BINNING_GATED_TYPES and arm == "VIS":
@@ -268,7 +271,7 @@ def calibration_match_clause(calibrationType, arm, binning, rospeed, gain):
     return clause, params
 
 
-def classify_missing_reason(conn, calibrationType, arm, binning=None, rospeed=None, gain=None):
+def classify_missing_reason(conn, calibrationType, arm, binning=None, rospeed=None, gain=None, *, instrument: str):
     """*work out why one calibration type is missing for one arm*
 
     Checked in order: a producing recipe's product failed QC; a producing recipe's product failed for
@@ -289,6 +292,7 @@ def classify_missing_reason(conn, calibrationType, arm, binning=None, rospeed=No
     - ``binning`` -- the science set's binning, or `None` if not known
     - ``rospeed`` -- the science set's readout speed, or `None` if not known
     - ``gain`` -- the science set's gain, or `None` if not known
+    - ``instrument`` -- the instrument identifier (`soxs` or `xsh`)
 
     **Return:**
 
@@ -296,7 +300,9 @@ def classify_missing_reason(conn, calibrationType, arm, binning=None, rospeed=No
     """
     recipes = CALIBRATION_RECIPES.get(calibrationType, (calibrationType,))
     placeholders = ", ".join("?" for _ in recipes)
-    matchClause, matchParams = calibration_match_clause(calibrationType, arm, binning, rospeed, gain)
+    matchClause, matchParams = calibration_match_clause(
+        calibrationType, arm, binning, rospeed, gain, instrument=instrument
+    )
 
     sqlQuery = (
         f"SELECT error_message FROM failed_products WHERE recipe IN ({placeholders}) "  # noqa: S608
@@ -325,7 +331,7 @@ def classify_missing_reason(conn, calibrationType, arm, binning=None, rospeed=No
     return NOT_OBSERVED
 
 
-def missing_reasons(conn, calibrationTypes, arm, binning=None, rospeed=None, gain=None):
+def missing_reasons(conn, calibrationTypes, arm, binning=None, rospeed=None, gain=None, *, instrument: str):
     """*classify why each of several calibration types is missing, for one arm*
 
     **Key Arguments:**
@@ -336,12 +342,15 @@ def missing_reasons(conn, calibrationTypes, arm, binning=None, rospeed=None, gai
     - ``binning`` -- the science set's binning, or `None` if not known
     - ``rospeed`` -- the science set's readout speed, or `None` if not known
     - ``gain`` -- the science set's gain, or `None` if not known
+    - ``instrument`` -- the instrument identifier (`soxs` or `xsh`)
 
     **Return:**
 
     - ``reasonsByType`` -- dict of `{calibration type: reason string}`
     """
     return {
-        calibrationType: classify_missing_reason(conn, calibrationType, arm, binning, rospeed, gain)
+        calibrationType: classify_missing_reason(
+            conn, calibrationType, arm, binning, rospeed, gain, instrument=instrument
+        )
         for calibrationType in calibrationTypes
     }

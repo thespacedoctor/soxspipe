@@ -133,7 +133,7 @@ INSTRUMENT_MATCHING = {
 }
 
 
-def instrument_matching(instrument):
+def instrument_matching(instrument: str) -> InstrumentMatching:
     """*return the `InstrumentMatching` of an instrument identifier*
 
     **Raises:**
@@ -234,7 +234,7 @@ MATCH_COLUMNS = [
 ]
 
 
-def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset(), instrument=SOXS_INSTRUMENT):
+def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset(), *, instrument: str):
     """*pair each incomplete downstream SOF with its nearest upstream products under one rule*
 
     **Key Arguments:**
@@ -418,7 +418,7 @@ def sql_like(series, pattern):
 
 
 def refresh_calibration_matches(
-    conn, calTypes=None, *, recipe=None, arm=None, interruptedSofs=frozenset(), instrument=SOXS_INSTRUMENT
+    conn, calTypes=None, *, recipe=None, arm=None, interruptedSofs=frozenset(), instrument: str
 ):
     """*recompute the `calibration_matches` rows that the `cal_<type>` views read*
 
@@ -453,7 +453,9 @@ def refresh_calibration_matches(
 
     downstream = _read_downstream(conn, recipe, arm)
     matchesByType = {
-        calType: match_calibrations(_read_upstream(conn, rule), downstream, rule, interruptedSofs, instrument)
+        calType: match_calibrations(
+            _read_upstream(conn, rule), downstream, rule, interruptedSofs, instrument=instrument
+        )
         for calType, rule in ((calType, CALIBRATION_RULES[calType]) for calType in calTypes)
     }
     _replace_matches(conn, matchesByType, recipe, arm)
@@ -535,9 +537,7 @@ def _read_listed_filepaths(conn, sofMapTable, sofs):
     return listed
 
 
-def find_fallback_dependents(
-    conn, sofMapTable, recoveredFilepaths, interruptedSofs=frozenset(), instrument=SOXS_INSTRUMENT
-):
+def find_fallback_dependents(conn, sofMapTable, recoveredFilepaths, interruptedSofs=frozenset(), *, instrument: str):
     """*find the complete SOFs that were built without a calibration that has now recovered*
 
     A SOF is built without a calibration when that calibration did not pass at the time (it failed its QC, and the
@@ -572,7 +572,9 @@ def find_fallback_dependents(
     for calType, rule in CALIBRATION_RULES.items():
         if not set(rule.upstreamRecipes) & recoveredRecipes:
             continue
-        matches = match_calibrations(_read_upstream(conn, rule), downstream, rule, interruptedSofs, instrument)
+        matches = match_calibrations(
+            _read_upstream(conn, rule), downstream, rule, interruptedSofs, instrument=instrument
+        )
         listed = _read_listed_filepaths(conn, sofMapTable, sorted(matches["sof"].unique()))
         for sof, group in matches.groupby("sof"):
             unused = group["filepath"].isin(recoveredFilepaths) & ~group["filepath"].isin(listed.get(sof, set()))

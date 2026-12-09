@@ -20,6 +20,7 @@ import yaml
 import soxspipe
 from soxspipe.commonutils import data_organiser as data_organiser_module
 from soxspipe.commonutils.data_organiser import print_incomplete_sets_report
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.interrupted_run import INTERRUPTED_MESSAGE, write_interrupted_marker
 from soxspipe.commonutils.missing_calibrations import CALIBRATION_DESCRIPTIONS
 
@@ -115,6 +116,7 @@ def _organiser(connection: sqlite3.Connection, sofMapLookup: dict[str, Any] | No
     organiser = data_organiser_module.__new__(data_organiser_module)
     organiser.conn = connection
     organiser.sessionId = "night1"
+    organiser.instrument = SOXS_INSTRUMENT
     # NO `raw_frames` TABLE EXISTS IN THIS FIXTURE, SO A LAZY _select_instrument() CALL ALWAYS HITS ITS
     # OperationalError EXCEPT-PATH, WHICH LOGS VIA self.log -- GIVE IT A DOUBLE SO THAT DOESN'T RAISE
     # ITS OWN AttributeError

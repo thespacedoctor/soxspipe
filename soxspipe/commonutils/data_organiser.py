@@ -3404,7 +3404,9 @@ class data_organiser:
                 None if pd.isna(value) else value for value in group[["binning", "rospeed", "gain"]].iloc[0]
             )
             reasons = (
-                missing_reasons(self.conn, mergedPositions, displayValues[armIndex], *matchContext)
+                missing_reasons(
+                    self.conn, mergedPositions, displayValues[armIndex], *matchContext, instrument=self.instrument
+                )
                 if mergedPositions
                 else {}
             )
@@ -3500,7 +3502,9 @@ class data_organiser:
         for arm, calibrationType, reason, matchContext in sorted(pairs, key=lambda pair: pair[:3]):
             recipes = CALIBRATION_RECIPES.get(calibrationType, (calibrationType,))
             placeholders = ", ".join("?" for _ in recipes)
-            matchClause, matchParams = calibration_match_clause(calibrationType, arm, *matchContext)
+            matchClause, matchParams = calibration_match_clause(
+                calibrationType, arm, *matchContext, instrument=self.instrument
+            )
             if reason in (FAILED_QC, FAILED_RUN):
                 # GROUPED: A FAILED RECIPE RUN CAN LEAVE SEVERAL PRODUCT FILES (E.G. A TABLE AND A RESPONSE
                 # CURVE) UNDER ONE sof, EACH CARRYING THE SAME error_message -- ONE ROW PER sof, NOT PER FILE
@@ -3889,7 +3893,7 @@ class data_organiser:
             self.rootDir,
             _validate_owned_path,
             self.log,
-            self.instrument,
+            instrument=self.instrument,
         )
         self.pinnedSofNames = {**self.pinnedSofNames, **fallbackSofs}
         self.pinnedConsumerNames = {**self.pinnedConsumerNames, **fallbackConsumers}

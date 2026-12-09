@@ -185,14 +185,16 @@ def xshooter_wide_slit_standard_frames(rawInstrument: str = "XSHOOTER") -> pd.Da
     standard through the wide slit (the flats the standard needs), and a stare object through the narrow slit. The
     object needs the response curve of the standard. ``rawInstrument`` is the `INSTRUME` card.
     """
-    templates = []
-    for arm in ("UVB", "VIS", "NIR"):
-        templates += _arm_templates(arm)
-        templates += _flat_templates(arm, WIDE_SLIT)
-        templates += [
+    templates = [
+        template
+        for arm in ("UVB", "VIS", "NIR")
+        for template in (
+            *_arm_templates(arm),
+            *_flat_templates(arm, WIDE_SLIT),
             _Template(arm, "STD,FLUX", STARE_TECH, 2, slit=WIDE_SLIT, objectName=FLUX_STANDARD_NAME),
             _Template(arm, "OBJECT", STARE_TECH, 2, slit=_SLIT_ARMS[arm], objectName="AT2020xnd"),
-        ]
+        )
+    ]
     return _night_frames(templates, rawInstrument)
 
 

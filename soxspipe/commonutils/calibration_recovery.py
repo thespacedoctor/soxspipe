@@ -32,7 +32,6 @@ from pathlib import Path
 from typing import Protocol
 
 from soxspipe.commonutils.calibration_matching import FallbackUse, find_fallback_dependents
-from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.interrupted_run import interrupted_sofs
 from soxspipe.commonutils.late_frame_rejoin import (
     MAX_BOUND_VALUES,
@@ -146,7 +145,8 @@ def requeue_fallback_dependents(
     workspaceRoot: str | os.PathLike,
     validateOwnedPath: Callable[[Path, Path, str], Path],
     log: PrintingLogger,
-    instrument: str = SOXS_INSTRUMENT,
+    *,
+    instrument: str,
 ) -> tuple[dict[str, SetClaim], dict[str, SetClaim]]:
     """*queue the SOFs built on a fallback for a recovered calibration, and the SOFs built from them, to be built again*
 
@@ -198,7 +198,7 @@ def requeue_fallback_dependents(
         sofMapTable,
         [filepath for filepaths in products.values() for filepath in filepaths],
         interruptedSofs,
-        instrument,
+        instrument=instrument,
     )
     members = read_set_members(connection, sofMapTable) if uses else {}
     queued, blocked, memberless = _partition_uses(uses, members, interruptedSofs)
