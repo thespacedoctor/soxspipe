@@ -40,6 +40,19 @@ A stare SOF holds all the frames of one observation block (OB) and arm that shar
 - When `stack_before_extraction` is `False`, the recipe runs the steps above on each object frame on its own. The products and QC rows of frame N are named `<sof name>_F<N>` (for example `..._F1` and `..._F2`), and the header of each product lists only its own raw frame. If any frame fails a QC, the recipe marks the whole SOF as failed. Only stare frames are extracted one by one: the PAE flat-lamp and nodding-standard fallbacks are always stacked.
 - Flux-standard frames (`STD,FLUX`) are always stacked first, even when the setting is `False`. The stacked pass writes the SOF-level response curve (`<sof name>_RESP.fits`) that later science SOFs read. If the setting is `False` and you did not give `--no-stack`, the recipe logs a warning and stops there.
 
+### Frames with no object
+
+A frame taken with no target on the slit holds only sky. In a stack it lowers the S/N, and on its own it gives a spectrum of noise that passes every QC. Before the stack, the recipe tests each stare object or standard frame for an object:
+
+1. The recipe detrends the frame (bias or dark, and the master flat), with no background subtraction.
+2. For each order, it takes the median flux in each 0.25 arcsec bin along the slit. The 2.0 arcsec at each slit end are left out, because the slit illumination falls off there. The sky fills the slit evenly and gives a flat profile. An object adds a peak.
+3. It subtracts the median of each order's profile and divides the profile by its robust scatter. It adds the profiles of all orders and divides the sum by the square root of the number of orders.
+4. The object contrast is the peak of the summed profile.
+
+On the frames of 4FGL J0427.8-6704 (DY-2446), frames with no object have a contrast of 2.5 to 4.3, and frames with the object have 12.6 to 51. The default threshold of 8.0 sits between them. An object within 2.0 arcsec of a slit end is not seen by the test.
+
+A frame whose contrast is below `object-min-contrast` is left out of the stack. The log has a warning that names the frame and gives its contrast, and the product header lists only the frames in the stack. If no frame reaches the threshold, the recipe stacks every frame, writes the product and warns that no object was detected. A frame whose contrast cannot be measured is stacked. The `N FRAMES NO OBJECT` and `OBJECT DETECTED` QCs record the result. The test never fails the recipe. With `--no-stack`, each frame is tested on its own and is never left out. Nodding frames reduced in stare mode are not tested.
+
 ### Nodding frames reduced in stare mode
 
 The recipe also reduces the frames of a nodding SOF, when you use the `--stare` option of `soxspipe nod` and `nod_std` or the `reduce-as-stare` setting. The recipe then reads the frames with the technique `ECHELLE,SLIT,NODDING`, aligns the A frames to each other and the B frames to each other along the slit, stacks the A frames and the B frames apart, extracts each stack, combines the two extractions, needs a master dark on the NIR arm, and marks its products with `_STAREMODE`. See [Reduce the frames in stare mode](soxs_nod.md#reduce-the-frames-in-stare-mode---stare) in the `soxs_nod` page.

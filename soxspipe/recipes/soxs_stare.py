@@ -42,6 +42,7 @@ from soxspipe.commonutils.unusable_flat_pixels import (
 from .base_recipe import base_recipe
 from .extraction_stacking import combine_failures, extraction_stacking, slit_edge_failure
 from .nod_stare_stacking import nod_stare_stacking, reduction_inputs, response_inputs, stack_extraction
+from .stare_object_check import stare_object_check
 
 if TYPE_CHECKING:
     import numpy as np
@@ -72,7 +73,7 @@ NIR_NOD_STARE_DARK_MESSAGE = (
 )
 
 
-class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
+class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, base_recipe):
     """
     *Reduce SOXS/Xshooter data taken in stare mode*
 
@@ -682,6 +683,8 @@ class soxs_stare(nod_stare_stacking, extraction_stacking, base_recipe):
         if self.reduceNodAsStare and len(allObjectFrames) > 1:
             return self._reduce_nod_frames_as_stare(allObjectFrames, rawFrames, isFinal=isFinal)
 
+        # A FRAME WITH NO OBJECT ON THE SLIT ONLY ADDS NOISE TO THE STACK (DY-2446)
+        allObjectFrames, rawFrames = self._leave_out_frames_with_no_object(allObjectFrames, rawFrames)
         combined_object_notflattened, stackCounts = self.clip_and_stack_with_counts(
             frames=allObjectFrames,
             recipe="soxs_stare",

@@ -43,6 +43,14 @@ def stubbed_ascii_spectrum(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def stacked_frames_untested(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stack every frame without the object test, which these harnesses do not stub (see test_stare_empty_frames)."""
+    monkeypatch.setattr(
+        soxs_stare, "_leave_out_frames_with_no_object", lambda self, frames, rawFrames: (list(frames), rawFrames)
+    )
+
+
 def _spectrum_product(products: pd.DataFrame, path: Path) -> pd.DataFrame:
     row = {
         "soxspipe_recipe": "observing-recipe",
