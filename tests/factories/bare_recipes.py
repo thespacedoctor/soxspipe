@@ -15,7 +15,8 @@ import pandas as pd
 
 from soxspipe.recipes import soxs_nod, soxs_offset, soxs_stare
 
-# THE SCIENCE RECIPES WHOSE OBJECT-FRAME READERS SET `scienceHeaders` AND `masterHeaderFrame`
+# THE SCIENCE RECIPES: THEIR OBJECT-FRAME READERS SET `scienceHeaders`, AND THEIR READERS OR STACKING SET
+# `masterHeaderFrame`
 SCIENCE_RECIPES = (soxs_nod, soxs_offset, soxs_stare)
 
 

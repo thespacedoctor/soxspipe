@@ -85,6 +85,7 @@ def _start_run(
         settings=_settings(workspace),
         recipeName="soxs-mflat",
         workspaceRootPath=str(workspace),
+        turnOffMP=turnOffMP,
     )
     recipe._resolve_product_path(log, f"{workspace}/sessions/{SESSION_ID}/sof/{sofName}", False, overwrite)
     recipe.currentSession = SESSION_ID
