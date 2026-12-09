@@ -570,10 +570,11 @@ def test_every_frame_the_package_reads_goes_through_read_ccd() -> None:
     # ACT
     for sourcePath in sorted(PACKAGE_PATH.rglob("*.py")):
         tree = ast.parse(sourcePath.read_text())
+        isQuietReaderModule = sourcePath == PACKAGE_PATH / "commonutils" / "fits_headers.py"
         quietReaderLines = {
             line
             for function in ast.walk(tree)
-            if isinstance(function, ast.FunctionDef) and function.name == "_read_ccd_quietly"
+            if isQuietReaderModule and isinstance(function, ast.FunctionDef) and function.name == "_read_ccd_quietly"
             for line in range(function.lineno, function.end_lineno + 1)
         }
         directReads.extend(
