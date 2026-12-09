@@ -8,37 +8,37 @@
    soxspipe --version
    soxspipe prep [<workspaceDirectory>] [-r] [--vlt]
    soxspipe reduce all [<workspaceDirectory>] [<batchSize>] [-qwpVmb] [-c <cores>] [-s
- <pathToSettingsFile>] [--no-stack] [--showplots]
+ <pathToSettingsFile>] [--no-stack] [--showplots] [--noplots]
    soxspipe reduce sof <sofFile> [<workspaceDirectory>] [-qxV] [-s <pathToSettingsFile>]
- [--no-stack] [--showplots]
+ [--no-stack] [--showplots] [--noplots]
    soxspipe session (ls|new [<sessionId>]|<sessionId>)
    soxspipe list (ob|sof) [<workspaceDirectory>] [-s <pathToSettingsFile>]
    soxspipe raw sof <sofFile> [<workspaceDirectory>] [-s <pathToSettingsFile>]
    soxspipe check-phase3 <file>...
    soxspipe mdark <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--showplots]
+ [--showplots] [--noplots]
    soxspipe mbias <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--showplots]
+ [--showplots] [--noplots]
    soxspipe disp_solution <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--poly=<ooww>] [--showplots]
+ [--poly=<ooww>] [--showplots] [--noplots]
    soxspipe order_centres <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--poly=<ooww>] [--showplots]
+ [--poly=<ooww>] [--showplots] [--noplots]
    soxspipe mflat <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--showplots]
+ [--showplots] [--noplots]
    soxspipe spat_solution <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--poly=<oowwss>] [--showplots]
+ [--poly=<oowwss>] [--showplots] [--noplots]
    soxspipe stare <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--no-stack] [--showplots]
+ [--no-stack] [--showplots] [--noplots]
    soxspipe stare_std <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--no-stack] [--showplots]
+ [--no-stack] [--showplots] [--noplots]
    soxspipe nod <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>] [--no-stack]
- [--stare] [--showplots]
+ [--stare] [--showplots] [--noplots]
    soxspipe nod_std <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--no-stack] [--stare] [--showplots]
+ [--no-stack] [--stare] [--showplots] [--noplots]
    soxspipe offset <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--no-stack] [--showplots]
+ [--no-stack] [--showplots] [--noplots]
    soxspipe join <inputFrames> [-Vxd] [-o <outputDirectory>] [-s <pathToSettingsFile>]
- [--showplots]
+ [--showplots] [--noplots]
    soxspipe watch (start|stop|status) [-s <pathToSettingsFile>]
    soxspipe docs [<command>...]
    soxspipe completion <shell>
@@ -146,6 +146,8 @@
 │ --settings    -s  <pathToSettingsFile>  the settings file                                        │
 │ --showplots                             show each QC plot in a window as it is saved; the run    │
 │                                         waits until you close it (serial runs only)              │
+│ --noplots                               write no QC plots and list none as products, for a       │
+│                                         faster run (overrides the `qc-plots` setting)            │
 │ --help        -h                        Show this message and exit.                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -177,6 +179,8 @@
 │ --settings    -s  <pathToSettingsFile>  the settings file                                        │
 │ --showplots                             show each QC plot in a window as it is saved; the run    │
 │                                         waits until you close it (serial runs only)              │
+│ --noplots                               write no QC plots and list none as products, for a       │
+│                                         faster run (overrides the `qc-plots` setting)            │
 │ --help        -h                        Show this message and exit.                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -319,6 +323,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -344,6 +350,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -369,6 +377,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -397,6 +407,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -425,6 +437,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -450,6 +464,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -478,6 +494,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -504,6 +522,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -530,6 +550,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -557,6 +579,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -584,6 +608,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮
@@ -610,6 +636,8 @@
 │ --settings   -s  <pathToSettingsFile>  the settings file                                         │
 │ --showplots                            show each QC plot in a window as it is saved; the run     │
 │                                        waits until you close it (serial runs only)               │
+│ --noplots                              write no QC plots and list none as products, for a faster │
+│                                        run (overrides the `qc-plots` setting)                    │
 │ --help       -h                        Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Advanced options ───────────────────────────────────────────────────────────────────────────────╮

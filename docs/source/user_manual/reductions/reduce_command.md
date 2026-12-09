@@ -59,6 +59,20 @@ Each time the pipeline saves a QC plot to the `qc` folder, it also shows the plo
 - It needs a serial run. soxspipe refuses it with `-m` (multiprocessing), with `-w` (watch) and with the `watch` daemon, before it reduces anything.
 - It needs a display. If no interactive plotting backend can run, for example on a remote machine with no display, soxspipe stops at startup with a message.
 
+## Skip the QC plots for a faster run
+
+To reduce data without writing the QC plots, add the `--noplots` option:
+
+```bash
+soxspipe reduce all . --noplots
+```
+
+The pipeline then writes no QC plot (PDF) files, and the product table of each recipe lists none. The QC values are still measured and checked.
+
+- The option works with `soxspipe reduce all`, `soxspipe reduce sof` and every recipe command.
+- To turn the QC plots off for every run of a session, set `qc-plots: False` in the settings file. The default is `True`. The `--noplots` option overrides a settings file that sets `qc-plots: True`.
+- soxspipe refuses `--noplots` together with `--showplots`, because no plot is saved to show.
+
 ## Reduce nodding frames in stare mode
 
 A nodding SOF is reduced in nod mode by default: the recipe subtracts the frame at the other nod position. This subtraction removes light from an extended object, such as a host galaxy, that is longer on the slit than the nod throw. To reduce the frames of a nodding SOF with the stare algorithm instead, set `reduce-as-stare: True` in the `soxs-nod` block (science) and the `soxs-nod-std` block (standard stars) of the settings file:

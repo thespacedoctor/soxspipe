@@ -3,6 +3,9 @@ version: 1
 # INTERMEDIATE DATA PRODUCTS CAN CONSUME A LOT OF STORAGE SPACE - BE WARNED
 save-intermediate-products: False
 
+# WRITE THE QC PLOTS (PDF) AND LIST THEM AS PRODUCTS. False SKIPS THEM FOR A FASTER RUN, AS `--noplots` DOES (DY-1327)
+qc-plots: True
+
 # instrument the data belongs to; `xsh` or `soxs`
 instrument: soxs
 data-extension: 0
