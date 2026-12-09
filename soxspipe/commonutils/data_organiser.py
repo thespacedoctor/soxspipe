@@ -4599,6 +4599,11 @@ class data_organiser:
         rawGroups["sof"] = rawGroups["sof"].str.replace("MBIAS_0_0S_", "MBIAS_")
         rawGroups["sof"] = rawGroups["sof"].str.replace("DISP_SOLUTION.*?_PINHOLE", "DSOL_PINHOLE", regex=True)
         rawGroups["sof"] = rawGroups["sof"].str.replace("SPAT_SOLUTION.*?_MULTPIN", "SSOL_MULTPIN", regex=True)
+        if self.instrument != SOXS_INSTRUMENT:
+            # THE PATTERNS ABOVE NEED THE SOXS MASK NAMES, WHICH X-SHOOTER LACKS (`PIN_0_5`, `PIN_ROW`), SO ITS NAMES
+            # TAKE THE SAME SHORT FORMS THROUGH THE RECIPE NAME ALONE AND KEEP THEIR LAMP AND MASK (DY-2700)
+            rawGroups["sof"] = rawGroups["sof"].str.replace("DISP_SOLUTION", "DSOL", regex=False)
+            rawGroups["sof"] = rawGroups["sof"].str.replace("SPAT_SOLUTION", "SSOL", regex=False)
         rawGroups["sof"] = rawGroups["sof"].str.replace("ORDER_CENTRES", "OLOC", regex=True)
         if recipe in ["mbias", "mdark"]:
             rawGroups["complete"] = 1
