@@ -818,11 +818,13 @@ class subtract_sky:
         A window that leaves out every map pixel raises ``ValueError``.
         """
         import numpy as np
+        import pandas as pd
 
-        windows = self._order_wavelength_windows()
-        orders = mapDF["order"]
-        lower = orders.map({order: window[0] for order, window in windows.items()}).to_numpy(dtype=float)
-        upper = orders.map({order: window[1] for order, window in windows.items()}).to_numpy(dtype=float)
+        windows = pd.DataFrame.from_dict(
+            self._order_wavelength_windows(), orient="index", columns=["lower", "upper"], dtype=float
+        )
+        limits = windows.reindex(mapDF["order"].to_numpy(dtype=int))
+        lower, upper = limits["lower"].to_numpy(dtype=float), limits["upper"].to_numpy(dtype=float)
         wavelength = mapDF["wavelength"].to_numpy(dtype=float)
         # AN ORDER MISSING FROM THE TABLE HAS NaN LIMITS, AND A COMPARISON WITH NaN IS FALSE, SO ITS PIXELS STAY
         isOutside = (wavelength < lower) | (wavelength > upper)

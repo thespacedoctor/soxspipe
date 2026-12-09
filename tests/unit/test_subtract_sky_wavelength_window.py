@@ -38,6 +38,7 @@ MAP_TABLE = pd.DataFrame(
 )
 # THE (ORDER, WLMIN, WLMAX) ROWS OF THE STUB SPECTRAL FORMAT TABLE, AS IN THE SOXS VIS TABLE
 FORMAT_ROWS = [(1, 538.0, 675.0), (3, 431.5, 541.0)]
+FORMAT_WINDOWS = {order: (wlMin, wlMax) for order, wlMin, wlMax in FORMAT_ROWS}
 # DETECTOR (ROW, COLUMN) PIXELS OUTSIDE THEIR ORDER'S WINDOW; THE WINDOW LIMITS THEMSELVES ARE INSIDE IT
 OUTSIDE_PIXELS = {(0, 0), (0, 3), (1, 3)}
 INSIDE_PIXELS = {(0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2), (2, 3)}
@@ -45,7 +46,7 @@ SKY_MODEL = 4.0
 
 
 @pytest.fixture
-def format_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, Any]]:
+def stubbed_collaborators(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[dict[str, Any]]:
     """Replace the file-reading and plotting collaborators; record each read of the spectral format table."""
     calls = []
 
@@ -120,7 +121,7 @@ def _stub_fit_stages(subtractor: subtract_sky) -> list[pd.DataFrame]:
     return fitted
 
 
-def test_pixels_outside_their_order_window_are_dropped_from_the_map(log: Any, format_calls: list) -> None:
+def test_pixels_outside_their_order_window_are_dropped_from_the_map(log: Any, stubbed_collaborators: list) -> None:
     # ACT
     subtractor = _construct(log)
 
@@ -128,17 +129,19 @@ def test_pixels_outside_their_order_window_are_dropped_from_the_map(log: Any, fo
     assert _map_pixels(subtractor) == INSIDE_PIXELS
 
 
-def test_the_window_is_read_from_wlmin_and_wlmax_not_the_full_order_range(log: Any, format_calls: list) -> None:
+def test_the_window_is_read_from_wlmin_and_wlmax_not_the_full_order_range(
+    log: Any, stubbed_collaborators: list
+) -> None:
     # ACT
     _construct(log)
 
     # ASSERT
-    assert len(format_calls) == 1
-    assert format_calls[0]["extended"] is False
-    assert format_calls[0]["arm"] == "VIS"
+    assert len(stubbed_collaborators) == 1
+    assert stubbed_collaborators[0]["extended"] is False
+    assert stubbed_collaborators[0]["arm"] == "VIS"
 
 
-def test_an_order_missing_from_the_format_table_keeps_every_pixel(log: Any, format_calls: list) -> None:
+def test_an_order_missing_from_the_format_table_keeps_every_pixel(log: Any, stubbed_collaborators: list) -> None:
     # ACT
     subtractor = _construct(log)
 
@@ -146,7 +149,7 @@ def test_an_order_missing_from_the_format_table_keeps_every_pixel(log: Any, form
     assert len(subtractor.mapDF.loc[subtractor.mapDF["order"] == 7]) == 4
 
 
-def test_pixels_outside_their_order_window_do_not_enter_the_sky_fit(log: Any, format_calls: list) -> None:
+def test_pixels_outside_their_order_window_do_not_enter_the_sky_fit(log: Any, stubbed_collaborators: list) -> None:
     # ARRANGE
     subtractor = _construct(log)
     fitted = _stub_fit_stages(subtractor)
@@ -159,12 +162,12 @@ def test_pixels_outside_their_order_window_do_not_enter_the_sky_fit(log: Any, fo
     assert fittedPixels == INSIDE_PIXELS
     for frame in fitted:
         order = int(frame["order"].iloc[0])
-        limits = {o: (lo, hi) for o, lo, hi in FORMAT_ROWS}.get(order, (-np.inf, np.inf))
+        limits = FORMAT_WINDOWS.get(order, (-np.inf, np.inf))
         assert frame["wavelength"].between(*limits).all()
 
 
 def test_pixels_outside_their_order_window_are_zero_and_flagged_in_skymodel_and_skysub(
-    log: Any, format_calls: list
+    log: Any, stubbed_collaborators: list
 ) -> None:
     # ARRANGE
     subtractor = _construct(log)
@@ -187,7 +190,7 @@ def test_pixels_outside_their_order_window_are_zero_and_flagged_in_skymodel_and_
         assert not subtracted.mask[pixel]
 
 
-def test_the_window_is_applied_after_the_exclude_mask(log: Any, format_calls: list) -> None:
+def test_the_window_is_applied_after_the_exclude_mask(log: Any, stubbed_collaborators: list) -> None:
     # ARRANGE: ONE EXCLUDED PIXEL INSIDE THE WINDOW, ONE OUTSIDE IT
     excludeMask = np.zeros(FRAME_SHAPE, dtype=bool)
     excludeMask[0, 1] = True
@@ -200,7 +203,7 @@ def test_the_window_is_applied_after_the_exclude_mask(log: Any, format_calls: li
     assert _map_pixels(subtractor) == INSIDE_PIXELS - {(0, 1)}
 
 
-def test_the_number_of_pixels_left_out_is_logged(log: Any, format_calls: list) -> None:
+def test_the_number_of_pixels_left_out_is_logged(log: Any, stubbed_collaborators: list) -> None:
     # ACT
     _construct(log)
 
@@ -209,7 +212,7 @@ def test_the_number_of_pixels_left_out_is_logged(log: Any, format_calls: list) -
 
 
 def test_a_window_that_leaves_out_every_map_pixel_raises(
-    log: Any, format_calls: list, monkeypatch: pytest.MonkeyPatch
+    log: Any, stubbed_collaborators: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
     monkeypatch.setattr(
