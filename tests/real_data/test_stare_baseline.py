@@ -375,6 +375,7 @@ def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, base
     misaligned = [
         f"{join.label}: {join.offset:+.3f} arcsec"
         for join in joins
+        # WRITTEN AS `not <=` SO A NAN OFFSET FAILS RATHER THAN PASSES
         if join.status == CHECKED and not abs(join.offset) <= JOIN_OFFSET_ABS
     ]
     assert not misaligned, f"the object moves along the slit by more than {JOIN_OFFSET_ABS} arcsec at {misaligned}"

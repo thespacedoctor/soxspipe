@@ -23,6 +23,9 @@ SLIT_ROWS = 37
 SLIT_STEP_ARCSEC = 0.329
 SLIT_REFERENCE_PIXEL = 19.0
 WAVE_STEP_NM = 0.05
+OBJECT_SIGMA_ARCSEC = 0.6
+# TWO ORDERS THAT OVERLAP FROM 548 TO 552 NM, SO THEIR JOIN SITS AT 550 NM
+TWO_ORDERS = [(500.0, 552.0, 3), (548.0, 600.0, 2)]
 
 
 def _header(waveStart: float, columns: int, isLog: bool = False) -> fits.Header:
@@ -53,7 +56,7 @@ def _image(wave: np.ndarray, centreAt, peakFlux: float = 100.0, noise: float = 0
     """A Gaussian object along the slit whose centre (arcsec) is `centreAt(wavelength)`."""
     slit = _slit()[:, None]
     centres = np.array([centreAt(w) for w in wave])[None, :]
-    image = peakFlux * np.exp(-0.5 * ((slit - centres) / 0.6) ** 2)
+    image = peakFlux * np.exp(-0.5 * ((slit - centres) / OBJECT_SIGMA_ARCSEC) ** 2)
     if noise:
         image = image + np.random.default_rng(1).normal(0.0, noise, image.shape)
     return image
@@ -80,7 +83,7 @@ def test_measures_the_slit_offset_of_the_object_across_a_join() -> None:
     header = _header(500.0, 2000)
     wave = _wave(header)
     image = _image(wave, lambda w: 0.4 if w < 550.0 else -0.3)
-    ranges = [(500.0, 552.0, 3), (548.0, 600.0, 2)]
+    ranges = TWO_ORDERS
 
     # ACT
     joins = measure_join_traces(image, _flat_quality(image), header, ranges)
@@ -104,7 +107,7 @@ def test_the_parabola_refines_the_peak_between_slit_rows() -> None:
     image = _image(wave, lambda w: halfway)
 
     # ACT
-    join = measure_join_traces(image, _flat_quality(image), header, [(500.0, 552.0, 3), (548.0, 600.0, 2)])[0]
+    join = measure_join_traces(image, _flat_quality(image), header, TWO_ORDERS)[0]
 
     # ASSERT
     assert join.bluePeak == pytest.approx(halfway, abs=0.03)
@@ -136,7 +139,7 @@ def test_bad_quality_cells_are_left_out_of_the_profile() -> None:
     quality[0, :] = 1
 
     # ACT
-    join = measure_join_traces(image, quality, header, [(500.0, 552.0, 3), (548.0, 600.0, 2)])[0]
+    join = measure_join_traces(image, quality, header, TWO_ORDERS)[0]
 
     # ASSERT
     assert join.bluePeak == pytest.approx(0.0, abs=0.05)
@@ -165,7 +168,7 @@ def test_a_join_whose_profile_is_noise_is_low_contrast() -> None:
     image = _image(wave, lambda w: 0.0, peakFlux=0.0, noise=1.0)
 
     # ACT
-    join = measure_join_traces(image, _flat_quality(image), header, [(500.0, 552.0, 3), (548.0, 600.0, 2)])[0]
+    join = measure_join_traces(image, _flat_quality(image), header, TWO_ORDERS)[0]
 
     # ASSERT
     assert join.contrast < CONTRAST_FLOOR
@@ -181,7 +184,7 @@ def test_a_window_with_no_good_cells_gives_no_peak_and_is_low_contrast() -> None
     quality[:, wave > 550.0] = 1
 
     # ACT
-    join = measure_join_traces(image, quality, header, [(500.0, 552.0, 3), (548.0, 600.0, 2)])[0]
+    join = measure_join_traces(image, quality, header, TWO_ORDERS)[0]
 
     # ASSERT
     assert math.isnan(join.redPeak)

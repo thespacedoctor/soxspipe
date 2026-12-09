@@ -56,6 +56,7 @@ class JoinTrace:
 
     @property
     def label(self) -> str:
+        """`<blue order>-<red order>@<overlap middle in nm>`, as the gate reports it."""
         return f"{self.blueOrder}-{self.redOrder}@{self.middle:.1f}"
 
     @property
@@ -65,8 +66,10 @@ class JoinTrace:
 
     @property
     def status(self) -> str:
+        """`CHECKED`, `TELLURIC` or `LOW_CONTRAST`: only a `CHECKED` join is held to the gate's limit."""
         if self.isTelluric:
             return TELLURIC
+        # WRITTEN AS `not >=` SO A NAN CONTRAST (A WINDOW WITH NO PEAK) IS LOW CONTRAST
         if not self.contrast >= CONTRAST_FLOOR:
             return LOW_CONTRAST
         return CHECKED

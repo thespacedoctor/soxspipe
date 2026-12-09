@@ -17,11 +17,14 @@ SLIT_STEP_ARCSEC = 0.329
 COLUMNS = 2000
 WAVE_START_NM = 500.0
 WAVE_STEP_NM = 0.05
+OBJECT_SIGMA_ARCSEC = 0.6
 
 
 def _write_2d(path: Path, objectCentre: float) -> None:
     slit = (np.arange(SLIT_ROWS) - SLIT_ROWS // 2) * SLIT_STEP_ARCSEC
-    flux = np.repeat((100.0 * np.exp(-0.5 * ((slit - objectCentre) / 0.6) ** 2))[:, None], COLUMNS, axis=1)
+    flux = np.repeat(
+        (100.0 * np.exp(-0.5 * ((slit - objectCentre) / OBJECT_SIGMA_ARCSEC) ** 2))[:, None], COLUMNS, axis=1
+    )
     fluxHdu = fits.ImageHDU(flux, name="FLUX")
     for key, value in {
         "CTYPE1": "AWAV",
