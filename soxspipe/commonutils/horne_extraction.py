@@ -12,7 +12,7 @@ Date Created
 import math
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -62,6 +62,8 @@ if TYPE_CHECKING:
     from .log_grid_merge import OrderPixels
     from .nir_sky_refit import order_sky_correction, sky_refit_result
     from .rotator_flexure import sky_measurement
+    from .telluric_correction import telluric_correction
+    from .telluric_shift import telluric_shift_result
 
 os.environ["TERM"] = "vt100"
 
@@ -162,8 +164,9 @@ SKY_TUNING_SWITCHED_OFF_QC_VALUE = "skipped: switched off"
 SKY_TUNING_GLOBAL_QC_VALUE = "skylines-global"
 SKY_TUNING_PER_ORDER_QC_VALUE = "skylines-per-order"
 
-# THE RECIPE SETTING THAT SWITCHES THE TELLURIC-LINE SHIFT QC OFF WHEN IT IS False (DY-1969). THE QC IS
-# INFORMATIONAL: IT NEVER CHANGES A WAVELENGTH AND NEVER FAILS A RECIPE
+# THE RECIPE SETTING THAT SWITCHES THE TELLURIC-LINE SHIFT MEASUREMENT OFF WHEN IT IS False (DY-1969). THE MEASUREMENT
+# NEVER FAILS A RECIPE. WITH IT OFF THERE IS NO SHIFT TO APPLY, SO THE NIR TELLURIC CORRECTION (DY-2462) CHANGES NO
+# WAVELENGTH EITHER
 TELLURIC_SHIFT_SETTING = "measure-telluric-shift"
 
 # A NIR SKY LINE MUST STAND OUT FROM ITS SURROUNDINGS BY THIS MANY TIMES THE SAMPLE-TO-SAMPLE NOISE (DY-1968)
@@ -229,11 +232,14 @@ class FlatPassHandoff:
     - ``skyCorrections`` -- ``{order: order_sky_correction}`` of the NIR global sky-line fit (DY-1968), whose
       row-by-row wavelength correction the not-flattened extraction applies in place of the constant per-order
       shifts. *None* when the flattened extraction tuned each order on its own, or skipped tuning. Default *None*
+    - ``telluricCorrection`` -- the ``telluric_correction`` the flattened extraction applied after the sky shifts
+      (DY-2462), which the not-flattened extraction applies too, or *None* when it applied none. Default *None*
     """
 
     skyShiftsNm: Mapping[int | str, float] | None
     objectTracePath: str | None
     skyCorrections: Mapping[int, "order_sky_correction"] | None = None
+    telluricCorrection: "telluric_correction | None" = None
 
     # COMPARABLE BUT NOT HASHABLE: THE SHIFTS ARE A READ-ONLY MAPPING, WHICH HAS NO HASH
     __hash__ = None
@@ -248,7 +254,7 @@ class FlatPassHandoff:
         # A MAPPINGPROXY CANNOT BE PICKLED, SO PICKLE (AND DEEP-COPY) THROUGH A PLAIN DICT
         shifts = None if self.skyShiftsNm is None else dict(self.skyShiftsNm)
         corrections = None if self.skyCorrections is None else dict(self.skyCorrections)
-        return (type(self), (shifts, self.objectTracePath, corrections))
+        return (type(self), (shifts, self.objectTracePath, corrections, self.telluricCorrection))
 
 
 # TODO: revisit how the wavelength for each slice is calculated ... take from the continuum, or the central 3-5 pixels?
@@ -366,6 +372,8 @@ class horne_extraction(base_util):
     nirSkyTuning = None
     # {ORDER: order_sky_correction} APPLIED BY THE LAST NIR GLOBAL FIT, OR None WHEN IT WAS NOT USED
     skyCorrections = None
+    # THE telluric_correction THE LAST EXTRACTION APPLIED AFTER THE SKY SHIFTS, OR None FOR NONE (DY-2462)
+    telluricCorrection = None
     # PATH TO THE OBJECT-TRACE TABLE THIS EXTRACTION USED, OR None WHEN NO TRACE WAS FOUND
     objectTracePath = None
     # THE TRACE'S PIXEL TABLE, OR None WHEN THERE IS NOTHING TO EXTRACT
@@ -453,6 +461,8 @@ class horne_extraction(base_util):
         self.orderLevelFactors = orderLevelFactors
         self.slitEndMarginArcsec = slitEndMarginArcsec
         self.nearSlitEdgeOrders = []
+        # THE telluric_correction THE LAST EXTRACTION APPLIED, SET BY _apply_telluric_shift (DY-2462)
+        self.telluricCorrection = None
 
         if notFlattened and flatPass is None:
             raise ValueError(
@@ -884,7 +894,8 @@ class horne_extraction(base_util):
             extractedOrdersDF["pixelScaleNm"] < 3
         ]  # FILTER OUT ANY REMAINING BAD PIXELS WITH UNREALISTICALLY LARGE PIXEL SCALE (I.E. WAVELENGTH JUMPS BETWEEN ADJACENT PIXELS)
         extractedOrdersDF = self._correct_wavelengths(extractedOrdersDF, arm)
-        self._measure_telluric_shift(extractedOrdersDF, arm)
+        telluricResult = self._measure_telluric_shift(extractedOrdersDF, arm)
+        extractedOrdersDF = self._apply_telluric_shift(extractedOrdersDF, arm, telluricResult)
 
         # THE EXTRACTION TABLE IS WRITTEN AS MEASURED; THE MERGE TAKES THE LEVEL-CORRECTED ORDERS (DY-2485)
         mergedSpectumDF, orderJoins = self.merge_extracted_orders(self._level_corrected_orders(extractedOrdersDF))
@@ -1311,20 +1322,24 @@ class horne_extraction(base_util):
         )
         return tuned
 
-    def _measure_telluric_shift(self, extractedOrdersDF: "pd.DataFrame", arm: str) -> None:
+    def _measure_telluric_shift(self, extractedOrdersDF: "pd.DataFrame", arm: str) -> "telluric_shift_result | None":
         """*record the wavelength shift of the star's telluric lines as QCs and a QC plot (DY-1969)*
 
         The flattened extraction measures the sky-tuned orders, before the merge, flux calibration and any barycentric
-        correction. The not-flattened extraction measures nothing. The measurement is informational: it changes no
-        wavelength and never stops the recipe. An error inside it is logged as a warning, and a defect of the shipped
-        line list as an error. The recipe setting ``measure-telluric-shift`` switches it off when it is ``False``. A
-        settings file without the key, or with a value that is not ``True`` or ``False``, measures (the second case
-        also logs a warning).
+        correction. The not-flattened extraction measures nothing. The measurement itself changes no wavelength (the
+        correction is ``_apply_telluric_shift``) and never stops the recipe. An error inside it is logged as a warning,
+        and a defect of the shipped line list as an error. The recipe setting ``measure-telluric-shift`` switches it
+        off when it is ``False``. A settings file without the key, or with a value that is not ``True`` or ``False``,
+        measures (the second case also logs a warning).
 
         **Key Arguments:**
 
         - ``extractedOrdersDF`` -- a data-frame containing the extracted, sky-tuned orders (not changed)
         - ``arm`` -- the arm of the instrument
+
+        **Return:**
+
+        - ``result`` -- the ``telluric_shift_result``, or *None* when nothing was measured
         """
         from soxspipe.commonutils.telluric_shift import TelluricLineListError
 
@@ -1336,24 +1351,29 @@ class horne_extraction(base_util):
             )
             switchedOn = True
         if self.notFlattened or not switchedOn:
-            return
+            return None
         if isinstance(self.qc, bool):
             self.log.debug("The telluric-line shift is not measured: there is no QC table to record it in")
-            return
+            return None
         try:
-            self._record_telluric_shift(extractedOrdersDF, arm)
+            return self._record_telluric_shift(extractedOrdersDF, arm)
         except TelluricLineListError as error:
             self.log.error(f"The telluric-line shift is not measured, the shipped line list is faulty: {error}")
         except Exception as error:  # noqa: BLE001 - AN INFORMATIONAL QC MUST NEVER STOP A RECIPE
             self.log.warning(f"The telluric-line shift could not be measured: {error!r}")
+        return None
 
-    def _record_telluric_shift(self, extractedOrdersDF: "pd.DataFrame", arm: str) -> None:
+    def _record_telluric_shift(self, extractedOrdersDF: "pd.DataFrame", arm: str) -> "telluric_shift_result | None":
         """*measure the telluric-line shift, append its QCs and write and register its QC plot*
 
         **Key Arguments:**
 
         - ``extractedOrdersDF`` -- a data-frame containing the extracted, sky-tuned orders
         - ``arm`` -- the arm of the instrument
+
+        **Return:**
+
+        - ``result`` -- the ``telluric_shift_result``, or *None* when the instrument has no line list
         """
         from soxspipe.commonutils import telluric_shift
         from soxspipe.commonutils.toolkit import append_product, utcnow_string
@@ -1361,7 +1381,7 @@ class horne_extraction(base_util):
         lines = telluric_shift.load_telluric_lines(self.log, self.settings, arm)
         if lines is None:
             self.log.print("\tNo telluric line list for this instrument, so no telluric-line shift is measured")
-            return
+            return None
         result = telluric_shift.measure_telluric_shift(extractedOrdersDF, lines)
         utcnow = utcnow_string()
         self.qc = telluric_shift.record_telluric_qcs(self.qc, result, self.recipeName, self.dateObs, utcnow)
@@ -1383,6 +1403,84 @@ class horne_extraction(base_util):
                 fileType="PDF",
                 label="QC",
             )
+        return result
+
+    def _apply_telluric_shift(
+        self, extractedOrdersDF: "pd.DataFrame", arm: str, result: "telluric_shift_result | None"
+    ) -> "pd.DataFrame":
+        """*correct the wavelengths with the measured telluric-line shift of the star (DY-2462)*
+
+        The flattened extraction fits one pixel offset to the measured bands (``telluric_correction``) and subtracts
+        it, times each pixel's scale, from every order, for the NIR arm in the 5 arcsec slit with the recipe setting
+        ``apply-telluric-shift`` on. It records ``TELL CORR`` (T/F) whenever the shift was measured, or when the
+        recipe has the setting, and hands the correction to the not-flattened extraction of the same frame, which
+        applies it without a QC. A failed fit is logged as a warning and changes no wavelength.
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- a data-frame containing the extracted, sky-tuned orders (not changed)
+        - ``arm`` -- the arm of the instrument
+        - ``result`` -- the ``telluric_shift_result`` of this extraction, or *None* when nothing was measured
+
+        **Return:**
+
+        - ``extractedOrdersDF`` -- the corrected orders, or the input when no correction applies
+        """
+        from soxspipe.commonutils import telluric_correction as tc
+        from soxspipe.commonutils.toolkit import utcnow_string
+
+        self.telluricCorrection = None
+        if self.notFlattened:
+            correction = None if self.flatPass is None else self.flatPass.telluricCorrection
+        elif isinstance(self.qc, bool):
+            return extractedOrdersDF
+        elif result is None:
+            # A RECIPE THAT CORRECTS BUT MEASURED NOTHING STILL SAYS SO, SO THAT SPEC_SYE OF A STACK MIXING CORRECTED
+            # AND UNCORRECTED EXTRACTIONS KEEPS THE SKY-SHIFT ERROR OF THE UNCORRECTED ONES
+            if tc.APPLY_SETTING in self.recipeSettings:
+                self.qc = tc.record_correction_qcs(self.qc, None, self.recipeName, self.dateObs, utcnow_string())
+            return extractedOrdersDF
+        else:
+            correction = self._fit_telluric_correction(extractedOrdersDF, arm, result)
+            self.qc = tc.record_correction_qcs(self.qc, correction, self.recipeName, self.dateObs, utcnow_string())
+        if correction is None:
+            return extractedOrdersDF
+        self.log.print(tc.telluric_correction_summary(correction))
+        self.telluricCorrection = correction
+        if self.flatPassHandoff is not None and not self.notFlattened:
+            self.flatPassHandoff = replace(self.flatPassHandoff, telluricCorrection=correction)
+        return tc.apply_telluric_correction(extractedOrdersDF, correction)
+
+    def _fit_telluric_correction(
+        self, extractedOrdersDF: "pd.DataFrame", arm: str, result: "telluric_shift_result"
+    ) -> "telluric_correction | None":
+        """*the telluric correction of a flattened extraction, or None when none applies (the log says why)*"""
+        from soxspipe.commonutils import telluric_correction as tc
+        from soxspipe.commonutils.telluric_shift import load_telluric_lines
+
+        isWanted, reason = tc.correction_wanted(self.recipeSettings, arm, self._slit_name(arm), self.log)
+        if not isWanted:
+            self.log.print(f"\tTelluric-line shift not applied: {reason}")
+            return None
+        try:
+            lines = load_telluric_lines(self.log, self.settings, arm)
+            correction = (
+                None if lines is None else tc.fit_telluric_correction(result, extractedOrdersDF, lines, self.log)
+            )
+        except Exception as error:  # noqa: BLE001 - A FAILED FIT LEAVES THE SKYLINE WAVELENGTHS AS THEY ARE
+            self.log.warning(f"The telluric-line shift could not be applied: {error!r}")
+            return None
+        if correction is None:
+            self.log.print("\tTelluric-line shift not applied: no telluric band passed the gate with a finite fit")
+        return correction
+
+    def _slit_name(self, arm: str) -> str | None:
+        """*the slit name of the science frames of an arm, from the sky-subtracted frame header, or None*"""
+        try:
+            card = self.kw(f"SLIT_{arm}".upper())
+        except KeyError:
+            return None
+        return self.skySubtractedFrame.header.get(card)
 
     def _apply_flat_pass_shifts(self, extractedOrdersDF, arm):
         """*shift each order by the sky shift the flattened extraction of the same frame applied (DY-1680)*

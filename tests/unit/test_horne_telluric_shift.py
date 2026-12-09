@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +11,7 @@ import pytest
 import yaml
 
 import soxspipe
+from soxspipe.commonutils.horne_extraction import FlatPassHandoff
 from soxspipe.commonutils.telluric_shift import load_telluric_lines
 from tests.unit._horne_nir_scene import build_extractor
 from tests.unit.test_horne_extraction_helpers import _configure_synthetic_orchestration
@@ -249,3 +251,235 @@ def test_extract_measures_the_orders_after_the_sky_tuning_and_before_the_merge(
     # ASSERT
     # THE PIXEL WITH AN UNREALISTIC PIXEL SCALE IS FILTERED OUT BEFORE THE TUNING
     assert seen == [([600.0, 602.0], "VIS")]
+
+
+# THE TELLURIC CORRECTION (DY-2462)
+APPLY = "apply-telluric-shift"
+SLIT_KEYWORDS = {"SLIT_NIR": "ESO INS NISE NAME", "SLIT_VIS": "ESO INS VISE NAME"}
+PIXEL_SCALE_NM = 0.02
+
+
+def _correctable_extractor(log: object, tmp_path: Path, slit: str = "SLIT5.0", settings: dict | None = None) -> object:
+    extractor = _extractor(log, tmp_path, {APPLY: True} if settings is None else settings)
+    extractor.kw = SLIT_KEYWORDS.__getitem__
+    extractor.skySubtractedFrame.header["ESO INS NISE NAME"] = slit
+    extractor.skySubtractedFrame.header["ESO INS VISE NAME"] = slit
+    extractor.flatPassHandoff = FlatPassHandoff(skyShiftsNm={}, objectTracePath=None)
+    return extractor
+
+
+def _scaled_orders(log: object) -> pd.DataFrame:
+    orders, _ = _telluric_orders(log, SHIFT_NM)
+    return orders.assign(pixelScaleNm=PIXEL_SCALE_NM)
+
+
+def _measure_and_apply(extractor: object, orders: pd.DataFrame, arm: str = "NIR") -> pd.DataFrame:
+    result = extractor._measure_telluric_shift(orders, arm)
+    return extractor._apply_telluric_shift(orders, arm, result)
+
+
+def test_a_nir_5_arcsec_extraction_removes_the_telluric_shift_from_its_wavelengths(log: object, tmp_path: Path) -> None:
+    # ARRANGE
+    orders = _scaled_orders(log)
+    extractor = _correctable_extractor(log, tmp_path)
+
+    # ACT
+    corrected = _measure_and_apply(extractor, orders)
+
+    # ASSERT
+    removedNm = (orders["wavelengthMean"] - corrected["wavelengthMean"]).to_numpy()
+    np.testing.assert_allclose(removedNm, SHIFT_NM, atol=0.01)
+    qc = extractor.qc.set_index("qc_name")
+    assert bool(qc.loc["TELL CORR", "qc_value"]) is True
+    assert qc.loc[f"TELL CORR {BAND}", "qc_value"] == pytest.approx(SHIFT_NM, abs=0.01)
+    assert extractor.flatPassHandoff.telluricCorrection is extractor.telluricCorrection
+    assert extractor.telluricCorrection.offsetPx == pytest.approx(SHIFT_NM / PIXEL_SCALE_NM, abs=0.5)
+
+
+def test_the_corrected_spectrum_reads_its_telluric_lines_at_their_catalogue_wavelengths(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE
+    extractor = _correctable_extractor(log, tmp_path)
+    corrected = _measure_and_apply(extractor, _scaled_orders(log))
+    (tmp_path / "again").mkdir()
+    remeasure = _correctable_extractor(log, tmp_path / "again")
+
+    # ACT
+    result = remeasure._measure_telluric_shift(corrected, "NIR")
+
+    # ASSERT
+    assert result.shiftNm == pytest.approx(0.0, abs=0.005)
+
+
+@pytest.mark.parametrize(
+    ("arm", "slit", "settings"),
+    [
+        ("VIS", "SLIT5.0", {APPLY: True}),
+        ("NIR", "SLIT1.0", {APPLY: True}),
+        ("NIR", "SLIT5.0", {APPLY: False}),
+        ("NIR", "SLIT5.0", {}),
+    ],
+)
+def test_vis_other_slits_and_the_setting_off_leave_the_wavelengths_unchanged(
+    log: object, tmp_path: Path, arm: str, slit: str, settings: dict
+) -> None:
+    # ARRANGE
+    orders = _scaled_orders(log)
+    before = orders.copy(deep=True)
+    extractor = _correctable_extractor(log, tmp_path, slit, settings)
+
+    # ACT
+    corrected = _measure_and_apply(extractor, orders, arm)
+
+    # ASSERT
+    pd.testing.assert_frame_equal(corrected, before)
+    qc = extractor.qc.set_index("qc_name")
+    assert bool(qc.loc["TELL CORR", "qc_value"]) is False
+    assert extractor.telluricCorrection is None
+    assert extractor.flatPassHandoff.telluricCorrection is None
+
+
+def test_a_gate_failure_leaves_the_wavelengths_unchanged_and_records_false(log: object, tmp_path: Path) -> None:
+    # ARRANGE
+    flat = _scaled_orders(log).assign(extractedFluxOptimal=1000.0)
+    before = flat.copy(deep=True)
+    extractor = _correctable_extractor(log, tmp_path)
+
+    # ACT
+    corrected = _measure_and_apply(extractor, flat)
+
+    # ASSERT
+    pd.testing.assert_frame_equal(corrected, before)
+    assert bool(extractor.qc.set_index("qc_name").loc["TELL CORR", "qc_value"]) is False
+    printed = [message for level, message in log.messages if level == "print"]
+    assert any("no telluric band passed the gate" in message for message in printed)
+
+
+def test_a_failed_fit_is_logged_and_leaves_the_wavelengths_unchanged(
+    log: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    orders = _scaled_orders(log)
+    before = orders.copy(deep=True)
+    extractor = _correctable_extractor(log, tmp_path)
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("offset fit exploded")
+
+    monkeypatch.setattr("soxspipe.commonutils.telluric_correction.fit_telluric_correction", broken)
+
+    # ACT
+    corrected = _measure_and_apply(extractor, orders)
+
+    # ASSERT
+    pd.testing.assert_frame_equal(corrected, before)
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert any("offset fit exploded" in message for message in warnings)
+
+
+@pytest.mark.parametrize(
+    ("pixelScaleNm", "isShiftNan"),
+    [(np.nan, False), (0.0, False), (PIXEL_SCALE_NM, True)],
+    ids=["nan-pixel-scale", "zero-pixel-scale", "nan-band-shift"],
+)
+def test_a_non_finite_fit_input_leaves_the_wavelengths_unchanged_and_records_false(
+    log: object, tmp_path: Path, pixelScaleNm: float, isShiftNan: bool
+) -> None:
+    # ARRANGE
+    orders = _scaled_orders(log).assign(pixelScaleNm=pixelScaleNm)
+    before = orders.copy(deep=True)
+    extractor = _correctable_extractor(log, tmp_path)
+    result = extractor._measure_telluric_shift(orders, "NIR")
+    if isShiftNan:
+        result = replace(result, bands=result.bands.assign(shiftNm=np.nan))
+
+    # ACT
+    corrected = extractor._apply_telluric_shift(orders, "NIR", result)
+
+    # ASSERT
+    pd.testing.assert_frame_equal(corrected, before)
+    assert bool(extractor.qc.set_index("qc_name").loc["TELL CORR", "qc_value"]) is False
+    assert extractor.telluricCorrection is None
+    assert extractor.flatPassHandoff.telluricCorrection is None
+
+
+@pytest.mark.parametrize(
+    ("settings", "expectedNames"),
+    [({APPLY: True, SETTING: False}, ["TELL CORR"]), ({SETTING: False}, [])],
+    ids=["correcting-recipe-records-false", "vis-records-nothing"],
+)
+def test_nothing_measured_applies_nothing_and_records_false_only_where_the_recipe_corrects(
+    log: object, tmp_path: Path, settings: dict, expectedNames: list[str]
+) -> None:
+    # ARRANGE: THE MEASUREMENT IS OFF, SO THERE IS NO RESULT
+    orders = _scaled_orders(log)
+    extractor = _correctable_extractor(log, tmp_path, settings=settings)
+
+    # ACT
+    corrected = _measure_and_apply(extractor, orders)
+
+    # ASSERT: A STACK THAT MIXES THIS EXTRACTION WITH CORRECTED ONES SEES THE F AND KEEPS THE SKY-SHIFT ERROR
+    pd.testing.assert_frame_equal(corrected, orders)
+    assert _qc_names(extractor) == expectedNames
+    if expectedNames:
+        assert bool(extractor.qc.set_index("qc_name").loc["TELL CORR", "qc_value"]) is False
+
+
+def test_a_frame_without_a_slit_keyword_is_not_corrected(log: object, tmp_path: Path) -> None:
+    # ARRANGE: THE INSTRUMENT HAS NO SLIT KEYWORD FOR THE ARM
+    orders = _scaled_orders(log)
+    extractor = _correctable_extractor(log, tmp_path)
+    extractor.kw = {}.__getitem__
+
+    # ACT
+    corrected = _measure_and_apply(extractor, orders)
+
+    # ASSERT
+    pd.testing.assert_frame_equal(corrected, orders)
+    assert extractor.telluricCorrection is None
+
+
+def test_the_not_flattened_extraction_applies_the_flattened_extractions_correction(log: object, tmp_path: Path) -> None:
+    # ARRANGE
+    flattened = _correctable_extractor(log, tmp_path)
+    orders = _scaled_orders(log)
+    expected = _measure_and_apply(flattened, orders)
+    (tmp_path / "notflat").mkdir()
+    notFlattened = _correctable_extractor(log, tmp_path / "notflat")
+    notFlattened.notFlattened = "_NOTFLAT"
+    notFlattened.flatPass = flattened.flatPassHandoff
+
+    # ACT
+    corrected = _measure_and_apply(notFlattened, orders)
+
+    # ASSERT
+    pd.testing.assert_frame_equal(corrected, expected)
+    assert _qc_names(notFlattened) == []
+    assert notFlattened.telluricCorrection == flattened.telluricCorrection
+
+
+def test_the_hand_off_with_a_correction_survives_a_pickle_round_trip(log: object, tmp_path: Path) -> None:
+    # ARRANGE
+    import pickle
+
+    extractor = _correctable_extractor(log, tmp_path)
+    _measure_and_apply(extractor, _scaled_orders(log))
+
+    # ACT
+    copied = pickle.loads(pickle.dumps(extractor.flatPassHandoff))  # noqa: S301 - ROUND-TRIPS AN OBJECT THIS TEST BUILT
+
+    # ASSERT
+    assert copied == extractor.flatPassHandoff
+    assert copied.telluricCorrection.offsetPx == extractor.telluricCorrection.offsetPx
+
+
+@pytest.mark.parametrize("recipe", EXTRACTION_RECIPES)
+def test_each_soxs_extraction_recipe_applies_the_telluric_shift_in_nir_only(recipe: str) -> None:
+    # ACT
+    settings = yaml.safe_load((PACKAGE_DIR / "soxs_default_settings.yaml").read_text())
+
+    # ASSERT
+    assert settings[recipe]["nir"][APPLY] is True
+    assert APPLY not in settings[recipe]["vis"]
+    assert APPLY not in settings[recipe]
