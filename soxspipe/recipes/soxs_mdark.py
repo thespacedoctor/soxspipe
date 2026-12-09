@@ -24,6 +24,7 @@ from soxspipe.commonutils.distribution_qc import (
     stats_row,
     stats_table,
 )
+from soxspipe.commonutils.master_qual import clipped_master_qual
 from soxspipe.commonutils.toolkit import append_product, generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
@@ -149,6 +150,9 @@ class soxs_mdark(base_recipe):
     ).produce_product()
     ```
     """
+
+    # THE QUAL REASON BITS OF THE MASTER DARK, SET WHEN THE FRAMES ARE STACKED (DY-1322). NONE UNTIL THEN
+    masterQual = None
 
     def __init__(
         self,
@@ -354,6 +358,7 @@ class soxs_mdark(base_recipe):
 
         # SAMPLE BEFORE subtract_mean_flux_level REPLACES THE BAD-PIXEL MASK WITH THE CLIP MASK AND SUBTRACTS THE LEVEL
         rawFrameSample = self._sample_raw_frame(ccds[0])
+        badPixelMask = None if ccds[0].mask is None else np.array(ccds[0].mask, dtype=bool)
 
         meanFluxLevels, rons, noiseFrames = zip(*[self.subtract_mean_flux_level(c) for c in ccds])
         masterMeanFluxLevel = np.mean(meanFluxLevels)
@@ -369,6 +374,9 @@ class soxs_mdark(base_recipe):
         )
 
         masterRon = self._measure_master_ron(combined_noise)
+
+        # THE REASON BITS ARE READ FROM THE STACKED VALUES, BEFORE THE MASKED PIXELS ARE FILLED
+        self.masterQual = clipped_master_qual(combined_noise.data, combined_noise.mask, badPixelMask)
 
         # FILL MASKED PIXELS WITH 0
         combined_noise.data = (
@@ -502,6 +510,7 @@ class soxs_mdark(base_recipe):
             filedir=self.workspaceRootPath,
             filename=False,
             overwrite=True,
+            qual=self.masterQual,
         )
 
         self.dateObs = frame.header[kw("DATE_OBS")]

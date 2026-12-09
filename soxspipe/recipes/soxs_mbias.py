@@ -25,6 +25,7 @@ from soxspipe.commonutils.distribution_qc import (
     stats_table,
 )
 from soxspipe.commonutils.distribution_qc import finite_unmasked_pixels as _finite_unmasked_pixels
+from soxspipe.commonutils.master_qual import clipped_master_qual
 from soxspipe.commonutils.toolkit import generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
@@ -175,6 +176,9 @@ class soxs_mbias(base_recipe):
     ).produce_product()
     ```
     """
+
+    # THE QUAL REASON BITS OF THE MASTER BIAS, SET WHEN THE FRAMES ARE STACKED (DY-1322). NONE UNTIL THEN
+    masterQual = None
 
     # INITIALISATION
 
@@ -337,6 +341,7 @@ class soxs_mbias(base_recipe):
             filedir=self.workspaceRootPath,
             filename=False,
             overwrite=True,
+            qual=self.masterQual,
         )
         filename = os.path.basename(productPath)
 
@@ -429,6 +434,9 @@ class soxs_mbias(base_recipe):
 
         # ESTIMATE THE RON FROM THE PIXELS THAT SURVIVED CLIPPING, AS soxs_mdark DOES
         masterRon = np.std(np.ma.array(combined_noise.data, mask=combined_noise.mask))
+
+        # THE REASON BITS ARE READ FROM THE STACKED VALUES, BEFORE THE MASKED PIXELS ARE FILLED
+        self.masterQual = clipped_master_qual(combined_noise.data, combined_noise.mask, badPixelMask)
 
         # USE COMBINED NOISE MASK AS MBIAS MASK
         combined_noise.data = (

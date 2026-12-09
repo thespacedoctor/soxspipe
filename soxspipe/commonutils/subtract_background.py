@@ -13,6 +13,7 @@ import os
 
 from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.instrument_identifier import instrument_identifier
+from soxspipe.commonutils.qual_bits import bad_pixels
 from soxspipe.commonutils.toolkit import quicklook_image, unpack_order_table
 
 os.environ["TERM"] = "vt100"
@@ -395,7 +396,7 @@ class subtract_background:
         )
 
         # COMBINE MASK WITH THE BAD PIXEL MASK
-        mask = (clippedDataMask.mask == 1) | (self.frame.mask == 1)
+        mask = (clippedDataMask.mask == 1) | bad_pixels(self.frame.mask)
         maskedImage = np.ma.array(self.frame.data, mask=mask)
 
         maskedAsNanImage = self.frame.data.copy()

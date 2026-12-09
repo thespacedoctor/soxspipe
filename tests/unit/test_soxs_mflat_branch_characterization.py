@@ -351,6 +351,8 @@ def _calib_recipe(log: Any, *, arm: str = "VIS", inst: str = "soxs") -> soxs_mfl
     recipe.arm = arm
     recipe.inst = inst
     recipe.detectorParams = {}
+    # THE MASTERS OF THESE DOUBLES ARE NOT ON DISK, SO THEY RECORD NO QUAL REASON BITS (DY-1322)
+    recipe._upstream_master_qual = lambda kw, shape: np.zeros(shape, dtype=np.int32)
     return recipe
 
 

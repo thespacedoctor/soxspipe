@@ -18,6 +18,14 @@ from typing import Any
 
 from soxspipe.commonutils import detect_order_edges, subtract_background
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+from soxspipe.commonutils.master_qual import (
+    MASTER_QUAL_DTYPE,
+    flat_master_qual,
+    flat_stack_qual,
+    label_unexplained,
+    read_reason_bits,
+)
+from soxspipe.commonutils.qual_bits import bad_pixels
 from soxspipe.commonutils.toolkit import (
     append_product,
     append_qc,
@@ -63,11 +71,13 @@ class lamp_products:
     - ``masterFlat`` -- this lamp's master flat frame (CCDData)
     - ``orderEdgeMask`` -- boolean array of this lamp's partly illuminated order-edge pixels, or *None* if masking
       recorded none
+    - ``qual`` -- int32 ``QUAL`` reason bits of this lamp's master flat (DY-1322), or *None* if masking recorded none
     """
 
     orderTablePath: str
     masterFlat: Any
     orderEdgeMask: Any = None
+    qual: Any = None
 
 
 class soxs_mflat(base_recipe):
@@ -102,6 +112,12 @@ class soxs_mflat(base_recipe):
 
     # THE PARTLY ILLUMINATED ORDER-EDGE PIXELS THE LAST MASKING ADDED TO THE MASTER-FLAT MASK (NONE UNTIL MASKING RUNS)
     orderEdgeOnlyMask = None
+    # THE QUAL REASON BITS OF THE LAST MASKED MASTER FLAT (DY-1322). NONE UNTIL MASKING RUNS
+    masterQual = None
+    # THE BAD-PIXEL MAP OF THE PREPARED FLAT FRAMES AND THE REASON BITS OF THE MASTER BIAS AND DARK THEY ARE DETRENDED
+    # WITH. NONE UNTIL THE FRAMES ARE CALIBRATED
+    detectorBadPixels = None
+    upstreamQual = None
     # EACH REDUCED LAMP'S PRODUCTS, KEYED BY LAMP TAG. EMPTY AND READ-ONLY UNTIL produce_product REBUILDS IT
     lampProducts = MappingProxyType({})
 
@@ -445,10 +461,11 @@ class soxs_mflat(base_recipe):
                     orderTablePath=orderTablePath,
                     masterFlat=mflat,
                     orderEdgeMask=None if self.orderEdgeOnlyMask is None else self.orderEdgeOnlyMask.copy(),
+                    qual=self.masterQual,
                 ),
             }
 
-            self._write_lamp_master_flat(mflat, outDir)
+            self._write_lamp_master_flat(mflat, outDir, qual=self.masterQual)
 
             if tag:
                 medianOrderFluxDF.rename(columns={"medianFlux": tag}, inplace=True)
@@ -483,7 +500,7 @@ class soxs_mflat(base_recipe):
         self.update_fits_keywords(frame=mflat)
 
         # WRITE MFLAT TO FILE
-        productPath = self._write(mflat, outDir, overwrite=True)
+        productPath = self._write(mflat, outDir, overwrite=True, qual=self.masterQual)
 
         utcnow = utcnow_string()
         basename = os.path.basename(productPath)
@@ -736,7 +753,7 @@ class soxs_mflat(base_recipe):
 
         return backgroundFrame, combined_normalised_flat
 
-    def _write_lamp_master_flat(self, mflat, outDir):
+    def _write_lamp_master_flat(self, mflat, outDir, qual=None):
         """*write one lamp's master flat to file*
 
         The per-lamp master flat is an intermediate, not a product, so it gets no row in ``self.products``. A later
@@ -746,13 +763,14 @@ class soxs_mflat(base_recipe):
 
         - ``mflat`` -- the master flat frame of this lamp
         - ``outDir`` -- the directory the frame is written to
+        - ``qual`` -- the int32 ``QUAL`` reason bits of this lamp's master flat. Default *None*: a boolean ``QUAL``
 
         **Return:**
 
         - ``productPath`` -- the path the master flat was written to
         """
         # WRITE MFLAT TO FILE
-        return self._write(mflat.copy(), outDir, filename=self.sofName + ".fits", overwrite=True)
+        return self._write(mflat.copy(), outDir, filename=self.sofName + ".fits", overwrite=True, qual=qual)
 
     def calibrate_frame_set(self):
         """*given all of the input data calibrate the frames by subtracting bias and/or dark*
@@ -865,12 +883,54 @@ class soxs_mflat(base_recipe):
             )
         )
 
+        self._record_mask_reasons(flats + dflats + qflats + domeflats, kw)
+
         calibratedFlats, dcalibratedFlats, qcalibratedFlats, domecalibratedFlats = self._detrend_flat_sets(
             flats, dflats, qflats, domeflats, bias, darkCollection, kw
         )
 
         self.log.debug("completed the ``calibrate_frame_set`` method")
         return calibratedFlats, dcalibratedFlats, qcalibratedFlats, domecalibratedFlats
+
+    def _record_mask_reasons(self, preparedFlats, kw):
+        """*record the masks the master-flat QUAL bits are built from, before the flats are detrended (DY-1322)*
+
+        Sets ``self.detectorBadPixels`` (the mask of the first prepared flat, its bad-pixel map) and
+        ``self.upstreamQual`` (the bitwise OR of the reason bits of every master bias and master dark in the input).
+
+        **Key Arguments:**
+
+        - ``preparedFlats`` -- the prepared flat frames, not yet detrended
+        - ``kw`` -- the keyword lookup
+        """
+        import numpy as np
+
+        firstFlat = preparedFlats[0]
+        self.detectorBadPixels = None if firstFlat.mask is None else np.array(firstFlat.mask, dtype=bool)
+        self.upstreamQual = self._upstream_master_qual(kw, firstFlat.data.shape)
+
+    def _upstream_master_qual(self, kw, shape):
+        """*the bitwise OR of the QUAL reason bits of every master bias and master dark in the input frames*
+
+        **Key Arguments:**
+
+        - ``kw`` -- the keyword lookup
+        - ``shape`` -- the shape of the flat frames
+
+        **Return:**
+
+        - ``upstreamQual`` -- int32 image, 0 where no master records a reason (an older boolean master records none)
+        """
+        import numpy as np
+
+        upstreamQual = np.zeros(shape, dtype=MASTER_QUAL_DTYPE)
+        for category in ("MASTER_BIAS", "MASTER_DARK"):
+            masters = self.inputFrames.filter(**{kw("PRO_CATG"): f"{category}_{self.arm.upper()}"})
+            if len(masters.files) == 0:
+                continue
+            for path in masters.files_filtered(include_path=True):
+                upstreamQual |= read_reason_bits(path, shape)
+        return upstreamQual
 
     def _find_master_bias(self, kw):
         """*find the master bias frame among the input frames*
@@ -1461,8 +1521,12 @@ class soxs_mflat(base_recipe):
         return normalisedFrames
 
     # NOT SPLIT IN DY-119: ITS MEDIAN-FLUX LOCALS ARE BOUND ONLY WHEN returnMedianOrderFlux IS TRUE
-    def mask_low_sens_pixels(self, frame, orderTablePath, returnMedianOrderFlux=False, writeQC=True):  # noqa: PLR0915
+    def mask_low_sens_pixels(  # noqa: PLR0915
+        self, frame, orderTablePath, returnMedianOrderFlux=False, writeQC=True, inheritedQual=None
+    ):
         """*add low-sensitivity pixels to bad-pixel mask*
+
+        Sets ``self.masterQual``, the int32 ``QUAL`` reason bits of the masked frame (DY-1322).
 
         **Key Arguments:**
 
@@ -1470,6 +1534,8 @@ class soxs_mflat(base_recipe):
         - ``orderTablePath`` -- path to the order table
         - ``returnMedianOrderFlux`` -- return a table of the median order fluxes. Default *False*.
         - ``writeQC`` -- add the QCs to the QC table?
+        - ``inheritedQual`` -- the reason bits of the pixels the frame already masks (a stitched flat carries its
+          lamps' bits). Default *None*: the bits come from the bad-pixel map and the upstream masters
 
         **Return:**
 
@@ -1547,7 +1613,7 @@ class soxs_mflat(base_recipe):
 
         # CONVERT TO BOOLEAN MASK AND MERGE WITH BPM
         interOrderMask = ma.make_mask(interOrderMask)
-        frame.mask = (interOrderMask == 1) | (frame.mask == 1)
+        frame.mask = (interOrderMask == 1) | bad_pixels(frame.mask)
 
         # PLOT MASKED FRAMES TO CHECK
         quicklook_image(
@@ -1571,7 +1637,7 @@ class soxs_mflat(base_recipe):
             stdfunc="mad_std",
         )
 
-        lowSensitivityPixelMask = (frameClipped.mask == 1) & (beforeMask != 1)
+        lowSensitivityPixelMask = (frameClipped.mask == 1) & ~bad_pixels(beforeMask)
         lowSensPixelCount = lowSensitivityPixelMask.sum()
 
         # LOW-FLAT ORDER-EDGE PIXELS ARE MASKED BUT NOT COUNTED AS LOW-SENSITIVITY PIXELS
@@ -1605,7 +1671,15 @@ class soxs_mflat(base_recipe):
             self.log.print(f"        {lowSensPixelCount} low-sensitivity pixels added to bad-pixel mask")
             self.log.print(f"        {orderEdgePixelCount} order-edge pixels added to bad-pixel mask")
 
-        frame.mask = (lowSensitivityPixelMask == 1) | (originalBPM == 1) | orderEdgePixelMask
+        frame.mask = (lowSensitivityPixelMask == 1) | bad_pixels(originalBPM) | orderEdgePixelMask
+        stackQual = (
+            inheritedQual
+            if inheritedQual is not None
+            else flat_stack_qual(originalBPM, self.detectorBadPixels, self.upstreamQual)
+        )
+        self.masterQual = flat_master_qual(
+            frame.mask, frame.data, originalBPM, stackQual, lowSensitivityPixelMask, orderEdgePixelMask
+        )
 
         # SET INTRA-ORDER TO 1 OR ZERO
         if False:
@@ -1776,6 +1850,9 @@ class soxs_mflat(base_recipe):
         stitchedEdgeMask = self._stitch_order_edge_masks(
             dLamp, qLamp, axisAStitchCoords, axisBStitchCoords, stitchedFlat.mask.shape
         )
+        stitchedQual = self._stitch_d_lamp_side(
+            self._lamp_qual(dLamp), self._lamp_qual(qLamp), axisAStitchCoords, axisBStitchCoords
+        )
 
         set_header_card(
             stitchedFlat.header,
@@ -1816,7 +1893,9 @@ class soxs_mflat(base_recipe):
         mask = self.products["product_label"] == "ORDER_LOC"
         orderTablePath = self.products.loc[mask]["file_path"].values[0]
 
-        stitchedFlat = self.mask_low_sens_pixels(frame=stitchedFlat, orderTablePath=orderTablePath)
+        stitchedFlat = self.mask_low_sens_pixels(
+            frame=stitchedFlat, orderTablePath=orderTablePath, inheritedQual=stitchedQual
+        )
 
         # THE FINAL MASKING TREATS THE STITCHED LAMP EDGE FLAGS AS BAD PIXELS, SO ADD THEM BACK TO THE EDGE-ONLY MASK.
         # THE LAMP EDGE FLAGS SIT IN beforeMask, SO THEY CAN NEVER BE COUNTED AS LOW-SENSITIVITY IN THE FINAL PASS
@@ -1899,18 +1978,57 @@ class soxs_mflat(base_recipe):
 
         noEdges = np.zeros(shape, dtype=bool)
         dEdgeMask = dLamp.orderEdgeMask if dLamp.orderEdgeMask is not None else noEdges
-        stitchedEdgeMask = (qLamp.orderEdgeMask if qLamp.orderEdgeMask is not None else noEdges).copy()
+        qEdgeMask = qLamp.orderEdgeMask if qLamp.orderEdgeMask is not None else noEdges
+        return self._stitch_d_lamp_side(dEdgeMask, qEdgeMask, axisAStitchCoords, axisBStitchCoords)
+
+    def _stitch_d_lamp_side(self, dImage, qImage, axisAStitchCoords, axisBStitchCoords):
+        """*a copy of the QTH-lamp image with the D-lamp image on the D-lamp side of the stitch line*
+
+        **Key Arguments:**
+
+        - ``dImage`` -- the D-lamp image
+        - ``qImage`` -- the QTH-lamp image, of the same shape
+        - ``axisAStitchCoords`` -- the stitch position along the dispersion axis for each row
+        - ``axisBStitchCoords`` -- the row (or column) each stitch position belongs to
+
+        **Return:**
+
+        - ``stitched`` -- the stitched image: the D-lamp values before the stitch position when ``axisA`` is x, from
+          it onward when ``axisA`` is y, as in the flat stitch
+        """
+        stitched = qImage.copy()
+        shape = stitched.shape
 
         # SAME SLICES AS THE FLAT, MASK AND UNCERTAINTY STITCH IN stitch_uv_mflats
         if self.axisA == "x":
             for x, y in zip(axisAStitchCoords, axisBStitchCoords, strict=False):
                 if y < shape[0] and x < shape[1]:
-                    stitchedEdgeMask[y, :x] = dEdgeMask[y, :x]
+                    stitched[y, :x] = dImage[y, :x]
         else:
             for y, x in zip(axisAStitchCoords, axisBStitchCoords, strict=False):
-                stitchedEdgeMask[y, x:] = dEdgeMask[y, x:]
+                stitched[y, x:] = dImage[y, x:]
 
-        return stitchedEdgeMask
+        return stitched
+
+    @staticmethod
+    def _lamp_qual(lamp):
+        """*the QUAL reason bits of a lamp's master flat*
+
+        **Key Arguments:**
+
+        - ``lamp`` -- the lamp's ``lamp_products``
+
+        **Return:**
+
+        - ``qual`` -- the lamp's int32 reason bits. A lamp that recorded none gets the hot- or cold-pixel bit on each
+          masked pixel (``label_unexplained``), so the stitched bits stay non-zero exactly where the stitched mask is
+        """
+        import numpy as np
+
+        if lamp.qual is not None:
+            return lamp.qual
+        flat = lamp.masterFlat
+        return label_unexplained(np.zeros(flat.data.shape, dtype=MASTER_QUAL_DTYPE), flat.data, flat.mask)
 
     def find_uvb_overlap_order_and_scale(self, dcalibratedFlats, qcalibratedFlats):
         """*find uvb order where both lamps produce a similar flux. This is the order at which the 2 lamp flats will be

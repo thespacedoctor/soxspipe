@@ -10,11 +10,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from astropy.io import fits
 from astropy.time import Time
 
 import soxspipe.commonutils as commonutils
+from soxspipe.commonutils.qual_bits import QUAL_BAD_PIXEL_MAP, QUAL_COLD_PIXEL, QUAL_HOT_PIXEL
 from soxspipe.recipes import soxs_mbias
 from tests.factories import raw_fits
 
@@ -102,6 +104,11 @@ def test_master_bias_runs_to_completion_from_a_frame_list_without_a_sof_file(
     assert Path(productPath).exists()
     with fits.open(productPath) as hdus:
         assert hdus[0].data.shape == (4096, 808)
+        # THE MASTER BIAS QUAL HOLDS INT32 CLIP REASON BITS (DY-1322)
+        qual = hdus["QUAL"].data
+        assert qual.dtype == np.dtype(">i4")
+        assert np.count_nonzero(qual) > 0
+        assert not np.any(qual & ~(QUAL_HOT_PIXEL | QUAL_COLD_PIXEL | QUAL_BAD_PIXEL_MAP))
     assert set(qcTable["sof_name"]) == {EXPECTED_SOF_NAME}
     assert (workspace / "qc" / EXPECTED_NIGHT / "soxs-mbias").is_dir()
 
