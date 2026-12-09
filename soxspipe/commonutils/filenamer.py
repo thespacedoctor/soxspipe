@@ -176,8 +176,10 @@ def filenamer(log, frame, keywordLookup=False, detectorLookup=False, settings=Fa
     - ``filename`` -- standardised name for the input frame
 
     ```python
-    frame = CCDData.read(filepath, hdu=0, unit=u.electron, hdu_uncertainty='ERRS',
-            du_mask='QUAL', hdu_flags='FLAGS', key_uncertainty_type='UTYPE')
+    from astropy import units as u
+    from soxspipe.commonutils.fits_headers import read_ccd
+    frame = read_ccd(filepath, hdu=0, unit=u.electron, hdu_uncertainty='ERRS',
+            hdu_mask='QUAL', hdu_flags='FLAGS', key_uncertainty_type='UTYPE')
 
     from soxspipe.commonutils import filenamer
     filename = filenamer(

@@ -401,3 +401,59 @@ def test_each_nod_sof_records_the_stare_rows_only_when_its_own_reduce_as_stare_k
     standardStare = _as_stare_rows(before["nod_std"], "soxs-stare-std") if isStandardStare else []
     assert sorted(after["nod_obj"]) == sorted(before["nod_obj"] + objectStare)
     assert sorted(after["nod_std"]) == sorted(before["nod_std"] + standardStare)
+
+
+def _seed_session_upstream(organiser):
+    """List the seeded upstream products in the active session's SOF map too, and regroup, as `prepare` did for the
+    first session."""
+    sofMapTable = f"sof_map_{organiser.sessionId}"
+    organiser.conn.execute(
+        f"INSERT INTO {sofMapTable} SELECT * FROM sof_map_science WHERE sof LIKE '%-upstream.sof'"  # noqa: S608
+    )
+    organiser.conn.execute("UPDATE product_frames SET complete = 1 WHERE sof LIKE '%-upstream.sof'")
+    organiser.conn.commit()
+    organiser.session_refresh()
+
+
+def _science_resp_paths(organiser):
+    """Return `{sof: RESP filepath}` for every SOF of the active session that lists a response but is no standard."""
+    return dict(
+        organiser.conn.execute(
+            "SELECT sof, filepath FROM sof_map WHERE tag = 'RESP_TAB_NIR' "
+            "AND sof NOT LIKE '%-upstream.sof' AND sof NOT LIKE '%_STD_%'"
+        ).fetchall()
+    )
+
+
+@pytest.mark.parametrize(
+    ("stareBlocks", "respFolder", "respSuffix"),
+    [
+        ((), "soxs-nod-std", "_RESP.fits"),
+        (("soxs-nod-std",), "soxs-stare-std", "_STAREMODE_RESP.fits"),
+    ],
+    ids=["nod-standard", "stare-standard"],
+)
+def test_a_science_sof_names_the_response_its_standard_writes_after_a_regroup_to_reduce_as_stare(
+    workspace_templates, tmp_path, log, monkeypatch, organisers, stareBlocks, respFolder, respSuffix
+) -> None:
+    # ARRANGE: THE REGROUP KEEPS THE NOD-MODE RESP ROW, AT THE SAME `mjd-obs` AS THE STARE-MODE ONE (DY-2629)
+    _object_and_standard_rows(workspace_templates, tmp_path, log, monkeypatch, organisers, stareBlocks)
+    regrouped = organisers[-1]
+    _seed_session_upstream(regrouped)
+    standardSof = _nod_sof(regrouped, "nod_std")
+    expected = f"./reduced/2024-01-01/{respFolder}/{standardSof.replace('.sof', respSuffix)}"
+    before = _science_resp_paths(regrouped)
+
+    # ACT: THE STANDARD IS REDUCED, AND ITS VERDICT IS RECORDED FOR THE WHOLE SOF
+    regrouped.conn.execute(
+        f"UPDATE product_frames SET status_{regrouped.sessionId} = 'pass' WHERE sof = ?",  # noqa: S608
+        (standardSof,),
+    )
+    regrouped.conn.commit()
+    regrouped.session_refresh()
+    after = _science_resp_paths(regrouped)
+
+    # ASSERT
+    assert _nod_sof(regrouped, "nod_obj") in before
+    assert set(before.values()) == {expected}
+    assert after == before

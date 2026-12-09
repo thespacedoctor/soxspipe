@@ -27,6 +27,7 @@ from astropy.io import fits
 from soxspipe.commonutils.log_wavelength_grid import grid_index, grid_wavelength
 from soxspipe.recipes import soxs_nod
 from tests.factories import pipeline_settings, qc_row, qc_table, synthetic_ccd
+from tests.factories.bare_recipes import bare_recipe
 
 pytestmark = pytest.mark.integration
 
@@ -44,21 +45,21 @@ def _cycle_recipe(
     saveSingleFrameExtractions: object = False,
 ) -> soxs_nod:
     """Return an unconstructed recipe configured for `process_single_ab_nodding_cycle`."""
-    recipe = soxs_nod.__new__(soxs_nod)
-    recipe.log = log
-    recipe.recipeName = recipeName
-    recipe.sofName = "SYNTHETIC"
-    recipe.debug = False
-    recipe.qc = pd.DataFrame()
-    recipe.products = pd.DataFrame()
-    recipe.settings = {"instrument": "soxs"}
-    recipe.recipeSettings = {"save_single_frame_extractions": saveSingleFrameExtractions}
-    recipe.twoDMap = "two-d-map.fits"
-    recipe.dispMap = "dispersion-map.fits"
-    recipe.startNightDate = "2024-01-02"
-    recipe.turnOffMP = True
-    recipe.arm = "VIS"
-    recipe.detectorParams = {"ron": NOD_RECIPE_READ_NOISE * u.electron}
+    recipe = bare_recipe(
+        soxs_nod,
+        log,
+        recipeName=recipeName,
+        sofName="SYNTHETIC",
+        qc=pd.DataFrame(),
+        products=pd.DataFrame(),
+        settings={"instrument": "soxs"},
+        recipeSettings={"save_single_frame_extractions": saveSingleFrameExtractions},
+        twoDMap="two-d-map.fits",
+        dispMap="dispersion-map.fits",
+        startNightDate="2024-01-02",
+        arm="VIS",
+        detectorParams={"ron": NOD_RECIPE_READ_NOISE * u.electron},
+    )
     # produce_product SETS THIS FROM THE RAW FRAMES; FALSE LETS THE EXTRACTOR USE ITS OWN FRAME HEADER
     recipe.scienceHeaders = False
     productDir = tmp_path / "products"
@@ -600,21 +601,21 @@ def passthrough_snr_qcs(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _stack_recipe(log: Any, tmp_path: Path, *, recipeName: str = "soxs-nod") -> soxs_nod:
     """Return an unconstructed recipe configured for `stack_extractions`, with declared-empty tables."""
-    recipe = soxs_nod.__new__(soxs_nod)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.detectorParams = {"ron": NOD_RECIPE_READ_NOISE * u.electron, "log-wavelength-step-kms": LOG_STEP_KMS}
-    recipe.recipeName = recipeName
-    recipe.sofName = "SYNTHETIC"
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.productDir = str(tmp_path)
-    # THE DECLARED EMPTY TABLES, NOT THE TEST-FACTORY ONES, SO THE PRODUCT-COLUMN
-    # ORDER MATCHES WHAT A REAL RECIPE STARTS WITH.
-    _, recipe.products = recipe._empty_qc_and_product_tables(pd)
-    recipe.qc = qc_table().iloc[0:0].copy()
-    recipe.masterHeaderFrame = synthetic_ccd(shape=(3, 3), prepared=True)
-    recipe.update_fits_keywords = lambda **_: None
-    return recipe
+    return bare_recipe(
+        soxs_nod,
+        log,
+        arm="VIS",
+        detectorParams={"ron": NOD_RECIPE_READ_NOISE * u.electron, "log-wavelength-step-kms": LOG_STEP_KMS},
+        recipeName=recipeName,
+        sofName="SYNTHETIC",
+        settings=pipeline_settings(tmp_path),
+        productDir=str(tmp_path),
+        # THE BUILDER KEEPS THE DECLARED EMPTY PRODUCT TABLE, NOT THE TEST-FACTORY ONE, SO THE PRODUCT-COLUMN ORDER
+        # MATCHES WHAT A REAL RECIPE STARTS WITH
+        qc=qc_table().iloc[0:0].copy(),
+        masterHeaderFrame=synthetic_ccd(shape=(3, 3), prepared=True),
+        update_fits_keywords=lambda **_: None,
+    )
 
 
 # THE BINS OF THE LOG-WAVELENGTH GRID THE SPECTRA OF `_spectrum_frames` SIT ON: TWO NEIGHBOURS NEAR 500.1 NM, AND 700 NM

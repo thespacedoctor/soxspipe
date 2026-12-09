@@ -277,3 +277,33 @@ def test_a_single_calibration_type_may_be_named_as_a_string(conn):
 
     # ASSERT
     assert pairs(conn, "cal_mbias") == {("dsol.sof", "bias")}
+
+
+def test_a_superseded_response_is_never_matched_even_when_it_wins_the_tie_break(conn):
+    # ARRANGE: BOTH MODES OF ONE NOD STANDARD, AT THE SAME `mjd-obs`; THE NOD PATH SORTS FIRST (DY-2629)
+    response = {"slit": "SLIT5.0", "eso pro catg": "RESP_TAB_VIS", "sof": "std.sof"}
+    nodPath = "./reduced/2024-01-01/soxs-nod-std/std_RESP.fits"
+    stareRow = product_row(
+        "std_STAREMODE_RESP.fits",
+        "nod_std",
+        104.0,
+        filepath="./reduced/2024-01-01/soxs-stare-std/std_STAREMODE_RESP.fits",
+        **response,
+    )
+    insert_products(
+        conn,
+        [
+            product_row("std_RESP.fits", "nod_std", 104.0, filepath=nodPath, **response),
+            stareRow,
+            product_row("sci", "nod_obj", 105.0, status=None, complete=0),
+        ],
+    )
+
+    refresh_calibration_matches(conn, "std_flux", instrument=SOXS_INSTRUMENT)
+    assert pairs(conn, "cal_std_flux") == {("sci.sof", "std_RESP.fits")}
+
+    # ACT
+    refresh_calibration_matches(conn, "std_flux", supersededFilepaths=frozenset({nodPath}), instrument=SOXS_INSTRUMENT)
+
+    # ASSERT
+    assert pairs(conn, "cal_std_flux") == {("sci.sof", "std_STAREMODE_RESP.fits")}

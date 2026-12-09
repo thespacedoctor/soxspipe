@@ -27,6 +27,7 @@ from tests.factories import (
     response_product_fits,
     synthetic_ccd,
 )
+from tests.factories.bare_recipes import bare_recipe
 from tests.factories.on_target_frames import raw_frame_summary, raw_science_header
 
 pytestmark = pytest.mark.integration
@@ -46,25 +47,25 @@ def _recipe(recipeClass: type, tmp_path: Path, log: Any, monkeypatch: pytest.Mon
     monkeypatch.setattr(
         import_module("soxspipe.commonutils.toolkit"), "add_snr_efficiency_qcs", lambda **kwargs: kwargs["qcTable"]
     )
-    recipe = recipeClass.__new__(recipeClass)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.inst = "soxs"
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.kw = keyword_lookup(log=log, settings=recipe.settings).get
-    recipe.recipeName = "soxs-offset" if recipeClass is soxs_offset else "soxs-nod"
-    recipe.recipeSettings = {}
-    recipe.sofName = "OBJECT_VIS"
-    recipe.startNightDate = "2024-01-02"
-    recipe.productDir = str(tmp_path)
-    recipe.imageType = "OBJECT"
-    recipe.detectorParams = {"extinction": "extinction.dat", "log-wavelength-step-kms": VIS_GRID_STEP_KMS}
-    recipe.rawFrames = raw_frame_summary(names)
-    recipe.debug = False
-    recipe.qc = qc_table().iloc[0:0].copy()
-    _, recipe.products = recipe._empty_qc_and_product_tables(pd)
-    recipe.masterHeaderFrame = _frame(0)
-    return recipe
+    settings = pipeline_settings(tmp_path)
+    return bare_recipe(
+        recipeClass,
+        log,
+        arm="VIS",
+        inst="soxs",
+        settings=settings,
+        kw=keyword_lookup(log=log, settings=settings).get,
+        recipeName="soxs-offset" if recipeClass is soxs_offset else "soxs-nod",
+        recipeSettings={},
+        sofName="OBJECT_VIS",
+        startNightDate="2024-01-02",
+        productDir=str(tmp_path),
+        imageType="OBJECT",
+        detectorParams={"extinction": "extinction.dat", "log-wavelength-step-kms": VIS_GRID_STEP_KMS},
+        rawFrames=raw_frame_summary(names),
+        qc=qc_table().iloc[0:0].copy(),
+        masterHeaderFrame=_frame(0),
+    )
 
 
 def _spectrum() -> pd.DataFrame:

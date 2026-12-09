@@ -418,6 +418,7 @@ class horne_extraction(base_util):
         from astropy import units as u
         from astropy.nddata import CCDData
 
+        from soxspipe.commonutils.fits_headers import read_ccd
         from soxspipe.commonutils.ndit import read_ndit
         from soxspipe.commonutils.toolkit import nodding_sequence_suffix
 
@@ -481,7 +482,7 @@ class horne_extraction(base_util):
         if isinstance(skySubtractedFrame, CCDData):
             self.skySubtractedFrame = skySubtractedFrame
         else:
-            self.skySubtractedFrame = CCDData.read(
+            self.skySubtractedFrame = read_ccd(
                 skySubtractedFrame,
                 hdu=0,
                 unit=u.electron,
@@ -515,7 +516,7 @@ class horne_extraction(base_util):
             if isinstance(subtractedFrame, CCDData):
                 self.subtractedFrame = subtractedFrame
             else:
-                self.subtractedFrame = CCDData.read(
+                self.subtractedFrame = read_ccd(
                     subtractedFrame,
                     hdu=0,
                     unit=u.electron,

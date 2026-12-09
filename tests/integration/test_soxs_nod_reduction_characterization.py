@@ -29,8 +29,8 @@ from soxspipe.recipes import soxs_nod
 from tests.factories import response_product_fits, synthetic_ccd
 from tests.integration.test_observing_recipe_orchestration import (
     RouteCollection,
-    _configure_nodding_recipe,
     _empty_products,
+    _nodding_recipe,
     _patch_nodding_collaborators,
     _record_nodding_passes,
     _route,
@@ -74,9 +74,8 @@ def _nod_recipe(
         _write_prepared_frame(tmpPath / f"{stem}-{index}_pre.fits", seed=200 + index, headerOverrides=header)
         for index, header in enumerate(headers)
     ]
-    recipe = soxs_nod.__new__(soxs_nod)
-    _configure_nodding_recipe(
-        recipe,
+    recipe = _nodding_recipe(
+        soxs_nod,
         log=log,
         tmp_path=tmpPath,
         objectPaths=paths,

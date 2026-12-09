@@ -133,3 +133,16 @@ def test_the_instrument_decides_whether_a_nir_dark_without_a_read_speed_matches(
     # ASSERT
     assert soxsUses == []
     assert [(use.sof, use.calType, use.recovered) for use in xshUses] == [("DSOL.sof", "mdark", ("dark",))]
+
+
+def test_a_superseded_recovered_product_is_never_reported(connection) -> None:
+    # ARRANGE: THE NEARER `spat-a` RECOVERED, BUT THE SESSION NEVER WRITES IT (DY-2629)
+    recovered = ["./product/spat-a"]
+
+    # ACT
+    uses = find_fallback_dependents(
+        connection, SOF_MAP, recovered, supersededFilepaths=frozenset(recovered), instrument=SOXS_INSTRUMENT
+    )
+
+    # ASSERT
+    assert uses == []
