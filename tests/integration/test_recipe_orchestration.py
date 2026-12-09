@@ -21,6 +21,7 @@ from tests.factories import (
     qc_table,
     synthetic_ccd,
 )
+from tests.factories.bare_recipes import bare_recipe
 
 pytestmark = pytest.mark.integration
 
@@ -149,16 +150,18 @@ def test_master_bias_produce_product_runs_collaborators_and_records_product(
     # THE MASTER RON IS THE SPREAD OF THE PIXELS THE STACK DID NOT MASK (DY-1249)
     expectedMasterRon = float(np.ma.std(np.ma.array(stackedFrame.data, mask=stackedFrame.mask)))
     unmaskedBefore = stackedFrame.uncertainty.array[~stackedFrame.mask].copy()
-    recipe = soxs_mbias.__new__(soxs_mbias)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.detectorParams = {"ron": HEADER_RON}
-    recipe.inputFrames = FakeFrameCollection(ccdFrames=rawFrames)
-    recipe.recipeName = "soxs-mbias"
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.workspaceRootPath = str(tmp_path)
-    recipe.qc = qc_table()
+    recipe = bare_recipe(
+        soxs_mbias,
+        log,
+        arm="VIS",
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        detectorParams={"ron": HEADER_RON},
+        inputFrames=FakeFrameCollection(ccdFrames=rawFrames),
+        recipeName="soxs-mbias",
+        settings=pipeline_settings(tmp_path),
+        workspaceRootPath=str(tmp_path),
+        qc=qc_table(),
+    )
     originalQc = recipe.qc.copy(deep=True)
     recipe.products = _empty_products()
     recipe.qcDir = str(tmp_path)
@@ -393,17 +396,19 @@ def test_master_dark_produce_product_preserves_qc_and_records_product(
     rawFrames = [synthetic_ccd(seed=21), synthetic_ccd(seed=22)]
     noiseFrame = synthetic_ccd(seed=23, prepared=True)
     stackedFrame = noiseFrame.copy()
-    recipe = soxs_mdark.__new__(soxs_mdark)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.detectorParams = {}
-    recipe.inputFrames = FakeFrameCollection(ccdFrames=rawFrames)
-    recipe.recipeName = "soxs-mdark"
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.workspaceRootPath = str(tmp_path)
-    recipe.recipeSettings = {"frame-clipping-sigma": 3, "frame-clipping-iterations": 3}
-    recipe.qc = qc_table()
+    recipe = bare_recipe(
+        soxs_mdark,
+        log,
+        arm="VIS",
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        detectorParams={},
+        inputFrames=FakeFrameCollection(ccdFrames=rawFrames),
+        recipeName="soxs-mdark",
+        settings=pipeline_settings(tmp_path),
+        workspaceRootPath=str(tmp_path),
+        recipeSettings={"frame-clipping-sigma": 3, "frame-clipping-iterations": 3},
+        qc=qc_table(),
+    )
     originalQc = recipe.qc.copy(deep=True)
     recipe.products = _empty_products()
     productPath = tmp_path / "MASTER_DARK_VIS.fits"
@@ -582,24 +587,26 @@ def test_single_lamp_master_flat_records_stable_product_and_preserves_qc(
     secondStack = synthetic_ccd(seed=34, prepared=True)
     maskedFrame = synthetic_ccd(seed=35, prepared=True)
     productPath = tmp_path / "MASTER_FLAT_VIS.fits"
-    recipe = soxs_mflat.__new__(soxs_mflat)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.inst = "soxs"
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.inputFrames = FakeFrameCollection(filePathsByToken={"ORDER_TAB_VIS": [str(orderPath)]})
-    recipe.recipeName = "soxs-mflat"
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.recipeSettings = {"subtract_background": False}
-    recipe.sofName = "MASTER_FLAT_VIS"
-    recipe.startNightDate = "2024-01-02"
-    recipe.binRatioX = 1
-    recipe.binRatioY = 1
-    recipe.calibratedFlatFiles = ["flat-1.fits"]
-    recipe.dFlatFiles = []
-    recipe.qFlatFiles = []
-    recipe.domeFlatFiles = []
-    recipe.qc = qc_table()
+    recipe = bare_recipe(
+        soxs_mflat,
+        log,
+        arm="VIS",
+        inst="soxs",
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        inputFrames=FakeFrameCollection(filePathsByToken={"ORDER_TAB_VIS": [str(orderPath)]}),
+        recipeName="soxs-mflat",
+        settings=pipeline_settings(tmp_path),
+        recipeSettings={"subtract_background": False},
+        sofName="MASTER_FLAT_VIS",
+        startNightDate="2024-01-02",
+        binRatioX=1,
+        binRatioY=1,
+        calibratedFlatFiles=["flat-1.fits"],
+        dFlatFiles=[],
+        qFlatFiles=[],
+        domeFlatFiles=[],
+        qc=qc_table(),
+    )
     originalQc = recipe.qc.copy(deep=True)
     recipe.products = _empty_products()
     calls: list[str] = []
@@ -849,25 +856,27 @@ def test_multi_lamp_master_flat_stitches_independent_lamp_products(
     orderPath = prepared_fits(tmp_path / "ORDER_TAB_VIS.fits", seed=81)
     productPath = tmp_path / "MASTER_FLAT_VIS.fits"
     frames = [synthetic_ccd(seed=seed, prepared=True) for seed in range(82, 86)]
-    recipe = soxs_mflat.__new__(soxs_mflat)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.inst = "soxs"
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.inputFrames = FakeFrameCollection(filePathsByToken={"ORDER_TAB_VIS": [str(orderPath)]})
-    recipe.recipeName = "soxs-mflat"
-    recipe.settings = pipeline_settings(tmp_path)
-    recipe.recipeSettings = {"subtract_background": False}
-    recipe.sofName = "MASTER_FLAT_VIS"
-    recipe.startNightDate = "2024-01-02"
-    recipe.binRatioX = 1
-    recipe.binRatioY = 1
-    recipe.calibratedFlatFiles = ["flat-1.fits", "flat-2.fits"]
-    recipe.dFlatFiles = ["dorderdef.fits"]
-    recipe.qFlatFiles = ["qorderdef.fits"]
-    recipe.domeFlatFiles = []
-    recipe.qc = qc_table()
-    recipe.products = _empty_products()
+    recipe = bare_recipe(
+        soxs_mflat,
+        log,
+        arm="VIS",
+        inst="soxs",
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        inputFrames=FakeFrameCollection(filePathsByToken={"ORDER_TAB_VIS": [str(orderPath)]}),
+        recipeName="soxs-mflat",
+        settings=pipeline_settings(tmp_path),
+        recipeSettings={"subtract_background": False},
+        sofName="MASTER_FLAT_VIS",
+        startNightDate="2024-01-02",
+        binRatioX=1,
+        binRatioY=1,
+        calibratedFlatFiles=["flat-1.fits", "flat-2.fits"],
+        dFlatFiles=["dorderdef.fits"],
+        qFlatFiles=["qorderdef.fits"],
+        domeFlatFiles=[],
+        qc=qc_table(),
+        products=_empty_products(),
+    )
     calls: list[tuple[str, str]] = []
     normaliseCalls = 0
 

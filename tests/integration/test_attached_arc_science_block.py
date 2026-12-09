@@ -20,7 +20,7 @@ from tests.factories import synthetic_ccd
 from tests.factories.offset_frames import fixed_sky_run
 from tests.integration.test_observing_recipe_orchestration import (
     RouteCollection,
-    _configure_nodding_recipe,
+    _nodding_recipe,
     _patch_nodding_collaborators,
     _route,
     _write_prepared_frame,
@@ -138,9 +138,8 @@ def test_nod_and_offset_extractions_get_every_frame_of_the_block(
     technique: str,
 ) -> None:
     # ARRANGE
-    recipe = recipeClass.__new__(recipeClass)
-    _configure_nodding_recipe(
-        recipe, log=log, tmp_path=tmp_path, objectPaths=_write_block(tmp_path, technique), technique=technique
+    recipe = _nodding_recipe(
+        recipeClass, log=log, tmp_path=tmp_path, objectPaths=_write_block(tmp_path, technique), technique=technique
     )
     recipe.turnOffMP = True
     recipe.twoDMap = str(tmp_path / "DISP_IMAGE_VIS.fits")
@@ -170,9 +169,8 @@ def test_the_science_headers_are_copies_of_the_raw_frames(
 ) -> None:
     # ARRANGE
     technique = "ECHELLE,SLIT,NODDING"
-    recipe = soxs_nod.__new__(soxs_nod)
-    _configure_nodding_recipe(
-        recipe, log=log, tmp_path=tmp_path, objectPaths=_write_block(tmp_path, technique), technique=technique
+    recipe = _nodding_recipe(
+        soxs_nod, log=log, tmp_path=tmp_path, objectPaths=_write_block(tmp_path, technique), technique=technique
     )
     _, captured, _ = _patch_nodding_collaborators(
         recipe, monkeypatch=monkeypatch, plotPath=tmp_path / "merged.pdf", extractionPath=tmp_path / "extracted.fits"

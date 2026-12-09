@@ -23,6 +23,7 @@ from tests.factories import (
     qc_row,
     qc_table,
 )
+from tests.factories.bare_recipes import bare_recipe
 
 pytestmark = pytest.mark.integration
 
@@ -102,28 +103,28 @@ def test_dispersion_solution_produce_product_calibrates_maps_and_reports(
     biasPath = prepared_fits(tmp_path / "MASTER_BIAS_VIS.fits", seed=11)
     pinholePath = prepared_fits(tmp_path / "PINHOLE_VIS.fits", seed=12)
     productPath = tmp_path / "DISP_TAB_VIS.fits"
-    recipe = soxs_disp_solution.__new__(soxs_disp_solution)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.inst = "soxs"
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.detectorParams = {}
-    recipe.inputFrames = RoutedFrameCollection(
-        filePathsByFilters={
-            _route(PRO_CATG="MASTER_BIAS_VIS"): (str(biasPath),),
-            _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,PINHOLE"): (str(pinholePath),),
-        }
+    recipe = bare_recipe(
+        soxs_disp_solution,
+        log,
+        arm="VIS",
+        inst="soxs",
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        detectorParams={},
+        inputFrames=RoutedFrameCollection(
+            filePathsByFilters={
+                _route(PRO_CATG="MASTER_BIAS_VIS"): (str(biasPath),),
+                _route(DPR_TYPE="LAMP,WAVE", DPR_TECH="ECHELLE,PINHOLE"): (str(pinholePath),),
+            }
+        ),
+        recipeName="soxs-disp-solution",
+        settings=pipeline_settings(tmp_path, overrides={"tune-pipeline": False}),
+        recipeSettings={},
+        workspaceRootPath=str(tmp_path),
+        sofName="synthetic-dispersion",
+        startNightDate="2024-01-02",
+        polyOrders=False,
+        qc=qc_table(),
     )
-    recipe.recipeName = "soxs-disp-solution"
-    recipe.settings = pipeline_settings(tmp_path, overrides={"tune-pipeline": False})
-    recipe.recipeSettings = {}
-    recipe.workspaceRootPath = str(tmp_path)
-    recipe.sofName = "synthetic-dispersion"
-    recipe.startNightDate = "2024-01-02"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.polyOrders = False
-    recipe.qc = qc_table()
     originalQc = recipe.qc.copy(deep=True)
     fittedQc = qc_row(
         recipeName="soxs-disp-solution",
@@ -216,24 +217,26 @@ def test_order_centres_produce_product_preserves_qc_and_records_order_table(
             _route(PRO_CATG="DISP_TAB_VIS"): (str(dispersionPath),),
         }
     )
-    recipe = soxs_order_centres.__new__(soxs_order_centres)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.inst = "soxs"
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.detectorParams = {}
-    recipe.inputFrames = inputFrames
-    recipe.recipeName = "soxs-order-centres"
-    recipe.settings = pipeline_settings(
-        tmp_path,
-        overrides={"tune-pipeline": False},
+    recipe = bare_recipe(
+        soxs_order_centres,
+        log,
+        arm="VIS",
+        inst="soxs",
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        detectorParams={},
+        inputFrames=inputFrames,
+        recipeName="soxs-order-centres",
+        settings=pipeline_settings(
+            tmp_path,
+            overrides={"tune-pipeline": False},
+        ),
+        workspaceRootPath=str(tmp_path),
+        recipeSettings={"detect-continuum": {}},
+        polyOrders=False,
+        sofName="synthetic-order-centres",
+        startNightDate="2024-01-02",
+        qc=qc_table(),
     )
-    recipe.workspaceRootPath = str(tmp_path)
-    recipe.recipeSettings = {"detect-continuum": {}}
-    recipe.polyOrders = False
-    recipe.sofName = "synthetic-order-centres"
-    recipe.startNightDate = "2024-01-02"
-    recipe.qc = qc_table()
     originalQc = recipe.qc.copy(deep=True)
     recipe.products = _empty_products()
     calls: list[str] = []
@@ -334,27 +337,27 @@ def test_spatial_solution_produce_product_preserves_qc_and_records_maps(
             _route(PRO_CATG="DISP_TAB_VIS"): (str(dispersionPath),),
         }
     )
-    recipe = soxs_spatial_solution.__new__(soxs_spatial_solution)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.inst = "soxs"
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.detectorParams = {}
-    recipe.inputFrames = inputFrames
-    recipe.recipeName = "soxs-spat-solution"
-    recipe.settings = pipeline_settings(
-        tmp_path,
-        overrides={"tune-pipeline": False},
+    recipe = bare_recipe(
+        soxs_spatial_solution,
+        log,
+        arm="VIS",
+        inst="soxs",
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        detectorParams={},
+        inputFrames=inputFrames,
+        recipeName="soxs-spat-solution",
+        settings=pipeline_settings(
+            tmp_path,
+            overrides={"tune-pipeline": False},
+        ),
+        workspaceRootPath=str(tmp_path),
+        recipeSettings={"use_flat": True},
+        create2DMap=True,
+        polyOrders=False,
+        sofName="synthetic-spatial-solution",
+        startNightDate="2024-01-02",
+        qc=qc_table(),
     )
-    recipe.workspaceRootPath = str(tmp_path)
-    recipe.recipeSettings = {"use_flat": True}
-    recipe.create2DMap = True
-    recipe.polyOrders = False
-    recipe.sofName = "synthetic-spatial-solution"
-    recipe.startNightDate = "2024-01-02"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.qc = qc_table()
     originalQc = recipe.qc.copy(deep=True)
     recipe.products = _empty_products()
     calls: list[str] = []
@@ -461,11 +464,7 @@ def test_spatial_solution_produce_product_preserves_qc_and_records_maps(
 
 def test_straighten_produce_product_reports_then_cleans_up(log: Any) -> None:
     """Straighten retains its public placeholder result and cleanup order."""
-    recipe = soxs_straighten.__new__(soxs_straighten)
-    recipe.log = log
-    recipe.arm = "VIS"
-    recipe.kw = lambda keyword: keyword
-    recipe.detectorParams = {}
+    recipe = bare_recipe(soxs_straighten, log, arm="VIS", kw=lambda keyword: keyword, detectorParams={})
     calls: list[str] = []
     expectedQc = qc_table()
     recipe.report_output = lambda: calls.append("report") or expectedQc

@@ -22,6 +22,7 @@ from soxspipe.recipes import soxs_stare
 from soxspipe.recipes.nod_stare_stacking import position_stack, reduction_inputs
 from tests.conftest import RecordingLogger
 from tests.factories import pipeline_settings, qc_table
+from tests.factories.bare_recipes import bare_recipe
 from tests.factories.slit_alignment import FOOTPRINT_HALF, PIXEL_ARCSEC, synthetic_alignment_map, synthetic_nod_frame
 from tests.integration.test_observing_recipe_orchestration import _empty_products
 from tests.unit.test_slit_alignment_frames import DETECT_CONTINUUM_SETTINGS, _use_synthetic_trace_samples
@@ -65,30 +66,31 @@ def _frames(
 
 def _recipe(log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, scene: Any) -> soxs_stare:
     """Return a stare recipe in nod mode, with its calibration inputs, detrending and stacking recorded."""
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.settings = pipeline_settings(tmpPath)
-    recipe.kw = keyword_lookup(log=log, settings=recipe.settings).get
-    recipe.arm = "VIS"
-    recipe.inst = "soxs"
-    recipe.imageType = "OBJECT"
-    recipe.reduceNodAsStare = True
-    recipe.verbose = False
-    recipe.debug = False
-    recipe.recipeName = "soxs-stare"
-    recipe.recipeSettings = {
-        "use_flat": True,
-        "detect-continuum": DETECT_CONTINUUM_SETTINGS,
-        "stacked-clipping-sigma": 15,
-        "stacked-clipping-iterations": 3,
-    }
-    recipe.sofName = SOF_NAME
-    recipe.productNameMarker = "_STAREMODE"
-    recipe.startNightDate = "2024-01-02"
-    recipe.qc = qc_table().iloc[0:0].copy()
-    recipe.products = _empty_products()
-    recipe.dateObs = "2024-01-02T03:04:05.678"
-    recipe.objectFrameNames = [f"frame-{index}.fits" for index in range(4)]
+    settings = pipeline_settings(tmpPath)
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        settings=settings,
+        kw=keyword_lookup(log=log, settings=settings).get,
+        arm="VIS",
+        inst="soxs",
+        imageType="OBJECT",
+        reduceNodAsStare=True,
+        recipeName="soxs-stare",
+        recipeSettings={
+            "use_flat": True,
+            "detect-continuum": DETECT_CONTINUUM_SETTINGS,
+            "stacked-clipping-sigma": 15,
+            "stacked-clipping-iterations": 3,
+        },
+        sofName=SOF_NAME,
+        productNameMarker="_STAREMODE",
+        startNightDate="2024-01-02",
+        qc=qc_table().iloc[0:0].copy(),
+        products=_empty_products(),
+        dateObs="2024-01-02T03:04:05.678",
+        objectFrameNames=[f"frame-{index}.fits" for index in range(4)],
+    )
     _use_synthetic_trace_samples(monkeypatch, scene)
     return recipe
 

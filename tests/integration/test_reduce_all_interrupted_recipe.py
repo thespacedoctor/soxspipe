@@ -21,6 +21,7 @@ from astropy.io import fits
 from soxspipe.commonutils import toolkit
 from soxspipe.recipes.base_recipe import base_recipe
 from tests.factories import logging_settings
+from tests.factories.bare_recipes import bare_recipe
 from tests.integration.test_reducer_selection import SESSION_ID, STATUS_COLUMN, _create_selection_database
 
 pytestmark = pytest.mark.integration
@@ -78,12 +79,14 @@ def _start_run(
     log: Any, workspace: Path, overwrite: bool, turnOffMP: bool = False, sofName: str = SOF_NAME
 ) -> base_recipe:
     """Run the real start of a recipe: the product-exists check, then the start-of-run status write."""
-    recipe = base_recipe.__new__(base_recipe)
-    recipe.log = log
-    recipe.settings = _settings(workspace)
-    recipe.recipeName = "soxs-mflat"
-    recipe.productNameMarker = ""
-    recipe.workspaceRootPath = str(workspace)
+    recipe = bare_recipe(
+        base_recipe,
+        log,
+        settings=_settings(workspace),
+        recipeName="soxs-mflat",
+        workspaceRootPath=str(workspace),
+        turnOffMP=turnOffMP,
+    )
     recipe._resolve_product_path(log, f"{workspace}/sessions/{SESSION_ID}/sof/{sofName}", False, overwrite)
     recipe.currentSession = SESSION_ID
     recipe.conn = None

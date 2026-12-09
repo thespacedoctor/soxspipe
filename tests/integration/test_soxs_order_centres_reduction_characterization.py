@@ -28,6 +28,7 @@ import pytest
 from soxspipe.recipes import soxs_order_centres
 from soxspipe.recipes.base_recipe import base_recipe
 from tests.factories import pipeline_settings, prepared_fits, qc_row, qc_table
+from tests.factories.bare_recipes import bare_recipe
 from tests.integration.test_mapping_recipe_orchestration import (
     RoutedFrameCollection,
     _empty_products,
@@ -70,8 +71,7 @@ def _declared_tables() -> tuple[pd.DataFrame, pd.DataFrame]:
     return base_recipe._empty_qc_and_product_tables(base_recipe, pd)
 
 
-def _configure_recipe(
-    recipe: soxs_order_centres,
+def _configured_recipe(
     log: Any,
     tmpPath: Path,
     *,
@@ -80,28 +80,29 @@ def _configure_recipe(
     routes: dict[frozenset[tuple[str, object]], tuple[str, ...]],
     settingOverrides: dict[str, Any] | None = None,
     polyOrders: Any = False,
-) -> None:
-    """Populate an unconstructed recipe with everything `produce_product` reads."""
-    recipe.log = log
-    recipe.arm = arm
-    recipe.inst = instrument
-    recipe.kw = lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword
-    recipe.detectorParams = {}
-    recipe.inputFrames = RoutedFrameCollection(filePathsByFilters=routes)
-    recipe.recipeName = "soxs-order-centres"
-    recipe.settings = pipeline_settings(
-        tmpPath,
-        overrides={"tune-pipeline": False, **(settingOverrides or {})},
+) -> soxs_order_centres:
+    """Return an unconstructed recipe holding everything `produce_product` reads."""
+    return bare_recipe(
+        soxs_order_centres,
+        log,
+        arm=arm,
+        inst=instrument,
+        kw=lambda keyword: "DATE-OBS" if keyword == "DATE_OBS" else keyword,
+        detectorParams={},
+        inputFrames=RoutedFrameCollection(filePathsByFilters=routes),
+        recipeName="soxs-order-centres",
+        settings=pipeline_settings(
+            tmpPath,
+            overrides={"tune-pipeline": False, **(settingOverrides or {})},
+        ),
+        recipeSettings={"detect-continuum": {}},
+        workspaceRootPath=str(tmpPath),
+        sofName="synthetic-order-centres",
+        startNightDate="2024-01-02",
+        polyOrders=polyOrders,
+        qc=qc_table(),
+        products=_empty_products(),
     )
-    recipe.recipeSettings = {"detect-continuum": {}}
-    recipe.workspaceRootPath = str(tmpPath)
-    recipe.sofName = "synthetic-order-centres"
-    recipe.startNightDate = "2024-01-02"
-    recipe.debug = False
-    recipe.turnOffMP = True
-    recipe.polyOrders = polyOrders
-    recipe.qc = qc_table()
-    recipe.products = _empty_products()
 
 
 def _vis_recipe(
@@ -118,8 +119,7 @@ def _vis_recipe(
         _route(PRO_CATG="DISP_TAB_VIS"): (str(dispersionPath),),
         **options.pop("extraRoutes", {}),
     }
-    recipe = soxs_order_centres.__new__(soxs_order_centres)
-    _configure_recipe(recipe, log, tmpPath, arm="VIS", instrument="soxs", routes=routes, **options)
+    recipe = _configured_recipe(log, tmpPath, arm="VIS", instrument="soxs", routes=routes, **options)
     return recipe
 
 
@@ -254,9 +254,7 @@ def test_the_soxs_lamp_off_frame_overrides_a_master_dark(
     darkPath = prepared_fits(tmp_path / "MASTER_DARK_NIR.fits", seed=13)
     lampOffPath = prepared_fits(tmp_path / "LAMP_OFF_NIR.fits", seed=14)
     pinholePath = prepared_fits(tmp_path / "PINHOLE_NIR.fits", seed=12)
-    recipe = soxs_order_centres.__new__(soxs_order_centres)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="NIR",
@@ -329,9 +327,7 @@ def test_an_xshooter_reduction_routes_the_orderdef_filters(
     lampOffPath = prepared_fits(tmp_path / "XSH_LAMP_OFF.fits", seed=31)
     qthPath = prepared_fits(tmp_path / "XSH_QTH.fits", seed=32)
     d2Path = prepared_fits(tmp_path / "XSH_D2.fits", seed=33)
-    recipe = soxs_order_centres.__new__(soxs_order_centres)
-    _configure_recipe(
-        recipe,
+    recipe = _configured_recipe(
         log,
         tmp_path,
         arm="UVB",
