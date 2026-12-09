@@ -21,8 +21,9 @@ from tests.factories.xshooter_frames import soxs_lamp_off_frames, xshooter_night
 pytestmark = pytest.mark.integration
 
 RAW_INSTRUMENTS = ("XSHOOTER", "SHOOT")
-# THE SUFFIXES OF THE PRODUCT FILES A RECIPE WRITES BESIDE ITS SOF NAME: THE DISPERSION SOLUTION IS ONE TABLE, THE
-# SPATIAL SOLUTION A TABLE AND ITS IMAGE
+# THE OBJECT OF THE X-SHOOTER STARE TEMPLATE THE FIXTURE RENAMES, AND THE NAME IT TAKES: A RECIPE TOKEN OF A SOF NAME
+STARE_OBJECT = "AT2020xnd"
+RECIPE_NAMED_OBJECT = "DISP_SOLUTION_SPAT_SOLUTION"
 # (RECIPE, SOF NAME, PRODUCT FILE) OF THE SOXS ARCS: THE SHORT FORMS DSOL AND SSOL REPLACE THE RECIPE NAME AND THE LAMP
 SOXS_ARC_PRODUCTS = [
     (
@@ -41,6 +42,8 @@ SOXS_ARC_PRODUCTS = [
         "20240102T002000_VIS_1X1_FAST_SSOL_MULTPIN_10_0S_SOXS_IMAGE.fits",
     ),
 ]
+# THE SUFFIXES OF THE PRODUCT FILES A RECIPE WRITES BESIDE ITS SOF NAME: THE DISPERSION SOLUTION IS ONE TABLE, THE
+# SPATIAL SOLUTION A TABLE AND ITS IMAGE
 WRITTEN_SUFFIXES = {"disp_solution": {".fits"}, "spat_solution": {".fits", "_IMAGE.fits"}}
 
 
@@ -83,6 +86,16 @@ def prepared_soxs_night_fixture(tmp_path_factory: pytest.TempPathFactory) -> Pat
     scratch = tmp_path_factory.mktemp("night_soxs_arcs")
     with pytest.MonkeyPatch.context() as patch:
         return _prepared_night(scratch, patch, "SOXS", _soxs_arc_frames())
+
+
+@pytest.fixture(name="prepared_recipe_named_object_night", scope="module")
+def prepared_recipe_named_object_night_fixture(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Prepare an X-Shooter night whose stare object is named like the recipe tokens and return the workspace."""
+    scratch = tmp_path_factory.mktemp("night_recipe_named_object")
+    frames = xshooter_night_frames("XSHOOTER")
+    renamed = frames.assign(object=frames["object"].replace(STARE_OBJECT, RECIPE_NAMED_OBJECT))
+    with pytest.MonkeyPatch.context() as patch:
+        return _prepared_night(scratch, patch, "XSHOOTER", renamed)
 
 
 def _read(workspace: Path, sqlQuery: str, params: tuple[str, ...] = ()) -> pd.DataFrame:
@@ -164,3 +177,19 @@ def test_the_soxs_sof_names_and_product_paths_of_the_arcs_are_unchanged(prepared
 
     # ASSERT
     assert pinned == SOXS_ARC_PRODUCTS
+
+
+def test_an_xshooter_object_named_like_a_recipe_keeps_its_name_in_the_science_sof(
+    prepared_recipe_named_object_night,
+) -> None:
+    # ARRANGE
+    sofs = _read(
+        prepared_recipe_named_object_night,
+        "SELECT DISTINCT sof FROM raw_frame_sets WHERE recipe = 'stare_obj'",
+    )
+
+    # ACT
+    names = set(sofs["sof"])
+
+    # ASSERT
+    assert any(name.endswith(f"_{RECIPE_NAMED_OBJECT}.sof") for name in names), sorted(names)
