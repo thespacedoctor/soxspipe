@@ -13,6 +13,7 @@ import pytest
 
 from soxspipe.recipes import soxs_stare
 from soxspipe.recipes.nod_stare_stacking import position_stack, reduction_inputs, stack_extraction
+from tests.factories.bare_recipes import bare_recipe
 from tests.factories.dataframes import product_table, qc_table
 from tests.factories.frames import synthetic_ccd
 
@@ -60,17 +61,19 @@ def position_extraction(
 
 def tail_recipe(log: Any) -> soxs_stare:
     """Return a stare recipe in nod mode that holds only the state the tail methods read."""
-    recipe = soxs_stare.__new__(soxs_stare)
-    recipe.log = log
-    recipe.qc = qc_table()
-    recipe.products = product_table().iloc[0:0].copy()
-    recipe.onTargetFrames = None
-    recipe.generateReponseCurve = False
-    recipe.reduceNodAsStare = True
-    recipe.sofName = "SOF"
-    recipe.filenameTemplate = "SOF_STAREMODE.fits"
-    recipe.recipeSettings = {}
-    recipe.subtractSky = True
+    recipe = bare_recipe(
+        soxs_stare,
+        log,
+        qc=qc_table(),
+        products=product_table().iloc[0:0].copy(),
+        onTargetFrames=None,
+        generateReponseCurve=False,
+        reduceNodAsStare=True,
+        sofName="SOF",
+        filenameTemplate="SOF_STAREMODE.fits",
+        recipeSettings={},
+        subtractSky=True,
+    )
     return recipe
 
 
