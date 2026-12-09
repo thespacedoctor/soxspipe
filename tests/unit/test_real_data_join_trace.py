@@ -13,6 +13,8 @@ from tests.real_data.join_trace import (
     CONTRAST_FLOOR,
     LOW_CONTRAST,
     TELLURIC,
+    JoinTrace,
+    join_problems,
     measure_join_traces,
     order_ranges,
 )
@@ -206,3 +208,62 @@ def test_one_join_per_pair_of_neighbouring_orders() -> None:
     # ASSERT
     assert [(join.blueOrder, join.redOrder) for join in joins] == [(3, 2), (2, 1)]
     assert [join.label for join in joins] == ["3-2@550.0", "2-1@600.0"]
+
+
+def _join(offset: float, contrast: float = 100.0, isTelluric: bool = False) -> JoinTrace:
+    return JoinTrace(
+        blueOrder=3,
+        redOrder=2,
+        middle=550.0,
+        bluePeak=0.0,
+        redPeak=offset,
+        contrast=contrast,
+        isTelluric=isTelluric,
+    )
+
+
+def test_join_problems_is_empty_when_every_checked_join_lines_up() -> None:
+    # ARRANGE: ONE GOOD JOIN, AND A TELLURIC JOIN WHOSE LARGE OFFSET DOES NOT COUNT
+    joins = [_join(0.2), _join(-5.8, isTelluric=True)]
+
+    # ACT
+    problems = join_problems(joins, expectedChecked=1, offsetLimit=0.5, isAsserted=True)
+
+    # ASSERT
+    assert problems == []
+
+
+def test_join_problems_names_a_misaligned_join_and_a_wrong_checked_count() -> None:
+    # ARRANGE
+    joins = [_join(0.9), _join(0.1, contrast=1.5)]
+
+    # ACT
+    problems = join_problems(joins, expectedChecked=2, offsetLimit=0.5, isAsserted=True)
+
+    # ASSERT
+    assert len(problems) == 2
+    assert "1 joins checked, expected 2" in problems[0]
+    assert "3-2@550.0: +0.900 arcsec" in problems[1]
+
+
+def test_join_problems_counts_a_nan_offset_as_misaligned() -> None:
+    # ARRANGE
+    joins = [_join(float("nan"))]
+
+    # ACT
+    problems = join_problems(joins, expectedChecked=1, offsetLimit=0.5, isAsserted=True)
+
+    # ASSERT
+    assert len(problems) == 1
+    assert "3-2@550.0" in problems[0]
+
+
+def test_join_problems_is_empty_for_a_report_only_arm_whatever_the_joins_read() -> None:
+    # ARRANGE: THE CI VIS JOINS OF DY-2711, MISALIGNED BY UP TO 1.8 ARCSEC
+    joins = [_join(-1.363), _join(-1.795), _join(0.498)]
+
+    # ACT
+    problems = join_problems(joins, expectedChecked=0, offsetLimit=0.5, isAsserted=False)
+
+    # ASSERT
+    assert problems == []

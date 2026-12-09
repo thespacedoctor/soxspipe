@@ -140,6 +140,12 @@ reductions of develop 949b1832 on the staged dataset give these offsets (arcsec)
 - NIR (`SLIT ILLUM APPLIED 1`): the 11 checked joins read -0.25 to +0.04, contrast 103 to 351. Joins 15-14 at 1342 nm
   (-5.81, contrast 191), 14-13 at 1442 nm (+0.09, contrast 70) and 11-10 at 1853 nm (+7.95, contrast 1.5) are
   telluric and only reported.
+
+The VIS joins are report-only until DY-2711 is fixed. The gate archive holds no VIS calibrations from January 2026, so
+CI reduces the VIS frame with a spatial solution 146 days older than the science frame. With it, CI run 48319473689
+read -1.363, -1.795 and +0.498 arcsec at the three VIS joins (SLIT DRIFT -1.56 arcsec), and a local reduction with
+September 2025 calibrations reproduced them to 0.04 arcsec. No VIS order of this SLIT5.0 frame has a slit-illumination
+offset, so DY-2647 cannot correct them. The NIR joins stay asserted, and CI read all 11 within 0.25 arcsec.
 """
 
 from __future__ import annotations
@@ -152,7 +158,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from tests.real_data.join_trace import CHECKED, JoinTrace, read_join_traces
+from tests.real_data.join_trace import CHECKED, JoinTrace, join_problems, read_join_traces
 from tests.real_data.phase3_products import STARE_NIR_SOF, STARE_VIS_SOF
 from tests.real_data.reporting import report
 
@@ -194,6 +200,8 @@ class StareBaseline:
     objtraceStem: str
     # THE ORDER JOINS OF THE 2D SPECTRUM THAT ARE OUTSIDE THE TELLURIC BANDS AND CLEAR THE CONTRAST FLOOR
     joinsChecked: int
+    # FALSE MAKES THE 2D JOIN CHECK OF THIS ARM REPORT-ONLY: ITS JOINS ARE REPORTED BUT NOT ASSERTED
+    isJoinAsserted: bool
 
 
 _VIS_STEM = STARE_VIS_SOF.removesuffix(".sof")
@@ -219,8 +227,9 @@ BASELINES = [
             skyModelP90=136.610,
             detectedFraction=0.931,
             objtraceStem=_VIS_STEM,
-            # ALL 3 JOINS
-            joinsChecked=3,
+            # VIS JOINS ARE REPORT-ONLY UNTIL DY-2711 IS FIXED (OLD SPATIAL SOLUTION MISALIGNS THEM)
+            joinsChecked=0,
+            isJoinAsserted=False,
         ),
         id="vis",
     ),
@@ -245,6 +254,7 @@ BASELINES = [
             objtraceStem=_NIR_STEM,
             # 11 OF 14 JOINS: 15-14 (1342 NM), 14-13 (1442 NM) AND 11-10 (1853 NM) HAVE A WINDOW IN A TELLURIC BAND
             joinsChecked=11,
+            isJoinAsserted=True,
         ),
         id="nir",
     ),
@@ -383,11 +393,5 @@ def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, base
     assert measured["n orders"] == baseline.nOrders
     assert measured["samples det frac"] == pytest.approx(baseline.detectedFraction, abs=DETECTED_FRACTION_ABS)
     # A JOIN THAT DROPS BELOW THE CONTRAST FLOOR MEANS THE 2D LOST THE OBJECT THERE, SO THE COUNT IS EXACT
-    assert measured["joins checked"] == baseline.joinsChecked, [f"{join.label} {join.status}" for join in joins]
-    misaligned = [
-        f"{join.label}: {join.offset:+.3f} arcsec"
-        for join in joins
-        # WRITTEN AS `not <=` SO A NAN OFFSET FAILS RATHER THAN PASSES
-        if join.status == CHECKED and not abs(join.offset) <= JOIN_OFFSET_ABS
-    ]
-    assert not misaligned, f"the object moves along the slit by more than {JOIN_OFFSET_ABS} arcsec at {misaligned}"
+    problems = join_problems(joins, baseline.joinsChecked, JOIN_OFFSET_ABS, baseline.isJoinAsserted)
+    assert not problems, "\n".join(problems)

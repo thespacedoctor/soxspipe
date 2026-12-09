@@ -164,6 +164,29 @@ def measure_join_traces(
     return joins
 
 
+def join_problems(joins: Sequence[JoinTrace], expectedChecked: int, offsetLimit: float, isAsserted: bool) -> list[str]:
+    """Return one message per way the joins of one arm fail the gate; an empty list passes.
+
+    The number of `CHECKED` joins must equal `expectedChecked`, since a join that drops below the contrast floor
+    means the 2D lost the object there, and every `CHECKED` join must have `|offset| <= offsetLimit` (arcsec). An
+    arm that is not asserted (`isAsserted` false) is report-only and never fails.
+    """
+    if not isAsserted:
+        return []
+    checked = [join for join in joins if join.status == CHECKED]
+    problems = []
+    if len(checked) != expectedChecked:
+        statuses = ", ".join(f"{join.label} {join.status}" for join in joins)
+        problems.append(f"{len(checked)} joins checked, expected {expectedChecked}: {statuses}")
+    # WRITTEN AS `not <=` SO A NAN OFFSET FAILS RATHER THAN PASSES
+    problems.extend(
+        f"the object moves along the slit by more than {offsetLimit} arcsec at {join.label}: {join.offset:+.3f} arcsec"
+        for join in checked
+        if not abs(join.offset) <= offsetLimit
+    )
+    return problems
+
+
 def read_join_traces(twoDPath: Path, extractedOrdersPath: Path) -> list[JoinTrace]:
     """Measure every order join of a `<stem>_2D.fits`, with the order ranges from its `_EXTRACTED_ORDERS.fits`."""
     with fits.open(extractedOrdersPath) as extractedHdus:
