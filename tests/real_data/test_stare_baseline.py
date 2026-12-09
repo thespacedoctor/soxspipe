@@ -140,6 +140,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from tests.real_data.join_trace import CHECKED, JoinTrace, read_join_traces
 from tests.real_data.phase3_products import STARE_NIR_SOF, STARE_VIS_SOF
 from tests.real_data.reporting import report
 
@@ -153,6 +154,9 @@ DETECTED_FRACTION_ABS = 0.02
 # THE STEP OF THE LOG-LAMBDA GRID GROWS WITH WAVELENGTH, SO ITS MEDIAN FOLLOWS THE ENDS OF THE SPECTRUM.
 # 1E-4 NM IS 0.3% OF IT
 WAVE_STEP_ABS = 1e-4
+# THE OBJECT MUST SIT AT THE SAME SLIT POSITION, TO THIS MANY ARCSEC, ON BOTH SIDES OF EVERY CHECKED ORDER JOIN OF
+# THE RECTIFIED 2D SPECTRUM (DY-2647, DY-2654). `tests/real_data/join_trace.py` HOLDS THE RULE FOR WHICH JOINS COUNT
+JOIN_OFFSET_ABS = 0.5
 
 
 @dataclass(frozen=True)
@@ -176,6 +180,8 @@ class StareBaseline:
     detectedFraction: float
     # THE VIS OBJECT-TRACE PRODUCT IS NAMED FROM THE UPPER-CASED OBJECT NAME
     objtraceStem: str
+    # THE ORDER JOINS OF THE 2D SPECTRUM THAT ARE OUTSIDE THE TELLURIC BANDS AND CLEAR THE CONTRAST FLOOR
+    joinsChecked: int
 
 
 _VIS_STEM = STARE_VIS_SOF.removesuffix(".sof")
@@ -201,6 +207,8 @@ BASELINES = [
             skyModelP90=136.610,
             detectedFraction=0.931,
             objtraceStem=_VIS_STEM,
+            # ALL 3 JOINS
+            joinsChecked=3,
         ),
         id="vis",
     ),
@@ -223,6 +231,8 @@ BASELINES = [
             skyModelP90=372.745,
             detectedFraction=0.972,
             objtraceStem=_NIR_STEM,
+            # 11 OF 14 JOINS: 15-14 (1342 NM), 14-13 (1442 NM) AND 11-10 (1853 NM) HAVE A WINDOW IN A TELLURIC BAND
+            joinsChecked=11,
         ),
         id="nir",
     ),
@@ -248,8 +258,11 @@ def _sky_model_levels(sky_model_path: Path) -> tuple[float, float]:
 
 def _measure_stare_reduction(
     reduced_workspace: Path, product_directory: Path, baseline: StareBaseline
-) -> dict[str, float]:
-    """Read every baselined value of one stare reduction, checking product structure on the way."""
+) -> tuple[dict[str, float], list[JoinTrace]]:
+    """Read every baselined value of one stare reduction, checking product structure on the way.
+
+    Also returns the slit position of the object on each side of every order join of the rectified 2D spectrum.
+    """
     stem = baseline.stem
     # ONE FILE HOLDS THE MERGED COUNTS AND THE FLUX-CALIBRATED COLUMNS, THE SKY AMONG THEM (DY-1361, DY-2346)
     with fits.open(product_directory / f"{stem}_SPECTRUM.fits") as spectrum_hdus:
@@ -298,18 +311,31 @@ def _measure_stare_reduction(
     qc_values = dict(qc_rows)
     measured["n orders"] = float(qc_values["N ORDERS"])
     measured["samples det frac"] = float(qc_values["SAMPLES DET FRAC"])
-    return measured
+
+    joins = read_join_traces(product_directory / f"{stem}_2D.fits", product_directory / f"{stem}_EXTRACTED_ORDERS.fits")
+    measured["joins checked"] = sum(join.status == CHECKED for join in joins)
+    return measured, joins
+
+
+def _report_join(join: JoinTrace) -> None:
+    report(
+        f"join {join.label}",
+        f"offset {join.offset:+.3f} arcsec (blue {join.bluePeak:+.3f}, red {join.redPeak:+.3f}), "
+        f"contrast {join.contrast:.1f}, {join.status}",
+    )
 
 
 @pytest.mark.parametrize("baseline", BASELINES)
 def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, baseline: StareBaseline) -> None:
     stem = baseline.stem
     product_directory = _stare_product_directory(reduced_workspace, stem)
-    measured = _measure_stare_reduction(reduced_workspace, product_directory, baseline)
+    measured, joins = _measure_stare_reduction(reduced_workspace, product_directory, baseline)
     # EVERY VALUE IS REPORTED BEFORE THE FIRST ASSERTION ON THE PRODUCTS OR THE BANDS, SO A FAILING RUN STILL
-    # RECORDS ALL OF THEM FOR THE NEXT RE-RECORD
+    # RECORDS ALL OF THEM FOR THE NEXT RE-RECORD. EVERY JOIN IS REPORTED, SKIPPED AND LOW-CONTRAST ONES INCLUDED
     for label, value in measured.items():
         report(label, value)
+    for join in joins:
+        _report_join(join)
 
     expected_products = {
         f"{stem}_SPECTRUM.fits",
@@ -344,3 +370,11 @@ def test_stare_reduction_matches_approved_baseline(reduced_workspace: Path, base
     # EVERY ORDER MUST BE PRESENT: A MISSING ORDER IS A FAILURE, NOT DRIFT
     assert measured["n orders"] == baseline.nOrders
     assert measured["samples det frac"] == pytest.approx(baseline.detectedFraction, abs=DETECTED_FRACTION_ABS)
+    # A JOIN THAT DROPS BELOW THE CONTRAST FLOOR MEANS THE 2D LOST THE OBJECT THERE, SO THE COUNT IS EXACT
+    assert measured["joins checked"] == baseline.joinsChecked, [f"{join.label} {join.status}" for join in joins]
+    misaligned = [
+        f"{join.label}: {join.offset:+.3f} arcsec"
+        for join in joins
+        if join.status == CHECKED and not abs(join.offset) <= JOIN_OFFSET_ABS
+    ]
+    assert not misaligned, f"the object moves along the slit by more than {JOIN_OFFSET_ABS} arcsec at {misaligned}"
