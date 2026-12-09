@@ -331,14 +331,15 @@ class soxs_disp_solution(base_recipe):
         ```
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         master_bias = False
         dark = False
 
         add_filters = {kw("PRO_CATG"): "MASTER_BIAS_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            master_bias = CCDData.read(
+            master_bias = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -351,7 +352,7 @@ class soxs_disp_solution(base_recipe):
         # UVB/VIS DARK
         add_filters = {kw("PRO_CATG"): "MASTER_DARK_" + arm}
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            dark = CCDData.read(
+            dark = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -372,7 +373,7 @@ class soxs_disp_solution(base_recipe):
         # sys.exit(0)
 
         for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-            dark = CCDData.read(
+            dark = read_ccd(
                 i,
                 hdu=0,
                 unit=u.electron,
@@ -403,7 +404,8 @@ class soxs_disp_solution(base_recipe):
         ```
         """
         from astropy import units as u
-        from astropy.nddata import CCDData
+
+        from soxspipe.commonutils.fits_headers import read_ccd
 
         pinhole_image = False
 
@@ -417,7 +419,7 @@ class soxs_disp_solution(base_recipe):
 
         for add_filters in filter_list:
             for i in self.inputFrames.files_filtered(include_path=True, **add_filters):
-                pinhole_image = CCDData.read(
+                pinhole_image = read_ccd(
                     i,
                     hdu=0,
                     unit=u.electron,
