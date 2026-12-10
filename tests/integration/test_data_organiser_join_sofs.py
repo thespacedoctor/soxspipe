@@ -246,7 +246,7 @@ def test_a_regrouped_nod_sof_feeds_the_join_only_the_spectrum_of_the_mode_in_use
     # ASSERT
     files = _join_sof_files(organiser)
     assert list(files) == ["20240102T030500_NIR_JOIN_NOD_SN2024ABC.sof"]
-    assert [line[0].split("/")[3] for line in next(iter(files.values()))] == [folder]
+    assert [Path(line[0]).parent.name for line in next(iter(files.values()))] == [folder]
 
 
 def test_the_join_sof_is_a_complete_join_recipe_row_that_runs_after_every_other_recipe(organiser) -> None:
