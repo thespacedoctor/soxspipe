@@ -11,6 +11,7 @@ of the product by it (DY-1714).
 import math
 
 from soxspipe.commonutils.keyword_lookup import optional_keyword
+from soxspipe.commonutils.ndit import MAX_NDIT
 
 # AN AIRMASS IS AT LEAST 1 (THE ZENITH); LOWER VALUES ARE SENTINELS SUCH AS THE DATA ORGANISER'S -99.99
 MINIMUM_AIRMASS = 1.0
@@ -56,7 +57,8 @@ def sequence_duration(header, kw, readNumber=_finite_float):
 
     - SOXS: ``ESO DET SEQ1 EXPTIME`` when the frame has it (NIR, DY-1666), else ``EXPTIME`` (VIS, the whole exposure).
     - X-Shooter has no sequence card. A NIR frame lasts ``ESO DET DIT`` times ``ESO DET NDIT`` (DY-2683), and NDIT is
-      1 when its card is missing. UVB and VIS frames have no DIT card, and their ``EXPTIME`` is the whole exposure.
+      1 when its card is missing or unusable. UVB and VIS frames have no DIT card, and their ``EXPTIME`` is the whole
+      exposure.
 
     The DIT and NDIT product is used only when the instrument has no sequence card, so SOXS frames always take the
     sequence card or ``EXPTIME``.
@@ -86,12 +88,16 @@ def sequence_duration(header, kw, readNumber=_finite_float):
 
 
 def _dit_times_ndit(header, kw, readNumber):
-    """*the DIT of a frame times its NDIT (1 when the NDIT card is missing), or None when it has no readable DIT*"""
+    """*the DIT of a frame times its NDIT, or None when it has no readable positive DIT*
+
+    NDIT is 1 when its card is missing or is not a whole number from 1 to ``MAX_NDIT``, as in ``ndit.read_ndit``.
+    """
     dit = readNumber(header, kw("DET_DIT"))
-    if dit is None:
+    if dit is None or dit <= 0:
         return None
     ndit = readNumber(header, kw("DET_NDIT"))
-    return dit * (1.0 if ndit is None else ndit)
+    isUsableNdit = ndit is not None and ndit == int(ndit) and 1 <= ndit <= MAX_NDIT
+    return dit * (ndit if isUsableNdit else 1.0)
 
 
 def _exposure_duration(header, kw):
