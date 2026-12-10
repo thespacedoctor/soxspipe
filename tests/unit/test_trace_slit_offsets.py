@@ -6,6 +6,8 @@ and neighbouring orders overlap in wavelength the way echelle orders do.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -26,18 +28,18 @@ ORDER_RANGES = {2: (348.0, 440.0), 3: (424.0, 547.0), 1: (525.0, 681.0), 4: (662
 SAMPLES_PER_ORDER = 200
 
 
-def _trace_table(slitAt, ranges=ORDER_RANGES, noiseArcsec=0.0):
+def _trace_table(slitAt: Callable[[int, np.ndarray], np.ndarray], noiseArcsec: float = 0.0) -> pd.DataFrame:
     """Return a trace table whose order ``o`` sits at slit position ``slitAt(o, wavelength)``."""
     rng = np.random.default_rng(7)
     frames = []
-    for order, (low, high) in ranges.items():
+    for order, (low, high) in ORDER_RANGES.items():
         wavelength = np.linspace(low, high, SAMPLES_PER_ORDER)
         slit = slitAt(order, wavelength) + rng.normal(0.0, noiseArcsec, wavelength.size)
         frames.append(pd.DataFrame({"order": order, "wavelength": wavelength, "slit_position": slit}))
     return pd.concat(frames, ignore_index=True)
 
 
-def _drifting_object(shifts):
+def _drifting_object(shifts: dict[int, float]) -> Callable[[int, np.ndarray], np.ndarray]:
     """Return ``slitAt`` for an object that drifts by 0.002 arcsec/nm, displaced in each order by ``shifts``."""
     return lambda order, wavelength: 0.002 * (wavelength - 600.0) + shifts[order]
 

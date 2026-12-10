@@ -695,6 +695,9 @@ def test_a_soxs_stare_rectifies_each_order_on_its_resolved_slit_illumination_off
     warnings = [message for level, message in log.messages if level == "warning"]
     assert any("order 11" in message and "2D" in message for message in warnings)
     assert not any("order 10" in message for message in warnings)
+    sources = recipe.qc.set_index("qc_name")["qc_value"]
+    assert sources["ORD10 2D SLIT SRC"] == "measured"
+    assert sources["ORD11 2D SLIT SRC"] == "none"
 
 
 def _trace_table(order11AboveOrder10Arcsec: float) -> pd.DataFrame:
