@@ -253,6 +253,52 @@ def test_xsh_reads_its_gain_from_the_conad_keyword_alone(
     assert recipe.detectorParams["gain"].value == pytest.approx(1.1)
 
 
+def _science_with_slow_read_response(instrument: str) -> dict[str, list[Any]]:
+    """Return a fast-read science frame paired with a response table from a slow-read standard (DY-2705)."""
+    summary = {key: value * 2 for key, value in UNIFORM_VIS_SUMMARY.items()}
+    summary["INSTRUME"] = ["SOXS", "SOXS"] if instrument == "soxs" else ["SHOOT", "SHOOT"]
+    summary["PRO_CATG"] = ["SCIENCE_VIS", "RESP_TAB_VIS"]
+    summary["DET_READ_SPEED"] = ["fast", "slow"]
+    summary["CONAD"] = [1.4, 0.6]
+    summary["GAIN"] = [1.4, 0.6]
+    return summary
+
+
+@pytest.mark.parametrize("instrument", ["xsh", "soxs"])
+def test_a_response_table_from_another_read_speed_is_left_out_of_the_gain_check(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    instrument: str,
+) -> None:
+    """A `RESP_TAB` read at another gain is not a detector frame, so the science gain is kept (DY-2705)."""
+    # ARRANGE
+    summary = _science_with_slow_read_response(instrument)
+    recipe = _recipe(log, summary, instrument=instrument)
+    monkeypatch.setattr(RECIPE_MODULE, "detector_lookup", _detector_lookup())
+
+    # ACT
+    recipe._verify_input_frames_basics()
+
+    # ASSERT
+    assert recipe.detectorParams["gain"].value == pytest.approx(1.4)
+
+
+def test_xsh_mixed_gain_among_detector_frames_is_still_rejected(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two X-Shooter detector frames with different `CONAD` still fail with `TypeError`."""
+    # ARRANGE
+    summary = {key: value * 2 for key, value in UNIFORM_VIS_SUMMARY.items()}
+    summary["CONAD"] = [1.4, 0.6]
+    recipe = _recipe(log, summary, instrument="xsh")
+    monkeypatch.setattr(RECIPE_MODULE, "detector_lookup", _detector_lookup())
+
+    # ACT / ASSERT
+    with pytest.raises(TypeError, match="mix of gain"):
+        recipe._verify_input_frames_basics()
+
+
 def test_nir_frames_take_gain_and_readnoise_from_the_detector_parameters(
     log: Any,
     monkeypatch: pytest.MonkeyPatch,
