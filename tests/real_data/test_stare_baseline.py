@@ -226,7 +226,8 @@ BASELINES = [
             skyModelMedian=36.2115,
             # DY-2661: PIXELS OUTSIDE AN ORDER'S WLMIN-WLMAX ARE LEFT OUT OF THE SKY MODEL, SO THE P90 ROSE FROM 136.610
             skyModelP90=147.471,
-            detectedFraction=0.931,
+            # DY-2661: SAMPLES OUTSIDE WLMIN-WLMAX HIT BLANKED PIXELS, SO THE FRACTION FELL FROM 0.931
+            detectedFraction=0.894,
             objtraceStem=_VIS_STEM,
             # VIS JOINS ARE REPORT-ONLY UNTIL DY-2711 IS FIXED (OLD SPATIAL SOLUTION MISALIGNS THEM)
             joinsChecked=0,
