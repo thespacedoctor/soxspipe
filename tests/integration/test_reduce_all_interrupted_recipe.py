@@ -767,3 +767,51 @@ def test_a_failed_serial_reduction_prints_one_rule_and_no_equals_line(
     assert consoleText.splitlines().count("─" * 40) == 1
     assert "=" * 70 not in consoleText
     assert any("the recipe broke" in message for _, message in log.messages)
+
+
+def test_the_worker_warning_count_line_counts_only_the_reductions_run_in_the_batch(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE (DY-2728): ONE SOF RUNS AND ONE IS SKIPPED OVER ITS EARLIER PRODUCT, AND THE WORKERS LOGGED 3 WARNINGS
+    import contextlib
+
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    skippedName = "20261022T120001_VIS_1X1_1_MFLAT_SOXS.sof"
+    sofPaths = [f"{workspace}/sessions/{SESSION_ID}/sof/{name}" for name in (SOF_NAME, skippedName)]
+
+    @contextlib.contextmanager
+    def warned_log_queue(parentLog: Any, forwarder: Any) -> Any:
+        forwarder.warningCount = 3
+        yield None
+
+    def fixed_results(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
+        return [
+            {"status": "pass", "sof": sofPaths[0], "productPath": None, "qcTable": None, "error_message": None},
+            {
+                "status": "previous-pass",
+                "sof": sofPaths[1],
+                "productPath": None,
+                "qcTable": None,
+                "error_message": "exists",
+            },
+        ]
+
+    monkeypatch.setattr(reducerModule, "_worker_log_queue", warned_log_queue)
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", fixed_results)
+
+    # ACT
+    reducerModule.run_recipe_bulk(
+        log=log,
+        recipe="mflat",
+        sofList=sofPaths,
+        commandList=["soxspipe mflat a", "soxspipe mflat b"],
+        settings=_settings(workspace),
+        overwrite=False,
+        workspaceDirectory=str(workspace),
+        conn=sqlite3.connect(workspace / "soxspipe.db"),
+        sessionId=SESSION_ID,
+    )
+
+    # ASSERT
+    printed = [message for level, message in log.messages if level == "print"]
+    assert "3 warnings from 1 reduction; see the per-recipe .log files" in printed

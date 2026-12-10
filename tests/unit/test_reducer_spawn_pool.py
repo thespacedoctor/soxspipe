@@ -497,5 +497,8 @@ def test_a_worker_warning_reaches_the_log_files_but_not_the_terminal_while_a_wor
     assert "WARNING-MARKER" not in terminalText
     assert "ERROR-MARKER" in terminalText
     assert "PLAIN-PRINT-MARKER" not in terminalText
-    assert "WARNING-MARKER" in (tmp_path / "product" / "PRODUCT.log").read_text()
+    recipeLogText = (tmp_path / "product" / "PRODUCT.log").read_text()
+    assert "WARNING-MARKER" in recipeLogText
+    assert "ERROR-MARKER" not in recipeLogText
+    assert "ERROR-MARKER" in (tmp_path / "product" / "PRODUCT_ERROR.log").read_text()
     assert "WARNING-MARKER" in sessionLogPath.read_text()

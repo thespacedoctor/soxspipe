@@ -977,7 +977,8 @@ def _print_worker_warning_count(log, warningCount, reductionCount):
 
     - ``log`` -- the parent logger
     - ``warningCount`` -- the number of warning records the workers logged
-    - ``reductionCount`` -- the number of reductions in the batch
+    - ``reductionCount`` -- the number of reductions the batch ran (passed or failed), not those skipped over an
+      earlier product
     """
     if not warningCount:
         return
@@ -1877,7 +1878,8 @@ def _run_recipe_bulk(  # noqa: PLR0915
     )
     for sof, message in outcome.skipMessages.items():
         log.print(f"Skipped the {recipe} recipe for `{sof}`: {message}")
-    _print_worker_warning_count(log, forwarder.warningCount, len(results))
+    # ONLY THE PASSED AND FAILED SOFS RAN IN THIS BATCH; A PRE-EXISTING PRODUCT WAS SKIPPED
+    _print_worker_warning_count(log, forwarder.warningCount, sum(statusCounts))
 
     ## COLLECT TOGETHER THE RESULTS AND UPDATE THE DATABASE
     # THE VERDICT WRITES SHARE ONE TRANSACTION: A KILL BETWEEN THE MARKER CLEAR AND THE STATUS WRITE WOULD LEAVE A
