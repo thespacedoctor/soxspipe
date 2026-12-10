@@ -5,8 +5,8 @@ Every FITS file the pipeline writes should pass ``fitsverify`` (HEASARC) with no
 This tool is for developers. CI does not run it, because ``fitsverify`` is an external binary.
 
 The tool checks the ``*.fits`` files under the ``reduced`` and ``qc`` folders of a workspace. A folder that has
-neither, such as the output folder of a single-SOF run, is checked whole. Folders named ``raw`` are always skipped,
-since raw frames are not pipeline products. A file reached twice through a link is checked once.
+neither, such as the output folder of a single-SOF run, is checked whole. Folders named ``raw``, and links to them, are
+always skipped, since raw frames are not pipeline products. A file reached twice through a link is checked once.
 
 **Usage:**
 
@@ -17,7 +17,8 @@ python tools/fitsverify_products.py /path/to/workspace --fitsverify /opt/homebre
 
 Each file with a warning or an error is printed with its messages, then one summary line. Exit status is 0 when
 every file is clean, 1 when any file has a warning or an error, and 2 when the tool cannot run (no ``fitsverify``
-binary, no such folder, no FITS products, or output it cannot read).
+binary, no such folder, no FITS products, a fitsverify call that fails or runs too long, or output it cannot
+read).
 """
 
 from __future__ import annotations
@@ -40,6 +41,9 @@ SKIPPED_FOLDERS = frozenset({"raw"})
 
 # FILES PER fitsverify CALL, SO A LARGE WORKSPACE DOES NOT EXCEED THE COMMAND-LINE LENGTH LIMIT
 DEFAULT_CHUNK_SIZE = 100
+
+# SECONDS BEFORE A fitsverify CALL IS GIVEN UP, SO A HUNG BINARY CANNOT STALL THE CHECK FOR EVER
+FITSVERIFY_TIMEOUT_SECONDS = 600
 
 FILE_LINE = re.compile(r"^File: (?P<path>.+?)\s*$")
 HDU_LINE = re.compile(r"^=+ HDU (?P<number>\d+):")
@@ -93,7 +97,8 @@ class _file_parser:
             self.hdu = hduMatch.group("number")
         elif messageMatch:
             kind = messageMatch.group("kind")
-            self.errorMessages += kind == "Error"
+            if kind == "Error":
+                self.errorMessages += 1
             self.current = [f"{kind}: {messageMatch.group('text')}"]
         elif summaryMatch:
             self.counts = (int(summaryMatch.group("warnings")), int(summaryMatch.group("errors")))
@@ -147,8 +152,8 @@ def find_product_files(folder: Path) -> list[Path]:
     **Return:**
 
     - ``paths`` -- the ``*.fits`` files under the workspace's ``reduced`` and ``qc`` folders, or under ``folder``
-      itself when it has neither. Links are followed, folders named ``raw`` are skipped, and a file reached twice is
-      listed once. Sorted by path
+      itself when it has neither. Links are followed. A folder named ``raw``, or a link to one, is skipped, and
+      so is ``folder`` itself when it is one. A file reached twice is listed once. Sorted by path
     """
     roots = [folder / name for name in WORKSPACE_PRODUCT_FOLDERS if (folder / name).is_dir()] or [folder]
     found: dict[str, Path] = {}
@@ -161,7 +166,10 @@ def find_product_files(folder: Path) -> list[Path]:
                 subfolders[:] = []
                 continue
             visitedFolders.add(realFolder)
-            subfolders[:] = [name for name in subfolders if name not in SKIPPED_FOLDERS]
+            # A RAW FOLDER IS SKIPPED BY ITS OWN NAME OR BY THE NAME OF THE FOLDER A LINK POINTS AT
+            if {os.path.basename(directory), os.path.basename(realFolder)} & SKIPPED_FOLDERS:
+                subfolders[:] = []
+                continue
             for name in files:
                 if name.endswith(".fits"):
                     path = Path(directory) / name
@@ -170,9 +178,26 @@ def find_product_files(folder: Path) -> list[Path]:
 
 
 def _run_command(command: list[str]) -> str:
-    """*run a command and return its standard output. fitsverify exits nonzero when it finds a problem*"""
-    # THE COMMAND IS THE fitsverify BINARY AND FILE PATHS, PASSED AS A LIST WITH NO SHELL
-    return subprocess.run(command, capture_output=True, text=True, check=False).stdout  # noqa: S603
+    """*run a command and return its standard output. fitsverify exits nonzero when it finds a problem*
+
+    A command that prints nothing and exits nonzero, or that outlasts ``FITSVERIFY_TIMEOUT_SECONDS``, raises
+    ``RuntimeError``. Bytes that are not valid text are replaced, not fatal.
+    """
+    try:
+        # THE COMMAND IS THE fitsverify BINARY AND FILE PATHS, PASSED AS A LIST WITH NO SHELL
+        result = subprocess.run(  # noqa: S603
+            command,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=FITSVERIFY_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"fitsverify did not finish within {FITSVERIFY_TIMEOUT_SECONDS} s") from error
+    if result.returncode != 0 and not result.stdout.strip():
+        raise RuntimeError(f"fitsverify gave no output and exit status {result.returncode}: {result.stderr.strip()}")
+    return result.stdout
 
 
 def _chunks(paths: list[Path], size: int) -> Iterable[list[Path]]:
@@ -230,9 +255,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fitsverify", help="the fitsverify executable. Default: the one on PATH")
     arguments = parser.parse_args(argv)
 
-    folder = arguments.folder
+    # AN ABSOLUTE PATH MAKES EVERY FILE OPERAND START WITH "/", SO NO FILE NAME CAN PASS FOR AN OPTION
+    folder = arguments.folder.resolve()
     if not folder.is_dir():
-        print(f"{folder} is not a folder", file=sys.stderr)
+        print(f"{arguments.folder} is not a folder", file=sys.stderr)
         return 2
     binary = arguments.fitsverify or shutil.which("fitsverify")
     if not binary:

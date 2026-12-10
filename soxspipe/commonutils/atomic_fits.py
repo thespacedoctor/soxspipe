@@ -39,8 +39,8 @@ def add_longstrn_cards(hduList):
     - ``hduList`` -- the astropy HDUList to mark. Its headers are changed in place
 
     A string longer than one card is written with the OGIP long string convention. ``fitsverify`` warns about every
-    HDU that uses the convention without ``LONGSTRN = 'OGIP 1.0'`` (DY-2080). An HDU that already has the card, or
-    that has no long string, is left as it is.
+    HDU that uses the convention without ``LONGSTRN = 'OGIP 1.0'`` (DY-2080). A card with any other value is
+    rewritten. An HDU that already has the right card, or that has no long string, is left as it is.
 
     **Usage:**
 
@@ -52,7 +52,7 @@ def add_longstrn_cards(hduList):
     """
     for hdu in hduList:
         header = hdu.header
-        if "LONGSTRN" in header:
+        if header.get("LONGSTRN") == LONGSTRN_VALUE:
             continue
         if any(len(card.image) > fits.Card.length for card in header.cards):
             header["LONGSTRN"] = (LONGSTRN_VALUE, LONGSTRN_COMMENT)
