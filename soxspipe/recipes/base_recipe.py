@@ -830,7 +830,9 @@ class base_recipe:
         - ``frame`` -- the cleaned frame, or the frame unchanged when cleaning is switched off
 
         Each pixel L.A.Cosmic newly flags is grown into its neighbours by the arm's ``lacosmic-grow-pixels``
-        (DY-2601). A settings file without the key grows nothing. The flagged and grown pixels, without the pixels
+        (DY-2601). A settings file without the key grows nothing. When the arm sets ``lacosmic-sky-line-median``,
+        L.A.Cosmic gets a running median of that many pixels along the slit as its background, so the edges of
+        flat-topped sky lines are not flagged (DY-2716). The flagged and grown pixels, without the pixels
         already in the bad-pixel mask, are appended to ``self.cosmicRayMasks`` for `_write_cosmic_ray_mask_product`.
         """
         from soxspipe.commonutils import toolkit
@@ -845,21 +847,25 @@ class base_recipe:
 
             from ccdproc import cosmicray_lacosmic
 
-            from soxspipe.commonutils.cosmic_ray_mask import grow_cosmic_ray_hits
+            from soxspipe.commonutils.cosmic_ray_mask import grow_cosmic_ray_hits, sky_line_background
 
+            armSettings = self.recipeSettings[self.arm.lower()]
+            # A SETTINGS FILE WITHOUT THE KEY (FROM BEFORE DY-2716) GIVES L.A.COSMIC NO BACKGROUND
+            background = sky_line_background(frame.data, armSettings.get("lacosmic-sky-line-median"))
             frame = cosmicray_lacosmic(
                 frame,
-                sigclip=self.recipeSettings[self.arm.lower()]["lacosmic-sigma"],
+                sigclip=armSettings["lacosmic-sigma"],
                 sigfrac=0.3,
                 objlim=5.0,
                 gain_apply=False,
                 niter=2,
                 verbose=False,
                 cleantype="meanmask",
+                inbkg=background,
             )
             toolkit.frame_to_32(frame)
             # A WORKSPACE SETTINGS FILE FROM BEFORE DY-2601 HAS NO GROWTH KEY UNTIL PREP ADDS IT, SO NOTHING IS GROWN
-            growPixels = self.recipeSettings[self.arm.lower()].get("lacosmic-grow-pixels", LACOSMIC_NO_GROWTH)
+            growPixels = armSettings.get("lacosmic-grow-pixels", LACOSMIC_NO_GROWTH)
             frame.mask = grow_cosmic_ray_hits(maskBefore, frame.mask, growPixels)
             self.cosmicRayMasks.append(self._cosmic_ray_entry(frame, maskBefore, filepath))
 
