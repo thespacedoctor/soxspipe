@@ -5,6 +5,11 @@ The nod recipe and the stare recipe, when it reduces the frames of a nodding SOF
 
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 
+# THE REDUCTION MODES OF A NODDING SOF. NOD MODE SUBTRACTS A-B PAIRS; STARE MODE STACKS THE A AND B FRAMES APART
+NOD_MODE = "nod"
+STARE_MODE = "stare"
+AB_MODES = (NOD_MODE, STARE_MODE)
+
 
 def split_ab_frames(allObjectFrames, allFilenames, kw):
     """*split the science frames into A and B frames by the sign of their cumulative nodding offset*
@@ -48,14 +53,18 @@ def split_ab_frames(allObjectFrames, allFilenames, kw):
     )
 
 
-def check_ab_balance(log, allFrameAOffsets, allFrameBOffsets):
-    """*refuse an unbalanced or A-less set of nodding frames and announce the cycles to process*
+def check_ab_balance(log, allFrameAOffsets, allFrameBOffsets, mode=NOD_MODE):
+    """*refuse an unbalanced (nod mode) or empty-position set of nodding frames and announce the frames to process*
+
+    Nod mode subtracts A-B pairs, so it needs as many A frames as B frames. Stare mode stacks the A and B frames
+    apart, so it accepts different numbers, with a warning, as long as each position has at least one frame.
 
     **Key Arguments:**
 
     - ``log`` -- logger
     - ``allFrameAOffsets`` -- the cumulative offsets of the A frames
     - ``allFrameBOffsets`` -- the cumulative offsets of the B frames
+    - ``mode`` -- ``"nod"`` or ``"stare"``, the mode that reduces the frames. Default ``"nod"``
 
     **Return:**
 
@@ -63,17 +72,24 @@ def check_ab_balance(log, allFrameAOffsets, allFrameBOffsets):
 
     **Raises:**
 
-    - ``Exception`` -- when the numbers of A and B frames differ, or there is no A frame
+    - ``ValueError`` -- when ``mode`` is not ``"nod"`` or ``"stare"``
+    - ``Exception`` -- when the numbers of A and B frames differ in nod mode, a position has no frame in stare mode,
+      or there is no A frame
     """
-    uniqueOffsets = list(set(allFrameAOffsets))
+    if mode not in AB_MODES:
+        raise ValueError(f"Unknown nodding reduction mode {mode!r}. Use one of {AB_MODES}.")
 
-    if len(allFrameAOffsets) != len(allFrameBOffsets):
-        error = (
-            f"Found {len(allFrameAOffsets)} A frames and {len(allFrameBOffsets)} B frames. "
-            "The number of A and B frames must be the same for nodding reductions."
-        )
-        log.error(error)
-        raise Exception(error)
+    uniqueOffsets = list(set(allFrameAOffsets))
+    countA, countB = len(allFrameAOffsets), len(allFrameBOffsets)
+
+    if countA != countB:
+        counts = f"Found {countA} A frames and {countB} B frames."
+        if mode == STARE_MODE and countA > 0 and countB > 0:
+            log.warning(f"{counts} Stare mode stacks the A and B frames apart, so it reduces them anyway.")
+        else:
+            error = f"{counts} The number of A and B frames must be the same for nodding reductions."
+            log.error(error)
+            raise Exception(error)
 
     if len(uniqueOffsets) == 0:
         error = (
@@ -84,10 +100,9 @@ def check_ab_balance(log, allFrameAOffsets, allFrameBOffsets):
         raise Exception(error)
 
     s = "S" if len(uniqueOffsets) > 1 else ""
-    log.print(
-        f"# PROCESSING {len(allFrameAOffsets)} AB NODDING CYCLES WITH {len(uniqueOffsets)} UNIQUE "
-        f"PAIR{s} OF OFFSET LOCATIONS"
-    )
+    # UNEQUAL NUMBERS (STARE MODE ONLY) MAKE NO A-B CYCLES, SO THE FRAMES OF EACH POSITION ARE COUNTED INSTEAD
+    frameCount = f"{countA} AB NODDING CYCLES" if countA == countB else f"{countA} A FRAMES AND {countB} B FRAMES"
+    log.print(f"# PROCESSING {frameCount} WITH {len(uniqueOffsets)} UNIQUE PAIR{s} OF OFFSET LOCATIONS")
 
     return uniqueOffsets
 

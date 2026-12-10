@@ -129,7 +129,7 @@ class nod_stare_stacking:
         return self._reduce_nod_positions(stacks, allObjectFrames, rawFrames, inputs, isFinal=isFinal)
 
     def _split_nod_frames(self, allObjectFrames):
-        """*split the object frames into the A and B frames and refuse a set that is not balanced*
+        """*split the object frames into the A and B frames and refuse a set with no frame at a position*
 
         **Key Arguments:**
 
@@ -146,7 +146,7 @@ class nod_stare_stacking:
 
         - ``ValueError`` -- when ``objectFrameNames`` does not hold one name for each frame
         """
-        from soxspipe.commonutils.nod_frames import check_ab_balance, split_ab_frames
+        from soxspipe.commonutils.nod_frames import STARE_MODE, check_ab_balance, split_ab_frames
 
         names = list(self.objectFrameNames)
         if len(names) != len(allObjectFrames):
@@ -155,7 +155,7 @@ class nod_stare_stacking:
                 "frames cannot be named for the slit alignment."
             )
         framesA, framesB, offsetsA, offsetsB, namesA, namesB = split_ab_frames(allObjectFrames, names, self.kw)
-        check_ab_balance(self.log, offsetsA, offsetsB)
+        check_ab_balance(self.log, offsetsA, offsetsB, mode=STARE_MODE)
         return framesA, framesB, namesA, namesB
 
     def _stack_nod_positions(

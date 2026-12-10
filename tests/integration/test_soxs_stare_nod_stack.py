@@ -576,17 +576,53 @@ def test_positions_the_alignment_read_no_map_for_have_nothing_uncovered(
     assert stackB.uncovered.shape == scene.shape
 
 
-def test_unbalanced_nodding_frames_are_refused_before_any_frame_is_detrended(
+def test_unequal_numbers_of_a_and_b_frames_are_split_with_a_warning(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
+) -> None:
+    # ARRANGE
+    recipe = _recipe(log, tmp_path, monkeypatch, scene)
+    recipe.objectFrameNames = recipe.objectFrameNames[:3]
+
+    # ACT
+    framesA, framesB, namesA, namesB = recipe._split_nod_frames(_frames(scene)[:3])
+
+    # ASSERT
+    assert (len(framesA), len(framesB)) == (2, 1)
+    assert (len(namesA), len(namesB)) == (2, 1)
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert any("2 A frames and 1 B frames" in message for message in warnings)
+
+
+def test_unequal_numbers_of_a_and_b_frames_are_aligned_and_stacked_by_position(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
+) -> None:
+    # ARRANGE: A, B, A - THE A FRAMES ARE MEASURED AGAINST THE ONE B FRAME, THE NEAREST IN TIME (DY-2701)
+    recipe = _recipe(log, tmp_path, monkeypatch, scene)
+    recipe.objectFrameNames = recipe.objectFrameNames[:3]
+    _record_detrend(recipe, monkeypatch)
+
+    # ACT
+    stackA, stackB = _stack_positions(recipe, scene, _frames(scene)[:3])
+
+    # ASSERT
+    assert (stackA.position, stackB.position) == ("A", "B")
+    assert stackA.frameNames == ("frame-0.fits", "frame-2.fits")
+    assert stackB.frameNames == ("frame-1.fits",)
+    assert not any(level == "error" for level, _ in log.messages)
+
+
+def test_nodding_frames_with_no_b_frame_are_refused_before_any_frame_is_detrended(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scene: Any
 ) -> None:
     # ARRANGE
     recipe = _recipe(log, tmp_path, monkeypatch, scene)
     detrends = _record_detrend(recipe, monkeypatch)
+    frames = _frames(scene)
+    recipe.objectFrameNames = [recipe.objectFrameNames[0], recipe.objectFrameNames[2]]
 
     # ACT / ASSERT
-    recipe.objectFrameNames = recipe.objectFrameNames[:3]
-    with pytest.raises(Exception, match="Found 2 A frames and 1 B frames"):
-        recipe._split_nod_frames(_frames(scene)[:3])
+    with pytest.raises(Exception, match="Found 2 A frames and 0 B frames"):
+        recipe._split_nod_frames([frames[0], frames[2]])
 
     assert detrends == []
     assert any(level == "error" for level, _ in log.messages)

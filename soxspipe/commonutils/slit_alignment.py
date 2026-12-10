@@ -520,7 +520,8 @@ def align_frame_groups_along_slit(
     """*align each group of frames along the slit to the first frame of the group in time*
 
     Each frame's trace is measured on its cycle difference, the frame minus its partner in the other nod position.
-    Frames and partners are paired in time order. One difference is held in memory at a time. All the traces are
+    Frames and partners are paired in time order. When a group has a different number of partners, each frame is
+    paired with the partner nearest in time. One difference is held in memory at a time. All the traces are
     measured before any frame is resampled, because a partner frame must be unshifted when it is subtracted. The
     frames are then resampled one at a time, and each is replaced in its group's ``frames`` list by its aligned
     frame, so an original is released as soon as its replacement exists. A group of one frame is left as it is,
@@ -552,8 +553,8 @@ def align_frame_groups_along_slit(
     kw = keyword_lookup(log=log, settings=settings).get
     mjdKey = kw("MJDOBS")
     for group in groups:
-        if len(group.frames) != len(group.partnerFrames):
-            raise ValueError(f"{len(group.frames)} frames cannot be paired with {len(group.partnerFrames)} partners")
+        if group.frames and not group.partnerFrames:
+            raise ValueError(f"{len(group.frames)} frames have no partner frame to be measured against")
     names = [_frame_names(group.frames, group.frameNames) for group in groups]
     isAligned = [len(group.frames) > 1 for group in groups]
     isMeasured = [True] * len(groups) if measureSingleFrames else isAligned
@@ -692,10 +693,25 @@ def _frame_binning(log, frame, kw):
 
 
 def _partner_indices(frames, partnerFrames, mjdKey):
-    """*for each frame, the index of the partner frame that is in the same place in time order*"""
-    frameOrder = sorted(range(len(frames)), key=lambda index: frames[index].header[mjdKey])
-    partnerOrder = sorted(range(len(partnerFrames)), key=lambda index: partnerFrames[index].header[mjdKey])
-    return dict(zip(frameOrder, partnerOrder, strict=True))
+    """*for each frame, the index of the partner frame it is measured against*
+
+    With as many partners as frames, the partner is the one in the same place in time order. With a different
+    number, as in a nodding SOF reduced in stare mode (DY-2701), it is the partner nearest in time, the earlier one
+    on a tie.
+    """
+    if len(frames) == len(partnerFrames):
+        frameOrder = sorted(range(len(frames)), key=lambda index: frames[index].header[mjdKey])
+        partnerOrder = sorted(range(len(partnerFrames)), key=lambda index: partnerFrames[index].header[mjdKey])
+        return dict(zip(frameOrder, partnerOrder, strict=True))
+
+    partnerMjds = [float(partner.header[mjdKey]) for partner in partnerFrames]
+    partnerOf = {}
+    for index, frame in enumerate(frames):
+        mjd = float(frame.header[mjdKey])
+        partnerOf[index] = min(
+            range(len(partnerMjds)), key=lambda partner: (abs(partnerMjds[partner] - mjd), partnerMjds[partner])
+        )
+    return partnerOf
 
 
 def _order_shifts(shifts, name, orders):

@@ -74,6 +74,57 @@ def test_check_ab_balance_refuses_a_set_with_no_a_frames(log: Any) -> None:
         check_ab_balance(log, [], [])
 
 
+def test_check_ab_balance_in_nod_mode_refuses_unequal_numbers_of_a_and_b_frames(log: Any) -> None:
+    # ACT / ASSERT
+    with pytest.raises(Exception, match="Found 10 A frames and 5 B frames"):
+        check_ab_balance(log, [2.5] * 10, [-2.5] * 5, mode="nod")
+
+
+def test_check_ab_balance_in_stare_mode_accepts_unequal_numbers_with_a_warning(log: Any) -> None:
+    # ACT
+    uniqueOffsets = check_ab_balance(log, [2.5] * 10, [-2.5] * 5, mode="stare")
+
+    # ASSERT
+    assert uniqueOffsets == [2.5]
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert len(warnings) == 1
+    assert "10 A frames and 5 B frames" in warnings[0]
+    assert not any(level == "error" for level, _ in log.messages)
+    printed = [message for level, message in log.messages if level == "print"]
+    assert printed == ["# PROCESSING 10 A FRAMES AND 5 B FRAMES WITH 1 UNIQUE PAIR OF OFFSET LOCATIONS"]
+
+
+def test_check_ab_balance_in_stare_mode_gives_no_warning_for_equal_numbers(log: Any) -> None:
+    # ACT
+    check_ab_balance(log, [2.5, 2.5], [-2.5, -2.5], mode="stare")
+
+    # ASSERT
+    assert not any(level == "warning" for level, _ in log.messages)
+
+
+@pytest.mark.parametrize(
+    ("offsetsA", "offsetsB", "message"),
+    [
+        ([2.5, 2.5], [], "Found 2 A frames and 0 B frames"),
+        ([], [-2.5, -2.5], "Found 0 A frames and 2 B frames"),
+    ],
+)
+def test_check_ab_balance_in_stare_mode_refuses_a_position_with_no_frames(
+    log: Any, offsetsA: list[float], offsetsB: list[float], message: str
+) -> None:
+    # ACT / ASSERT
+    with pytest.raises(Exception, match=message):
+        check_ab_balance(log, offsetsA, offsetsB, mode="stare")
+
+    assert any(level == "error" for level, _ in log.messages)
+
+
+def test_check_ab_balance_refuses_an_unknown_mode(log: Any) -> None:
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="offset"):
+        check_ab_balance(log, [2.5], [-2.5], mode="offset")
+
+
 @pytest.mark.parametrize(
     ("instrument", "arm", "expected"),
     [
