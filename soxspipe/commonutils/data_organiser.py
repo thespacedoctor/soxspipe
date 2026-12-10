@@ -59,6 +59,12 @@ from soxspipe.commonutils.late_frame_rejoin import (
     pin_rejoined_sof_names,
     reset_rejoined_sofs,
 )
+from soxspipe.commonutils.merged_frame_types import (
+    FRAME_TYPES_COLUMN,
+    MERGED_TYPE_LOOSE_KEYS,
+    joined_lamps,
+    type_query_sets,
+)
 from soxspipe.commonutils.missing_calibrations import (
     CALIBRATION_RECIPES,
     FAILED_QC,
@@ -4071,9 +4077,11 @@ class data_organiser:
             # CALIBRATIONS A SOF GETS WHEN A MATCH EXISTS, BUT NEVER NEEDS TO BE COMPLETE (DY-2194)
             optionalCalibrationTypes = filters.get("optional calibrations") or {}
 
-            for ttype in ttypes:
+            # THE X-SHOOTER UVB D2 AND QTH LAMP FLATS ARE QUERIED TOGETHER, SO ONE SET HOLDS BOTH LAMPS (DY-2704)
+            for ttype, *mergedTypes in type_query_sets(self.instrument, ttypes):
                 rawFrames, rawGroups = self.get_raw_frames_and_groups(
                     ttype=ttype,
+                    mergedTypes=mergedTypes,
                     tech=tech,
                     recipe=recipe,
                     recipeOrder=recipeOrder,
@@ -4156,7 +4164,7 @@ class data_organiser:
         if len(allRawGroups):
             rawGroups = pd.concat(allRawGroups, ignore_index=True)
             if len(rawGroups.index):
-                rawGroups = rawGroups.drop(columns=["filepaths"])
+                rawGroups = rawGroups.drop(columns=["filepaths", FRAME_TYPES_COLUMN], errors="ignore")
                 self._dataframe_to_sqlite(rawGroups, "raw_frame_sets", replace=False)
 
         c = self.conn.cursor()
@@ -4398,6 +4406,7 @@ class data_organiser:
         unprocessedOnly=False,
         knownSets=None,
         minFrames: int | None = None,
+        mergedTypes: "Sequence[str]" = (),
     ):
         """*Process raw frames to group and calculate mean MJD values.*
 
@@ -4415,6 +4424,10 @@ class data_organiser:
               skipped and warned about. An entry with a minimum also groups by setup and night, not by observation
               block and template size. SOXS ignores it and drops the groups of incomplete templates (see
               `drop_small_groups`)
+            - ``mergedTypes`` -- more `eso dpr type` values whose frames group with the frames of ``ttype`` into one
+              set (see `merged_frame_types`). The frame type, lamp, exposure time, object and template then do not
+              split a set, its `lamp` joins the lamps of its frames, and its `frame types` column holds the type of
+              each file. Not used with an offset technique
 
         **Return:**
             - `rawFrames` -- processed raw frames dataframe. For SOXS, when `tech` lists an offset technique and
@@ -4441,6 +4454,10 @@ class data_organiser:
             typeClause, typeParams = self._offset_type_clause(ttype, offsetTechs)
             whereClauses.append(typeClause)
             params.extend(typeParams)
+        elif ttype and mergedTypes:
+            typePlaceholders = ", ".join("?" for _ in (ttype, *mergedTypes))
+            whereClauses.append(f"`eso dpr type` in ({typePlaceholders})")
+            params.extend((ttype, *mergedTypes))
         elif ttype:
             whereClauses.append("`eso dpr type` = ?")
             params.append(ttype)
@@ -4527,6 +4544,8 @@ class data_organiser:
         # X-SHOOTER STACKED CALIBRATIONS GROUP BY SETUP AND NIGHT: PARTIAL TEMPLATES OF OTHER OBSERVATION BLOCKS AND
         # TEMPLATE SIZES JOIN ONE GROUP (DY-2671)
         looseKeywords = loose_keys(self.instrument, minFrames)
+        if mergedTypes:
+            looseKeywords = (*looseKeywords, *MERGED_TYPE_LOOSE_KEYS)
         filterKeywordsRaw = [key for key in filterKeywordsRaw if key not in looseKeywords]
 
         # HIDE OFF FRAMES FROM GROUPS
@@ -4642,7 +4661,9 @@ class data_organiser:
         """Group raw frames and return grouped rows with aggregation metadata.
 
         With ``knownSets`` (raw frame filepath to SOF name), frames of different known sets are never grouped together.
-        A column in ``looseKeywords`` is not a grouping key, and a group keeps its first value.
+        A column in ``looseKeywords`` is not a grouping key, and a group keeps its first value. A loose `lamp` joins the
+        distinct lamps of the group instead, and a loose `eso dpr type` adds the `frame types` column, the frame type of
+        each file of `filepaths` (see `merged_frame_types`).
         """
         if knownSets:
             rawFrames = rawFrames.assign(**{KNOWN_SET_COLUMN: rawFrames["filepath"].map(knownSets).fillna("")})
@@ -4653,6 +4674,8 @@ class data_organiser:
         # Create aggregation dictionary
         agg_dict = {col: "mean" for col in self.filterKeywordsExtras if col not in filterKeywordsRaw}
         agg_dict.update(dict.fromkeys(looseKeywords, "first"))
+        if "lamp" in looseKeywords:
+            agg_dict["lamp"] = joined_lamps
         agg_dict["file"] = "size"  # for counting rows
 
         if "set_first_file" in filterKeywordsRaw:
@@ -4662,6 +4685,8 @@ class data_organiser:
 
         if addFilepaths:
             filepaths = [list(group["filepath"].values) for name, group in rawGroups]
+            if "eso dpr type" in looseKeywords:
+                frameTypes = [list(group["eso dpr type"].values) for name, group in rawGroups]
         if addStartDate:
             startTime = rawGroups.min()["date-obs"].values
 
@@ -4671,6 +4696,8 @@ class data_organiser:
         # Normalise timestamps to compact YYYYMMDDTHHMMSS format for SOF naming.
         if addFilepaths:
             rawGroups["filepaths"] = filepaths
+            if "eso dpr type" in looseKeywords:
+                rawGroups[FRAME_TYPES_COLUMN] = frameTypes
         if addStartDate:
             startTime = [str(s).split(".")[0].replace("-", "").replace(":", "") for s in startTime]
             rawGroups["date-obs"] = startTime
@@ -4781,6 +4808,7 @@ class data_organiser:
                 ],
                 inplace=True,
             )
+            productFrames.drop(columns=[FRAME_TYPES_COLUMN], inplace=True, errors="ignore")
 
             productFrames["eso pro type"] = proKeys["eso pro type"]
             productFrames["eso pro tech"] = proKeys["eso pro tech"]
@@ -4829,10 +4857,13 @@ class data_organiser:
         mask = rawGroups["sof"].isin(containerSofs)
         sofMapDF = rawGroups.loc[mask]
 
-        sofMapDF = sofMapDF.explode("filepaths")
+        # A MERGED SET TAGS EACH FILE WITH ITS OWN FRAME TYPE (DY-2704)
+        hasFrameTypes = FRAME_TYPES_COLUMN in sofMapDF.columns
+        sofMapDF = sofMapDF.explode(["filepaths", FRAME_TYPES_COLUMN] if hasFrameTypes else "filepaths")
         sofMapDF["file"] = sofMapDF["filepaths"].apply(lambda x: os.path.basename(x) if pd.notnull(x) else x)
         sofMapDF = sofMapDF.rename(columns={"filepaths": "filepath"})
-        sofMapDF["tag"] = sofMapDF["eso dpr type"].replace(",", "_") + "_" + sofMapDF["eso seq arm"]
+        frameTypes = sofMapDF[FRAME_TYPES_COLUMN] if hasFrameTypes else sofMapDF["eso dpr type"]
+        sofMapDF["tag"] = frameTypes.replace(",", "_") + "_" + sofMapDF["eso seq arm"]
         sofMapDF = sofMapDF[["file", "tag", "sof", "filepath", "complete"]]
         sofMapDF["complete"] = 1
 

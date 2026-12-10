@@ -57,8 +57,9 @@ CALIBRATION_GROUPS = {
         ("LAMP,FMTCHK", "ECHELLE,PINHOLE", "disp_solution"),
         ("LAMP,DORDERDEF", "ECHELLE,PINHOLE", "order_centres"),
         ("LAMP,QORDERDEF", "ECHELLE,PINHOLE", "order_centres"),
+        # THE QTH-LAMP FLATS (`LAMP,QFLAT`) JOIN THE SET OF THE D2-LAMP FLATS, WHICH TAKES THE TYPE OF ITS FIRST FRAME.
+        # `test_data_organiser_xshooter_uvb_flats.py` CHECKS THAT SET (DY-2704)
         ("LAMP,DFLAT", "ECHELLE,SLIT", "mflat"),
-        ("LAMP,QFLAT", "ECHELLE,SLIT", "mflat"),
         ("LAMP,WAVE", "ECHELLE,MULTI-PINHOLE", "spat_solution"),
     ],
     "VIS": [

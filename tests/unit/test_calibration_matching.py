@@ -347,6 +347,57 @@ def test_order_centres_serves_only_mflat():
     assert matched_files(matches) == {"mflat.sof": ["ocen"]}
 
 
+def _uvb_order_tables():
+    """Return D2-lamp and QTH-lamp UVB order tables, two of each lamp, the D2 ones nearer the flats at mjd 105."""
+    return pd.DataFrame(
+        [
+            product("ocen-d2-near", "order_centres", 104.9, lamp="UVB_Low_D2", **{"eso seq arm": "UVB"}),
+            product("ocen-d2-far", "order_centres", 104.8, lamp="UVB_Low_D2", **{"eso seq arm": "UVB"}),
+            product("ocen-qth-near", "order_centres", 104.0, lamp="UVB_High", **{"eso seq arm": "UVB"}),
+            product("ocen-qth-far", "order_centres", 103.0, lamp="UVB_High", **{"eso seq arm": "UVB"}),
+        ]
+    )
+
+
+def test_an_xshooter_uvb_mflat_gets_the_nearest_order_table_of_each_lamp():
+    # ARRANGE
+    downstream = pd.DataFrame([downstream_sof("mflat.sof", "mflat", 105.0, **{"eso seq arm": "UVB"})])
+
+    # ACT
+    matches = match_calibrations(
+        _uvb_order_tables(), downstream, CALIBRATION_RULES["order_centres"], instrument=XSH_INSTRUMENT
+    )
+
+    # ASSERT
+    assert matched_files(matches) == {"mflat.sof": ["ocen-d2-near", "ocen-qth-near"]}
+    assert sorted(matches["rank"]) == [1, 2]
+
+
+def test_a_soxs_mflat_gets_one_order_table_whatever_the_lamps():
+    # ARRANGE
+    upstream = _uvb_order_tables().assign(**{"eso seq arm": "VIS"})
+    downstream = pd.DataFrame([downstream_sof("mflat.sof", "mflat", 105.0)])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["order_centres"], instrument=SOXS_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"mflat.sof": ["ocen-d2-near"]}
+
+
+@pytest.mark.parametrize("arm", ["VIS", "NIR"])
+def test_an_xshooter_vis_or_nir_mflat_gets_one_order_table(arm):
+    # ARRANGE
+    upstream = _uvb_order_tables().assign(**{"eso seq arm": arm})
+    downstream = pd.DataFrame([downstream_sof("mflat.sof", "mflat", 105.0, **{"eso seq arm": arm})])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["order_centres"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"mflat.sof": ["ocen-d2-near"]}
+
+
 def test_mflat_keeps_the_two_nearest_rows_with_matching_slit_and_rospeed():
     # ARRANGE
     upstream = pd.DataFrame(

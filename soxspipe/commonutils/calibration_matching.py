@@ -86,6 +86,8 @@ class CalibrationRule:
     - ``rankByExptime`` -- rank first by `|Δ exptime|`, then by `|Δ mjd-obs|`
     - ``postFilterRecipes``, ``postFilterTagLike`` -- after ranking, downstream SOFs of these recipes keep only
       the matches whose tag is SQL `LIKE` this pattern
+    - ``nearestPerLamp`` -- on the instrument's `perLampArms`, keep the `nearestCount` nearest products of each
+      upstream `lamp`, not of all lamps together
     """
 
     calType: str
@@ -104,6 +106,7 @@ class CalibrationRule:
     rankByExptime: bool = False
     postFilterRecipes: tuple[str, ...] = ()
     postFilterTagLike: str | None = None
+    nearestPerLamp: bool = False
 
 
 STD_RECIPES = ("stare_std", "nod_std", "offset_std")
@@ -118,18 +121,21 @@ class InstrumentMatching:
     - ``wideSlits`` -- the names of the wide slits, which the flux standards are observed through, in every arm
     - ``armsWithoutReadSpeed`` -- the arms whose raw frames carry no read-speed keyword, so `matchRospeed` is not
       used on them
+    - ``perLampArms`` -- the arms where a rule with `nearestPerLamp` matches the nearest products of each lamp
     """
 
     wideSlits: tuple[str, ...]
     armsWithoutReadSpeed: tuple[str, ...] = ()
+    perLampArms: tuple[str, ...] = ()
 
 
 # KEYED BY THE INSTRUMENT IDENTIFIER (SEE `instrument_identifier`). X-SHOOTER NIR FRAMES HAVE NO READ-SPEED KEYWORD.
 # EVERY X-SHOOTER FLUX STANDARD OF THE UVB, VIS AND NIR ARMS IN THE TEST ARCHIVE (DY-2695) WAS TAKEN THROUGH THE
-# `5.0x11` SLIT (`ESO INS OPTI3`, `OPTI4` AND `OPTI5 NAME`)
+# `5.0x11` SLIT (`ESO INS OPTI3`, `OPTI4` AND `OPTI5 NAME`). THE X-SHOOTER UVB MASTER FLAT NORMALISES THE FLATS OF
+# EACH OF ITS TWO LAMPS AGAINST THE ORDER TABLE OF THAT LAMP (DY-2704)
 INSTRUMENT_MATCHING = {
     SOXS_INSTRUMENT: InstrumentMatching(wideSlits=("SLIT5.0",)),
-    XSH_INSTRUMENT: InstrumentMatching(wideSlits=("5.0x11",), armsWithoutReadSpeed=(NIR_ARM,)),
+    XSH_INSTRUMENT: InstrumentMatching(wideSlits=("5.0x11",), armsWithoutReadSpeed=(NIR_ARM,), perLampArms=("UVB",)),
 }
 
 
@@ -171,6 +177,7 @@ CALIBRATION_RULES = {
             calType="order_centres",
             upstreamRecipes=("order_centres",),
             downstreamRecipes=("mflat",),
+            nearestPerLamp=True,
         ),
         CalibrationRule(
             calType="mflat",
@@ -268,8 +275,11 @@ def match_calibrations(upstream, downstream, rule, interruptedSofs=frozenset(), 
         candidates = upstream[mask]
         if candidates.empty:
             continue
+        isPerLamp = rule.nearestPerLamp and sofs.iloc[0]["eso seq arm"] in matching.perLampArms
         for _, sof in sofs.iterrows():
-            rows.extend(_nearest_rows(candidates, sof, rule))
+            rows.extend(
+                _nearest_rows_per_lamp(candidates, sof, rule) if isPerLamp else _nearest_rows(candidates, sof, rule)
+            )
 
     matches = pd.DataFrame(rows, columns=MATCH_COLUMNS)
     return _post_filter(matches, rule)
@@ -382,6 +392,18 @@ def _nearest_rows(candidates, sof, rule):
     return rows
 
 
+def _nearest_rows_per_lamp(candidates, sof, rule):
+    """*the `nearestCount` nearest candidate rows of each lamp for one downstream SOF, ranked together by distance*
+
+    A candidate with no lamp is never matched.
+    """
+    rows = []
+    for lamp in sorted(candidates["lamp"].dropna().unique()):
+        rows.extend(_nearest_rows(candidates[candidates["lamp"] == lamp], sof, rule))
+    rows.sort(key=lambda row: (row["mjd_diff"], row["filepath"] or ""))
+    return [{**row, "rank": rank} for rank, row in enumerate(rows, start=1)]
+
+
 def _nearest_indices(mjds, target, count):
     """*indices of every value in sorted `mjds` at most as far from `target` as its `count`-th nearest*
 
@@ -483,8 +505,9 @@ def _read_downstream(conn, recipe, arm):
 def _read_upstream(conn, rule, supersededFilepaths: frozenset[str] = frozenset()):
     """*the complete products of the rule's upstream recipes, less the superseded ones*"""
     placeholders = ", ".join("?" for _ in rule.upstreamRecipes)
+    columns = f'{_SELECT_COLUMNS}, "lamp"' if rule.nearestPerLamp else _SELECT_COLUMNS
     sqlQuery = (
-        f"SELECT {_SELECT_COLUMNS} FROM product_frames "  # noqa: S608
+        f"SELECT {columns} FROM product_frames "  # noqa: S608
         f"WHERE complete = 1 AND recipe IN ({placeholders})"
     )
     upstream = pd.read_sql(sqlQuery, con=conn, params=rule.upstreamRecipes)
