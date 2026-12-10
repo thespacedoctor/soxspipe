@@ -398,6 +398,33 @@ def test_an_xshooter_vis_or_nir_mflat_gets_one_order_table(arm):
     assert matched_files(matches) == {"mflat.sof": ["ocen-d2-near"]}
 
 
+def test_an_xshooter_uvb_mflat_gets_only_the_order_table_of_the_lamp_that_has_one():
+    # ARRANGE
+    upstream = _uvb_order_tables()
+    upstream = upstream[upstream["lamp"] == "UVB_Low_D2"]
+    downstream = pd.DataFrame([downstream_sof("mflat.sof", "mflat", 105.0, **{"eso seq arm": "UVB"})])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["order_centres"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"mflat.sof": ["ocen-d2-near"]}
+    assert list(matches["rank"]) == [1]
+
+
+def test_an_xshooter_uvb_order_table_with_no_lamp_is_never_matched_per_lamp():
+    # ARRANGE
+    noLamp = product("ocen-no-lamp", "order_centres", 105.0, lamp=None, **{"eso seq arm": "UVB"})
+    upstream = pd.concat([_uvb_order_tables(), pd.DataFrame([noLamp])], ignore_index=True)
+    downstream = pd.DataFrame([downstream_sof("mflat.sof", "mflat", 105.0, **{"eso seq arm": "UVB"})])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["order_centres"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"mflat.sof": ["ocen-d2-near", "ocen-qth-near"]}
+
+
 def test_mflat_keeps_the_two_nearest_rows_with_matching_slit_and_rospeed():
     # ARRANGE
     upstream = pd.DataFrame(

@@ -295,3 +295,39 @@ def vis_stare_object_template_frames(
     """Return one VIS stare template of ``count`` exposures of one object, the ``firstIndex``-th of the night."""
     template = _Template("VIS", "OBJECT", STARE_TECH, count, slit=_SLIT_ARMS["VIS"], objectName="AT2020xnd", nexp=nexp)
     return _night_frames([template], rawInstrument, firstIndex)
+
+
+D2_FLAT_EXPTIME = 7.75
+QTH_FLAT_EXPTIME = 19.32
+
+
+def lamp_flat_frames(
+    arm: str = "UVB",
+    d2Count: int = 5,
+    qthCount: int = 5,
+    isQthFirst: bool = False,
+    firstIndex: int = 0,
+    hasCalibrations: bool = True,
+    rawInstrument: str = "XSHOOTER",
+) -> pd.DataFrame:
+    """Return the D2-lamp and QTH-lamp slit flats of one arm and night, as the X-Shooter UVB takes them (DY-2704).
+
+    With ``hasCalibrations`` the frames start with a bias, a format check and the D2 and QTH order definitions, so
+    the master-flat SOF can be completed. The D2 flats (``d2Count`` of them) come before the QTH flats
+    (``qthCount``), or after them with ``isQthFirst``. A count of 0 leaves that lamp out. The first template is the
+    ``firstIndex``-th of the night, so later calls can add frames to a prepared night.
+    """
+    slit = _SLIT_ARMS[arm]
+    templates = []
+    if hasCalibrations:
+        templates += [
+            _Template(arm, "BIAS", "IMAGE", 3, slit="--", exptime=0.0),
+            _Template(arm, "LAMP,FMTCHK", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="ThAr"),
+            _Template(arm, "LAMP,DORDERDEF", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="UVB_Low_D2"),
+            _Template(arm, "LAMP,QORDERDEF", "ECHELLE,PINHOLE", 1, slit=_PINHOLE, lamp="UVB_High"),
+        ]
+    d2 = _Template(arm, "LAMP,DFLAT", "ECHELLE,SLIT", d2Count, slit=slit, lamp="UVB_Low_D2", exptime=D2_FLAT_EXPTIME)
+    qth = _Template(arm, "LAMP,QFLAT", "ECHELLE,SLIT", qthCount, slit=slit, lamp="UVB_High", exptime=QTH_FLAT_EXPTIME)
+    flats = [qth, d2] if isQthFirst else [d2, qth]
+    templates += [flat for flat in flats if flat.count]
+    return _night_frames(templates, rawInstrument, firstIndex)
