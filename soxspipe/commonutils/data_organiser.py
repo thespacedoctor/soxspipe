@@ -1009,20 +1009,23 @@ class data_organiser:
             if k[:5] != "soxs-":
                 continue
             recipe = k
-            for a in ["acq", "vis", "nir"]:
-                if a in v and "qc-acceptable-ranges" in v[a]:
-                    arm = a.upper()
-                    for kk, vv in v[a]["qc-acceptable-ranges"].items():
-                        qc_name = kk.upper().replace("-", " ")
-                        qc_min = vv[0]
-                        qc_max = vv[1]
-                        queries.append(
-                            (
-                                "update quality_control set qc_value_min = ?, qc_value_max = ? "
-                                'where soxspipe_recipe = ? and sof_name like ? and qc_name = ?  and qc_order = "-1";',
-                                (qc_min, qc_max, recipe, f"%{arm}%", qc_name),
-                            )
+            # EVERY ARM BLOCK OF THE RECIPE THAT HOLDS RANGES (`acq`, `uvb`, `vis`, `nir`), IN SETTINGS ORDER (DY-2698)
+            armBlocks = [
+                (armKey, block)
+                for armKey, block in v.items()
+                if isinstance(block, dict) and "qc-acceptable-ranges" in block
+            ]
+            for armKey, block in armBlocks:
+                arm = armKey.upper()
+                for qcKey, qcRange in block["qc-acceptable-ranges"].items():
+                    qcName = qcKey.upper().replace("-", " ")
+                    queries.append(
+                        (
+                            "update quality_control set qc_value_min = ?, qc_value_max = ? "
+                            'where soxspipe_recipe = ? and sof_name like ? and qc_name = ?  and qc_order = "-1";',
+                            (qcRange[0], qcRange[1], recipe, f"%{arm}%", qcName),
                         )
+                    )
             if "qc-acceptable-ranges" in v:
                 for kk, vv in v["qc-acceptable-ranges"].items():
                     qc_name = kk.upper().replace("-", " ")
