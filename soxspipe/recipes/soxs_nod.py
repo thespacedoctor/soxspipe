@@ -13,7 +13,6 @@ from __future__ import annotations
 
 ################# GLOBAL IMPORTS ####################
 import os
-import sys
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
@@ -30,6 +29,7 @@ from soxspipe.commonutils.on_target_frames import (
 from soxspipe.commonutils.rectified_frame import combine_shifted_counts
 from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
 from soxspipe.commonutils.stack_counts import pool_stack_counts
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import (
     concat_tables,
     generic_quality_checks,
@@ -209,8 +209,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         # PRINT SUMMARY OF FILES.
         self.log.print("# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
-        sys.stdout.flush()
-        sys.stdout.write("\x1b[1A\x1b[2K")
+        erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
 
         return
@@ -279,8 +278,7 @@ class soxs_nod(extraction_stacking, base_recipe):
                     )
 
         if error:
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             self.log.print("# VERIFYING INPUT FRAMES - **ERROR**\n")
             self.log.print(self.inputFrames.summary)
             self.log.print("")

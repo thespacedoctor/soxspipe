@@ -723,3 +723,23 @@ def test_a_multiprocess_batch_names_nothing_as_recovered_for_a_recipe_that_never
     # ASSERT
     assert [call for call in calls if call.get("recoveredSofs")] == []
     assert _pending(workspace) == set()
+
+
+@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
+def test_a_rule_follows_each_recipe_reduction_on_the_console_and_never_reaches_the_log(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], multiprocess: bool
+) -> None:
+    # ARRANGE (DY-2724)
+    _install_recipe_body(monkeypatch, workspace, _Observed())
+    monkeypatch.setenv("COLUMNS", "40")
+    collection = _reducer(log, workspace)
+    collection.daemon = False
+
+    # ACT
+    collection.reduce(multiprocess=multiprocess)
+
+    # ASSERT
+    consoleLines = capsys.readouterr().out.splitlines()
+    assert consoleLines.count("─" * 40) == 1
+    assert not any("─" in message or "=" * 70 in message for _, message in log.messages)
+    assert any("Recipe Run Time" in message for _, message in log.messages)

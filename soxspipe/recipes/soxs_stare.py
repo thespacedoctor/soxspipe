@@ -14,7 +14,6 @@ from __future__ import annotations
 ################# GLOBAL IMPORTS ####################
 import os
 import re
-import sys
 from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
@@ -26,6 +25,7 @@ from soxspipe.commonutils.on_target_frames import (
 from soxspipe.commonutils.rectified_frame import unsubtracted_frame
 from soxspipe.commonutils.slit_illumination_qc import read_rotator_angle
 from soxspipe.commonutils.stare_mode import NOD_STARE_MARKER
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import (
     concat_tables,
     generic_quality_checks,
@@ -264,8 +264,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         # PRINT SUMMARY OF FILES.
         self.log.print("# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
-        sys.stdout.flush()
-        sys.stdout.write("\x1b[1A\x1b[2K")
+        erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
 
         return
@@ -305,8 +304,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         #         "Need a **** for %(arm)s - none found with the input files" % locals())
 
         if error:
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             self.log.print("# VERIFYING INPUT FRAMES - **ERROR**\n")
             self.log.print(self.inputFrames.summary)
             self.log.print("")

@@ -15,7 +15,6 @@ import contextlib
 import math
 import numbers
 import os
-import sys
 from collections.abc import Mapping
 from datetime import datetime
 from types import MappingProxyType
@@ -25,6 +24,7 @@ from soxspipe.commonutils import detector_lookup, keyword_lookup
 from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import quicklook_image, read_spectral_format, twoD_disp_map_image_to_dataframe
 from soxspipe.commonutils.wavelength_keywords import slit_width_arcsec
 
@@ -3074,8 +3074,7 @@ class subtract_sky:
             if flux_error_ratio[1000:-1000].shape[0]:
                 flux_error_ratio = flux_error_ratio[1000:-1000]
 
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             # THE FAILING CALL WOULD BE THE PROGRESS LOGGER ITSELF, SO REPORTING THROUGH IT COULD RAISE AGAIN
             with contextlib.suppress(ValueError, TypeError, OSError):
                 self.log.print(

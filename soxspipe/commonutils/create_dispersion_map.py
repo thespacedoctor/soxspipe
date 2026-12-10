@@ -59,6 +59,7 @@ from soxspipe.commonutils.pinhole_set_offsets import (
     flag_offset_pinhole_sets,
 )
 from soxspipe.commonutils.polynomials import chebyshev_order_wavelength_polynomials
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import (
     QC_PLOT_DECORATION_HEIGHT_INCHES,
     QC_RESIDUAL_ROW_HEIGHT_INCHES,
@@ -3317,8 +3318,7 @@ class create_dispersion_map:
 
             if iteration > 1:
                 # Cursor up one line and clear line
-                sys.stdout.flush()
-                sys.stdout.write("\x1b[1A\x1b[2K")
+                erase_previous_line()
 
             # THE FAILING CALL WOULD BE THE PROGRESS LOGGER ITSELF, SO REPORTING THROUGH IT COULD RAISE AGAIN
             with contextlib.suppress(ValueError, TypeError, OSError):
@@ -3848,8 +3848,7 @@ class create_dispersion_map:
 
         percentageFound = (1 - (np.count_nonzero(np.isnan(wlMap.data)) / np.count_nonzero(wlMap.data))) * 100
         try:
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             self.log.print(
                 f"ORDER {order:02d}, iteration {iteration:02d}. {percentageFound:0.2f}% order pixels now fitted."
             )

@@ -13,7 +13,6 @@ from __future__ import annotations
 
 ################# GLOBAL IMPORTS ####################
 import os
-import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +23,7 @@ from soxspipe.commonutils.offset_frames import (
 )
 from soxspipe.commonutils.on_target_frames import frames_named, with_product_template_start
 from soxspipe.commonutils.stack_counts import pool_stack_counts
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import (
     concat_tables,
     get_calibrations_path,
@@ -163,8 +163,7 @@ class soxs_offset(soxs_nod):
         # PRINT SUMMARY OF FILES.
         self.log.print("# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
-        sys.stdout.flush()
-        sys.stdout.write("\x1b[1A\x1b[2K")
+        erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
 
         return

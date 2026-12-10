@@ -185,6 +185,7 @@ class reducer:
         from fundamentals import times
 
         from soxspipe.commonutils import data_organiser, toolkit
+        from soxspipe.commonutils.terminal_lines import print_rule
 
         # A RECIPE KILLED DURING AN EARLIER RUN LEAVES ITS SCRATCH FRAMES BEHIND
         clear_workspace_scratch(self.log, self.workspaceDirectory)
@@ -248,6 +249,8 @@ class reducer:
                     runningTime = times.calculate_time_difference(startTime, endTime)
                     self.log.print(f"Multiprocess for {rootRecipe} recipe completed for {len(sofList)} files.")
                     self.log.print(f"Multiprocess Recipe Run Time: {runningTime}\n\n")
+                    if not self.daemon:
+                        print_rule()
                     break
 
                 needsRefresh = False
@@ -306,7 +309,7 @@ class reducer:
                     if hasReturned and self._recorded_new_failure(row["sof"], priorRows):
                         needsRefresh = True
                     if not self.daemon:
-                        print(f"{'=' * 70}\n")
+                        print_rule()
 
                 if needsRefresh:
                     do = data_organiser(log=self.log, rootDir=self.workspaceDirectory)
@@ -1211,9 +1214,13 @@ def _failed_result(inputDict, message, crashed=True):
 def _start_worker():
     """*set up a bulk worker process: silence its printed output, and make it end with its parent (DY-2515)*
 
-    The silence is what ``fmultiprocess(mute=True)`` gave the workers.
+    The silence is what ``fmultiprocess(mute=True)`` gave the workers. The process is also marked as a bulk worker,
+    so it never rewrites a line of the terminal it shares with the parent (DY-2724).
     """
+    from soxspipe.commonutils.terminal_lines import mark_bulk_worker
+
     sys.stdout = open(os.devnull, "w")  # noqa: SIM115
+    mark_bulk_worker()
     _exit_with_parent()
 
 

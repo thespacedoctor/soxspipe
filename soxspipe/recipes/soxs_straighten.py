@@ -11,7 +11,8 @@ Date Created
 
 ################# GLOBAL IMPORTS ####################
 import os
-import sys
+
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 
 from .base_recipe import base_recipe
 
@@ -119,8 +120,7 @@ class soxs_straighten(base_recipe):
         # PRINT SUMMARY OF FILES.
         self.log.print("# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
-        sys.stdout.flush()
-        sys.stdout.write("\x1b[1A\x1b[2K")
+        erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
 
         return
@@ -180,8 +180,7 @@ class soxs_straighten(base_recipe):
             raise TypeError(f"Need a full dispersion/spatial solution for {arm!s} - none found with the input files")
 
         if error:
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             self.log.print("# VERIFYING INPUT FRAMES - **ERROR**\n")
             self.log.print(self.inputFrames.summary)
             self.log.print("")
