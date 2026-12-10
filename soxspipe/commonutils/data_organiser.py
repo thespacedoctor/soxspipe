@@ -284,6 +284,31 @@ def _fsync_path(path):
         os.close(descriptor)
 
 
+def _read_text_or_none(path):
+    """Return the text of a file, or None when it is missing or is not valid text. Other read errors are raised."""
+    try:
+        with open(path) as handle:
+            return handle.read()
+    except (FileNotFoundError, UnicodeDecodeError):
+        return None
+
+
+def _write_text_atomically(path, content):
+    """Write text to a temporary file beside `path`, then move it into place, so `path` is never half written."""
+    import secrets
+
+    targetPath = Path(path)
+    # MODE "x" KEEPS THE UMASK PERMISSIONS OF A PLAIN WRITE AND NEVER REUSES A FILE THAT EXISTS
+    temporaryPath = targetPath.with_name(f".{targetPath.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        with open(temporaryPath, "x") as handle:
+            handle.write(content)
+        os.replace(temporaryPath, targetPath)
+    except BaseException:
+        temporaryPath.unlink(missing_ok=True)
+        raise
+
+
 def _validate_owned_path(path, owner, label):
     """Return a path only when its resolved target remains below its owner."""
     candidatePath = Path(path)
@@ -2115,13 +2140,16 @@ class data_organiser:
             if (Path(self.sofDir) / name).is_symlink():
                 self.log.warning(f"_write_sof_files: the SOF file `{name}` is a symlink, not written")
                 continue
-            # MODE "x" FAILS ON A FILE THAT EXISTS, SO AN EXISTING SOF IS KEPT
             content = tabulate(group[["filepath", "tag"]], tablefmt="plain", showindex=False)
+            # A COMPLETE, CURRENT SOF IS LEFT UNTOUCHED; A TRUNCATED OR STALE ONE IS REPLACED
             try:
-                with open(sofPath, "x") as myFile:
-                    myFile.write(content)
-            except FileExistsError:
+                current = _read_text_or_none(sofPath)
+            except OSError as e:
+                self.log.warning(f"_write_sof_files: the SOF file `{name}` could not be read, so it is kept: {e}")
                 continue
+            if current == content:
+                continue
+            _write_text_atomically(sofPath, content)
 
         self.log.debug("completed the ``_write_sof_files`` method")
         return
