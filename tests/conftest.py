@@ -138,6 +138,10 @@ class RecordingLogger:
     def print(self, message: object) -> None:
         self._record("print", message)
 
+    def log(self, level: int, message: object) -> None:
+        """Record a message at a numeric level under its ``logging`` level name, in lower case (``level 21``)."""
+        self._record(logging.getLevelName(level).lower(), message)
+
 
 def default_basetemp(rootPath: Path, processId: int | None = None) -> Path:
     """Return the base temporary directory for one run of one checkout."""

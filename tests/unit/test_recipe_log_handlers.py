@@ -6,18 +6,24 @@ reducer detaches and closes them once the recipe has finished or failed and the 
 lands in its ``_ERROR.log``.
 """
 
+import io
 import logging
 import warnings
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from fundamentals.logs import PRINT_LEVEL_OFFSET
 
 import soxspipe.commonutils as commonutils
 import soxspipe.commonutils.toolkit as toolkit
+from soxspipe.commonutils.slit_illumination import OFFSET_COLUMNS, STATUS_FAILED
+from soxspipe.commonutils.slit_illumination_offsets import NO_OFFSET, resolve_order_offsets
 from soxspipe.recipes import base_recipe
+from soxspipe.recipes.rectified_2d_output import rectified_2d_output
 
 pytestmark = pytest.mark.unit
 
@@ -377,3 +383,46 @@ def test_a_second_recipe_logger_replaces_the_first_on_the_warnings_logger(tmp_pa
     assert len(_recipe_handlers(logging.getLogger("py.warnings"))) == 0
     assert "RuntimeWarning" not in (tmp_path / "A" / "A.log").read_text()
     assert "RuntimeWarning" in (tmp_path / "B" / "B.log").read_text()
+
+
+def _no_offset_table(order):
+    """Return an offsets table with one NIR order whose offset could be neither measured nor borrowed."""
+    row = dict.fromkeys(OFFSET_COLUMNS, np.nan)
+    row.update(order=order, status=STATUS_FAILED, reason="a failed gate", method="skyline")
+    return pd.DataFrame([row], columns=OFFSET_COLUMNS)
+
+
+def _log_no_sky_mask_offset(log):
+    resolve_order_offsets(log, _no_offset_table(11), arm="NIR", instrument="soxs", maxOffsetErrArcsec=0.3)
+
+
+def _log_no_rectified_2d_offset(log):
+    host = SimpleNamespace(log=log, settings={"instrument": "soxs"}, slitIlluminationResolved={11: NO_OFFSET})
+    rectified_2d_output._rectified_slit_offsets(host)
+
+
+@pytest.mark.parametrize(
+    ("logMessage", "expectedText"),
+    [
+        (_log_no_sky_mask_offset, "not masked from the sky model"),
+        (_log_no_rectified_2d_offset, "places this order with no slit shift"),
+    ],
+    ids=["sky-mask-fallback", "rectified-2d"],
+)
+def test_a_missing_slit_illumination_offset_reaches_the_recipe_log_and_not_the_console(
+    tmp_path, sharedLog, logMessage, expectedText
+):
+    # ARRANGE: A CONSOLE HANDLER AT THE LEVEL `fundamentals` GIVES THE DEFAULT `WARNING` CONSOLE SETTING
+    consoleStream = io.StringIO()
+    consoleHandler = logging.StreamHandler(consoleStream)
+    consoleHandler.setLevel(logging.WARNING - PRINT_LEVEL_OFFSET)
+    sharedLog.addHandler(consoleHandler)
+    toolkit.add_recipe_logger(sharedLog, str(tmp_path / "A" / "A.fits"))
+
+    # ACT
+    logMessage(sharedLog)
+
+    # ASSERT
+    toolkit.remove_recipe_logger(sharedLog)
+    assert expectedText in (tmp_path / "A" / "A.log").read_text()
+    assert "order 11" not in consoleStream.getvalue()
