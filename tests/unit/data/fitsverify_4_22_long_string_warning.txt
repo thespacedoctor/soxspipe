@@ -1,0 +1,31 @@
+ 
+              fitsverify 4.22 (CFITSIO V4.7.0)              
+              --------------------------------              
+ 
+ 
+File: /ws/reduced/warned.fits
+
+2 Header-Data Units in this file.
+ 
+=================== HDU 1: Primary Array ===================
+ 
+ 6 header keywords
+ 
+ Null data array; NAXIS = 0 
+ 
+=================== HDU 2: Image Exten. ====================
+ 
+*** Warning: The OGIP long string keyword convention is used without the
+             recommended LONGSTRN keyword.  (HEASARC Convention)
+ 
+ 9 header keywords
+ 
+ 64-bit double precision pixels,  1 axes (3), 
+ 
+++++++++++++++++++++++ Error Summary  ++++++++++++++++++++++
+ 
+ HDU#  Name (version)       Type             Warnings  Errors
+ 1                          Primary Array    0         0     
+ 2                          Image Array      1         0     
+ 
+**** Verification found 1 warning(s) and 0 error(s). ****
