@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 
     from .image_transformer import image_transformer
     from .log_grid_merge import OrderPixels
-    from .nir_sky_refit import order_sky_correction, sky_refit_result
+    from .nir_sky_refit import order_sky_correction, sky_refit_result, sky_tuning_settings
     from .rotator_flexure import sky_measurement
     from .telluric_correction import telluric_correction
     from .telluric_shift import telluric_shift_result
@@ -367,8 +367,8 @@ class horne_extraction(base_util):
     skyShiftsNm = None
     # {ORDER: shift_source} OF THE SHIFTS IN skyShiftsNm (DY-2461), OR None WHEN TUNING WAS SKIPPED OR NOT BY ORDER
     skyShiftSources = None
-    # THE NIR GLOBAL SKY-FIT SETTINGS (``sky_tuning_settings``), OR None OUTSIDE SOXS NIR. A DOUBLE BUILT WITHOUT
-    # __init__ THEREFORE KEEPS THE PER-ORDER TUNING
+    # THE NIR GLOBAL SKY-FIT SETTINGS (``sky_tuning_settings``), OR None OUTSIDE THE NIR ARM AND FOR AN X-SHOOTER
+    # SETTINGS FILE WITHOUT A ``sky-tuning`` BLOCK. A DOUBLE BUILT WITHOUT __init__ THEREFORE KEEPS THE PER-ORDER TUNING
     nirSkyTuning = None
     # {ORDER: order_sky_correction} APPLIED BY THE LAST NIR GLOBAL FIT, OR None WHEN IT WAS NOT USED
     skyCorrections = None
@@ -1643,10 +1643,12 @@ class horne_extraction(base_util):
         self.skyShiftSources = None
         return extractedOrdersDF
 
-    def _read_nir_sky_tuning(self):
-        """*the ``sky-tuning`` settings of a SOXS NIR extraction, or None for any other arm or instrument*
+    def _read_nir_sky_tuning(self) -> "sky_tuning_settings | None":
+        """*the ``sky-tuning`` settings of a NIR extraction, or None for any other arm*
 
-        A recipe settings file from before the block existed has none, and gets the defaults.
+        A SOXS recipe settings file from before the block existed has none, and gets the defaults. An X-Shooter recipe
+        settings file without the block gives *None*, so it keeps the per-order tuning: the code defaults name SOXS
+        order numbers (DY-2682).
 
         **Return:**
 
@@ -1658,18 +1660,16 @@ class horne_extraction(base_util):
         """
         from soxspipe.commonutils.nir_sky_refit import read_sky_tuning_settings
 
-        if self.arm.upper() != "NIR" or self.inst != SOXS_INSTRUMENT:
+        if self.arm.upper() != "NIR":
             return None
-        return read_sky_tuning_settings(self.recipeSettings.get("sky-tuning"))
+        block = self.recipeSettings.get("sky-tuning")
+        if block is None and self.inst != SOXS_INSTRUMENT:
+            return None
+        return read_sky_tuning_settings(block)
 
-    def _uses_nir_global_fit(self, arm):
-        """Return whether the arm is SOXS NIR with the global sky-line fit switched on (DY-1968)."""
-        return (
-            self.nirSkyTuning is not None
-            and self.nirSkyTuning.globalFit
-            and arm.upper() == "NIR"
-            and self.inst == SOXS_INSTRUMENT
-        )
+    def _uses_nir_global_fit(self, arm: str) -> bool:
+        """Return whether the arm is NIR with the global sky-line fit switched on (DY-1968, X-Shooter DY-2682)."""
+        return self.nirSkyTuning is not None and self.nirSkyTuning.globalFit and arm.upper() == "NIR"
 
     def _tune_to_skylines(self, extractedOrdersDF, arm):
         """*tune the wavelengths to the sky lines by the method the arm uses*
@@ -1689,7 +1689,7 @@ class horne_extraction(base_util):
         return self.tune_wavelength_calibration_to_skylines(extractedOrdersDF, arm=arm), "skylines"
 
     def _tune_nir_globally(self, extractedOrdersDF, arm):
-        """*tune the SOXS NIR orders with one fit over all their sky lines (DY-1968, DY-2477)*
+        """*tune the NIR orders with one fit over all their sky lines (DY-1968, DY-2477)*
 
         Each order is first measured on its own, as before, to seed the matching with the shift of the line-rich orders
         and to have a per-order fallback. The sky lines of every order are then matched with a tight tolerance and
@@ -1883,7 +1883,8 @@ class horne_extraction(base_util):
             sources[int(o)] = shift_source(sourceValue, f"{correction.source} fit, {correction.nLines} sky lines")
             self._record_order_source_qc(o, sources[int(o)])
         self.skyShiftSources = {o: source.value for o, source in sources.items()}
-        self._record_global_fit_errors(orders, result)
+        if self._has_sky_shift_error_formulas(self.arm):
+            self._record_global_fit_errors(orders, result)
         self._record_global_fit_qcs(result)
         self._record_flexure_qcs(self.arm, [sky_measurement(c.shiftPx, c.nLines) for c in corrections.values()])
         if self.debug:

@@ -1,4 +1,4 @@
-"""The shipped SOXS NIR extraction recipes carry a valid sky-tuning block, and no other settings file does (DY-1968)."""
+"""The shipped NIR extraction recipes of both instruments carry a valid sky-tuning block (DY-1968, DY-2682)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,10 @@ pytestmark = pytest.mark.unit
 
 OWN_CORRECTION_ORDERS = [10, 11, 12]
 EXTRACTION_RECIPES = ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+# THE X-SHOOTER NIR ORDERS (SPECTRAL_FORMAT_TAB_NIR.fits)
+XSH_NIR_ORDERS = range(11, 27)
+# THE X-SHOOTER NIR BLOCK, DERIVED FROM X-SHOOTER NIR STARES BY THE SOXS CRITERIA (DY-2682)
+XSH_SKY_TUNING = {**DEFAULT_SETTINGS, "own-correction-orders": [], "own-tilt-min-order": 12}
 
 
 def _blocks(node) -> list:
@@ -78,10 +82,40 @@ def test_the_soxs_default_settings_carry_exactly_one_block_per_extraction_recipe
     assert len(blocks) == len(EXTRACTION_RECIPES)
 
 
-@pytest.mark.parametrize("fileName", ["xsh_default_settings.yaml", "test_settings_xsh.yaml"])
-def test_xshooter_settings_carry_no_sky_tuning_block(fileName):
+@pytest.mark.parametrize("recipe", EXTRACTION_RECIPES)
+def test_every_xshooter_nir_extraction_recipe_ships_the_xshooter_sky_tuning_block(recipe) -> None:
+    # ARRANGE
+    nirSettings = shipped_settings("xsh_default_settings.yaml")[recipe]["nir"]
+
     # ACT
-    blocks = _blocks(shipped_settings(fileName))
+    block = nirSettings["sky-tuning"]
+
+    # ASSERT
+    assert block == XSH_SKY_TUNING
+    assert read_sky_tuning_settings(block).globalFit is True
+
+
+def test_the_xshooter_own_correction_orders_are_xshooter_nir_orders() -> None:
+    # ACT
+    orders = set(XSH_SKY_TUNING["own-correction-orders"]) | ({XSH_SKY_TUNING["own-tilt-min-order"]} - {None})
+
+    # ASSERT
+    assert orders <= set(XSH_NIR_ORDERS)
+
+
+@pytest.mark.parametrize("recipe", EXTRACTION_RECIPES)
+@pytest.mark.parametrize("arm", ["uvb", "vis"])
+def test_no_xshooter_uvb_or_vis_arm_carries_a_sky_tuning_block(recipe, arm) -> None:
+    # ACT
+    blocks = _blocks(shipped_settings("xsh_default_settings.yaml")[recipe][arm])
+
+    # ASSERT
+    assert blocks == []
+
+
+def test_the_xshooter_unit_test_settings_carry_no_sky_tuning_block() -> None:
+    # ACT
+    blocks = _blocks(shipped_settings("test_settings_xsh.yaml"))
 
     # ASSERT
     assert blocks == []
