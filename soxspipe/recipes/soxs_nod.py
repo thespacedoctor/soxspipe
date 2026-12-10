@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.atomic_fits import write_hdulist_atomically
 from soxspipe.commonutils.offset_frames import SKY_TYPE
 from soxspipe.commonutils.on_target_frames import (
     build_on_target_frames,
@@ -1789,7 +1790,7 @@ class soxs_nod(extraction_stacking, base_recipe):
             return
         filename = self.sofName + f"_AB_COMBINED_{locationSetIndex}.fits"
         filePath = f"{self.productDir}/{filename}"
-        combined.write(filePath, overwrite=True, checksum=True)
+        write_hdulist_atomically(combined.to_hdu(), filePath, overwrite=True, checksum=True)
         self.add_product(
             productLabel="AB_COMBINED",
             fileName=filename,
@@ -1823,15 +1824,15 @@ class soxs_nod(extraction_stacking, base_recipe):
         if "nod" in self.recipeName:
             filename = self.sofName + f"_AB_{locationSetIndex}.fits"
             filePath = f"{self.productDir}/{filename}"
-            A_minus_B_notflattened.write(filePath, overwrite=True, checksum=True)
+            write_hdulist_atomically(A_minus_B_notflattened.to_hdu(), filePath, overwrite=True, checksum=True)
 
             filename = self.sofName + f"_BA_{locationSetIndex}.fits"
             filePath = f"{self.productDir}/{filename}"
-            B_minus_A_notflattened.write(filePath, overwrite=True, checksum=True)
+            write_hdulist_atomically(B_minus_A_notflattened.to_hdu(), filePath, overwrite=True, checksum=True)
         else:
             filename = self.sofName + f"_ONOFF_{locationSetIndex}.fits"
             filePath = f"{self.productDir}/{filename}"
-            A_minus_B_notflattened.write(filePath, overwrite=True, checksum=True)
+            write_hdulist_atomically(A_minus_B_notflattened.to_hdu(), filePath, overwrite=True, checksum=True)
 
         if False:
             from soxspipe.commonutils.toolkit import quicklook_image

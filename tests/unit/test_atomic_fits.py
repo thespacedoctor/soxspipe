@@ -9,7 +9,7 @@ import pytest
 from astropy.io import fits
 from astropy.io.fits.verify import VerifyWarning
 
-from soxspipe.commonutils.atomic_fits import is_complete_fits, write_hdulist_atomically
+from soxspipe.commonutils.atomic_fits import add_longstrn_cards, is_complete_fits, write_hdulist_atomically
 
 pytestmark = pytest.mark.unit
 
@@ -224,3 +224,66 @@ def test_removes_the_temporary_file_when_the_rename_fails(empty_dir: Path, monke
 
     # ASSERT
     assert _names(empty_dir) == []
+
+
+def test_marks_each_hdu_that_holds_a_long_string_with_the_longstrn_card(tmp_path: Path) -> None:
+    # ARRANGE
+    finalPath = tmp_path / "product.fits"
+    primary = fits.PrimaryHDU()
+    primary.header["ORIGFILE"] = "x" * 100
+    extension = fits.ImageHDU(np.zeros(3, dtype="float32"), name="SHORT")
+    extension.header["ORIGFILE"] = "short.fits"
+
+    # ACT
+    write_hdulist_atomically(fits.HDUList([primary, extension]), str(finalPath), checksum=True)
+
+    # ASSERT
+    with fits.open(finalPath, checksum=True) as written:
+        assert written[0].header["LONGSTRN"] == "OGIP 1.0"
+        assert written[0].header["ORIGFILE"] == "x" * 100
+        assert "LONGSTRN" not in written[1].header
+
+
+def test_keeps_a_longstrn_card_that_is_already_set(tmp_path: Path) -> None:
+    # ARRANGE
+    finalPath = tmp_path / "product.fits"
+    primary = fits.PrimaryHDU()
+    primary.header["LONGSTRN"] = ("OGIP 1.0", "set by the caller")
+    primary.header["ORIGFILE"] = "x" * 100
+
+    # ACT
+    write_hdulist_atomically(fits.HDUList([primary]), str(finalPath))
+
+    # ASSERT
+    with fits.open(finalPath) as written:
+        assert list(written[0].header.keys()).count("LONGSTRN") == 1
+        assert written[0].header.comments["LONGSTRN"] == "set by the caller"
+
+
+def test_replaces_a_longstrn_card_whose_value_is_not_the_ogip_convention() -> None:
+    # ARRANGE
+    primary = fits.PrimaryHDU()
+    primary.header["LONGSTRN"] = ("OGIP 2.0", "wrong version")
+    primary.header["ORIGFILE"] = "x" * 100
+
+    # ACT
+    add_longstrn_cards(fits.HDUList([primary]))
+
+    # ASSERT
+    assert list(primary.header.keys()).count("LONGSTRN") == 1
+    assert primary.header["LONGSTRN"] == "OGIP 1.0"
+    assert primary.header.comments["LONGSTRN"] == "The OGIP long string convention may be used"
+
+
+def test_does_not_overwrite_a_correct_longstrn_card() -> None:
+    # ARRANGE
+    primary = fits.PrimaryHDU()
+    primary.header["LONGSTRN"] = ("OGIP 1.0", "set by the caller")
+    primary.header["ORIGFILE"] = "x" * 100
+
+    # ACT
+    add_longstrn_cards(fits.HDUList([primary]))
+
+    # ASSERT
+    assert primary.header["LONGSTRN"] == "OGIP 1.0"
+    assert primary.header.comments["LONGSTRN"] == "set by the caller"

@@ -216,6 +216,21 @@ def test_a_multi_frame_sof_gives_one_file_with_one_extension_per_frame_in_order(
     assert _report(recipe)["qc_value"].tolist() == [2 * GROWN_HIT_PIXELS]
 
 
+def test_a_raw_file_name_longer_than_one_card_gets_the_longstrn_card_in_its_extension(log: Any, tmp_path: Path) -> None:
+    # ARRANGE
+    recipe = _recipe(log, tmp_path)
+    longName = "raw_" + "long_raw_frame_name_" * 4 + ".fits"
+    recipe._prepare_single_frame(_raw_object_frame(tmp_path, longName, (FIRST_RAY,), 60000.5, seed=1))
+
+    # ACT
+    recipe._write_cosmic_ray_mask_product()
+
+    # ASSERT
+    with fits.open(_mask_path(recipe)) as hdus:
+        assert hdus[1].header["ORIGFILE"] == longName
+        assert hdus[1].header["LONGSTRN"] == "OGIP 1.0"
+
+
 def test_no_file_and_no_qc_value_are_written_when_lacosmic_is_off(log: Any, tmp_path: Path) -> None:
     # ARRANGE
     recipe = _recipe(log, tmp_path, recipeSettings={"use_lacosmic": False, "vis": {"lacosmic-sigma": 25}})
@@ -279,6 +294,23 @@ def test_an_extension_omits_the_observation_time_cards_when_the_frame_has_none()
     assert "MJD-OBS" not in header
     assert "DATE-OBS" not in header
     assert header["NCRPIX"] == 1
+
+
+def test_each_crmask_extension_has_its_own_extver_so_no_two_hdus_share_name_and_version() -> None:
+    # ARRANGE
+    from soxspipe.commonutils.cosmic_ray_mask import cosmic_ray_mask_hdulist
+
+    entries = [
+        {"fileName": f"raw_{index}.fits", "mjdObs": None, "dateObs": None, "mask": np.zeros((2, 2), dtype=np.uint8)}
+        for index in range(3)
+    ]
+
+    # ACT
+    hdus = cosmic_ray_mask_hdulist(entries)
+
+    # ASSERT
+    assert [(hdu.name, hdu.ver) for hdu in hdus[1:]] == [("CRMASK", 1), ("CRMASK", 2), ("CRMASK", 3)]
+    assert hdus["CRMASK", 2].header["ORIGFILE"] == "raw_1.fits"
 
 
 def test_only_the_pixels_cleaning_newly_flagged_are_in_the_new_mask() -> None:

@@ -927,13 +927,14 @@ class base_recipe:
         if not self.cosmicRayMasks:
             return
 
+        from soxspipe.commonutils.atomic_fits import write_hdulist_atomically
         from soxspipe.commonutils.cosmic_ray_mask import cosmic_ray_entry_order, cosmic_ray_mask_hdulist
 
         # OBSERVATION ORDER, NOT THE ORDER THE FRAMES WERE LISTED IN, SO THE EXTENSIONS ARE ALWAYS IN THE SAME ORDER
         entries = sorted(self.cosmicRayMasks, key=cosmic_ray_entry_order)
         filename = f"{self.productStem}_LACOSMIC_MASK.fits"
         filePath = os.path.join(self.qcDir, filename)
-        cosmic_ray_mask_hdulist(entries).writeto(filePath, overwrite=True)
+        write_hdulist_atomically(cosmic_ray_mask_hdulist(entries), filePath, overwrite=True)
 
         self.cosmicRayProduct = {
             "sofName": self.sofName,

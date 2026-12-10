@@ -176,6 +176,7 @@ def _write_copy(source: rectified_source, stagedPath: Path, name: str, scale: fl
     """
     from astropy.io import fits
 
+    from soxspipe.commonutils.atomic_fits import add_longstrn_cards
     from soxspipe.commonutils.fits_headers import set_header_card
 
     with fits.open(source.path, memmap=False) as hdus:
@@ -187,6 +188,7 @@ def _write_copy(source: rectified_source, stagedPath: Path, name: str, scale: fl
         descriptor = os.open(stagedPath, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
         try:
             with os.fdopen(descriptor, "wb") as handle:
+                add_longstrn_cards(hdus)
                 hdus.writeto(handle, checksum=True)
         except BaseException:
             stagedPath.unlink(missing_ok=True)

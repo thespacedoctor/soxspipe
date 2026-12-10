@@ -53,6 +53,16 @@ The real-data acceptance test is opt-in. The `Real-data tests` GitHub Actions wo
 SOXSPIPE_REAL_DATA_DIR=/absolute/path/to/workspace python -m pytest tests/real_data
 ```
 
+### Checking products with fitsverify
+
+Every FITS file that the pipeline writes must pass `fitsverify` with no warnings and no errors. To check the products of a reduction, install `fitsverify` (it comes with CFITSIO, for example `brew install cfitsio`) and run:
+
+```bash
+python tools/fitsverify_products.py /path/to/workspace
+```
+
+The tool checks the `*.fits` files in the `reduced` and `qc` folders of the workspace. When the folder has neither, it checks every `*.fits` file below it. It always skips folders named `raw`. It prints each file that has a warning or an error, with the messages, and then a summary line. The exit status is 0 when all files pass, 1 when a file has a warning or an error, and 2 when the check cannot run. CI does not run this check, because `fitsverify` is an external program.
+
 ## How to cite soxspipe
 
 If you use `soxspipe` in your work, please cite using the following BibTeX entry: 
