@@ -368,7 +368,10 @@ def _restore_handlers(logger: logging.Logger, handlersBefore: list[logging.Handl
 
 
 def _remove_added_logging_levels(levelNamesBefore: set[str], levelToNameBefore: dict[int, str]) -> None:
-    """Undo `fundamentals.logs.addLoggingLevel`: the level names, the ``logging`` attributes and the Logger methods."""
+    """Undo `fundamentals.logs.addLoggingLevel`: the level names, the ``logging`` attributes and the Logger methods.
+
+    The ``logging`` module has no public API to remove a level, so this edits its private name and number tables.
+    """
     loggerClasses = {logging.Logger, logging.getLoggerClass()}
     for levelName in set(logging.getLevelNamesMapping()) - levelNamesBefore:
         methodName = levelName.lower()
@@ -376,7 +379,7 @@ def _remove_added_logging_levels(levelNamesBefore: set[str], levelToNameBefore: 
             for attributeName in (levelName, methodName):
                 if attributeName in vars(owner):
                     delattr(owner, attributeName)
-        del logging._nameToLevel[levelName]
+        logging._nameToLevel.pop(levelName, None)
     logging._levelToName.clear()
     logging._levelToName.update(levelToNameBefore)
 
@@ -405,7 +408,6 @@ def restored_logging_state() -> Iterator[None]:
         _remove_added_logging_levels(levelNamesBefore, levelToNameBefore)
 
 
-# DEFINED BEFORE `detach_recipe_handlers_from_the_warnings_logger`, SO IT TEARS DOWN AFTER THAT CHECK HAS RUN
 @pytest.fixture(autouse=True)
 def restore_process_wide_logging_state() -> Iterator[None]:
     """Stop one test's logging handlers and custom levels from leaking into the next test on the same worker."""
@@ -413,8 +415,9 @@ def restore_process_wide_logging_state() -> Iterator[None]:
         yield
 
 
+# REQUESTS `restore_process_wide_logging_state` SO IT TEARS DOWN FIRST: THE RESTORE WOULD OTHERWISE REMOVE THE LEAK
 @pytest.fixture(autouse=True)
-def detach_recipe_handlers_from_the_warnings_logger() -> Iterator[None]:
+def detach_recipe_handlers_from_the_warnings_logger(restore_process_wide_logging_state: None) -> Iterator[None]:
     """Fail a test that leaves a recipe log handler on the process-wide ``py.warnings`` logger.
 
     The handler is removed first, so one leak does not spread into later tests.

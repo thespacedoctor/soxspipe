@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import io
 import logging
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from fundamentals.logs import addLoggingLevel
@@ -16,8 +19,13 @@ from tests.conftest import restored_logging_state
 
 pytestmark = pytest.mark.unit
 
-TEST_LEVEL_NAME = "DY2708PROBE"
+TEST_LEVEL_NAME = "PROBELEVEL"
+# A NUMBER NO STANDARD OR SOXSPIPE LEVEL USES, SO THE PROBE LEVEL ADDS A NEW NAME FOR IT
 TEST_LEVEL_NUMBER = logging.INFO + 3
+ROOT_LEVEL_CHANGE = 7
+LEAK_CHECK_FIXTURE = "detach_recipe_handlers_from_the_warnings_logger"
+RESTORE_FIXTURE = "restore_process_wide_logging_state"
+PLAN_TEST_NAME = "test_the_root_level_is_restored"
 
 
 def _console_handler() -> logging.Handler:
@@ -68,7 +76,7 @@ def test_the_root_level_is_restored() -> None:
 
     # ACT
     with restored_logging_state():
-        rootLogger.setLevel(levelBefore + 7)
+        rootLogger.setLevel(levelBefore + ROOT_LEVEL_CHANGE)
 
     # ASSERT
     assert rootLogger.level == levelBefore
@@ -92,20 +100,23 @@ def test_a_custom_logging_level_added_during_a_test_is_removed() -> None:
     assert logging.getLevelName(TEST_LEVEL_NUMBER) == f"Level {TEST_LEVEL_NUMBER}"
 
 
-def test_the_print_level_does_not_reach_the_next_test_part_one(file_logger: tuple[logging.Logger, object]) -> None:
+def test_the_recipe_handler_leak_check_tears_down_before_the_logging_restore() -> None:
     # ARRANGE
-    log, _ = file_logger
+    repositoryRoot = Path(__file__).resolve().parents[2]
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "--setup-plan",
+        "-p",
+        "no:cacheprovider",
+        f"{__file__}::{PLAN_TEST_NAME}",
+    ]
 
     # ACT
-    hasPrint = hasattr(log, "print")
+    plan = subprocess.run(command, cwd=repositoryRoot, capture_output=True, text=True, check=False).stdout  # noqa: S603
+    teardowns = [line.split()[-1] for line in plan.splitlines() if line.strip().startswith("TEARDOWN F")]
 
     # ASSERT
-    assert hasPrint
-
-
-def test_the_print_level_does_not_reach_the_next_test_part_two() -> None:
-    # ACT
-    hasPrint = hasattr(logging.getLoggerClass(), "print")
-
-    # ASSERT
-    assert not hasPrint
+    # THE RESTORE WOULD REMOVE A LEAKED RECIPE HANDLER BEFORE THE CHECK COULD SEE IT
+    assert teardowns.index(LEAK_CHECK_FIXTURE) < teardowns.index(RESTORE_FIXTURE)
