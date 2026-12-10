@@ -187,3 +187,28 @@ def test_a_workspace_with_one_uvb_flat_set_for_each_lamp_regroups_them_as_one_on
     assert productSofs == {sof}
     assert {row[0] for row in organiser.conn.execute("SELECT sof FROM raw_frame_sets WHERE recipe = 'mflat'")} == {sof}
     organiser.conn.close()
+
+
+def test_an_old_single_lamp_uvb_flat_sof_is_reset_and_dropped_with_a_warning_on_each_prep(
+    tmp_path, monkeypatch
+) -> None:
+    # ARRANGE: PREPARE AS BEFORE DY-2704, WHICH WROTE A SOF FOR THE D2 FLATS ALONE
+    log = RecordingLogger()
+    with monkeypatch.context() as oldGrouping:
+        oldGrouping.setattr(
+            DATA_ORGANISER_MODULE, "type_query_sets", lambda instrument, ttypes: [(ttype,) for ttype in ttypes]
+        )
+        organiser = _prepared(tmp_path, log, monkeypatch, "XSHOOTER", lamp_flat_frames(qthCount=0))
+    before = _mflat_map(organiser)
+
+    # ACT
+    for _ in range(2):
+        organiser.prepare(report=False)
+
+    # ASSERT
+    assert len(before) == 1
+    assert _mflat_map(organiser) == {}
+    assert _sof_files(organiser) == set()
+    assert list(organiser.conn.execute("SELECT sof FROM product_frames WHERE recipe = 'mflat'")) == []
+    assert any("is not written" in message and "0 LAMP,QFLAT" in message for message in _warnings(log))
+    organiser.conn.close()

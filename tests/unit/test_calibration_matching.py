@@ -412,6 +412,37 @@ def test_an_xshooter_uvb_mflat_gets_only_the_order_table_of_the_lamp_that_has_on
     assert list(matches["rank"]) == [1]
 
 
+@pytest.mark.parametrize("noLamp", ["--", ""])
+def test_an_xshooter_uvb_order_table_whose_lamp_is_a_placeholder_is_never_matched_per_lamp(noLamp):
+    # ARRANGE
+    placeholder = product("ocen-placeholder", "order_centres", 105.0, lamp=noLamp, **{"eso seq arm": "UVB"})
+    upstream = pd.concat([_uvb_order_tables(), pd.DataFrame([placeholder])], ignore_index=True)
+    downstream = pd.DataFrame([downstream_sof("mflat.sof", "mflat", 105.0, **{"eso seq arm": "UVB"})])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["order_centres"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"mflat.sof": ["ocen-d2-near", "ocen-qth-near"]}
+
+
+def test_a_lamp_column_of_real_lamps_a_placeholder_and_a_null_matches_only_the_real_lamps():
+    # ARRANGE
+    extras = [
+        product("ocen-dashes", "order_centres", 105.0, lamp="--", **{"eso seq arm": "UVB"}),
+        product("ocen-null", "order_centres", 105.0, lamp=None, **{"eso seq arm": "UVB"}),
+    ]
+    upstream = pd.concat([_uvb_order_tables(), pd.DataFrame(extras)], ignore_index=True)
+    downstream = pd.DataFrame([downstream_sof("mflat.sof", "mflat", 105.0, **{"eso seq arm": "UVB"})])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["order_centres"], instrument=XSH_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"mflat.sof": ["ocen-d2-near", "ocen-qth-near"]}
+    assert sorted(matches["rank"]) == [1, 2]
+
+
 def test_an_xshooter_uvb_order_table_with_no_lamp_is_never_matched_per_lamp():
     # ARRANGE
     noLamp = product("ocen-no-lamp", "order_centres", 105.0, lamp=None, **{"eso seq arm": "UVB"})

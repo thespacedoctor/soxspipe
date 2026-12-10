@@ -109,6 +109,9 @@ class CalibrationRule:
     nearestPerLamp: bool = False
 
 
+# THE `lamp` VALUES THAT NAME NO LAMP: THE ORGANISER FILLS A MISSING VALUE WITH `--`
+NO_LAMP_VALUES = ("--", "")
+
 STD_RECIPES = ("stare_std", "nod_std", "offset_std")
 
 
@@ -395,10 +398,11 @@ def _nearest_rows(candidates, sof, rule):
 def _nearest_rows_per_lamp(candidates, sof, rule):
     """*the `nearestCount` nearest candidate rows of each lamp for one downstream SOF, ranked together by distance*
 
-    A candidate with no lamp is never matched.
+    A candidate with no lamp (NULL, or the organiser's `--` or an empty name) is never matched.
     """
     rows = []
-    for lamp in sorted(candidates["lamp"].dropna().unique()):
+    lamps = candidates["lamp"].dropna()
+    for lamp in sorted(lamps[~lamps.isin(NO_LAMP_VALUES)].unique()):
         rows.extend(_nearest_rows(candidates[candidates["lamp"] == lamp], sof, rule))
     rows.sort(key=lambda row: (row["mjd_diff"], row["filepath"] or ""))
     return [{**row, "rank": rank} for rank, row in enumerate(rows, start=1)]
