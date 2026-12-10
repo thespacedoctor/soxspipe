@@ -42,7 +42,9 @@ def _standard_runs(tech: str) -> pd.DataFrame:
     return pd.concat([*runs, objectRun], ignore_index=True)
 
 
-def _prepared(tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, frames: pd.DataFrame, instrument: str):
+def _prepared(
+    tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, frames: pd.DataFrame, instrument: str
+) -> data_organiser:
     """Prepare a workspace of ``frames`` for ``instrument``, as `soxspipe prep` does, and return its organiser."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     organiser = workspace_organiser(tmp_path, log=log)
@@ -87,8 +89,8 @@ def test_offset_standard_frames_are_ignored_and_put_in_no_sof(tmp_path, log, mon
     assert inSofs.isdisjoint(standardFiles | standardSkyFiles)
     assert standardSets == set()
     assert _info_lines(log) == [
-        f"ignored {len(standardFiles)} offset-mode standard frames: offset-mode standard frames are not reduced, "
-        f"because {REASON}"
+        f"ignored {len(standardFiles)} offset-mode standard frames: "
+        f"offset-mode standard frames are not reduced: {REASON}"
     ]
 
 

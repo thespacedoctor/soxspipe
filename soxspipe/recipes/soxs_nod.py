@@ -82,7 +82,7 @@ class StackedAbPair:
     rectified: RectifiedMergedSet | None
 
 
-def _offset_standard_frame_error(imageTypes):
+def _offset_standard_frame_error(imageTypes: Sequence[str]) -> str | bool:
     """*the rejection message of the first standard-star frame of an offset SOF, or False when it has none*
 
     **Key Arguments:**
@@ -316,7 +316,7 @@ class soxs_nod(extraction_stacking, base_recipe):
         self.log.debug("completed the ``verify_input_frames`` method")
         return
 
-    def _offset_input_frame_tech_error(self, imageTech, arm):
+    def _offset_input_frame_tech_error(self, imageTech: Sequence[str], arm: str) -> str | bool:
         """*report the first offset-mode technique the input frames should not carry*
 
         **Key Arguments:**

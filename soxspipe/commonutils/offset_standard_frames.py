@@ -17,8 +17,7 @@ from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES
 OFFSET_STANDARD_DPR_TYPES = ("STD,FLUX", "STD", "STD,TELLURIC", "STD,SKY")
 
 OFFSET_STANDARD_REASON = (
-    "offset-mode standard frames are not reduced, because SOXS and X-Shooter take no offset standards "
-    "(DY-2500, DY-2729)"
+    "offset-mode standard frames are not reduced: SOXS and X-Shooter take no offset standards (DY-2500, DY-2729)"
 )
 
 

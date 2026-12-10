@@ -48,7 +48,7 @@ When `stack_before_extraction` is `False`, the recipe extracts each ON/OFF cycle
 The `--no-stack` option sets `stack_before_extraction` to `False` for one run. It does not change your settings file. It works on `soxspipe reduce all`, `soxspipe reduce sof` and `soxspipe offset`. It has no short form.
 
 - The recipe extracts each ON/OFF cycle on its own.
-- If any pass fails a QC, the whole SOF fails.
+- If a QC fails, the SOF fails.
 - The reducer skips SOFs that it already reduced. Add `-x` (overwrite) to reduce them again.
 
 
