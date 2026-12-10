@@ -4208,17 +4208,19 @@ class data_organiser:
         A UV-VIS and a NIR merged spectrum with the same observing mode and the same set of ``(OBS ID, TPL START)``
         pairs share one join SOF. Every other science spectrum gets a SOF of its own, so each arm reaches the archive
         as a single-arm product. The join runs after every other recipe, so its ``recipe_order`` follows the last
-        recipe of the SOF map. X-Shooter has no join. The SOF files are written by ``_write_sof_files``.
+        recipe of the SOF map and every set already written (see ``join_recipe_order``). X-Shooter has no join. The SOF
+        files are written by ``_write_sof_files``.
 
         **Key Arguments:**
 
         - ``sofMapTableName`` -- the current session's validated ``sof_map_<id>`` table name
         """
-        from soxspipe.commonutils.join_sofs import build_join_sofs
+        from soxspipe.commonutils import join_sofs
 
         if self.instrument != SOXS_INSTRUMENT:
             return
-        rewritten = build_join_sofs(self.conn, self.log, sofMapTableName, recipeOrder=len(self.sofMapLookup))
+        recipeOrder = join_sofs.join_recipe_order(self.conn, len(self.sofMapLookup))
+        rewritten = join_sofs.build_join_sofs(self.conn, self.log, sofMapTableName, recipeOrder=recipeOrder)
         self._delete_sof_files(Path(self.sessionPath) / "sof", rewritten)
 
     def _delete_sof_files(self, sofDir, sofs):
