@@ -16,5 +16,5 @@ pygments-csv-lexer
 sphinxcontrib-svg2pdfconverter
 sphinx-remove-toctrees
 sphinxcontrib.bibtex
-fundamentals==3.0.2
+fundamentals==3.1.1
 line_profiler
