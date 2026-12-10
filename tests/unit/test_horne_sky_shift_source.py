@@ -372,7 +372,7 @@ def test_nir_per_order_fallback_order_without_a_kept_sky_line_is_none_although_i
 
 
 def test_the_generic_per_order_path_writes_source_cards_too(log: object, tmp_path: Path) -> None:
-    # ARRANGE: X-SHOOTER NIR TUNES EVERY ORDER ALONE, WITH NO GLOBAL FIT
+    # ARRANGE: X-SHOOTER NIR WITH NO sky-tuning BLOCK TUNES EVERY ORDER ALONE, WITH NO GLOBAL FIT (DY-2682)
     extractor = build_nir_extractor(log, tmp_path, inst="xsh")
     lineless = NIR_ORDERS[-1]
 

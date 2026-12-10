@@ -17,7 +17,6 @@ from astropy.io import fits
 
 import soxspipe
 from soxspipe.commonutils.horne_extraction import horne_extraction
-from soxspipe.commonutils.nir_sky_refit import read_sky_tuning_settings
 from soxspipe.commonutils.ug_wavelength_transfer import detector_px_to_nm_shift
 from tests.factories import dispersion_map_fits
 from tests.unit._horne_vis_scene import KEYWORDS, night_header
@@ -145,9 +144,11 @@ def build_extractor(
     extractor.qc = pd.DataFrame()
     extractor.recipeName = "soxs-stare"
     # NO tune-wavelength-to-skylines KEY, SO THE SKYLINE TUNING RUNS (DY-1154)
-    extractor.recipeSettings = {}
+    extractor.recipeSettings = {} if sky_tuning is None else {"sky-tuning": sky_tuning}
     extractor.dateObs = "2026-07-05T05:26:29"
-    extractor.nirSkyTuning = read_sky_tuning_settings(sky_tuning)
+    # READ AS PRODUCTION DOES: AN X-SHOOTER EXTRACTION WITHOUT A sky-tuning BLOCK GETS None (DY-2682)
+    extractor.nirSkyTuning = extractor._read_nir_sky_tuning()
+    extractor.recipeSettings = {}
     extractor._get_local_skylines_for_order = catalogue_with_decoys(decoyOrders)
     return extractor
 

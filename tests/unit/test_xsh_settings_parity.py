@@ -21,14 +21,19 @@ SKIPPED_SECTION = "qc-acceptable-ranges"
 # KEYS ONE FILE HOLDS AND THE OTHER NEED NOT. A PATTERN MATCHES THE DOTTED KEY WITH THE ARM LEFT OUT
 SOXS_ONLY_ALLOWED = {
     "nir-max-detector-temp-k": "THE DATA ORGANISER READS IT FOR SOXS ONLY (`ESO INS TEMP217 VAL`)",
-    "soxs-*.sky-tuning.*": (
-        "THE NIR GLOBAL SKY-LINE FIT RUNS FOR SOXS NIR ONLY, WITH SOXS ORDER NUMBERS. OPENING THE SOXS-ONLY GATE IN "
-        "horne_extraction.py IS CODE WORK FOR A FOLLOW-UP TICKET"
-    ),
     "soxs-spat-solution.wavelength-ramps.*": "THE RAMPS ARE FITTED TO THE RED ENDS OF SOXS NIR ORDERS 13 AND 14",
     "soxs-*.apply-telluric-shift": (
         "THE TELLURIC CORRECTION NEEDS THE TELLURIC LINE LIST, WHICH SHIPS FOR SOXS ONLY, AND ITS 5 ARCSEC SLIT "
         "RULE IS FOR THE SOXS NIR ARM (DY-2462)"
+    ),
+}
+# KEYS THAT X-SHOOTER NEEDS FOR SOME ARMS ONLY: A PATTERN MATCHES THE DOTTED KEY WITH THE ARM LEFT OUT, AND NAMES THE
+# ARMS THE X-SHOOTER DEFAULTS LEAVE OUT
+SOXS_ARMS_NOT_NEEDED = {
+    "soxs-*.sky-tuning.*": (
+        frozenset({"uvb", "vis"}),
+        "THE BLOCK DRIVES THE GLOBAL SKY-LINE FIT, WHICH horne_extraction.py READS FOR THE NIR ARM ONLY (DY-2682). "
+        "X-SHOOTER VIS SKY TUNING IS DY-2726",
     ),
 }
 # EACH STANDARD OR OFFSET SECTION COPIES AN X-SHOOTER SCIENCE SECTION, WITH THE ARMS AND KEYS THAT SOXS GIVES THE RECIPE
@@ -68,6 +73,14 @@ def is_allowed(key: str, allowed: Mapping[str, str]) -> bool:
     return any(fnmatch.fnmatchcase(key, pattern) for pattern in allowed)
 
 
+def needed_xsh_arms(key: str) -> frozenset[str]:
+    """Return the arms the X-Shooter defaults must set a per-arm SOXS key for, less `SOXS_ARMS_NOT_NEEDED`."""
+    for pattern, (arms, _) in SOXS_ARMS_NOT_NEEDED.items():
+        if fnmatch.fnmatchcase(key, pattern):
+            return XSH_ARMS - arms
+    return XSH_ARMS
+
+
 def drift(soxs: Mapping[str, Any], xsh: Mapping[str, Any]) -> list[str]:
     """Return one line for each way the X-Shooter defaults fall short of, or go beyond, the SOXS defaults."""
     soxsKeys, xshKeys = keys_by_arm(soxs), keys_by_arm(xsh)
@@ -77,9 +90,13 @@ def drift(soxs: Mapping[str, Any], xsh: Mapping[str, Any]) -> list[str]:
             continue
         if key not in xshKeys:
             problems.append(f"{key}: in the SOXS defaults, not in the X-Shooter defaults")
-        elif arms and xshKeys[key] != XSH_ARMS and key.split(".")[0] not in COPIED_SECTIONS:
-            missing = sorted(XSH_ARMS - xshKeys[key])
-            problems.append(f"{key}: the X-Shooter defaults lack the arms {missing}")
+        elif arms and xshKeys[key] != (needed := needed_xsh_arms(key)) and key.split(".")[0] not in COPIED_SECTIONS:
+            missing = sorted(needed - xshKeys[key])
+            if missing:
+                problems.append(f"{key}: the X-Shooter defaults lack the arms {missing}")
+            else:
+                extra = sorted(xshKeys[key] - needed)
+                problems.append(f"{key}: the X-Shooter defaults set the arms {extra}, which need none")
         elif not arms and xshKeys[key]:
             problems.append(f"{key}: SOXS sets it for no arm, X-Shooter sets it for {sorted(xshKeys[key])}")
     for key in sorted(xshKeys):
@@ -116,6 +133,43 @@ def test_every_allow_list_pattern_still_matches_a_key_of_its_file(fileName: str,
 
     # ASSERT
     assert stale == []
+
+
+def test_every_arm_pattern_still_matches_a_key_of_the_soxs_file() -> None:
+    # ARRANGE
+    keys = keys_by_arm(shipped_settings("soxs_default_settings.yaml"))
+
+    # ACT
+    stale = [pattern for pattern in SOXS_ARMS_NOT_NEEDED if not any(fnmatch.fnmatchcase(key, pattern) for key in keys)]
+
+    # ASSERT
+    assert stale == []
+
+
+def test_a_nir_sky_tuning_key_the_xsh_defaults_lack_is_reported() -> None:
+    # ARRANGE
+    soxs = shipped_settings("soxs_default_settings.yaml")
+    xsh = shipped_settings("xsh_default_settings.yaml")
+    del xsh["soxs-stare"]["nir"]["sky-tuning"]["velocity-deg"]
+
+    # ACT
+    problems = drift(soxs, xsh)
+
+    # ASSERT
+    assert problems == ["soxs-stare.sky-tuning.velocity-deg: in the SOXS defaults, not in the X-Shooter defaults"]
+
+
+def test_a_vis_sky_tuning_block_in_the_xsh_defaults_is_reported() -> None:
+    # ARRANGE
+    soxs = shipped_settings("soxs_default_settings.yaml")
+    xsh = shipped_settings("xsh_default_settings.yaml")
+    xsh["soxs-nod"]["vis"]["sky-tuning"] = {"global-fit": True}
+
+    # ACT
+    problems = drift(soxs, xsh)
+
+    # ASSERT
+    assert problems == ["soxs-nod.sky-tuning.global-fit: the X-Shooter defaults set the arms ['vis'], which need none"]
 
 
 def test_a_key_added_to_the_soxs_defaults_only_is_reported() -> None:

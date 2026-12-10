@@ -176,8 +176,24 @@ def test_a_velocity_fallback_logs_its_reason_and_tunes_every_order_with_the_pixe
     assert any("Velocity sky-line fit not used (forced velocity fallback)" in message for message in printed)
 
 
-def test_x_shooter_nir_keeps_the_per_order_tuning(log, tmp_path, monkeypatch):
+def test_x_shooter_nir_with_a_sky_tuning_block_takes_the_global_fit(log, tmp_path, monkeypatch) -> None:
     # ARRANGE
+    extractor = build_extractor(log, tmp_path, inst="xsh", sky_tuning={"global-fit": True})
+    calls = _spy_global_fit(monkeypatch)
+    scene = build_orders()
+
+    # ACT
+    tuned = _tune(extractor, scene)
+
+    # ASSERT
+    assert len(calls) == 1
+    assert qc_by_name(extractor, "SKY TUNING")["qc_value"] == "skylines-global"
+    assert set(extractor.skyCorrections) == set(ORDERS)
+    assert applied_shift(scene, tuned, ORDERS[0]) == pytest.approx(true_shift_nm(ORDERS[0]), abs=SHIFT_TOLERANCE_NM)
+
+
+def test_x_shooter_nir_without_a_sky_tuning_block_keeps_the_per_order_tuning(log, tmp_path, monkeypatch) -> None:
+    # ARRANGE: A WORKSPACE FROM BEFORE DY-2682 HAS NO BLOCK, AND THE CODE DEFAULTS NAME SOXS ORDERS
     extractor = build_extractor(log, tmp_path, inst="xsh")
     calls = _spy_global_fit(monkeypatch)
 
@@ -188,6 +204,22 @@ def test_x_shooter_nir_keeps_the_per_order_tuning(log, tmp_path, monkeypatch):
     assert calls == []
     assert qc_by_name(extractor, "SKY TUNING")["qc_value"] == "skylines"
     assert extractor.skyCorrections is None
+
+
+def test_x_shooter_vis_keeps_the_per_order_tuning(log, tmp_path, monkeypatch) -> None:
+    # ARRANGE
+    extractor = build_extractor(log, tmp_path, inst="xsh", arm="VIS", sky_tuning={"global-fit": True})
+    calls = _spy_global_fit(monkeypatch)
+    scene = build_orders()
+    scene["order"] = scene["order"] - 10
+
+    # ACT
+    extractor._tune_or_skip(scene.loc[scene["order"] == 1].copy(), "VIS")
+
+    # ASSERT
+    assert extractor.nirSkyTuning is None
+    assert calls == []
+    assert qc_by_name(extractor, "SKY TUNING")["qc_value"] == "skylines"
 
 
 def test_soxs_vis_keeps_the_per_order_tuning(log, tmp_path, monkeypatch):
@@ -244,9 +276,12 @@ def test_an_attached_arc_still_skips_the_tuning(log, tmp_path, monkeypatch):
         ("soxs", "NIR", {"global-fit": False}, False),
         ("soxs", "VIS", None, False),
         ("xsh", "NIR", None, False),
+        ("xsh", "NIR", {}, True),
+        ("xsh", "NIR", {"global-fit": False}, False),
+        ("xsh", "VIS", None, False),
     ],
 )
-def test_only_soxs_nir_with_the_global_fit_on_uses_it(log, tmp_path, inst, arm, block, expectsFit):
+def test_only_the_nir_arm_with_the_global_fit_on_uses_it(log, tmp_path, inst, arm, block, expectsFit):
     # ARRANGE
     extractor = build_extractor(log, tmp_path, sky_tuning=block, inst=inst, arm=arm)
 
@@ -271,10 +306,12 @@ def test_a_horne_extraction_without_sky_tuning_settings_uses_the_per_order_path(
         ("soxs", "NIR", {"clip-sigma": 2.5}, 2.5),
         ("soxs", "NIR", None, 3.0),
         ("soxs", "VIS", {"clip-sigma": 2.5}, None),
-        ("xsh", "NIR", {"clip-sigma": 2.5}, None),
+        ("xsh", "NIR", {"clip-sigma": 2.5}, 2.5),
+        ("xsh", "NIR", None, None),
+        ("xsh", "VIS", {"clip-sigma": 2.5}, None),
     ],
 )
-def test_the_sky_tuning_block_is_read_for_soxs_nir_only(log, tmp_path, inst, arm, block, expected):
+def test_the_sky_tuning_block_is_read_for_the_nir_arm_only(log, tmp_path, inst, arm, block, expected):
     # ARRANGE
     extractor = build_extractor(log, tmp_path, inst=inst, arm=arm)
     extractor.recipeSettings = {} if block is None else {"sky-tuning": block}

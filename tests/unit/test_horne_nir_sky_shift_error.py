@@ -567,6 +567,19 @@ def test_x_shooter_nir_writes_no_error_cards(log: object, tmp_path: Path) -> Non
     assert qc_by_name(extractor, f"SKY SHIFT O{ORDERS[0]} SRC")["qc_value"] == "measured"
 
 
+def test_x_shooter_nir_writes_no_error_cards_from_the_global_fit(log: object, tmp_path: Path) -> None:
+    # ARRANGE: X-SHOOTER HAS NO SKY-SHIFT ERROR FORMULAS AND NO `untuned` VALUE (DY-2682)
+    extractor = _extractor(log, tmp_path, inst="xsh")
+
+    # ACT
+    _tune(extractor, build_orders())
+
+    # ASSERT
+    assert qc_by_name(extractor, "SKY TUNING")["qc_value"] == "skylines-global"
+    assert _errors(extractor) == {}
+    assert not [m for level, m in log.messages if level == "warning" and "sky-shift-uncertainty-nm" in m]
+
+
 # SPEC_SYE
 
 
