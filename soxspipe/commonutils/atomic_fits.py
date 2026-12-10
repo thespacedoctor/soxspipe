@@ -25,7 +25,6 @@ from astropy.io import fits
 TEMPORARY_SUFFIX = ".partial"
 
 # THE CARD THAT DECLARES THE OGIP LONG STRING (CONTINUE) CONVENTION, WHICH FITSVERIFY ASKS FOR IN EVERY HDU THAT USES IT
-LONGSTRN_KEYWORD = "LONGSTRN"
 LONGSTRN_VALUE = "OGIP 1.0"
 LONGSTRN_COMMENT = "The OGIP long string convention may be used"
 
@@ -53,10 +52,10 @@ def add_longstrn_cards(hduList):
     """
     for hdu in hduList:
         header = hdu.header
-        if LONGSTRN_KEYWORD in header:
+        if "LONGSTRN" in header:
             continue
         if any(len(card.image) > fits.Card.length for card in header.cards):
-            header[LONGSTRN_KEYWORD] = (LONGSTRN_VALUE, LONGSTRN_COMMENT)
+            header["LONGSTRN"] = (LONGSTRN_VALUE, LONGSTRN_COMMENT)
 
 
 def write_hdulist_atomically(hduList, filePath, **writetoKwargs):
