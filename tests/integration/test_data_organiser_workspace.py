@@ -448,7 +448,9 @@ def test_write_sof_files_interrupted_write_leaves_no_partial_sof(tmp_path, log, 
 
     def _failing_open(path, mode="r", *args, **kwargs):
         handle = realOpen(path, mode, *args, **kwargs)
-        if Path(path).resolve().parent == sofPath.resolve() and ("w" in mode or "x" in mode):
+        # THE SOF WRITER OPENS ITS TEMPORARY FILE BY DESCRIPTOR, RELATIVE TO THE OPEN SOF FOLDER
+        isSofWrite = isinstance(path, int) or Path(path).resolve().parent == sofPath.resolve()
+        if isSofWrite and ("w" in mode or "x" in mode):
             return _HalfWriter(handle)
         return handle
 
@@ -497,7 +499,7 @@ def test_write_sof_files_keeps_an_existing_sof_it_cannot_read(tmp_path, log, mon
     realOpen = open
 
     def _locked_open(path, mode="r", *args, **kwargs):
-        if Path(path).resolve() == lockedPath.resolve() and mode == "r":
+        if not isinstance(path, int) and Path(path).resolve() == lockedPath.resolve() and mode == "r":
             raise PermissionError("simulated unreadable SOF")
         return realOpen(path, mode, *args, **kwargs)
 
@@ -513,6 +515,32 @@ def test_write_sof_files_keeps_an_existing_sof_it_cannot_read(tmp_path, log, mon
     assert (sofPath / "new.sof").exists()
     warnings = [message for level, message in log.messages if level == "warning"]
     assert any("existing.sof" in message for message in warnings)
+
+
+def test_write_sof_files_refuses_a_sof_folder_swapped_for_a_link_after_its_check(tmp_path, log, monkeypatch) -> None:
+    """A `sof` folder swapped for a link out of the workspace after its check gets no SOF written through it."""
+    # ARRANGE
+    organiser, sofPath = _sof_map_organiser(tmp_path, log)
+    outsidePath = tmp_path / "outside"
+    outsidePath.mkdir()
+    organiserModule = importlib.import_module("soxspipe.commonutils.data_organiser")
+    realValidate = organiserModule._validate_owned_path
+
+    def _validate_then_swap(path, owner, label):
+        checked = realValidate(path, owner, label)
+        if label == "SOF directory":
+            sofPath.rename(sofPath.with_name("sof-moved"))
+            sofPath.symlink_to(outsidePath, target_is_directory=True)
+        return checked
+
+    monkeypatch.setattr(organiserModule, "_validate_owned_path", _validate_then_swap)
+
+    # ACT
+    with pytest.raises(_UnsafePathError):
+        organiser._write_sof_files()
+
+    # ASSERT
+    assert list(outsidePath.iterdir()) == []
 
 
 def test_write_sof_files_keeps_a_complete_current_sof_untouched(tmp_path, log) -> None:

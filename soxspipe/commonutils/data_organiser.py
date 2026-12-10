@@ -18,7 +18,7 @@ import stat
 import sys
 import traceback
 from collections.abc import Callable, Iterable
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -296,19 +296,29 @@ def _read_text_or_none(path):
         return None
 
 
-def _write_text_atomically(path, content):
-    """Write text to a temporary file beside `path`, then move it into place, so `path` is never half written."""
+def _open_checked_directory(path, label):
+    """Open a directory that has passed its owned-path check, refusing it if it has since become a symlink."""
+    try:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise _UnsafePathError(f"Unsafe {label}: `{path}` is not a plain directory: {error}") from error
+
+
+def _write_text_atomically(dirFd, name, content):
+    """Write text to a temporary file in the open directory `dirFd`, then move it onto `name`, so `name` is never
+    half written. Every step is relative to `dirFd`, so a path component swapped for a symlink cannot redirect it."""
     import secrets
 
-    targetPath = Path(path)
-    # MODE "x" KEEPS THE UMASK PERMISSIONS OF A PLAIN WRITE AND NEVER REUSES A FILE THAT EXISTS
-    temporaryPath = targetPath.with_name(f".{targetPath.name}.{secrets.token_hex(8)}.tmp")
+    temporaryName = f".{name}.{secrets.token_hex(8)}.tmp"
+    # O_EXCL NEVER REUSES A FILE THAT EXISTS; 0o644 UNDER THE UMASK GIVES THE PERMISSIONS OF A PLAIN WRITE
+    descriptor = os.open(temporaryName, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dirFd)
     try:
-        with open(temporaryPath, "x") as handle:
+        with open(descriptor, "w", closefd=True) as handle:
             handle.write(content)
-        os.replace(temporaryPath, targetPath)
+        os.replace(temporaryName, name, src_dir_fd=dirFd, dst_dir_fd=dirFd)
     except BaseException:
-        temporaryPath.unlink(missing_ok=True)
+        with suppress(FileNotFoundError):
+            os.unlink(temporaryName, dir_fd=dirFd)
         raise
 
 
@@ -2132,7 +2142,6 @@ class data_organiser:
         self.log.debug("starting the ``_write_sof_files`` method")
 
         import pandas as pd
-        from tabulate import tabulate
 
         conn, reset = self._get_or_create_db_connection()
 
@@ -2146,7 +2155,26 @@ class data_organiser:
         sofMapTableName = validate_sql_identifier(f"sof_map_{self.sessionId}", "sof map table name")
         df = pd.read_sql_query(f"select * from {sofMapTableName} where complete = 1;", conn)  # noqa: S608
 
-        # GROUP RESULTS
+        # EVERY WRITE GOES THROUGH ONE HANDLE ON THE CHECKED FOLDER, SO SWAPPING IT FOR A SYMLINK CANNOT REDIRECT IT
+        sofDirFd = _open_checked_directory(self.sofDir, "SOF directory")
+        try:
+            self._write_sof_groups(df, sofDirFd)
+        finally:
+            os.close(sofDirFd)
+
+        self.log.debug("completed the ``_write_sof_files`` method")
+        return
+
+    def _write_sof_groups(self, df, sofDirFd):
+        """*write one SOF file for each `sof` group of the SOF map rows ``df`` into the open `sof` folder*
+
+        **Key Arguments:**
+
+        - ``df`` -- the complete rows of the session's SOF map
+        - ``sofDirFd`` -- an open handle on the checked `sof` folder; every write is made relative to it
+        """
+        from tabulate import tabulate
+
         for name, group in df.groupby("sof"):
             if not isinstance(name, str) or Path(name).name != name:
                 raise _UnsafePathError("SOF filename must be a filename without directory components")
@@ -2171,10 +2199,7 @@ class data_organiser:
                 continue
             if current == content:
                 continue
-            _write_text_atomically(sofPath, content)
-
-        self.log.debug("completed the ``_write_sof_files`` method")
-        return
+            _write_text_atomically(sofDirFd, name, content)
 
     def session_create(self, sessionId=False, regroup=True):
         """*create a data-reduction session with accompanying settings file and required directories*
