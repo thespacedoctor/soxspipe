@@ -1359,7 +1359,9 @@ class base_recipe:
     def _verify_single_gain(self):
         """*record the detector gain the input frames were read out with*
 
-        A mix of gains raises an exception; otherwise ``self.detectorParams["gain"]`` is set.
+        A mix of gains raises an exception; otherwise ``self.detectorParams["gain"]`` is set. The response table is
+        left out: it is not a detector frame, and its response is per electron, so a standard read at another gain
+        still calibrates the science (DY-2705).
         """
         from contextlib import suppress
 
@@ -1368,16 +1370,17 @@ class base_recipe:
 
         kw = self.kw
 
+        isDetectorFrame = self.inputFrames.summary[kw("PRO_CATG")] != f"RESP_TAB_{self.arm}"
+        checkFrames = self.inputFrames.summary[isDetectorFrame]
+
         # MIXED GAIN SPEEDS IS BAD
         # HIERARCH ESO DET OUT1 CONAD - Electrons/ADU
         # CONAD IS REALLY GAIN AND HAS UNIT OF Electrons/ADU
+        # REMOVE MASKED/EMPTY VALUES (WORKS FOR ASTROPY TABLE COLUMNS TOO)
+        conad = np.ma.asarray(checkFrames[kw("CONAD")])
         if self.settings["instrument"] == XSH_INSTRUMENT:
-            gain = self.inputFrames.values(keyword=kw("CONAD"), unique=True)
+            gain = list(dict.fromkeys(conad[~np.ma.getmaskarray(conad)].tolist()))
         else:
-            mask = self.inputFrames.summary[kw("PRO_CATG")] != f"RESP_TAB_{self.arm}"
-            checkFrames = self.inputFrames.summary[mask]
-            # REMOVE MASKED/EMPTY VALUES (WORKS FOR ASTROPY TABLE COLUMNS TOO)
-            conad = np.ma.asarray(checkFrames[kw("CONAD")])
             gainVals = np.ma.asarray(checkFrames[kw("GAIN")])
             valid = (~np.ma.getmaskarray(conad)) & (~np.ma.getmaskarray(gainVals))
             a = conad[valid].tolist()
