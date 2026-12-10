@@ -122,6 +122,9 @@ MAP_SNAPSHOT_TABLE = "late_frame_map_snapshot"
 ROOT_SCAN_WINDOW = 10000
 # FRAME TYPES THAT DO NOT NEED THE SLIT, SO THE SLIT WHEEL CANNOT MAKE THEM SIMULATED OR UNUSABLE (DY-2394)
 SLIT_FREE_DPR_TYPES = ("BIAS", "DARK")
+# THE SHORTEST NIR DIT (S; NIR `EXPTIME` IS ONE DIT) AT WHICH A DARK TAKEN WITH THE SLIT WHEEL SOFTWARE-SIMULATED
+# CARRIES A THERMAL BAND ALONG THE REDDEST ORDER, SO IT IS LEFT OUT OF THE MASTER DARKS (DY-2714)
+NIR_THERMAL_BAND_MIN_DIT_SECONDS = 60.0
 # SETTING THAT HOLDS THE WARMEST NIR DETECTOR TEMPERATURE (K) AT WHICH A NIR FRAME IS USED, AND ITS DEFAULT (DY-2394)
 NIR_MAX_DETECTOR_TEMP_SETTING = "nir-max-detector-temp-k"
 NIR_MAX_DETECTOR_TEMP_DEFAULT_K = 80.0
@@ -1878,7 +1881,9 @@ class data_organiser:
         VIS and UVB frames are simulated when the slit-wheel software simulation keyword of their arm reads `T`. A NIR
         frame is simulated when the detector software mode (`ESO DET SOFW MODE`) is not `NORMAL`, or when the NIR
         slit-wheel software simulation (`ESO INS NISE SWSIM`) reads `T` and the frame needs the slit. A bias or dark
-        never needs the slit, so the slit wheel cannot make one simulated (DY-2394).
+        never needs the slit, so the slit wheel cannot make one simulated (DY-2394), except a NIR dark with a DIT of
+        `NIR_THERMAL_BAND_MIN_DIT_SECONDS` or longer: with the slit wheel simulated it carries a thermal band, so it is
+        flagged and named in a warning, and stays out of the master darks (DY-2714).
 
         **Key Arguments:**
 
@@ -1888,6 +1893,8 @@ class data_organiser:
 
         - ``frames`` -- a copy of the frames with the `simulation` column set to 0 or 1
         """
+        import pandas as pd
+
         frames = filteredFrames.copy()
         for arm in ("NIR", "VIS", "UVB"):
             isArm = frames["eso seq arm"] == arm
@@ -1901,7 +1908,22 @@ class data_organiser:
         needsSlit = ~frames["eso dpr type"].isin(SLIT_FREE_DPR_TYPES)
         detectorMode = frames[self.kw("DET_SOFW_MODE").lower()].astype(str).str.strip().str.upper()
         isDetectorSimulated = ~detectorMode.isin(NORMAL_DETECTOR_MODES)
-        frames.loc[isNir, "simulation"] = ((isSlitWheelSimulated & needsSlit) | isDetectorSimulated)[isNir].astype(int)
+        isThermalBandDark = (
+            isNir
+            & isSlitWheelSimulated
+            & (frames["eso dpr type"] == "DARK")
+            & (pd.to_numeric(frames["exptime"], errors="coerce") >= NIR_THERMAL_BAND_MIN_DIT_SECONDS)
+        )
+        isSimulated = (isSlitWheelSimulated & needsSlit) | isDetectorSimulated | isThermalBandDark
+        frames.loc[isNir, "simulation"] = isSimulated[isNir].astype(int)
+        if isThermalBandDark.any():
+            names = ", ".join(sorted(frames.loc[isThermalBandDark, "file"].astype(str)))
+            self.log.warning(
+                f"left {int(isThermalBandDark.sum())} NIR dark frames out of the master darks: they were taken with "
+                f"the slit wheel software-simulated (`{self.kw('SWSIM_NIR')} = T`) and a DIT of "
+                f"{NIR_THERMAL_BAND_MIN_DIT_SECONDS:g} s or longer, so they carry a thermal band along the reddest "
+                f"order: {names}"
+            )
         return frames
 
     def _populate_raw_frames_extra_columns(self, filteredFrames, verbose=False):
