@@ -457,3 +457,49 @@ def test_a_science_sof_names_the_response_its_standard_writes_after_a_regroup_to
     assert _nod_sof(regrouped, "nod_obj") in before
     assert set(before.values()) == {expected}
     assert after == before
+
+
+def _join_sof_spectra(organiser):
+    """Return the spectrum paths the active session's join SOFs list, from the SOF map and from the `.sof` files."""
+    sofs = [row[0] for row in organiser.conn.execute("SELECT DISTINCT sof FROM product_frames WHERE recipe = 'join'")]
+    mapped = sorted(
+        row[0]
+        for row in organiser.conn.execute(
+            f"SELECT filepath FROM sof_map_{organiser.sessionId} WHERE sof IN "  # noqa: S608
+            "(SELECT sof FROM product_frames WHERE recipe = 'join')"
+        )
+    )
+    sofDir = Path(organiser.sessionPath) / "sof"
+    written = sorted(
+        line.split()[0] for sof in sofs if (sofDir / sof).exists() for line in (sofDir / sof).read_text().splitlines()
+    )
+    return mapped, written
+
+
+@pytest.mark.parametrize(
+    ("stareBlocks", "recipe", "spectrumFolder"),
+    [
+        (("soxs-nod",), "nod_obj", "soxs-stare"),
+        (("soxs-nod-std",), "nod_std", None),
+    ],
+    ids=["science", "standard"],
+)
+def test_the_join_sof_names_only_the_spectrum_written_after_a_regroup_to_reduce_as_stare(
+    workspace_templates, tmp_path, log, monkeypatch, organisers, stareBlocks, recipe, spectrumFolder
+) -> None:
+    # ARRANGE: THE REGROUP KEEPS THE NOD-MODE SPECTRUM ROW BESIDE THE STARE-MODE ONE (DY-2709)
+    _object_and_standard_rows(workspace_templates, tmp_path, log, monkeypatch, organisers, stareBlocks)
+    regrouped = organisers[-1]
+    sof = _nod_sof(regrouped, recipe)
+
+    # ACT: THE SESSION GETS ITS UPSTREAM AND REGROUPS, SO ITS SCIENCE SOF IS COMPLETE AND GETS A JOIN SOF
+    _seed_session_upstream(regrouped)
+    mapped, written = _join_sof_spectra(regrouped)
+
+    # ASSERT: A STANDARD IS NEVER JOINED; A SCIENCE SOF REDUCED AS STARE IS JOINED FROM ITS STARE-MODE SPECTRUM
+    if spectrumFolder is None:
+        assert not [path for path in mapped + written if sof.replace(".sof", "") in path]
+        return
+    expected = f"./reduced/2024-01-01/{spectrumFolder}/{sof.replace('.sof', '_STAREMODE_SPECTRUM.fits')}"
+    assert mapped == [expected]
+    assert [path.endswith(expected.lstrip(".")) for path in written] == [True]

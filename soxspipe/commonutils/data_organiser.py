@@ -4204,7 +4204,8 @@ class data_organiser:
         A UV-VIS and a NIR merged spectrum with the same observing mode and the same set of ``(OBS ID, TPL START)``
         pairs share one join SOF. Every other science spectrum gets a SOF of its own, so each arm reaches the archive
         as a single-arm product. The join runs after every other recipe, so its ``recipe_order`` follows the last
-        recipe of the SOF map. X-Shooter has no join. The SOF files are written by ``_write_sof_files``.
+        recipe of the SOF map. A spectrum of the mode a regroup turned off is never written, so no join SOF lists it
+        (DY-2709). X-Shooter has no join. The SOF files are written by ``_write_sof_files``.
 
         **Key Arguments:**
 
@@ -4214,7 +4215,13 @@ class data_organiser:
 
         if self.instrument != SOXS_INSTRUMENT:
             return
-        rewritten = build_join_sofs(self.conn, self.log, sofMapTableName, recipeOrder=len(self.sofMapLookup))
+        rewritten = build_join_sofs(
+            self.conn,
+            self.log,
+            sofMapTableName,
+            recipeOrder=len(self.sofMapLookup),
+            supersededFilepaths=self._superseded_nod_product_filepaths(),
+        )
         self._delete_sof_files(Path(self.sessionPath) / "sof", rewritten)
 
     def _delete_sof_files(self, sofDir, sofs):
@@ -4794,12 +4801,13 @@ class data_organiser:
         return recipe_directory_name(recipeName), productMarker
 
     def _superseded_nod_product_filepaths(self) -> frozenset[str]:
-        """*list the nod standard product rows that the active session never writes, so no SOF is matched to one*
+        """*list the nod product rows that the active session never writes, so no SOF names one*
 
         A regroup that turns ``reduce-as-stare`` on or off keeps the rows predicted for the other mode, at the same
         ``mjd-obs`` as the rows of the mode in use (DY-2629). A row is superseded when it sits in the folder of the
-        recipe that the session's settings do not use for the SOF (see `stare_mode.unused_nod_recipe_name`). Only the
-        ``nod_std`` rows matter: no calibration rule reads a ``nod_obj`` product.
+        recipe that the session's settings do not use for the SOF (see `stare_mode.unused_nod_recipe_name`). The
+        ``reduce-as-stare`` key of the ``soxs-nod`` block decides for the ``nod_obj`` rows, which the join SOFs read
+        (DY-2709), and the key of the ``soxs-nod-std`` block for the ``nod_std`` rows, which the calibration rules read.
 
         **Return:**
 
@@ -4810,11 +4818,14 @@ class data_organiser:
 
         # WITHOUT SETTINGS THE ROWS ARE NAMED FOR NOD MODE, AND `_product_folder_and_marker` HAS ALREADY WARNED
         settings = getattr(self, "settings", None) or {}
-        unusedFolder = recipe_directory_name(unused_nod_recipe_name(settings, isStandard=True))
-        rows = self.conn.execute(
-            "SELECT filepath FROM product_frames WHERE recipe = 'nod_std' AND filepath IS NOT NULL"
-        )
-        return frozenset(filepath for (filepath,) in rows if Path(filepath).parent.name == unusedFolder)
+        superseded = set()
+        for recipe, isStandard in (("nod_obj", False), ("nod_std", True)):
+            unusedFolder = recipe_directory_name(unused_nod_recipe_name(settings, isStandard=isStandard))
+            rows = self.conn.execute(
+                "SELECT filepath FROM product_frames WHERE recipe = ? AND filepath IS NOT NULL", (recipe,)
+            )
+            superseded.update(filepath for (filepath,) in rows if Path(filepath).parent.name == unusedFolder)
+        return frozenset(superseded)
 
     def predict_product_frames(self, productTypes, rawGroups, recipe):
         """

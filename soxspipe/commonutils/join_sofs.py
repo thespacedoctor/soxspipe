@@ -413,18 +413,23 @@ def _read_frame_facts(
     return runs, unusable, stamps, badStamps
 
 
-def read_science_arms(conn: sqlite3.Connection, sofMapTable: str) -> tuple[list[science_arm], list[str]]:
+def read_science_arms(
+    conn: sqlite3.Connection, sofMapTable: str, supersededFilepaths: frozenset[str] = frozenset()
+) -> tuple[list[science_arm], list[str]]:
     """*read the merged spectra of the session's science SOFs, with the template runs of their raw frames*
 
     ``product_frames`` holds one row per SOF with no ``eso tpl start`` (a SOF groups the frames of one observation
     block, not of one template run), so the runs come from the raw frames the SOF map lists for the SOF. A SOF with a
     raw frame whose ``date-obs`` is not a date and time, or with no first-frame time at all, is left out with a
-    warning, because its time goes into a file name.
+    warning, because its time goes into a file name. A regroup that turns ``reduce-as-stare`` on or off keeps the rows
+    of the other mode beside the rows of the mode in use, so a superseded row is skipped and the SOF is read from the
+    spectrum the session writes (DY-2709).
 
     **Key Arguments:**
 
     - ``conn`` -- the workspace database connection
     - ``sofMapTable`` -- the name of the session's ``sof_map_<id>`` table
+    - ``supersededFilepaths`` -- the ``filepath`` of every product row the session never writes. Default: none
 
     **Return:**
 
@@ -448,7 +453,7 @@ def read_science_arms(conn: sqlite3.Connection, sofMapTable: str) -> tuple[list[
     arms: dict[str, science_arm] = {}
     warnings: list[str] = []
     for sof, filepath, arm, tag, recipe, objectName in products:
-        if sof in arms:
+        if sof in arms or filepath in supersededFilepaths:
             continue
         nameStamp = sof.split("_")[0] if STAMP_PATTERN.fullmatch(sof.split("_")[0]) else None
         firstFrame = min(stamps[sof]) if stamps[sof] else nameStamp
@@ -793,7 +798,13 @@ def write_join_plans(conn: sqlite3.Connection, plans: list[join_plan], sofMapTab
     return sorted(listed | wanted)
 
 
-def build_join_sofs(conn: sqlite3.Connection, log: logging.Logger, sofMapTable: str, recipeOrder: int) -> list[str]:
+def build_join_sofs(
+    conn: sqlite3.Connection,
+    log: logging.Logger,
+    sofMapTable: str,
+    recipeOrder: int,
+    supersededFilepaths: frozenset[str] = frozenset(),
+) -> list[str]:
     """*plan and write the ``soxs-join`` SOFs of the session, and log what the pairing found*
 
     **Key Arguments:**
@@ -802,6 +813,8 @@ def build_join_sofs(conn: sqlite3.Connection, log: logging.Logger, sofMapTable: 
     - ``log`` -- logger. A spectrum that cannot be paired is logged as a warning
     - ``sofMapTable`` -- the name of the session's ``sof_map_<id>`` table
     - ``recipeOrder`` -- the ``recipe_order`` of the join recipe
+    - ``supersededFilepaths`` -- the ``filepath`` of every product row the session never writes, which no join SOF
+      lists. Default: none
 
     **Return:**
 
@@ -814,7 +827,7 @@ def build_join_sofs(conn: sqlite3.Connection, log: logging.Logger, sofMapTable: 
     ```
     """
     log.debug("starting the ``build_join_sofs`` function")
-    arms, readWarnings = read_science_arms(conn, sofMapTable)
+    arms, readWarnings = read_science_arms(conn, sofMapTable, supersededFilepaths)
     existingNames, reservedNames = read_known_names(conn, sofMapTable)
     plans, planWarnings = plan_join_sofs(arms, existingNames, reservedNames)
     for warning in [*readWarnings, *planWarnings]:
