@@ -83,6 +83,7 @@ from soxspipe.commonutils.missing_calibrations import (
     missing_reasons,
 )
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
+from soxspipe.commonutils.offset_standard_frames import reject_offset_standard_frames
 from soxspipe.commonutils.raw_frames_valid_view import ensure_raw_frames_valid_view
 from soxspipe.commonutils.recovered_pending import prune_recovered_pending
 from soxspipe.commonutils.refresh_stale_products import record_stale_products_of_changed_sofs
@@ -3589,6 +3590,9 @@ class data_organiser:
 
     def _flag_files_to_ignore(self):
         """*Flag files to ignore based on settings and reduction order*"""
+
+        # RUNS FIRST, SO ITS LOG LINE COUNTS EVERY NEW OFFSET-MODE STANDARD FRAME, EVEN ONE A LATER RULE ALSO FLAGS
+        reject_offset_standard_frames(self.conn, self.log)
 
         # FLAG FILES TO IGNORE BASED ON REDUCTION ORDER
         c = self.conn.cursor()

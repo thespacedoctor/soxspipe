@@ -55,6 +55,12 @@ os.environ["TERM"] = "vt100"
 # PRODUCT AND QC NAME STARTS WITH THE SOF NAME, SO THIS KEEPS THE PASS'S PRODUCTS FROM OVERWRITING THE STACKED ONES
 CYCLE_INSPECTION_SUFFIX = "_CYCLES"
 
+# THE REJECTION OF A STANDARD-STAR FRAME IN AN OFFSET SOF: SOXS AND X-SHOOTER TAKE NO OFFSET STANDARDS (DY-2729)
+OFFSET_STANDARD_REJECTION = (
+    "Found a {dprType} file. soxspipe offset reduces only object frames, because SOXS and X-Shooter take no offset "
+    "standards (DY-2500, DY-2729). Reduce a standard star with soxspipe stare or soxspipe nod."
+)
+
 
 @dataclass(frozen=True)
 class StackedAbPair:
@@ -74,6 +80,23 @@ class StackedAbPair:
     orderJoins: Mapping[str, float] | None
     forceFailure: bool
     rectified: RectifiedMergedSet | None
+
+
+def _offset_standard_frame_error(imageTypes):
+    """*the rejection message of the first standard-star frame of an offset SOF, or False when it has none*
+
+    **Key Arguments:**
+
+    - ``imageTypes`` -- the DPR TYPE value of each input frame
+
+    **Return:**
+
+    - ``error`` -- the rejection message, or False
+    """
+    for dprType in imageTypes:
+        if str(dprType).split(",")[0] == "STD":
+            return OFFSET_STANDARD_REJECTION.format(dprType=dprType)
+    return False
 
 
 class soxs_nod(extraction_stacking, base_recipe):
@@ -244,9 +267,12 @@ class soxs_nod(extraction_stacking, base_recipe):
         recipe, frames = ("offset", "offset") if isOffset else ("nod", "nodding")
 
         # A NIR NOD SOF MAY CARRY A MASTER DARK, WHICH ONLY THE STARE MODE USES (DY-2194). AN OFFSET SOF CARRIES NONE,
-        # BUT IT CARRIES THE SKY FRAMES OF THE OFFSET TEMPLATES (DY-2354)
-        allowedTypes = ["OBJECT", "LAMP,FLAT", "STD,FLUX", "STD,TELLURIC"]
-        allowedTypes.extend([SKY_TYPE] if isOffset else ["DARK"])
+        # BUT IT CARRIES THE SKY FRAMES OF THE OFFSET TEMPLATES (DY-2354), AND NO STANDARD FRAMES (DY-2729)
+        allowedTypes = ["OBJECT", "LAMP,FLAT"]
+        allowedTypes.extend([SKY_TYPE] if isOffset else ["STD,FLUX", "STD,TELLURIC", "DARK"])
+
+        if isOffset:
+            error = _offset_standard_frame_error(imageTypes)
 
         if not error:
             for i in imageTypes:
@@ -260,7 +286,7 @@ class soxs_nod(extraction_stacking, base_recipe):
 
         if not error:
             if isOffset:
-                error = self._offset_input_frame_tech_error(imageTech, imageTypes, arm)
+                error = self._offset_input_frame_tech_error(imageTech, arm)
             else:
                 error = self._nod_input_frame_tech_error(imageTech, imageTypes, arm)
 
@@ -290,13 +316,12 @@ class soxs_nod(extraction_stacking, base_recipe):
         self.log.debug("completed the ``verify_input_frames`` method")
         return
 
-    def _offset_input_frame_tech_error(self, imageTech, imageTypes, arm):
+    def _offset_input_frame_tech_error(self, imageTech, arm):
         """*report the first offset-mode technique the input frames should not carry*
 
         **Key Arguments:**
 
         - ``imageTech`` -- the DPR TECH value of each input frame
-        - ``imageTypes`` -- the DPR TYPE value of each input frame, in the same order
         - ``arm`` -- the arm the frames were taken with
 
         **Return:**
@@ -304,10 +329,8 @@ class soxs_nod(extraction_stacking, base_recipe):
         - ``error`` -- the rejection message of the last offending frame, or False when every frame passes
         """
         error = False
-        for i, ii in zip(imageTech, imageTypes, strict=False):
-            if ii in ["STD,FLUX", "STD,TELLURIC"]:
-                pass
-            elif i not in [
+        for i in imageTech:
+            if i not in [
                 "IMAGE",
                 "ECHELLE,SLIT",
                 "ECHELLE,MULTI-PINHOLE",

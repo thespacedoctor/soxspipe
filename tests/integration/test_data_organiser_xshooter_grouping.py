@@ -40,10 +40,8 @@ RESOURCES = Path(__file__).resolve().parents[2] / "soxspipe" / "resources"
 SCIENCE_GROUPS = [
     ("STD,FLUX", STARE_TECH, "stare_std"),
     ("STD,FLUX", NOD_TECH, "nod_std"),
-    ("STD,FLUX", OFFSET_TECH, "offset_std"),
     ("STD,TELLURIC", STARE_TECH, "stare_std"),
     ("STD,TELLURIC", NOD_TECH, "nod_std"),
-    ("STD,TELLURIC", OFFSET_TECH, "offset_std"),
     ("OBJECT", STARE_TECH, "stare_obj"),
     ("OBJECT", NOD_TECH, "nod_obj"),
     ("OBJECT", OFFSET_TECH, "offset_obj"),
@@ -81,9 +79,9 @@ CALIBRATION_GROUPS = {
 # SETS THAT NEED A FLUX-STANDARD RESPONSE (IT LOOKS FOR SOXS' `SLIT5.0` SLIT NAME), SO THIS LISTS WHAT THE GROUPING
 # DELIVERS AND LEAVES THOSE SETS TO THE TICKET THAT FIXES THE MATCHER: DY-2695
 WRITTEN_RECIPES = {
-    "UVB": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
-    "VIS": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
-    "NIR": ["mdark", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std", "offset_std"],
+    "UVB": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std"],
+    "VIS": ["mbias", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std"],
+    "NIR": ["mdark", "disp_solution", "order_centres", "mflat", "spat_solution", "stare_std", "nod_std"],
 }
 # (DPR TYPE, DPR TECH, RECIPE) OF THE FRAME TYPES THE v0.14.1 `typeMapXSH` GROUPED AND THE 2019-2021 ARCHIVE LACKS
 LEGACY_GROUPS = [
@@ -94,7 +92,6 @@ LEGACY_GROUPS = [
     ("LAMP,WAVE", "ECHELLE,PINHOLE", "disp_solution"),
     ("STD", STARE_TECH, "stare_std"),
     ("STD", NOD_TECH, "nod_std"),
-    ("STD", OFFSET_TECH, "offset_std"),
 ]
 # THE NUMBER OF SETS THE `IMAGE` (LAMP-OFF) ROWS OF A FLAT OR ARC TYPE FORM FOR EACH RECIPE THAT LISTS `IMAGE`. EACH
 # LAMP-OFF TEMPLATE FORMS ITS OWN SET PER RECIPE IT MATCHES: THE SLIT FLAT TEMPLATE FEEDS MFLAT AND ORDER_CENTRES, THE
@@ -124,7 +121,6 @@ EXPECTED_RECIPES = [
     "spat_solution",
     "stare_std",
     "nod_std",
-    "offset_std",
     "stare_obj",
     "nod_obj",
     "offset_obj",
@@ -295,10 +291,6 @@ DOCUMENTED_XSH_DIFFERENCES = {
     ("order_centres", "LAMP,FLAT"): None,
     ("offset_obj", "OBJECT"): frozenset({OFFSET_TECH}),
     ("offset_obj", "OBJECT,ASYNC"): frozenset({OFFSET_TECH}),
-    ("offset_std", "STD"): frozenset({OFFSET_TECH}),
-    ("offset_std", "STD,FLUX"): frozenset({OFFSET_TECH}),
-    ("offset_std", "STD,TELLURIC"): frozenset({OFFSET_TECH}),
-    ("offset_std", "STD,SKY"): None,
     ("nod_std", "STD,SKY"): None,
     ("stare_std", "STD,SKY"): None,
 }
@@ -358,6 +350,24 @@ def test_frames_with_the_soxs_genoffset_technique_form_no_set(prepared_nights, r
     # ASSERT
     assert genoffsetFrames["n"].iloc[0] > 0
     assert GENOFFSET_TECH not in set(groups["dprTech"])
+
+
+@pytest.mark.parametrize("rawInstrument", RAW_INSTRUMENTS)
+def test_the_offset_standard_frames_are_ignored_and_form_no_set(prepared_nights, rawInstrument) -> None:
+    # ARRANGE: X-SHOOTER TAKES NO OFFSET STANDARDS, SO PREP IGNORES THE NIGHT'S OFFSET STANDARD FRAMES (DY-2729)
+    workspace = prepared_nights[rawInstrument]
+    offsetStandards = _read(
+        workspace,
+        "SELECT ignore FROM raw_frames WHERE \"eso dpr type\" LIKE 'STD%' AND \"eso dpr tech\" = 'ECHELLE,SLIT,OFFSET'",
+    )
+
+    # ACT
+    groups = _grouped_sets(workspace)
+
+    # ASSERT
+    assert len(offsetStandards) > 0
+    assert set(offsetStandards["ignore"]) == {1}
+    assert groups[groups["dprType"].str.startswith("STD") & (groups["dprTech"] == OFFSET_TECH)].empty
 
 
 def test_dome_flat_frames_form_no_set(prepared_legacy_night) -> None:

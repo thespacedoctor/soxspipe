@@ -137,6 +137,7 @@
 * **TEST**: new `tests/factories/bare_recipes.bare_recipe` builds a recipe without running `__init__` and sets the state `__init__` and the object-frame readers set, so a new recipe attribute is one edit; the integration tests that built recipes by hand with `__new__` now use it (DY-1672).
 * **ENHANCEMENT**: the CI `tests` job timeout is back to 30 min, now that the median suite step is 19.7 min over 5 `develop` runs (DY-2632).
 * **ENHANCEMENT**: the data organiser no longer calls the unused `rawGroups.style.hide(axis="index")` when it groups raw frames, so preparing a workspace does not import the pandas Styler and `matplotlib.pyplot`, which built the matplotlib font cache once per process (DY-2636).
+* **ENHANCEMENT**: the offset standard-star recipe config is removed, because SOXS and X-Shooter take no offset standards: no SOF map routes `STD` frames in offset mode, `prep` ignores them and logs how many, `soxs_offset` rejects a standard frame, the `soxs-offset-std` settings block is gone (`prep` deletes it from existing workspace settings), and the template database loses its `offset_std` views (DY-2729).
 
 ## v0.20.0 - November 30, 2026
 

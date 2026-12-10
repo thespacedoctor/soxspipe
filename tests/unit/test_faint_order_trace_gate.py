@@ -157,7 +157,6 @@ GATE_OFF_CASES = [
     pytest.param(_block(**{"faint-order-trace": False}), {}, id="switched off"),
     pytest.param(_shipped_block("soxs-stare-std"), {"recipe": "soxs-stare-std"}, id="stare-std block"),
     pytest.param(_shipped_block("soxs-nod-std"), {"recipe": "soxs-nod-std"}, id="nod-std block"),
-    pytest.param(_shipped_block("soxs-offset-std"), {"recipe": "soxs-offset-std"}, id="offset-std block"),
     pytest.param(_block(), {"suppliedTable": True}, id="table supplied for tuning"),
 ]
 
