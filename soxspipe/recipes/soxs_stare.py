@@ -891,8 +891,10 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
             # A STANDARD THAT BUILDS A RESPONSE MEASURES THE ORDER LEVELS; A SPECTRUM WITH A RESPONSE APPLIES THEM
             measureOrderLevels=bool(self.generateReponseCurve and not responseFunctionPath),
             orderLevelFactors=self.orderLevelFactors if responseFunctionPath else None,
+            saturatedMask=self._saturated_mask(allObjectFrames),
         )
         self.qc, self.products, mergedSpectumDF, orderJoins, extractionPath = optimalExtractor.extract()
+        self._record_saturated_pixels_qc(allObjectFrames)
         rectified = ()
         if isRectified:
             # NO SKY MODEL MEANS THE EXTRACTED FRAME IS THE FRAME BEFORE SKY SUBTRACTION, FLAGGED AS IT IS. WITH ONE,

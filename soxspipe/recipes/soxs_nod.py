@@ -2083,9 +2083,12 @@ class soxs_nod(extraction_stacking, base_recipe):
             measureOrderLevels=bool(self.generateReponseCurve and not notFlattened),
             orderLevelFactors=self.orderLevelFactors,
             slitEndMarginArcsec=self._slit_end_margin_arcsec(bool(self.generateReponseCurve and not notFlattened)),
+            # THE DIFFERENCE MIXES THE A AND B FRAMES, SO THE SATURATED PIXELS OF EVERY RAW FRAME ARE COUNTED (DY-2721)
+            saturatedMask=None if notFlattened else self._saturated_mask(),
         )
         self.qc, theseProducts, mergedSpectrumDF, orderJoins, _ = optimalExtractor.extract()
         if not notFlattened:
+            self._record_saturated_pixels_qc()
             self.orderJoinRatios = (*self.orderJoinRatios, *optimalExtractor.joinRatios)
         # ONLY THE FLAT-FIELDED A-B (OR COMBINED) FRAME OF A STACKED PAIR GIVES THE 2D SPECTRUM, NOT THE B-A FRAME
         if not notFlattened and extractionKey[1] == "A":

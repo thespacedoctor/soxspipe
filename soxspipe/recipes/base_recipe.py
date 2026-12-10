@@ -28,6 +28,7 @@ from soxspipe.commonutils.instrument_identifier import (
 from soxspipe.commonutils.interrupted_run import clear_interrupted_marker, write_interrupted_marker
 from soxspipe.commonutils.qc_plot_switch import apply_qc_plot_setting, are_qc_plots_on, products_without_qc_plots
 from soxspipe.commonutils.recovered_pending import write_recovered_pending
+from soxspipe.commonutils.saturation import SATURATION_COUNT_RECIPES, SATURATION_MASK_RECIPES
 from soxspipe.commonutils.scratch import (
     absolute_path,
     register_scratch_directory,
@@ -205,6 +206,9 @@ class base_recipe:
     # FROM THE DARK, OR FROM THE FRAME'S NDSAMPLES WHEN THE SOF NAMES NO DARK (DY-2692). A NODDING RECIPE SETS IT FALSE,
     # AS A-B REMOVES THE DARK (DY-2335)
     usesMasterDarkReadNoise: bool = True
+    # THE saturated_frame RECORD OF EACH PREPARED RAW FRAME (DY-2721). A CLASS ATTRIBUTE, SO A RECIPE OBJECT BUILT
+    # WITHOUT `__init__` READS AS NO SATURATION
+    saturatedFrames = ()
 
     def __init__(
         self,
@@ -648,6 +652,8 @@ class base_recipe:
         # THE PRESCAN IS TRIMMED AWAY, SO ITS NOISE IS MEASURED FIRST
         prescanRon = self._measure_prescan_read_noise(frame, filepath)
         frame = self._trim_frame(frame)
+        # SATURATION IS A RAW ADU LEVEL, SO IT IS FOUND BEFORE THE GAIN CORRECTION
+        saturatedMask = self._find_saturated_pixels(frame)
 
         # CORRECT FOR GAIN - CONVERT DATA FROM ADU TO ELECTRONS
         frame = ccdproc.gain_correct(frame, dp["gain"], add_keyword=None)
@@ -660,6 +666,8 @@ class base_recipe:
             )
 
         frame.mask = self._bad_pixel_mask(frame)
+        if saturatedMask is not None and self.recipeName in SATURATION_MASK_RECIPES:
+            frame.mask = frame.mask | saturatedMask
 
         # THE NESTED `if` IS KEPT SO THE TWO CONDITIONS STAY SEPARATELY
         # COMMENTED, AND BECAUSE COLLAPSING IT IS COSMETIC WORK BELONGING TO
@@ -686,6 +694,95 @@ class base_recipe:
 
         self.log.debug("completed the ``_prepare_single_frame`` method")
         return filePath
+
+    def _find_saturated_pixels(self, frame):
+        """*find the saturated pixels of a trimmed raw frame and keep a record of them (DY-2721)*
+
+        Only the recipes in ``SATURATION_COUNT_RECIPES`` look, and only when the arm's detector parameters give a
+        ``saturation`` level. The record keeps the mask itself only for the recipes that mask saturated pixels.
+
+        **Key Arguments:**
+
+        - ``frame`` -- the trimmed raw frame, in ADU (CCDData object)
+
+        **Return:**
+
+        - ``saturatedMask`` -- boolean image of the saturated pixels, or *None* when the recipe does not look
+        """
+        import numpy as np
+
+        from soxspipe.commonutils.saturation import saturated_frame, saturated_pixel_mask, saturation_level
+
+        level = saturation_level(self.detectorParams)
+        if self.recipeName not in SATURATION_COUNT_RECIPES or level is None:
+            return None
+
+        saturatedMask = saturated_pixel_mask(
+            frame.data, level, findHoles=bool(self.detectorParams.get("saturation-holes", False))
+        )
+        pixelCount = int(np.count_nonzero(saturatedMask))
+        keptMask = saturatedMask if self.recipeName in SATURATION_MASK_RECIPES else None
+        record = saturated_frame(frame.header.get(self.kw("MJDOBS")), pixelCount, keptMask)
+        self.saturatedFrames = (*self.saturatedFrames, record)
+        if pixelCount:
+            self.log.print(f"\t{pixelCount} saturated pixels (at or above {level:g} ADU) found in a raw frame")
+        return saturatedMask
+
+    def _frame_saturation_keys(self, frames):
+        """*the MJD-OBS of each frame, which names its saturation record*
+
+        **Key Arguments:**
+
+        - ``frames`` -- the prepared frames (CCDData objects), or *None*
+
+        **Return:**
+
+        - ``keys`` -- one MJD-OBS per frame, or *None* (every frame) when given no frames
+        """
+        if frames is None:
+            return None
+        return [frame.header.get(self.kw("MJDOBS")) for frame in frames]
+
+    def _saturated_mask(self, frames=None):
+        """*the union of the saturated pixels of the given raw frames, or of every raw frame*
+
+        **Key Arguments:**
+
+        - ``frames`` -- the prepared frames (CCDData objects) whose saturated pixels to combine. Default *None* combines
+          every raw frame of the recipe
+
+        **Return:**
+
+        - ``saturatedMask`` -- boolean image, or *None* when the recipe kept no saturated-pixel mask
+        """
+        from soxspipe.commonutils.saturation import frames_mask
+
+        return frames_mask(self.saturatedFrames, self._frame_saturation_keys(frames))
+
+    def _record_saturated_pixels_qc(self, frames=None):
+        """*add the ``N SATURATED PIXELS`` QC: the count of the most saturated of the given raw frames (DY-2721)*
+
+        Information only. The extraction adds the ``N SATURATED TRACE`` QC that can fail the recipe. A recipe that
+        recorded no saturation adds nothing.
+
+        **Key Arguments:**
+
+        - ``frames`` -- the prepared frames (CCDData objects) of the spectrum. Default *None* uses every raw frame
+        """
+        from soxspipe.commonutils.saturation import SATURATED_PIXELS_QC, SATURATED_PIXELS_QC_COMMENT, frames_pixel_count
+        from soxspipe.commonutils.toolkit import utcnow_string
+
+        pixelCount = frames_pixel_count(self.saturatedFrames, self._frame_saturation_keys(frames))
+        if pixelCount is None:
+            return
+        self.add_qc(
+            qcName=SATURATED_PIXELS_QC,
+            qcValue=pixelCount,
+            qcComment=SATURATED_PIXELS_QC_COMMENT,
+            reductionDateUtc=utcnow_string(),
+            qcUnit="pixel",
+            toHeader=True,
+        )
 
     def _add_uncertainty_map(self, frame, readNoise=None):
         """*add the uncertainty extension to a gain-corrected frame*
@@ -1083,6 +1180,7 @@ class base_recipe:
         # A SECOND CALL STARTS AGAIN, SO THE MASKS OF THE FIRST ARE NOT WRITTEN OR COUNTED TWICE
         self.cosmicRayMasks = []
         self.cosmicRayProduct = None
+        self.saturatedFrames = ()
 
         from soxspipe.commonutils.set_of_files import set_of_files
 

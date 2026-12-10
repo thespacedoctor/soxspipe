@@ -12,6 +12,19 @@ This is the algorithm used to prepare raw frames for data reduction.
 
 The first thing we need to do is trim off the overscan area of the image. The science-pixel regions for the detectors are read from the detector parameters file.
 
+**Saturated pixels.** The science and standard-star recipes (`soxs_stare`, `soxs_nod`, `soxs_offset` and their standard-star versions) then find the saturated pixels of each raw frame, in ADU, before the gain correction. A pixel is saturated when its value is at or above the `saturation` level of the arm in the detector parameters file:
+
+- SOXS VIS: 65535 ADU, the ceiling of the ADC.
+- SOXS NIR: 45000 ADU. The NIR detector has no hard ceiling. Above about 40000 to 45000 ADU the up-the-ramp fit compresses the values, and in the core of a strongly saturated pixel group it returns a wrong value near 0 (a "hole"). The NIR detector parameters set `saturation-holes`, so these holes are saturated too. A hole is below 10% of the level and below 10% of the brightest pixel next to it. The first hole of a group touches a saturated pixel, and the median of its 8 neighbours is at least 40% of the level. Low pixels joined to it are holes too. Sky beside a saturated pixel and a dead pixel away from saturation are not holes.
+- X-Shooter: the `saturation` levels of `xsh_detector_parameters.yaml` (UVB 65000 ADU, VIS 65535 ADU, NIR 200000 ADU), with no holes.
+
+The saturated pixels are added to the bad-pixel mask, so sky modelling and optimal extraction do not use them. The mask does not recover the lost flux: the extraction keeps only the flux of the unsaturated wings. Two QCs report the damage:
+
+- `N SATURATED PIXELS`: the number of saturated pixels in the most saturated raw frame of the spectrum. Information only.
+- `N SATURATED TRACE`: the number of dispersion pixels whose object trace holds a saturated pixel. The trace is the slit within 3 arcsec of the fitted object centre (the slit centre when no object was found), and only pixels inside the `WLMIN`-`WLMAX` window of their order count. A nod or offset recipe counts the saturated pixels of every raw frame in each extraction and keeps the largest count. The `n-saturated-trace` range in `qc-acceptable-ranges` (`[-1, 10]` for every science and standard recipe and arm) fails the recipe when the count reaches 10, which separates a saturated trace from a cosmic-ray hit.
+
+`soxs_mflat` writes `N SATURATED PIXELS` too, for information only. It does not mask the pixels, and a saturated lamp flat does not fail the recipe.
+
 **2. ADU to Electrons**
 
 Next, the pixel data is converted from ADU to electron counts by multiplying each pixel value in the raw frame by the detector gain (the gain is read in units of electrons/ADU).
