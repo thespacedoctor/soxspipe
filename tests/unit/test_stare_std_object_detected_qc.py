@@ -87,13 +87,18 @@ def test_a_workspace_without_the_range_gains_it_on_migration(instrument: str, se
     # ARRANGE
     defaults = shipped_settings(settingsFile)
     workspace = shipped_settings(settingsFile)
-    del workspace[STANDARD_RECIPE][arm.lower()]["qc-acceptable-ranges"][RANGE_KEY]
+    armBlock = workspace[STANDARD_RECIPE][arm.lower()]
+    del armBlock["qc-acceptable-ranges"][RANGE_KEY]
+    # A WORKSPACE MADE BEFORE DY-2720 HAS NO RANGES BLOCK AT ALL WHERE THE RANGE IS THE BLOCK'S ONLY KEY
+    if not armBlock["qc-acceptable-ranges"]:
+        del armBlock["qc-acceptable-ranges"]
 
     # ACT
     result = apply_migration(workspace, defaults, superseded_defaults(instrument), removed_settings(instrument))
 
     # ASSERT
     migratedRanges = result.settings[STANDARD_RECIPE][arm.lower()]["qc-acceptable-ranges"]
-    assert migratedRanges[RANGE_KEY] == defaults[STANDARD_RECIPE][arm.lower()]["qc-acceptable-ranges"][RANGE_KEY]
-    path = f"{STANDARD_RECIPE}/{arm.lower()}/qc-acceptable-ranges/{RANGE_KEY}"
-    assert [change.kind for change in result.changes if change.path == path] == [MISSING]
+    assert migratedRanges == defaults[STANDARD_RECIPE][arm.lower()]["qc-acceptable-ranges"]
+    rangePath = f"{STANDARD_RECIPE}/{arm.lower()}/qc-acceptable-ranges/{RANGE_KEY}"
+    addedPaths = [change.path for change in result.changes if change.kind == MISSING]
+    assert any(rangePath.startswith(path) for path in addedPaths)
