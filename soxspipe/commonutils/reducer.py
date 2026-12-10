@@ -946,21 +946,44 @@ class _parent_log_forwarder(logging.Handler):
     Each handler keeps its own level.
 
     Bulk workers are muted: a handler that is not a ``logging.FileHandler`` is treated as a terminal handler,
-    and gets only warnings and above. This is the rule the workers' own handlers used before the queue.
+    and gets only errors and above. Warnings repeat once per worker and would flood the terminal, so they go to the
+    log files only (DY-2728); ``warningCount`` counts them, for the line `_print_worker_warning_count` prints.
 
     A `QueueHandler` formats a record before it queues it, so the traceback of an ``exc_info`` is folded into the
     message text and ``exc_info`` and ``stack_info`` are dropped. The line the parent's file handler writes is
     the same as before.
     """
 
+    def __init__(self):
+        super().__init__()
+        self.warningCount = 0
+
     def emit(self, record):
+        if logging.WARNING <= record.levelno < logging.ERROR:
+            self.warningCount += 1
         logger = logging.getLogger(record.name)
         while logger is not None:
             for handler in logger.handlers:
-                isShown = isinstance(handler, logging.FileHandler) or record.levelno >= logging.WARNING
+                isShown = isinstance(handler, logging.FileHandler) or record.levelno >= logging.ERROR
                 if isShown and record.levelno >= handler.level:
                     handler.handle(record)
             logger = logger.parent if logger.propagate else None
+
+
+def _print_worker_warning_count(log, warningCount, reductionCount):
+    """*print how many warnings the workers of a bulk batch logged, which the terminal did not show; nothing if none*
+
+    **Key Arguments:**
+
+    - ``log`` -- the parent logger
+    - ``warningCount`` -- the number of warning records the workers logged
+    - ``reductionCount`` -- the number of reductions in the batch
+    """
+    if not warningCount:
+        return
+    warningWord = "warning" if warningCount == 1 else "warnings"
+    reductionWord = "reduction" if reductionCount == 1 else "reductions"
+    log.print(f"{warningCount} {warningWord} from {reductionCount} {reductionWord}; see the per-recipe .log files")
 
 
 def _report_log_failure(log, action, function):
@@ -1018,7 +1041,7 @@ def _start_log_manager():
 
 
 @contextlib.contextmanager
-def _worker_log_queue(log):
+def _worker_log_queue(log, forwarder=None):
     """*run a listener in this process that writes the log records spawned workers queue, and yield the queue*
 
     The queue comes from a manager process, so it pickles into any spawned worker and a worker killed
@@ -1032,13 +1055,17 @@ def _worker_log_queue(log):
     **Key Arguments:**
 
     - ``log`` -- the parent logger, used to report a failure to stop the listener or the manager
+    - ``forwarder`` -- the `_parent_log_forwarder` that writes the records, so the caller can read its
+      ``warningCount`` once the block ends. Default *None*, which makes a new one
     """
     from logging.handlers import QueueListener
 
+    if forwarder is None:
+        forwarder = _parent_log_forwarder()
     manager = _start_log_manager()
     try:
         logQueue = manager.Queue()
-        listener = QueueListener(logQueue, _parent_log_forwarder())
+        listener = QueueListener(logQueue, forwarder)
         listener.start()
         try:
             yield logQueue
@@ -1817,7 +1844,8 @@ def _run_recipe_bulk(  # noqa: PLR0915
 
     statusColumn = validate_sql_identifier(f"status_{sessionId}", "status column")
 
-    with _worker_log_queue(log) as logQueue:
+    forwarder = _parent_log_forwarder()
+    with _worker_log_queue(log, forwarder) as logQueue:
         # THE WORKERS RECORD NO STATUS OF THEIR OWN, SO A PARENT THAT DIES MID-BATCH WOULD LEAVE EVERY SOF AS IT WAS.
         # THE WRITE COMES AFTER THE MANAGER IS UP, SO A BATCH THAT CANNOT START MARKS NOTHING
         priorRows = _mark_batch_dispatched(conn, statusColumn, sessionId, [os.path.basename(sof) for sof in sofList])
@@ -1845,6 +1873,7 @@ def _run_recipe_bulk(  # noqa: PLR0915
     )
     for sof, message in outcome.skipMessages.items():
         log.print(f"Skipped the {recipe} recipe for `{sof}`: {message}")
+    _print_worker_warning_count(log, forwarder.warningCount, len(results))
 
     ## COLLECT TOGETHER THE RESULTS AND UPDATE THE DATABASE
     # THE VERDICT WRITES SHARE ONE TRANSACTION: A KILL BETWEEN THE MARKER CLEAR AND THE STATUS WRITE WOULD LEAVE A

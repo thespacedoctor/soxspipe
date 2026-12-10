@@ -2240,7 +2240,7 @@ def add_recipe_logger(log, productPath):
     recipeLog.set_name("recipeLog")
     recipeLog.setLevel(logging.INFO + 1)
     recipeLog.setFormatter(recipeLogFormatter)
-    recipeLog.addFilter(MaxFilter(logging.WARNING, alsoAdmit=WARNINGS_LOGGER_NAME))
+    recipeLog.addFilter(MaxFilter(logging.ERROR, alsoAdmit=WARNINGS_LOGGER_NAME))
     log.addHandler(recipeLog)
 
     # `logging.captureWarnings` LOGS TO `py.warnings`, A SIBLING OF `log`, SO THE HANDLER MUST SIT THERE TOO
@@ -2288,9 +2288,9 @@ def remove_recipe_logger(log):
 class MaxFilter:
     """*admit records below a level, and every record from a named logger*
 
-    The recipe log holds the recipe's progress messages (below WARNING). The recipe's own WARNING and ERROR messages
-    go to the console and, for errors, the ``_ERROR.log``. A Python warning arrives from the ``py.warnings`` logger
-    and has no other place in the recipe's files, so ``alsoAdmit`` lets it through.
+    The recipe log holds the recipe's progress messages and warnings (below ERROR). The recipe's own ERROR messages
+    go to the console and the ``_ERROR.log``. A Python warning arrives from the ``py.warnings`` logger, so
+    ``alsoAdmit`` lets it through at any level.
 
     **Key Arguments:**
 

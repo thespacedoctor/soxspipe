@@ -454,7 +454,7 @@ def test_add_recipe_logger_replaces_handlers_and_separates_messages(
     toolkit.add_recipe_logger(logger, str(productPath))
     toolkit.add_recipe_logger(logger, str(productPath))
     logger.log(logging.INFO + 1, "recipe progress")
-    logger.warning("excluded warning")
+    logger.warning("recipe warning")
     logger.error("recipe failure")
     for handler in logger.handlers:
         handler.flush()
@@ -463,10 +463,10 @@ def test_add_recipe_logger_replaces_handlers_and_separates_messages(
         "recipeLog",
         "recipeErr",
     ]
-    assert (tmp_path / "nested" / "product.log").read_text() == "recipe progress\n"
+    assert (tmp_path / "nested" / "product.log").read_text() == "recipe progress\nrecipe warning\n"
     errorText = (tmp_path / "nested" / "product_ERROR.log").read_text()
     assert "recipe failure" in errorText
-    assert "excluded warning" not in errorText
+    assert "recipe warning" not in errorText
     # DETACH FROM BOTH THE RECIPE LOGGER AND `py.warnings`, AS THE CALLERS DO
     toolkit.remove_recipe_logger(logger)
 

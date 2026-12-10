@@ -94,14 +94,21 @@ def crash_after_sibling_starts(inputDict: dict[str, Any], log: Any, **kwargs: An
     return {"status": "pass", "sof": inputDict["sof"]}
 
 
-def print_and_warn(
+def print_warn_and_fail(
     inputDict: dict[str, Any], log: Any, settings: dict[str, Any], logQueue: Any, **kwargs: Any
 ) -> dict[str, Any]:
-    """Print a plain line and log a warning, with the logger set up from the settings as the real worker does."""
+    """Print a plain line, then log a warning and an error to a recipe log, with the worker's logger set up as the real
+    worker does. ``inputDict["sof"]`` is the product path the recipe log sits beside."""
     reducerModule = import_module("soxspipe.commonutils.reducer")
+    toolkit = import_module("soxspipe.commonutils.toolkit")
     workerLog = reducerModule._worker_log(log, settings, logQueue)
-    print("PLAIN-PRINT-MARKER", flush=True)
-    workerLog.warning("WARNING-MARKER")
+    toolkit.add_recipe_logger(workerLog, inputDict["sof"])
+    try:
+        print("PLAIN-PRINT-MARKER", flush=True)
+        workerLog.warning("WARNING-MARKER")
+        workerLog.error("ERROR-MARKER")
+    finally:
+        toolkit.remove_recipe_logger(workerLog)
     return {"status": "pass", "sof": inputDict["sof"], "error_message": None}
 
 
@@ -452,10 +459,10 @@ def test_an_isolated_sof_whose_pool_cannot_start_fails_with_the_start_message(
     assert {result["error_message"] for result in settled.values()} == {reducerModule.WORKER_START_MESSAGE}
 
 
-def test_a_worker_warning_reaches_the_terminal_while_a_plain_print_does_not(
+def test_a_worker_warning_reaches_the_log_files_but_not_the_terminal_while_a_worker_error_does(
     tmp_path: Path, log: Any, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    # ARRANGE: THE PARENT'S CONSOLE HANDLER IS THE ONLY TERMINAL OUTPUT, AS IN A REAL RUN
+    # ARRANGE: THE PARENT'S CONSOLE HANDLER IS THE ONLY TERMINAL OUTPUT, AS IN A REAL RUN (DY-2728)
     import logging
     import sys
 
@@ -464,17 +471,31 @@ def test_a_worker_warning_reaches_the_terminal_while_a_plain_print_does_not(
     parentLog = logging.getLogger("fundamentals.logs")
     consoleHandler = logging.StreamHandler(sys.stdout)
     parentLog.addHandler(consoleHandler)
+    sessionLogPath = tmp_path / "soxspipe.log"
+    sessionLogHandler = logging.FileHandler(sessionLogPath)
+    logging.getLogger().addHandler(sessionLogHandler)
+    productPath = tmp_path / "product" / "PRODUCT.fits"
 
     # ACT
     try:
         with reducerModule._worker_log_queue(parentLog) as logQueue:
             reducerModule._run_in_spawn_pool(
-                print_and_warn, _inputs("ok"), 1, parentLog, settings=settings, logQueue=logQueue
+                print_warn_and_fail,
+                [{"sof": str(productPath), "command": "ok"}],
+                1,
+                parentLog,
+                settings=settings,
+                logQueue=logQueue,
             )
     finally:
         parentLog.removeHandler(consoleHandler)
+        logging.getLogger().removeHandler(sessionLogHandler)
+        sessionLogHandler.close()
 
     # ASSERT
     terminalText = "".join(capfd.readouterr())
-    assert "WARNING-MARKER" in terminalText
+    assert "WARNING-MARKER" not in terminalText
+    assert "ERROR-MARKER" in terminalText
     assert "PLAIN-PRINT-MARKER" not in terminalText
+    assert "WARNING-MARKER" in (tmp_path / "product" / "PRODUCT.log").read_text()
+    assert "WARNING-MARKER" in sessionLogPath.read_text()

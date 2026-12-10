@@ -320,7 +320,7 @@ def test_a_python_warning_raised_during_a_recipe_step_reaches_the_recipe_log(tmp
     assert "invalid value encountered in sqrt" in recipeLogText
 
 
-def test_the_recipes_own_warning_and_error_messages_stay_out_of_the_recipe_log_beside_a_python_warning(
+def test_the_recipes_own_warning_reaches_the_recipe_log_beside_a_python_warning_and_its_error_stays_out(
     tmp_path, sharedLog, capturedWarnings
 ):
     # ARRANGE
@@ -339,7 +339,7 @@ def test_the_recipes_own_warning_and_error_messages_stay_out_of_the_recipe_log_b
     recipeLogText = (tmp_path / "A" / "A.log").read_text()
     assert "recipe progress" in recipeLogText
     assert "RuntimeWarning" in recipeLogText
-    assert "the recipe's own warning" not in recipeLogText
+    assert "the recipe's own warning" in recipeLogText
     assert "the recipe's own error" not in recipeLogText
     errorLogText = (tmp_path / "A" / "A_ERROR.log").read_text()
     assert "the recipe's own error" in errorLogText
