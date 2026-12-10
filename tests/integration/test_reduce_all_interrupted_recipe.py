@@ -743,3 +743,27 @@ def test_a_rule_follows_each_recipe_reduction_on_the_console_and_never_reaches_t
     assert consoleLines.count("─" * 40) == 1
     assert not any("─" in message or "=" * 70 in message for _, message in log.messages)
     assert any("Recipe Run Time" in message for _, message in log.messages)
+
+
+def test_a_failed_serial_reduction_prints_one_rule_and_no_equals_line(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ARRANGE (DY-2724)
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    def failing_run_recipe(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the recipe broke")
+
+    monkeypatch.setattr(reducerModule, "run_recipe", failing_run_recipe)
+    monkeypatch.setenv("COLUMNS", "40")
+    collection = _reducer(log, workspace)
+    collection.daemon = False
+
+    # ACT
+    collection.reduce()
+
+    # ASSERT
+    consoleText = capsys.readouterr().out
+    assert consoleText.splitlines().count("─" * 40) == 1
+    assert "=" * 70 not in consoleText
+    assert any("the recipe broke" in message for _, message in log.messages)

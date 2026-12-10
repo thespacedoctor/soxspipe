@@ -290,9 +290,6 @@ class reducer:
                             if self.reductionTarget != "all":
                                 self.overwrite = False
 
-                            if not self.daemon:
-                                print(f"{'=' * 70}\n")
-
                         ## FINISH LOGGING ##
                         endTime = times.get_now_sql_datetime()
                         runningTime = times.calculate_time_difference(startTime, endTime)

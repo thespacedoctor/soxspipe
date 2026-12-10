@@ -2322,8 +2322,6 @@ class subtract_sky:
         totalClipped = len(imageMapOrderDF.loc[(imageMapOrderDF["flagged_object_clipped"] == True)].index)
         percent = (float(totalClipped) / float(allPixels)) * 100.0
 
-        # sys.stdout.flush()
-        # sys.stdout.write("\x1b[1A\x1b[2K")
         percent = (float(totalClipped) / float(allPixels)) * 100.0
         self.log.print(f"\tORDER {order}: {totalClipped} pixels clipped in total = {percent:1.1f}%)")
 

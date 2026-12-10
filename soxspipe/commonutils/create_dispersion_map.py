@@ -1493,7 +1493,6 @@ class create_dispersion_map:
 
                         # PRINT PROGRESS UPDATE
                         sys.stdout.flush()
-                        # sys.stdout.write("\x1b[1A\x1b[2K")
                         self.log.print(
                             f"\t ITERATION {iteration}: Median X Y difference between predicted "
                             f"and measured positions: {medianx:0.5f},{mediany:0.5f} "
