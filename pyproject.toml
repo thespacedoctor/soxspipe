@@ -163,7 +163,6 @@ relative_files = true
 omit = [
     "*/tests/*",
     "soxspipe/__version__.py",
-    "soxspipe/docstring_test.py",
 ]
 
 [tool.coverage.report]
