@@ -29,6 +29,7 @@ from soxspipe.commonutils.rectified_frame import (
 )
 from soxspipe.commonutils.slit_illumination_offsets import NO_OFFSET, SOURCE_MEASURED, resolved_offset
 from soxspipe.commonutils.stack_counts import StackCounts
+from soxspipe.commonutils.trace_slit_offsets import MIN_TRACE_SAMPLES
 from soxspipe.recipes.rectified_2d_output import rectified_2d_output
 from tests.factories import pipeline_settings
 from tests.factories.flux_calibration import EXPOSURE_TIME, write_response
@@ -63,6 +64,9 @@ class _Recipe(rectified_2d_output):
         self.products: list[dict[str, Any]] = []
         self.barycentricCorrection = None
         self._isScience = isScience
+        self.qc = pd.DataFrame()
+        self.recipeName = "soxs-stare"
+        self.dateObs = "2026-01-12T01:23:45"
 
     def _is_science_spectrum(self) -> bool:
         return self._isScience
@@ -691,6 +695,41 @@ def test_a_soxs_stare_rectifies_each_order_on_its_resolved_slit_illumination_off
     warnings = [message for level, message in log.messages if level == "warning"]
     assert any("order 11" in message and "2D" in message for message in warnings)
     assert not any("order 10" in message for message in warnings)
+
+
+def _trace_table(order11AboveOrder10Arcsec: float) -> pd.DataFrame:
+    """Return an object trace of orders 10 and 11 that overlap at 550-560 nm, order 11 sitting higher on the slit."""
+    rows = []
+    for order, (low, high), slit in ((10, (500.0, 560.0), 0.0), (11, (550.0, 620.0), order11AboveOrder10Arcsec)):
+        wavelength = np.linspace(low, high, 2 * MIN_TRACE_SAMPLES)
+        rows.append(pd.DataFrame({"order": order, "wavelength": wavelength, "slit_position": slit}))
+    return pd.concat(rows, ignore_index=True)
+
+
+def test_an_order_with_no_slit_illumination_offset_is_rectified_on_the_offset_of_its_object_trace(
+    tmp_path, log, synthetic_map
+) -> None:
+    # ARRANGE: ORDER 10 HAS A MEASURED OFFSET OF 1.0 ARCSEC AND ORDER 11 NONE, BUT ORDER 11'S TRACE SITS 0.7 ARCSEC
+    # ABOVE ORDER 10'S AT THEIR JOIN (DY-2711)
+    recipe = _Recipe(tmp_path, log)
+    recipe.slitIlluminationResolved = _resolved_offsets()
+    extractor = _extractor()
+    extractor.orderPixelTable = _trace_table(0.7)
+
+    # ACT
+    kept = recipe._rectify_extraction(extractor, _ramp_frame())
+
+    # ASSERT: ORDER 11 IS SHIFTED BY 1.0 + 0.7 ARCSEC, IS NOT WARNED ABOUT, AND ITS SOURCE IS LOGGED AND RECORDED
+    expected = _direct_rectification(log, {10: 1.0, 11: 1.7})
+    np.testing.assert_allclose(kept.skySubtracted[10].flux, expected[10].flux)
+    np.testing.assert_allclose(kept.skySubtracted[11].flux, expected[11].flux)
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert not any("order 11" in message for message in warnings)
+    infos = [message for level, message in log.messages if level == "info"]
+    assert any("order 11" in message and "+1.700" in message and "object trace" in message for message in infos)
+    sources = recipe.qc.set_index("qc_name")["qc_value"]
+    assert sources["ORD10 2D SLIT SRC"] == "measured"
+    assert sources["ORD11 2D SLIT SRC"] == "trace"
 
 
 @pytest.mark.parametrize(
