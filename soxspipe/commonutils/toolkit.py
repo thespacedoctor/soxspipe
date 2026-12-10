@@ -17,7 +17,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from os.path import expanduser
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from soxspipe.commonutils import detector_lookup, keyword_lookup
 from soxspipe.commonutils.dispersion_map_to_pixel_arrays import (
@@ -4567,14 +4567,96 @@ def merge_blended_skylines(
     calibrationLinesDF = merge_blended_skylines(skylinesDF)
     ```
     """
+    import pandas as pd
+
+    groups = _skyline_blend_groups(skylinesDF, mergeNm, isolationNm, neighbourFluxRatio, minFlux, minGroupFlux)
+    if groups is None:
+        return pd.DataFrame({"WAVELENGTH": [], "FLUX": []})
+    isKept = groups.isKept
+    return pd.DataFrame({"WAVELENGTH": groups.centre[isKept], "FLUX": groups.flux[isKept]})
+
+
+def flag_isolated_skylines(
+    skylinesDF,
+    mergeNm=SKYLINE_MERGE_GAP_NM,
+    isolationNm=SKYLINE_ISOLATION_NM,
+    neighbourFluxRatio=SKYLINE_NEIGHBOUR_FLUX_RATIO,
+    minFlux=SKYLINE_MIN_LINE_FLUX,
+    minGroupFlux=SKYLINE_MIN_GROUP_FLUX,
+):
+    """*flag each catalogue row that belongs to a blend group ``merge_blended_skylines`` keeps*
+
+    The rule is the one of ``merge_blended_skylines``: every row of a kept group is flagged, and every other row is not.
+    A row that does not take part (missing, non-numeric or non-finite values, or flux not above ``minFlux``) is not
+    flagged. The rows keep their input order, so the result can fill an ``ISOLATED`` column of the same table (DY-2725).
+
+    **Key Arguments:**
+
+    - ``skylinesDF`` -- the sky-line table, with ``WAVELENGTH`` and ``FLUX`` columns, in any row order
+    - ``mergeNm`` -- the largest gap (nm) between two lines of one blend. Default *SKYLINE_MERGE_GAP_NM*
+    - ``isolationNm`` -- the neighbour search distance (nm). Default *SKYLINE_ISOLATION_NM*
+    - ``neighbourFluxRatio`` -- the neighbour to line flux ratio that rejects a line. Default
+      *SKYLINE_NEIGHBOUR_FLUX_RATIO*
+    - ``minFlux`` -- the faintest line that takes part. Default *SKYLINE_MIN_LINE_FLUX*
+    - ``minGroupFlux`` -- a merged line must be brighter than this. Default *SKYLINE_MIN_GROUP_FLUX*
+
+    **Return:**
+
+    - ``isIsolated`` -- a boolean numpy array, one value per row of ``skylinesDF``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import flag_isolated_skylines
+    isIsolated = flag_isolated_skylines(skylinesDF, mergeNm=0.05, isolationNm=0.19)
+    ```
+    """
+    import numpy as np
+
+    isIsolated = np.zeros(len(skylinesDF), dtype=bool)
+    groups = _skyline_blend_groups(skylinesDF, mergeNm, isolationNm, neighbourFluxRatio, minFlux, minGroupFlux)
+    if groups is None:
+        return isIsolated
+    isIsolated[groups.rowPositions] = groups.isKept[groups.groupIds]
+    return isIsolated
+
+
+class SkylineBlendGroups(NamedTuple):
+    """*the blend groups of the usable catalogue lines (``_skyline_blend_groups``)*"""
+
+    # PER USABLE LINE, IN WAVELENGTH ORDER: ITS POSITIONAL ROW INDEX IN THE INPUT TABLE AND ITS GROUP ID
+    rowPositions: "np.ndarray"
+    groupIds: "np.ndarray"
+    # PER GROUP: THE FLUX-WEIGHTED CENTRE, THE SUMMED FLUX AND WHETHER IT IS ISOLATED AND BRIGHT ENOUGH
+    centre: "np.ndarray"
+    flux: "np.ndarray"
+    isKept: "np.ndarray"
+
+
+def _skyline_blend_groups(skylinesDF, mergeNm, isolationNm, neighbourFluxRatio, minFlux, minGroupFlux):
+    """*group the usable catalogue lines into blends and decide which blends are isolated and bright*
+
+    **Key Arguments:**
+
+    - ``skylinesDF`` -- the sky-line table, with ``WAVELENGTH`` and ``FLUX`` columns
+    - ``mergeNm`` -- the largest gap (nm) between two lines of one blend
+    - ``isolationNm`` -- the neighbour search distance (nm)
+    - ``neighbourFluxRatio`` -- the neighbour to line flux ratio that rejects a line
+    - ``minFlux`` -- the faintest line that takes part
+    - ``minGroupFlux`` -- a merged line must be brighter than this
+
+    **Return:**
+
+    - ``groups`` -- *None* when no line is usable, else a ``SkylineBlendGroups``
+    """
     import numpy as np
     import pandas as pd
 
-    table = skylinesDF[["WAVELENGTH", "FLUX"]].apply(pd.to_numeric, errors="coerce")
+    table = skylinesDF[["WAVELENGTH", "FLUX"]].apply(pd.to_numeric, errors="coerce").reset_index(drop=True)
     isUsable = np.isfinite(table["WAVELENGTH"]) & np.isfinite(table["FLUX"]) & (table["FLUX"] > minFlux)
     lines = table.loc[isUsable].sort_values("WAVELENGTH")
     if lines.empty:
-        return pd.DataFrame({"WAVELENGTH": [], "FLUX": []})
+        return None
 
     wavelengths = lines["WAVELENGTH"].to_numpy(dtype=float)
     fluxes = lines["FLUX"].to_numpy(dtype=float)
@@ -4587,4 +4669,4 @@ def merge_blended_skylines(
     isRejecting = isNeighbour & (groupFlux[None, :] > neighbourFluxRatio * groupFlux[:, None])
     isKept = (groupFlux > minGroupFlux) & ~isRejecting.any(axis=1)
 
-    return pd.DataFrame({"WAVELENGTH": groupCentre[isKept], "FLUX": groupFlux[isKept]})
+    return SkylineBlendGroups(lines.index.to_numpy(), groupIds, groupCentre, groupFlux, isKept)

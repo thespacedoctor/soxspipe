@@ -11,9 +11,9 @@ pytestmark = pytest.mark.integration
 # A BRIGHTNESS CUT BELOW EVERY LINE, SO THE WHOLE TABLE COMES BACK
 NO_CUT = -1
 SHIPPED_TABLE_LINES = 795
-# THE X-SHOOTER TABLE FLAGS ONLY THE TWO COMPONENTS OF THE OH DOUBLET NEAR 1924 nm
-XSH_ISOLATED_WAVELENGTH_NM = 1924.5
-XSH_ISOLATED_TOLERANCE_NM = 0.1
+# THE X-SHOOTER TABLE FLAGS 552 DISTINCT LINES: 143 IN THE VIS RANGE AND 440 IN THE NIR RANGE, 31 OF THEM IN BOTH
+# (DY-2725; tests/unit/test_build_xsh_skyline_isolated_flag.py PINS THE COUNT PER ARM)
+XSH_ISOLATED_LINES = 552
 
 
 @pytest.mark.parametrize(
@@ -33,14 +33,12 @@ def test_the_shipped_skyline_table_has_a_boolean_isolated_column(log, instrument
 
 
 @pytest.mark.parametrize("arm", ["UVB", "VIS", "NIR"])
-def test_the_xshooter_table_flags_only_the_two_lines_near_1924_nm_as_isolated(log, arm) -> None:
+def test_every_xshooter_arm_reads_the_isolated_flags_that_dy_2725_built(log, arm) -> None:
     # ARRANGE
     settings = {"instrument": "xsh"}
 
     # ACT
     skylinesDF = get_skylines_dataframe(log, settings, arm, minBrightnessVIS=NO_CUT, minBrightnessNIR=NO_CUT)
-    isolated = skylinesDF.loc[skylinesDF["ISOLATED"], "WAVELENGTH"]
 
     # ASSERT
-    assert len(isolated) == 2
-    assert (isolated - XSH_ISOLATED_WAVELENGTH_NM).abs().max() < XSH_ISOLATED_TOLERANCE_NM
+    assert int(skylinesDF["ISOLATED"].sum()) == XSH_ISOLATED_LINES
