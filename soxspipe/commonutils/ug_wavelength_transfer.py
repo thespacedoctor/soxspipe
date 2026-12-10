@@ -20,7 +20,7 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
-from soxspipe.commonutils.keyword_lookup import optional_keyword
+from soxspipe.commonutils.sequence_airmass import sequence_duration
 from soxspipe.commonutils.slit_illumination_qc import (
     CALIBRATION_ROTATOR_PARK_ANGLE_DEGREES,
     read_rotator_angle,
@@ -332,9 +332,9 @@ def usable_rotator_angle(header, kw):
 def exposure_window(header, kw):
     """*the start and end of a frame's exposure as MJDs, or None if either cannot be read*
 
-    The start is ``MJD-OBS``. The duration is ``ESO DET SEQ1 EXPTIME`` when the frame has it: on NIR, ``EXPTIME`` is
-    one DIT and the sequence of NDIT reads lasts much longer (600 s against 2413 s with NDIT 4). VIS frames lack it,
-    and their ``EXPTIME`` is the whole exposure (DY-1666).
+    The start is ``MJD-OBS``. The duration is ``sequence_duration``: on NIR, ``EXPTIME`` is one DIT and the sequence of
+    NDIT reads lasts much longer (600 s against 2413 s with NDIT 4), so SOXS NIR takes ``ESO DET SEQ1 EXPTIME`` and
+    X-Shooter NIR takes DIT times NDIT. VIS and UVB frames take ``EXPTIME``, the whole exposure (DY-1666, DY-2683).
 
     **Key Arguments:**
 
@@ -354,10 +354,7 @@ def exposure_window(header, kw):
     """
     # ``read_rotator_angle`` READS ANY FINITE NUMBER FROM A HEADER, NOT ONLY AN ANGLE
     start = read_rotator_angle(header, kw("MJDOBS"))
-    sequenceCard = optional_keyword(kw, "SEQ_EXPTIME")
-    duration = None if sequenceCard is None else read_rotator_angle(header, sequenceCard)
-    if duration is None:
-        duration = read_rotator_angle(header, kw("EXPTIME"))
+    duration = sequence_duration(header, kw, readNumber=read_rotator_angle)
     if start is None or duration is None or duration < 0:
         return None
     return start, start + duration / SECONDS_PER_DAY

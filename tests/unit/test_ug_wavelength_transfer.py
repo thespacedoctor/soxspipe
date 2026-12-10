@@ -475,3 +475,19 @@ def test_a_soxs_exposure_window_lasts_for_the_sequence_time_when_the_frame_has_i
 
     # ASSERT
     assert window == pytest.approx((59000.0, 59000.01))
+
+
+def test_an_xsh_nir_exposure_window_lasts_dit_times_ndit(log: object) -> None:
+    # ARRANGE: X-SHOOTER NIR EXPTIME IS ONE DIT; THE EXPOSURE LASTS DIT X NDIT = 108 S X 8 = 864 S (DY-2683)
+    kw = keyword_lookup(log=log, settings={"instrument": "xsh"}).get
+    header = fits.Header()
+    header["MJD-OBS"] = 59000.0
+    header["EXPTIME"] = 108.0
+    header["HIERARCH ESO DET DIT"] = 108.0
+    header["HIERARCH ESO DET NDIT"] = 8
+
+    # ACT
+    window = exposure_window(header, kw)
+
+    # ASSERT
+    assert window == pytest.approx((59000.0, 59000.01))
