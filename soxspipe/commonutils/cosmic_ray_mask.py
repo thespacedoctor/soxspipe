@@ -109,20 +109,21 @@ def cosmic_ray_mask_hdulist(entries):
 
     **Return:**
 
-    - ``hduList`` -- an empty primary HDU followed by one ``CRMASK`` image extension per entry. The header of each
-      extension names the raw frame (``ORIGFILE``), its ``MJD-OBS`` and ``DATE-OBS`` where known, and the number of
-      flagged pixels (``NCRPIX``)
+    - ``hduList`` -- an empty primary HDU followed by one ``CRMASK`` image extension per entry, with ``EXTVER`` 1, 2,
+      ... in entry order. The header of each extension names the raw frame (``ORIGFILE``), its ``MJD-OBS`` and
+      ``DATE-OBS`` where known, and the number of flagged pixels (``NCRPIX``)
 
     **Usage:**
 
     ```python
     hduList = cosmic_ray_mask_hdulist(self.cosmicRayMasks)
-    hduList.writeto(filePath, overwrite=True)
+    write_hdulist_atomically(hduList, filePath, overwrite=True)
     ```
     """
     hduList = fits.HDUList([fits.PrimaryHDU()])
-    for entry in entries:
-        hdu = fits.ImageHDU(data=entry["mask"], name="CRMASK")
+    # EXTVER COUNTS THE EXTENSIONS, SO NO TWO HDUS SHARE A NAME AND VERSION, WHICH FITSVERIFY WARNS ABOUT (DY-2080)
+    for extensionVersion, entry in enumerate(entries, start=1):
+        hdu = fits.ImageHDU(data=entry["mask"], name="CRMASK", ver=extensionVersion)
         hdu.header["ORIGFILE"] = (entry["fileName"], "Raw frame the mask was made from")
         if entry["mjdObs"] is not None:
             hdu.header["MJD-OBS"] = (entry["mjdObs"], "Observation start of the raw frame")

@@ -24,7 +24,39 @@ from astropy.io import fits
 
 TEMPORARY_SUFFIX = ".partial"
 
+# THE CARD THAT DECLARES THE OGIP LONG STRING (CONTINUE) CONVENTION, WHICH FITSVERIFY ASKS FOR IN EVERY HDU THAT USES IT
+LONGSTRN_KEYWORD = "LONGSTRN"
+LONGSTRN_VALUE = "OGIP 1.0"
+LONGSTRN_COMMENT = "The OGIP long string convention may be used"
+
 log = logging.getLogger(__name__)
+
+
+def add_longstrn_cards(hduList):
+    """*add the ``LONGSTRN`` card to each HDU whose header holds a string value continued over CONTINUE cards*
+
+    **Key Arguments:**
+
+    - ``hduList`` -- the astropy HDUList to mark. Its headers are changed in place
+
+    A string longer than one card is written with the OGIP long string convention. ``fitsverify`` warns about every
+    HDU that uses the convention without ``LONGSTRN = 'OGIP 1.0'`` (DY-2080). An HDU that already has the card, or
+    that has no long string, is left as it is.
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.atomic_fits import add_longstrn_cards
+    add_longstrn_cards(hduList)
+    hduList.writeto(filePath, checksum=True)
+    ```
+    """
+    for hdu in hduList:
+        header = hdu.header
+        if LONGSTRN_KEYWORD in header:
+            continue
+        if any(len(card.image) > fits.Card.length for card in header.cards):
+            header[LONGSTRN_KEYWORD] = (LONGSTRN_VALUE, LONGSTRN_COMMENT)
 
 
 def write_hdulist_atomically(hduList, filePath, **writetoKwargs):
@@ -36,7 +68,9 @@ def write_hdulist_atomically(hduList, filePath, **writetoKwargs):
     - ``filePath`` -- the final path of the file
     - ``writetoKwargs`` -- keyword arguments for ``HDUList.writeto``. ``overwrite`` is *False* unless set
 
-    A failed write removes the temporary file and leaves ``filePath`` as it was. A file already at ``filePath``
+    Each HDU that holds a long string gets the ``LONGSTRN`` card first (see ``add_longstrn_cards``), so the headers
+    of ``hduList`` change even when the write then fails. A failed write removes the temporary file and leaves
+    ``filePath`` as it was. A file already at ``filePath``
     raises ``OSError`` unless ``overwrite`` is set. A symbolic link at ``filePath`` is kept and its target is
     replaced.
 
@@ -60,6 +94,7 @@ def write_hdulist_atomically(hduList, filePath, **writetoKwargs):
     filePath = os.path.realpath(filePath)
     directory, basename = os.path.split(filePath)
     temporaryPath = os.path.join(directory, f".{basename}.{os.getpid()}.{uuid.uuid4().hex[:8]}{TEMPORARY_SUFFIX}")
+    add_longstrn_cards(hduList)
     try:
         hduList.writeto(temporaryPath, overwrite=True, **writetoKwargs)
         os.replace(temporaryPath, filePath)

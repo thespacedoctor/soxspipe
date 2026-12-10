@@ -2052,11 +2052,12 @@ class create_dispersion_map:
         from astropy.io import fits
 
         from soxspipe.commonutils.air_wavelength import mark_air_wavelength_columns
+        from soxspipe.commonutils.atomic_fits import write_hdulist_atomically
 
         # THE SAME HDU THAT `Table.write` MAKES, WITH THE AIR-WAVELENGTH UCD ADDED
         hdu = fits.table_to_hdu(table, character_as_bytes=True)
         mark_air_wavelength_columns(hdu, self.kw)
-        fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(filePath, overwrite=True)
+        write_hdulist_atomically(fits.HDUList([fits.PrimaryHDU(), hdu]), filePath, overwrite=True)
 
     def _write_fitted_lines_file(self, goodAndClippedLines, goodLinesFN, utcnow):
         """*Write fitted lines (good + clipped) to FITS file*"""
@@ -3525,6 +3526,7 @@ class create_dispersion_map:
         from fundamentals import fmultiprocess
 
         from soxspipe.commonutils import toolkit
+        from soxspipe.commonutils.atomic_fits import add_longstrn_cards
         from soxspipe.commonutils.combiner import Combiner
         from soxspipe.commonutils.fits_headers import set_header_card
 
@@ -3617,6 +3619,7 @@ class create_dispersion_map:
         image_hdu2.header["EXTNAME"] = "ORDER"
         hdul = fits.HDUList([primary_hdu, image_hdu, image_hdu2])
         hdul.verify("fix")
+        add_longstrn_cards(hdul)
         hdul.writeto(
             dispersion_image_filePath,
             output_verify="exception",

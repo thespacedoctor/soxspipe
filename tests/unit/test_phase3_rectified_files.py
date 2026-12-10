@@ -211,6 +211,19 @@ def test_staged_single_arm_files_take_the_stem_of_the_product_and_are_not_in_pla
     assert all(fits.getheader(file.stagedPath, 0)["ORIGFILE"] == file.name for file in staged)
 
 
+def test_a_staged_file_whose_origfile_is_a_long_string_carries_the_longstrn_card(tmp_path: Path, target: Path) -> None:
+    # ARRANGE
+    longStem = "SOXS_VIS_20260102T030405_STARE_" + "A_VERY_LONG_OBJECT_NAME_" * 3 + "ph3"
+
+    # ACT
+    staged = stage_rectified_files(_sources(tmp_path, ("VIS",)), target, longStem)
+
+    # ASSERT
+    header = fits.getheader(staged[0].stagedPath, 0)
+    assert header["ORIGFILE"] == staged[0].name
+    assert header["LONGSTRN"] == "OGIP 1.0"
+
+
 def test_a_committed_file_is_in_place_and_nothing_else_is_left_in_the_folder(tmp_path: Path, target: Path) -> None:
     # ARRANGE
     staged = stage_rectified_files(_sources(tmp_path, ("VIS",)), target, STEM)

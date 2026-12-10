@@ -224,3 +224,37 @@ def test_removes_the_temporary_file_when_the_rename_fails(empty_dir: Path, monke
 
     # ASSERT
     assert _names(empty_dir) == []
+
+
+def test_marks_each_hdu_that_holds_a_long_string_with_the_longstrn_card(tmp_path: Path) -> None:
+    # ARRANGE
+    finalPath = tmp_path / "product.fits"
+    primary = fits.PrimaryHDU()
+    primary.header["ORIGFILE"] = "x" * 100
+    extension = fits.ImageHDU(np.zeros(3, dtype="float32"), name="SHORT")
+    extension.header["ORIGFILE"] = "short.fits"
+
+    # ACT
+    write_hdulist_atomically(fits.HDUList([primary, extension]), str(finalPath), checksum=True)
+
+    # ASSERT
+    with fits.open(finalPath, checksum=True) as written:
+        assert written[0].header["LONGSTRN"] == "OGIP 1.0"
+        assert written[0].header["ORIGFILE"] == "x" * 100
+        assert "LONGSTRN" not in written[1].header
+
+
+def test_keeps_a_longstrn_card_that_is_already_set(tmp_path: Path) -> None:
+    # ARRANGE
+    finalPath = tmp_path / "product.fits"
+    primary = fits.PrimaryHDU()
+    primary.header["LONGSTRN"] = ("OGIP 1.0", "set by the caller")
+    primary.header["ORIGFILE"] = "x" * 100
+
+    # ACT
+    write_hdulist_atomically(fits.HDUList([primary]), str(finalPath))
+
+    # ASSERT
+    with fits.open(finalPath) as written:
+        assert list(written[0].header.keys()).count("LONGSTRN") == 1
+        assert written[0].header.comments["LONGSTRN"] == "set by the caller"
