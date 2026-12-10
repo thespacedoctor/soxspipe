@@ -9,6 +9,7 @@ import shutil
 import socket
 import tempfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import NoReturn
 
@@ -349,6 +350,67 @@ def file_logger(tmp_path: Path) -> Iterator[tuple[logging.Logger, Path]]:
     yield logger, filePath
     fileHandler.close()
     logger.handlers.clear()
+
+
+def _is_pytest_handler(handler: logging.Handler) -> bool:
+    """Return True for a handler that pytest's logging plugin attaches to root and replaces in each test phase."""
+    return type(handler).__module__ == "_pytest.logging"
+
+
+def _restore_handlers(logger: logging.Logger, handlersBefore: list[logging.Handler]) -> None:
+    """Remove the handlers added to ``logger`` since ``handlersBefore`` was taken, and put back the ones removed."""
+    for handler in list(logger.handlers):
+        if handler not in handlersBefore and not _is_pytest_handler(handler):
+            logger.removeHandler(handler)
+    for handler in handlersBefore:
+        if handler not in logger.handlers and not _is_pytest_handler(handler):
+            logger.addHandler(handler)
+
+
+def _remove_added_logging_levels(levelNamesBefore: set[str], levelToNameBefore: dict[int, str]) -> None:
+    """Undo `fundamentals.logs.addLoggingLevel`: the level names, the ``logging`` attributes and the Logger methods."""
+    loggerClasses = {logging.Logger, logging.getLoggerClass()}
+    for levelName in set(logging.getLevelNamesMapping()) - levelNamesBefore:
+        methodName = levelName.lower()
+        for owner in (logging, *loggerClasses):
+            for attributeName in (levelName, methodName):
+                if attributeName in vars(owner):
+                    delattr(owner, attributeName)
+        del logging._nameToLevel[levelName]
+    logging._levelToName.clear()
+    logging._levelToName.update(levelToNameBefore)
+
+
+@contextmanager
+def restored_logging_state() -> Iterator[None]:
+    """Restore the process-wide logging state a test can change, when the block ends (DY-2708).
+
+    The handlers of the root and ``py.warnings`` loggers, the root level, and any custom logging level (such as the
+    ``print`` level that soxspipe adds) go back to how they were. The handlers that pytest's logging plugin attaches
+    to root are left alone, because pytest swaps them in each test phase.
+    """
+    rootLogger = logging.getLogger()
+    warningsLogger = logging.getLogger("py.warnings")
+    rootHandlersBefore = list(rootLogger.handlers)
+    warningsHandlersBefore = list(warningsLogger.handlers)
+    rootLevelBefore = rootLogger.level
+    levelNamesBefore = set(logging.getLevelNamesMapping())
+    levelToNameBefore = dict(logging._levelToName)
+    try:
+        yield
+    finally:
+        _restore_handlers(rootLogger, rootHandlersBefore)
+        _restore_handlers(warningsLogger, warningsHandlersBefore)
+        rootLogger.setLevel(rootLevelBefore)
+        _remove_added_logging_levels(levelNamesBefore, levelToNameBefore)
+
+
+# DEFINED BEFORE `detach_recipe_handlers_from_the_warnings_logger`, SO IT TEARS DOWN AFTER THAT CHECK HAS RUN
+@pytest.fixture(autouse=True)
+def restore_process_wide_logging_state() -> Iterator[None]:
+    """Stop one test's logging handlers and custom levels from leaking into the next test on the same worker."""
+    with restored_logging_state():
+        yield
 
 
 @pytest.fixture(autouse=True)
