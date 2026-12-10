@@ -11,6 +11,7 @@ of the product by it (DY-1714).
 import math
 
 from soxspipe.commonutils.keyword_lookup import optional_keyword
+from soxspipe.commonutils.ndit import MAX_NDIT
 
 # AN AIRMASS IS AT LEAST 1 (THE ZENITH); LOWER VALUES ARE SENTINELS SUCH AS THE DATA ORGANISER'S -99.99
 MINIMUM_AIRMASS = 1.0
@@ -49,17 +50,59 @@ def _frame_airmass(header, kw, log, frameNumber):
     return value
 
 
-def _exposure_duration(header, kw):
-    """*a frame's exposure duration in seconds, or None if it cannot be read*
+def sequence_duration(header, kw, readNumber=_finite_float):
+    """*how long a frame's whole exposure lasted, in seconds, or None if no card gives it*
 
-    ``ESO DET SEQ1 EXPTIME`` comes first: on SOXS NIR ``EXPTIME`` is one DIT, and the sequence of NDIT reads lasts
-    much longer (DY-1666). VIS frames lack it, and their ``EXPTIME`` is the whole exposure.
-    X-Shooter has no such card, so its ``EXPTIME`` is used, which is one DIT and short when NDIT is above 1.
+    On NIR, ``EXPTIME`` is one DIT, and the exposure of NDIT integrations lasts NDIT times longer.
+
+    - SOXS: ``ESO DET SEQ1 EXPTIME`` when the frame has it (NIR, DY-1666), else ``EXPTIME`` (VIS, the whole exposure).
+    - X-Shooter has no sequence card. A NIR frame lasts ``ESO DET DIT`` times ``ESO DET NDIT`` (DY-2683), and NDIT is
+      1 when its card is missing or unusable. UVB and VIS frames have no DIT card, and their ``EXPTIME`` is the whole
+      exposure.
+
+    The DIT and NDIT product is used only when the instrument has no sequence card, so SOXS frames always take the
+    sequence card or ``EXPTIME``.
+
+    **Key Arguments:**
+
+    - ``header`` -- the FITS header to read
+    - ``kw`` -- the keyword lookup, mapping an alias such as ``EXPTIME`` to the header keyword
+    - ``readNumber`` -- reads one card as a finite float or None, called as ``readNumber(header, keyword)``. Default
+      reads any value ``float()`` accepts; ``exposure_window`` passes a reader that also refuses booleans
+
+    **Return:**
+
+    - ``duration`` -- the duration in seconds as a finite float, not checked for sign, or *None*
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.sequence_airmass import sequence_duration
+    duration = sequence_duration(frame.header, self.kw)
+    ```
     """
     sequenceCard = optional_keyword(kw, "SEQ_EXPTIME")
-    duration = None if sequenceCard is None else _finite_float(header, sequenceCard)
-    if duration is None:
-        duration = _finite_float(header, kw("EXPTIME"))
+    # THE DIT X NDIT FALLBACK IS FOR AN INSTRUMENT WITHOUT A SEQUENCE CARD (X-SHOOTER), SO SOXS OUTPUT CANNOT CHANGE
+    duration = _dit_times_ndit(header, kw, readNumber) if sequenceCard is None else readNumber(header, sequenceCard)
+    return duration if duration is not None else readNumber(header, kw("EXPTIME"))
+
+
+def _dit_times_ndit(header, kw, readNumber):
+    """*the DIT of a frame times its NDIT, or None when it has no readable positive DIT*
+
+    NDIT is 1 when its card is missing or is not a whole number from 1 to ``MAX_NDIT``, as in ``ndit.read_ndit``.
+    """
+    dit = readNumber(header, kw("DET_DIT"))
+    if dit is None or dit <= 0:
+        return None
+    ndit = readNumber(header, kw("DET_NDIT"))
+    isUsableNdit = ndit is not None and ndit == int(ndit) and 1 <= ndit <= MAX_NDIT
+    return dit * (ndit if isUsableNdit else 1.0)
+
+
+def _exposure_duration(header, kw):
+    """*a frame's exposure duration in seconds (``sequence_duration``), or None if unreadable or not positive*"""
+    duration = sequence_duration(header, kw)
     if duration is None or duration <= 0:
         return None
     return duration

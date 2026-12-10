@@ -12,6 +12,7 @@ from soxspipe.commonutils.sequence_airmass import (
     mean_airmass,
     one_frame_exposure_time,
     require_equal_exposure_times,
+    sequence_duration,
 )
 
 pytestmark = pytest.mark.unit
@@ -24,6 +25,9 @@ def _header(**cards: object) -> fits.Header:
         "end": "HIERARCH ESO TEL AIRM END",
         "exptime": "EXPTIME",
         "seq": "HIERARCH ESO DET SEQ1 EXPTIME",
+        "xshDit": "HIERARCH ESO DET DIT",
+        "soxsDit": "HIERARCH ESO DET SEQ1 DIT",
+        "ndit": "HIERARCH ESO DET NDIT",
     }
     for name, value in cards.items():
         header[names[name]] = value
@@ -33,6 +37,11 @@ def _header(**cards: object) -> fits.Header:
 @pytest.fixture
 def soxs_kw(log: Any) -> Any:
     return keyword_lookup(log=log, settings={"instrument": "soxs"}).get
+
+
+@pytest.fixture
+def xsh_kw(log: Any) -> Any:
+    return keyword_lookup(log=log, settings={"instrument": "xsh"}).get
 
 
 def test_each_frame_contributes_the_midpoint_of_its_start_and_end_airmass(log: Any, soxs_kw: Any) -> None:
@@ -303,3 +312,95 @@ def test_an_xsh_frame_takes_its_exposure_time_from_exptime_because_xsh_has_no_se
 
     # ASSERT
     assert airmass == pytest.approx(1.3)
+
+
+def test_an_xsh_nir_sequence_lasts_dit_times_ndit_not_the_one_dit_in_exptime(xsh_kw: Any) -> None:
+    # ARRANGE: THE 2009 AK-SCO NOD FRAMES HAVE DIT 5 S AND NDIT 8, AND EXPTIME HOLDS THE ONE DIT (DY-2683)
+    header = _header(exptime=5.0, xshDit=5.0, ndit=8)
+
+    # ACT
+    duration = sequence_duration(header, xsh_kw)
+
+    # ASSERT
+    assert duration == pytest.approx(40.0)
+
+
+def test_an_xsh_uvb_or_vis_sequence_lasts_exptime_because_it_has_no_dit_card(xsh_kw: Any) -> None:
+    # ARRANGE
+    header = _header(exptime=300.0)
+
+    # ACT
+    duration = sequence_duration(header, xsh_kw)
+
+    # ASSERT
+    assert duration == pytest.approx(300.0)
+
+
+def test_an_xsh_nir_frame_without_ndit_lasts_one_dit(xsh_kw: Any) -> None:
+    # ARRANGE
+    header = _header(exptime=5.0, xshDit=5.0)
+
+    # ACT
+    duration = sequence_duration(header, xsh_kw)
+
+    # ASSERT
+    assert duration == pytest.approx(5.0)
+
+
+def test_a_soxs_frame_without_a_sequence_card_lasts_exptime_even_when_it_has_dit_and_ndit(soxs_kw: Any) -> None:
+    # ARRANGE: SOXS OUTPUT MUST NOT CHANGE (DY-2664 DECISION 6), SO DIT X NDIT IS FOR X-SHOOTER ONLY
+    header = _header(exptime=300.0, soxsDit=100.0, ndit=8)
+
+    # ACT
+    duration = sequence_duration(header, soxs_kw)
+
+    # ASSERT
+    assert duration == pytest.approx(300.0)
+
+
+def test_a_frame_with_no_readable_time_has_no_sequence_duration(xsh_kw: Any) -> None:
+    # ARRANGE
+    header = _header(start=1.2)
+
+    # ACT
+    duration = sequence_duration(header, xsh_kw)
+
+    # ASSERT
+    assert duration is None
+
+
+def test_xsh_nir_frames_are_weighted_in_the_airmass_by_dit_times_ndit(log: Any, xsh_kw: Any) -> None:
+    # ARRANGE: EQUAL DITS, BUT THE FIRST FRAME HAS 3 TIMES THE NDIT, SO (3 * 1.2 + 1.6) / 4 = 1.3
+    headers = [
+        _header(start=1.2, end=1.2, exptime=5.0, xshDit=5.0, ndit=24),
+        _header(start=1.6, end=1.6, exptime=5.0, xshDit=5.0, ndit=8),
+    ]
+
+    # ACT
+    airmass = mean_airmass(headers, xsh_kw, log)
+
+    # ASSERT
+    assert airmass == pytest.approx(1.3)
+
+
+@pytest.mark.parametrize("badNdit", [0, -8, 2.5, 20000])
+def test_an_xsh_nir_frame_with_an_unusable_ndit_lasts_one_dit(xsh_kw: Any, badNdit: float) -> None:
+    # ARRANGE: AN NDIT THAT IS NOT A WHOLE NUMBER FROM 1 TO MAX_NDIT IS TAKEN AS 1, AS ndit.read_ndit DOES
+    header = _header(exptime=5.0, xshDit=5.0, ndit=badNdit)
+
+    # ACT
+    duration = sequence_duration(header, xsh_kw)
+
+    # ASSERT
+    assert duration == pytest.approx(5.0)
+
+
+def test_an_xsh_nir_frame_with_a_non_positive_dit_lasts_exptime(xsh_kw: Any) -> None:
+    # ARRANGE
+    header = _header(exptime=5.0, xshDit=0.0, ndit=8)
+
+    # ACT
+    duration = sequence_duration(header, xsh_kw)
+
+    # ASSERT
+    assert duration == pytest.approx(5.0)
