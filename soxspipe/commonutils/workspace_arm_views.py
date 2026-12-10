@@ -6,7 +6,8 @@ The workspace database holds a `raw_<stage>_<arm>_<recipe>` view of the raw fram
 `product_<stage>_<arm>_<recipe>` view of the product frames for each recipe of each arm. No reduction code reads them:
 they let a person browse the frames of one arm and one recipe in a SQLite viewer. This module defines them once for the
 three arms (VIS, NIR and UVB), so the packaged template `soxspipe/resources/soxspipe.db` and `soxspipe prep` add the
-same views and an arm cannot drift from another.
+same views and an arm cannot drift from another. `soxspipe prep` replaces a view of an existing workspace whose stored
+text is not the current one, so a fix to a definition reaches old workspaces without a rebuild.
 
 The UVB arm is the same kind of detector as VIS, so its views are the VIS views with the arm name changed. NIR sorts
 without the `binning` and `rospeed` keys, which only a CCD has.
@@ -31,9 +32,9 @@ CCD_ARMS = ("VIS", "UVB")
 NIR_ARMS = ("NIR",)
 CCD_SORT_KEYS = ("binning", "rospeed")
 
-# THE FINAL SORT KEY OF EVERY VIEW. IT IS A QUOTED STRING, SO SQLITE TREATS IT AS A CONSTANT AND SORTS BY NOTHING; THE
-# TEMPLATE HAS ALWAYS HAD IT THIS WAY AND THE VIEWS ARE KEPT AS THEY WERE
-FINAL_SORT_KEY = "'mjd-obs'"
+# THE FINAL SORT KEY OF EVERY VIEW: THE `mjd-obs` COLUMN, IN DOUBLE QUOTES. IN SINGLE QUOTES SQLITE READS A STRING
+# CONSTANT AND SORTS BY NOTHING (DY-2684)
+FINAL_SORT_KEY = '"mjd-obs"'
 
 CREATE_VIEW = "CREATE VIEW "
 
@@ -172,31 +173,12 @@ def arm_view_sql(arm: str) -> dict[str, str]:
     return views
 
 
-def _create_view_if_missing(statement: str) -> str:
-    """*change a `CREATE VIEW` statement so that it leaves a view that already exists as it is*
-
-    **Key Arguments:**
-
-    - ``statement`` -- a `CREATE VIEW` statement
-
-    **Return:**
-
-    - ``statement`` -- the same statement with `IF NOT EXISTS`
-
-    **Raises:**
-
-    - ``ValueError`` -- when ``statement`` does not start with `CREATE VIEW `
-    """
-    if not statement.startswith(CREATE_VIEW):
-        raise ValueError(f"not a `CREATE VIEW` statement: {statement[:60]}")
-    return CREATE_VIEW + "IF NOT EXISTS " + statement.removeprefix(CREATE_VIEW)
-
-
 def ensure_arm_views(cursor: sqlite3.Cursor) -> None:
-    """*create the raw and product views of every arm that the workspace database does not have*
+    """*make the raw and product views of every arm in the workspace database the current ones*
 
-    A view that is already there is left as it is, so a workspace made from an older template gains the missing views
-    and no workspace is rebuilt.
+    A missing view is created. A view whose stored text is not the current statement is dropped and created again, so
+    a workspace made from an older template gets the current views and no workspace is rebuilt. A current view is left
+    as it is.
 
     **Key Arguments:**
 
@@ -206,6 +188,10 @@ def ensure_arm_views(cursor: sqlite3.Cursor) -> None:
 
         ensure_arm_views(conn.cursor())
     """
+    stored = dict(cursor.execute("SELECT name, sql FROM sqlite_master WHERE type = 'view'").fetchall())
     for arm in ARMS:
-        for statement in arm_view_sql(arm).values():
-            cursor.execute(_create_view_if_missing(statement))
+        for name, statement in arm_view_sql(arm).items():
+            if stored.get(name) == statement:
+                continue
+            cursor.execute(f"DROP VIEW IF EXISTS `{name}`")
+            cursor.execute(statement)

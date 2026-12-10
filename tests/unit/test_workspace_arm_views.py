@@ -1,4 +1,5 @@
-"""The per-arm raw and product views of the workspace database come from one definition (DY-2669)."""
+"""The per-arm raw and product views of the workspace database come from one definition (DY-2669), and sort by the
+`mjd-obs` column (DY-2684)."""
 
 from __future__ import annotations
 
@@ -8,7 +9,6 @@ import pytest
 
 from soxspipe.commonutils.workspace_arm_views import (
     ARMS,
-    _create_view_if_missing,
     arm_view_sql,
     ensure_arm_views,
 )
@@ -71,13 +71,18 @@ def test_ensure_arm_views_stores_the_generated_text(database: sqlite3.Connection
     assert stored["raw_08_uvb_stare_science"] == arm_view_sql("UVB")["raw_08_uvb_stare_science"]
 
 
-def test_ensure_arm_views_keeps_a_view_the_database_already_has(database: sqlite3.Connection) -> None:
-    database.execute("create view `raw_01_vis_mbias` as select 1 as kept")
+def test_ensure_arm_views_replaces_a_view_whose_text_is_not_the_current_one(database: sqlite3.Connection) -> None:
+    # ARRANGE: THE VIEW AS A WORKSPACE MADE BEFORE DY-2684 HOLDS IT, SORTED BY THE STRING 'mjd-obs'
+    outdated = arm_view_sql("VIS")["raw_01_vis_mbias"].replace('"mjd-obs"', "'mjd-obs'")
+    database.execute(outdated)
 
+    # ACT
     ensure_arm_views(database.cursor())
 
-    assert database.execute("select kept from raw_01_vis_mbias").fetchall() == [(1,)]
-    assert database.execute("select count(*) from sqlite_master where name = 'raw_01_uvb_mbias'").fetchone() == (1,)
+    # ASSERT
+    stored = dict(database.execute("select name, sql from sqlite_master where type = 'view'"))
+    assert stored["raw_01_vis_mbias"] == arm_view_sql("VIS")["raw_01_vis_mbias"]
+    assert stored["raw_01_uvb_mbias"] == arm_view_sql("UVB")["raw_01_uvb_mbias"]
 
 
 def test_ensure_arm_views_is_idempotent(database: sqlite3.Connection) -> None:
@@ -104,6 +109,36 @@ def test_a_uvb_view_returns_only_the_uvb_frames_of_its_type_in_binning_order(dat
     assert files == ["uvb-a.fits", "uvb-b.fits"]
 
 
-def test_a_statement_that_does_not_create_a_view_is_refused() -> None:
-    with pytest.raises(ValueError, match="not a `CREATE VIEW` statement"):
-        _create_view_if_missing("DROP VIEW `raw_01_vis_mbias`")
+def test_every_view_sorts_by_the_mjd_obs_column_not_by_a_string_constant() -> None:
+    # ACT
+    views = {name: sql for arm in ARMS for name, sql in arm_view_sql(arm).items()}
+
+    # ASSERT
+    for name, sql in views.items():
+        assert sql.endswith('"mjd-obs"'), name
+        assert "'mjd-obs'" not in sql, name
+
+
+@pytest.mark.parametrize(
+    ("viewName", "arm", "dprType", "dprCatg", "dprTech"),
+    [
+        ("raw_01_vis_mbias", "VIS", "BIAS", None, None),
+        ("raw_02_nir_mdark", "NIR", "DARK", None, None),
+        ("raw_08_uvb_stare_science", "UVB", "OBJECT", "SCIENCE", "ECHELLE,SLIT,STARE"),
+    ],
+)
+def test_a_view_returns_frames_inserted_out_of_time_order_in_time_order(
+    database: sqlite3.Connection, viewName: str, arm: str, dprType: str, dprCatg: str | None, dprTech: str | None
+) -> None:
+    # ARRANGE: THE SAME BINNING AND READOUT SPEED, SO ONLY `mjd-obs` CAN ORDER THE ROWS
+    mjds = (60003.5, 60001.5, 60004.5, 60002.5)
+    rows = [(arm, dprType, dprTech, dprCatg, "1x1", "fast", "", mjd, f"frame-{mjd}.fits") for mjd in mjds]
+    database.executemany("insert into raw_frames values (?,?,?,?,?,?,?,?,?)", rows)
+    ensure_arm_views(database.cursor())
+
+    # ACT
+    # THE VIEW NAME COMES FROM THE PARAMETRIZE LIST ABOVE
+    returned = [row[0] for row in database.execute(f'select "mjd-obs" from {viewName}')]  # noqa: S608
+
+    # ASSERT
+    assert returned == sorted(mjds)
