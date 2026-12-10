@@ -183,6 +183,34 @@ def test_nir_frames_get_one_shift_each_within_a_tenth_of_a_pixel(log, tmp_path, 
     assert result.fallbackCount == 0
 
 
+def test_frames_with_fewer_partners_are_measured_against_the_partner_nearest_in_time(
+    log, tmp_path, monkeypatch
+) -> None:
+    # ARRANGE: A STARE-MODE NODDING SOF MAY HAVE MORE A FRAMES THAN B FRAMES (DY-2701)
+    scene = synthetic_alignment_map(tmp_path, orders=NIR_ORDERS, isTransposed=True)
+    _use_synthetic_trace_samples(monkeypatch, scene)
+    reference = synthetic_nod_frame(scene, objectSlit=A_POSITION, mjd=60000.0, arm="NIR", hasSky=False)
+    moved = synthetic_nod_frame(scene, objectSlit=A_POSITION + 0.4, mjd=60000.01, arm="NIR", hasSky=False)
+    partner = synthetic_nod_frame(scene, objectSlit=B_POSITION, mjd=60000.02, offset=-3.0, arm="NIR", hasSky=False)
+
+    # ACT
+    result = _align(log, tmp_path, scene, [reference, moved], [partner], perOrder=False)
+
+    # ASSERT
+    assert result.shifts["shift_arcsec"].tolist() == pytest.approx([0.0, 0.4], abs=TOLERANCE_ARCSEC)
+    assert result.fallbackCount == 0
+
+
+def test_frames_with_no_partner_are_refused(log, tmp_path) -> None:
+    # ARRANGE
+    scene = synthetic_alignment_map(tmp_path)
+    frames = [synthetic_nod_frame(scene, objectSlit=A_POSITION, mjd=60000.0 + 0.01 * index) for index in range(2)]
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="2 frames have no partner frame"):
+        _align(log, tmp_path, scene, frames, [], perOrder=True)
+
+
 def test_a_single_frame_is_returned_unchanged_with_a_zero_shift(log, tmp_path) -> None:
     # ARRANGE
     scene = synthetic_alignment_map(tmp_path)
