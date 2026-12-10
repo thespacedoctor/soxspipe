@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-"""Add the per-arm raw and product views to the packaged workspace database template (DY-2669), and bring its
-`raw_frames_valid` view up to date (DY-2671).
+"""Bring the per-arm raw and product views of the packaged workspace database template up to date (DY-2669, DY-2684),
+and its `raw_frames_valid` view (DY-2671).
 
 The per-arm views come from `soxspipe.commonutils.workspace_arm_views` and `raw_frames_valid` from
 `soxspipe.commonutils.raw_frames_valid_view`, the same definitions that `soxspipe prep` uses to bring an existing
@@ -9,8 +9,8 @@ workspace up to date. Run this after you change either definition:
     python tools/update_workspace_template_views.py
 
 The script imports `soxspipe` from the repository that holds it, whatever the current directory is, and stops if it
-finds another copy. A per-arm view that the template already has is left as it is, so the run only adds. To change one
-that exists, drop it in the template first. `raw_frames_valid` is replaced when its stored text differs.
+finds another copy. A view is added when the template lacks it and replaced when its stored text differs from the
+current definition, so a second run changes nothing.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ TEMPLATE_DB = REPO_ROOT / "soxspipe" / "resources" / "soxspipe.db"
 
 
 def main(templateDb: Path = TEMPLATE_DB) -> None:
-    """*add the missing raw and product views of every arm, and the current `raw_frames_valid`, to the template*
+    """*make the raw and product views of every arm, and `raw_frames_valid`, of the template the current ones*
 
     **Key Arguments:**
 

@@ -1,4 +1,5 @@
-"""Tests for the developer script that adds the per-arm views to the packaged workspace database template (DY-2669).
+"""Tests for the developer script that brings the per-arm views of the packaged workspace database template up to date
+(DY-2669, DY-2684).
 
 Every test changes a copy of the template under `tmp_path`, never the packaged file.
 """
@@ -14,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from soxspipe.commonutils.raw_frames_valid_view import raw_frames_valid_sql
-from soxspipe.commonutils.workspace_arm_views import arm_view_sql
+from soxspipe.commonutils.workspace_arm_views import ARMS, arm_view_sql
 from tests.unit._tools_loader import load_tool
 
 pytestmark = pytest.mark.unit
@@ -52,8 +53,36 @@ def test_the_tool_adds_the_uvb_views_to_a_template_that_lacks_them(templateCopy:
     # ASSERT
     after = _views(templateCopy)
     assert {name: after[name] for name in arm_view_sql("UVB")} == arm_view_sql("UVB")
-    assert {name: after[name] for name in before} == before
+    armViews = {name for arm in ARMS for name in arm_view_sql(arm)}
+    assert {name: after[name] for name in before if name not in armViews} == {
+        name: sql for name, sql in before.items() if name not in armViews
+    }
     assert f"{len(before)} views before, {len(after)} after" in capsys.readouterr().out
+
+
+def test_the_tool_replaces_an_arm_view_that_sorts_by_the_string_mjd_obs(templateCopy: Path) -> None:
+    # ARRANGE
+    current = arm_view_sql("NIR")["raw_02_nir_mdark"]
+    with closing(sqlite3.connect(templateCopy)) as connection:
+        connection.execute("DROP VIEW `raw_02_nir_mdark`")
+        connection.execute(current.replace('"mjd-obs"', "'mjd-obs'"))
+        connection.commit()
+
+    # ACT
+    update_tool.main(templateCopy)
+
+    # ASSERT
+    assert _views(templateCopy)["raw_02_nir_mdark"] == current
+
+
+def test_the_packaged_template_holds_the_current_view_of_every_arm() -> None:
+    # ACT
+    stored = _views(update_tool.TEMPLATE_DB)
+
+    # ASSERT
+    assert {name: stored.get(name) for arm in ARMS for name in arm_view_sql(arm)} == {
+        name: sql for arm in ARMS for name, sql in arm_view_sql(arm).items()
+    }
 
 
 def test_the_tool_replaces_an_old_raw_frames_valid_view(templateCopy: Path) -> None:

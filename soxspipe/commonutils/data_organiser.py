@@ -734,7 +734,8 @@ class data_organiser:
         self.conn, reset = self._get_or_create_db_connection()
         self._require_calibration_matches_table()
         # THE TEMPLATE HAS NO `interrupted_runs` TABLE, AND A WORKSPACE MADE BEFORE DY-2512 HAS NONE EITHER. A WORKSPACE
-        # MADE BEFORE DY-2669 HAS NO UVB VIEWS, AND ONE MADE BEFORE DY-2671 ASKS A COMPLETE TEMPLATE OF X-SHOOTER FRAMES
+        # MADE BEFORE DY-2669 HAS NO UVB VIEWS, ONE MADE BEFORE DY-2684 HAS ARM VIEWS THAT DO NOT SORT BY `mjd-obs`, AND
+        # ONE MADE BEFORE DY-2671 ASKS A COMPLETE TEMPLATE OF X-SHOOTER FRAMES
         with closing(self.conn.cursor()) as c:
             ensure_interrupted_runs_table(c)
             ensure_arm_views(c)
