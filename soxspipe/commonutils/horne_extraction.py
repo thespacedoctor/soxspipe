@@ -105,6 +105,9 @@ SHIFT_SOURCE_MODEL = "model"
 SHIFT_SOURCE_NONE = "none"
 # AN ORDER THE TUNING NEVER MEASURED (NO DATA OR NO MATCHED LINE) HAS NO STATISTICS TO CARRY ITS SOURCE
 NO_SKY_LINE_SHIFT_SOURCE = shift_source(SHIFT_SOURCE_NONE, "no sky line matched")
+# MINIMUM DISTINCT CATALOGUE SKY LINES KEPT AFTER CLIPPING FOR AN ORDER'S OWN SHIFT TO BE APPLIED, ON EVERY PER-ORDER
+# PATH (DY-1645 FOR SOXS VIS, DY-2731 FOR THE REST)
+MIN_SHIFT_LINES = 2
 # THE SKY SHIFT O<n> SRC CLASS OF A NIR GLOBAL-FIT ORDER BY ITS SOURCE: ONLY AN OWN-SEED ORDER KEEPS ITS MEASURED SHIFT
 NIR_SOURCE_CLASSES = {
     SOURCE_GLOBAL: SHIFT_SOURCE_MODEL,
@@ -2154,9 +2157,7 @@ class horne_extraction(base_util):
             if isSoxsVis:
                 shiftsNm[o], stats = self._tune_vis_order(orderDF, o, shiftsNm, orderStats, dispersions)
             else:
-                shiftsNm[o], keptShifts = self._measure_order_shift(orderDF, o)
-                stats = self._order_stats(keptShifts)
-                stats = self._with_shift_source(stats, self._per_order_shift_source(stats))
+                shiftsNm[o], stats = self._tune_generic_order(orderDF, o)
             if stats is not None:
                 orderStats[o] = stats
         return shiftsNm, orderStats
@@ -2235,9 +2236,38 @@ class horne_extraction(base_util):
         mask = self._order_mask(extractedOrdersDF, order)
         return extractedOrdersDF.loc[mask].sort_values("wavelengthMean", kind="stable").copy()
 
+    def _tune_generic_order(self, orderDF: "pd.DataFrame", o: "int | str") -> tuple[float, dict[str, Any] | None]:
+        """*measure one order's shift on its own, applying it only when at least ``MIN_SHIFT_LINES`` lines are kept*
+
+        This is the per-order path of every arm except SOXS VIS, and the first pass that seeds the NIR global fit. An
+        order that keeps too few lines, including one whose last iteration keeps none, gets a shift of 0, so its
+        ``none`` source and its shift agree (DY-2731).
+
+        **Key Arguments:**
+
+        - ``orderDF`` -- the order's rows, sorted by wavelength
+        - ``o`` -- the order
+
+        **Return:**
+
+        - ``shiftNm`` -- the order's wavelength shift (nm)
+        - ``stats`` -- the order's sky-line statistics with the ``shiftSource`` of its shift, or *None* if no data
+        """
+        shiftNm, keptShifts = self._measure_order_shift(orderDF, o)
+        stats = self._order_stats(keptShifts)
+        source = self._per_order_shift_source(stats)
+        if source.value == SHIFT_SOURCE_NONE:
+            if stats is not None:
+                self.log.info(f"order {o}: {source.comment}; no shift applied")
+            shiftNm = 0.0
+        return shiftNm, self._with_shift_source(stats, source)
+
     @staticmethod
     def _order_stats(keptShifts):
-        """Return the sky lines kept and their shift scatter (nm) for the last iteration, or None if unmeasured."""
+        """Return the sky lines kept and their shift scatter (nm) for the last iteration, or None if unmeasured.
+
+        The matcher pairs each catalogue line with at most one peak, so the kept shifts count distinct catalogue lines.
+        """
         import numpy as np
 
         if keptShifts is None:
@@ -2260,11 +2290,19 @@ class horne_extraction(base_util):
 
     @staticmethod
     def _per_order_shift_source(stats: dict[str, Any] | None) -> shift_source:
-        """Return the source of an order tuned on its own without guards: measured if it kept a sky line."""
+        """Return the source of an order tuned on its own: measured if it kept at least ``MIN_SHIFT_LINES`` distinct
+        sky lines, otherwise none."""
         nLines = horne_extraction._kept_line_count(stats)
         if nLines < 1:
             return NO_SKY_LINE_SHIFT_SOURCE
+        if nLines < MIN_SHIFT_LINES:
+            return horne_extraction._too_few_lines_source(nLines)
         return shift_source(SHIFT_SOURCE_MEASURED, f"{nLines} sky lines kept")
+
+    @staticmethod
+    def _too_few_lines_source(nLines: int) -> shift_source:
+        """Return the ``none`` source of an order that kept fewer than ``MIN_SHIFT_LINES`` distinct sky lines."""
+        return shift_source(SHIFT_SOURCE_NONE, f"{nLines} sky lines kept (min {MIN_SHIFT_LINES})")
 
     def _measure_order_shift(self, orderDF, o, seedNm=0.0, tolerances=SKYLINE_TOLERANCES_NM):
         """*measure one order's wavelength shift from the sky lines*
@@ -2433,7 +2471,7 @@ class horne_extraction(base_util):
     def _unusable_shift_reason(o, stats):
         """Return why an order's measured shift must not be applied, or None if enough sky lines were kept from a
         bright enough sky."""
-        from soxspipe.commonutils.ug_wavelength_transfer import MIN_SHIFT_LINES, sky_line_snr_reason
+        from soxspipe.commonutils.ug_wavelength_transfer import sky_line_snr_reason
 
         nLines = 0 if stats is None else stats["nLines"]
         if nLines < MIN_SHIFT_LINES:
@@ -2447,11 +2485,9 @@ class horne_extraction(base_util):
         The SNR is not quoted: ``SKY LINE SNR O<n>`` is rounded to 0.1, so a refusal just below the threshold reads as
         the threshold itself.
         """
-        from soxspipe.commonutils.ug_wavelength_transfer import MIN_SHIFT_LINES
-
         nLines = horne_extraction._kept_line_count(stats)
         if nLines < MIN_SHIFT_LINES:
-            return shift_source(SHIFT_SOURCE_NONE, f"{nLines} sky lines kept (min {MIN_SHIFT_LINES})")
+            return horne_extraction._too_few_lines_source(nLines)
         return shift_source(SHIFT_SOURCE_NONE, SNR_REFUSAL_COMMENT)
 
     def _tune_vis_r_order(self, orderDF, shiftsNm, orderStats, dispersions):
@@ -2495,7 +2531,7 @@ class horne_extraction(base_util):
         stats = self._with_line_snr(orderDF, ug_transfer.VIS_R_ORDER, stats)
         nLines = stats["nLines"]
         snrReason = ug_transfer.sky_line_snr_reason(ug_transfer.VIS_R_ORDER, stats["lineSnr"])
-        if nLines < ug_transfer.MIN_SHIFT_LINES:
+        if nLines < MIN_SHIFT_LINES:
             source, shiftNm, sourceComment = "predicted", predictedNm, R_PREDICTED_COMMENT
             comment = f"predicted from i and ABSROT; {nLines} sky lines kept"
             errorPx, errorComment = coeffs[ug_transfer.RMS_TERM], ERROR_R_PREDICTED_COMMENT
@@ -2724,21 +2760,35 @@ class horne_extraction(base_util):
         return measure_line_centres(shiftArray, skyVals, peaks)
 
     def _match_peaks_to_skylines(self, peakPositions, calibrationSkylines, tolerance=15):
-        """Match observed sky-line centres to catalogue skyline positions within a tolerance."""
+        """*match observed sky-line centres to catalogue sky lines within a tolerance, one to one*
+
+        A catalogue line and a peak are paired only when each is the other's nearest and they lie within the tolerance
+        (``nir_sky_refit.match_peaks_to_catalogue``), so one catalogue line never counts as several lines (DY-2731).
+
+        **Key Arguments:**
+
+        - ``peakPositions`` -- the observed sky-line centres, in the same unit as the catalogue (nm in sky tuning)
+        - ``calibrationSkylines`` -- the catalogue sky lines
+        - ``tolerance`` -- the largest separation of a pair. Default *15*
+
+        **Return:**
+
+        - ``matchedSkylinePixels`` -- the matched catalogue lines, in catalogue order
+        - ``matchedShifts`` -- the catalogue line minus its peak, for each matched line
+        """
         import numpy as np
 
+        from soxspipe.commonutils.nir_sky_refit import match_peaks_to_catalogue
+
         peakPositions = np.asarray(peakPositions, dtype=float)
-        matchedSkylinePixels = []
-        matchedShifts = []
-
-        for ww in calibrationSkylines:
-            if len(peakPositions) == 0:
-                continue
-            idx = np.where(np.abs(peakPositions - ww) < tolerance)[0]
-            for i in idx:
-                matchedSkylinePixels.append(ww)
-                matchedShifts.append(ww - peakPositions[i])
-
+        peakPositions = peakPositions[np.isfinite(peakPositions)]
+        catalogue = np.asarray(calibrationSkylines, dtype=float)
+        catalogue = catalogue[np.isfinite(catalogue)]
+        peakIndex, catalogueIndex = match_peaks_to_catalogue(peakPositions, catalogue, tolerance)
+        byCatalogue = np.argsort(catalogueIndex, kind="stable")
+        peakIndex, catalogueIndex = peakIndex[byCatalogue], catalogueIndex[byCatalogue]
+        matchedSkylinePixels = catalogue[catalogueIndex].tolist()
+        matchedShifts = (catalogue[catalogueIndex] - peakPositions[peakIndex]).tolist()
         return matchedSkylinePixels, matchedShifts
 
     def _compute_clipped_shift(self, matchedSkylinePixels, matchedShifts):

@@ -352,7 +352,9 @@ def test_a_decoy_catalogue_line_half_a_nanometre_away_does_not_pull_an_order_in_
     # ASSERT
     expected = true_shift_nm(DECOY_ORDER)
     assert applied_shift(scene, globalTuned, DECOY_ORDER) == pytest.approx(expected, abs=SHIFT_TOLERANCE_NM)
-    assert abs(applied_shift(scene, perOrderTuned, DECOY_ORDER) - expected) > 0.05
+    # THE ONE-TO-ONE MATCHER PAIRS EACH PEAK WITH ITS NEAREST LINE, SO THE DECOYS NO LONGER PULL THE PER-ORDER PATH
+    # EITHER (DY-2731)
+    assert applied_shift(scene, perOrderTuned, DECOY_ORDER) == pytest.approx(expected, abs=SHIFT_TOLERANCE_NM)
 
 
 def test_the_seed_is_the_shift_of_the_line_rich_orders_not_of_an_aliased_one(log, tmp_path, monkeypatch):
@@ -844,7 +846,8 @@ def test_the_global_fit_first_pass_measures_every_order_exactly_as_the_per_order
 
     # ASSERT
     assert onCounts == offCounts
-    assert set(onCounts.values()) == {len(catalogue_nm(ORDERS[0])) + 1}
+    # THE DOUBLET PEAK MATCHES ONE COMPONENT ONLY (DY-2731), 0.015 nm OFF, AND THE SIGMA CLIP DROPS IT
+    assert set(onCounts.values()) == {len(catalogue_nm(ORDERS[0])) - 1}
     assert onShifts == pytest.approx(offShifts, abs=0)
 
 
