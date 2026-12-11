@@ -296,18 +296,6 @@ def test_sky_frame_of_a_run_with_no_object_frame_is_left_out(tmp_path, log) -> N
     assert _members(rawGroups) == ["off-VIS-0.fits", "off-VIS-1.fits"]
 
 
-def test_sky_frames_of_a_flux_standard_run_join_the_standard_sof(tmp_path, log) -> None:
-    # ARRANGE
-    frames = _offset_run("VIS", FIXED_SKY_TECH, ["STD,FLUX", "STD,FLUX", "SKY", "SKY"])
-
-    # ACT
-    rawGroups = _offset_groups(tmp_path, log, frames, ttype="STD,FLUX", filterName="flux_standard_offset")
-
-    # ASSERT
-    assert rawGroups["counts"].tolist() == [4]
-    assert rawGroups["eso dpr type"].tolist() == ["STD,FLUX"]
-
-
 def test_sky_frames_of_every_run_of_an_ob_join_its_one_sof(tmp_path, log) -> None:
     # ARRANGE: AN SOF HOLDS ALL THE TEMPLATE RUNS OF ONE OB, AS IT DID BEFORE THE SKY FRAMES WERE KEPT
     frames = pd.concat(
@@ -356,16 +344,22 @@ def test_the_stare_and_nod_entries_of_the_sof_map_keep_their_techniques(tmp_path
     assert techs["flux_standard_nodding"] == [NOD_TECH]
 
 
-@pytest.mark.parametrize("name", ["flux_standard_offset", "telluric_standard_offset", "science_offset"])
-def test_every_offset_entry_of_the_sof_map_lists_both_offset_techniques(tmp_path, log, name) -> None:
-    # ARRANGE
+def test_the_only_offset_entry_of_the_sof_map_is_the_science_entry_and_it_lists_both_offset_techniques(
+    tmp_path, log
+) -> None:
+    # ARRANGE: SOXS TAKES NO OFFSET STANDARDS, SO NO STANDARD ENTRY HAS AN OFFSET TECHNIQUE (DY-2729)
     organiser = workspace_organiser(tmp_path, log=log)
 
     # ACT
     organiser._select_instrument(inst=INSTRUMENT)
+    offsetEntries = {
+        name: filters["eso dpr tech"]
+        for name, filters in organiser.sofMapLookup.items()
+        if set(filters["eso dpr tech"] or []) & {FIXED_SKY_TECH, GENERIC_TECH}
+    }
 
     # ASSERT
-    assert organiser.sofMapLookup[name]["eso dpr tech"] == [FIXED_SKY_TECH, GENERIC_TECH]
+    assert offsetEntries == {"science_offset": [FIXED_SKY_TECH, GENERIC_TECH]}
 
 
 def _workspace(tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch, frames: pd.DataFrame) -> data_organiser:
