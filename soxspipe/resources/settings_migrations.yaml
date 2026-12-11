@@ -115,6 +115,26 @@ soxs:
     old: [[806, 810], [836, 846]]
     new: [[836, 846]]
     ticket: DY-2608
+  - path: soxs-stare/nir/lacosmic-grow-pixels
+    old: 0
+    new: 1
+    ticket: DY-2716
+  - path: soxs-stare-std/nir/lacosmic-grow-pixels
+    old: 0
+    new: 1
+    ticket: DY-2716
+  - path: soxs-nod/nir/lacosmic-grow-pixels
+    old: 0
+    new: 1
+    ticket: DY-2716
+  - path: soxs-nod-std/nir/lacosmic-grow-pixels
+    old: 0
+    new: 1
+    ticket: DY-2716
+  - path: soxs-offset/nir/lacosmic-grow-pixels
+    old: 0
+    new: 1
+    ticket: DY-2716
 
 xsh: []
 

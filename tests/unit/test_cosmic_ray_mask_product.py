@@ -371,8 +371,8 @@ def test_a_growth_that_is_not_a_whole_number_of_zero_or_more_is_refused(growPixe
         grow_cosmic_ray_hits(np.zeros((4, 4), dtype=bool), maskAfter, growPixels)
 
 
-def test_the_shipped_soxs_settings_grow_vis_hits_by_one_pixel_and_leave_nir_hits_alone() -> None:
-    """NIR L.A.Cosmic hits fall on bright OH line cores, so growing them would shift the sky model (DY-2601)."""
+def test_the_shipped_soxs_settings_grow_vis_and_nir_hits_by_one_pixel() -> None:
+    """NIR hits are grown too, now that the sky-line background keeps L.A.Cosmic off the OH lines (DY-2601, DY-2716)."""
     # ARRANGE
     import yaml
 
@@ -392,4 +392,4 @@ def test_the_shipped_soxs_settings_grow_vis_hits_by_one_pixel_and_leave_nir_hits
     )
     for name in lacosmicRecipes:
         assert settings[name]["vis"]["lacosmic-grow-pixels"] == 1, name
-        assert settings[name]["nir"]["lacosmic-grow-pixels"] == 0, name
+        assert settings[name]["nir"]["lacosmic-grow-pixels"] == 1, name

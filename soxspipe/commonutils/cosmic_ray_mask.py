@@ -53,6 +53,40 @@ def grow_cosmic_ray_hits(maskBefore, maskAfter, growPixels):
     return maskAfter | binary_dilation(hits, structure=square)
 
 
+def sky_line_background(data, medianPixels):
+    """*return a sky-line background for L.A.Cosmic: a running median along the slit (detector y)*
+
+    Sky lines are smooth along the slit and cosmic rays are not, so the running median keeps the sky lines and
+    drops the cosmic rays. Given to L.A.Cosmic as its background (``inbkg``), it stops the edges of flat-topped sky
+    lines through a wide slit being flagged as cosmic rays (DY-2617, DY-2716). The slit runs along detector y on the
+    SOXS NIR arm; check the slit axis before using it on another arm.
+
+    **Key Arguments:**
+
+    - ``data`` -- the frame data (2D array, in the units L.A.Cosmic sees)
+    - ``medianPixels`` -- the length of the running median in pixels, a whole number of 2 or more, or None for no
+      background
+
+    **Return:**
+
+    - ``background`` -- C-contiguous float32 image of the shape of ``data``, or None when ``medianPixels`` is None
+
+    **Usage:**
+
+    ```python
+    background = sky_line_background(data=frame.data, medianPixels=5)
+    ```
+    """
+    from scipy.ndimage import median_filter
+
+    if medianPixels is None:
+        return None
+    if isinstance(medianPixels, bool) or not isinstance(medianPixels, (int, np.integer)) or medianPixels < 2:
+        raise ValueError(f"lacosmic-sky-line-median must be a whole number of 2 or more, or null, not {medianPixels!r}")
+    background = median_filter(np.asarray(data), size=(medianPixels, 1), mode="nearest")
+    return np.ascontiguousarray(background, dtype=np.float32)
+
+
 def new_cosmic_ray_mask(maskBefore, maskAfter):
     """*return the pixels cosmic-ray cleaning newly flagged, with the earlier mask removed*
 
