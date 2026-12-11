@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
 from soxspipe.commonutils.slit_illumination import OFFSET_COLUMNS
 from soxspipe.commonutils.slit_illumination_offsets import resolve_order_offsets
 
@@ -41,6 +43,11 @@ def _resolve(log: Any, offsets: pd.DataFrame, arm: str = "NIR", instrument: str 
 
 def _warnings(log: Any) -> list[str]:
     return [message for level, message in log.messages if level == "warning"]
+
+
+def _recipe_log_messages(log: Any) -> list[str]:
+    recipeLevel = logging.getLevelName(RECIPE_LOG_LEVEL).lower()
+    return [message for level, message in log.messages if level == recipeLevel]
 
 
 def test_an_order_with_its_own_fitted_offset_is_measured(log: Any) -> None:
@@ -157,18 +164,19 @@ def test_a_vis_order_never_borrows_from_the_other_pair(log: Any) -> None:
     assert np.isnan(resolved[1].offset)
 
 
-def test_an_order_with_no_offset_is_logged_as_a_warning_that_its_slit_ends_are_not_masked(log: Any) -> None:
+def test_an_order_with_no_offset_is_logged_to_the_recipe_log_that_its_slit_ends_are_not_masked(log: Any) -> None:
     # ARRANGE
     offsets = _offsets(_row(11), _row(12))
 
     # ACT
     _resolve(log, offsets, arm="NIR")
 
-    # ASSERT
-    warnings = _warnings(log)
-    assert len(warnings) == 2
-    assert "order 11" in warnings[0]
-    assert "not masked" in warnings[0]
+    # ASSERT: AT THE RECIPE LOG LEVEL, NOT AS A WARNING (DY-2657)
+    recipeMessages = _recipe_log_messages(log)
+    assert len(recipeMessages) == 2
+    assert "order 11" in recipeMessages[0]
+    assert "not masked" in recipeMessages[0]
+    assert _warnings(log) == []
 
 
 def test_a_fallback_offset_is_logged_at_info_with_its_source(log: Any) -> None:
@@ -182,6 +190,7 @@ def test_a_fallback_offset_is_logged_at_info_with_its_source(log: Any) -> None:
     infos = [message for level, message in log.messages if level == "info"]
     assert any("order 11" in message and "halves" in message and "+0.300" in message for message in infos)
     assert _warnings(log) == []
+    assert _recipe_log_messages(log) == []
 
 
 @pytest.mark.parametrize("instrument", ["XSH", "xsh"])

@@ -31,7 +31,9 @@ def _organiser(tmp_path: Path, log: Any, monkeypatch: pytest.MonkeyPatch) -> tup
     organiser.sessionPath = str(tmp_path / "session")
     orders: list[int] = []
 
-    def build_join_sofs(conn: Any, log: Any, sofMapTable: str, recipeOrder: int) -> list[str]:
+    def build_join_sofs(
+        conn: Any, log: Any, sofMapTable: str, recipeOrder: int, supersededFilepaths: frozenset[str] = frozenset()
+    ) -> list[str]:
         orders.append(recipeOrder)
         return []
 
