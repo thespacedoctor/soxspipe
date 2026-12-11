@@ -367,6 +367,8 @@ def test_nod_cycle_extracts_both_difference_frames_without_flattening(
         joinRatios = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
+        # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+        ordersTableProduct = None
         slitEdgeOrders: list = []
 
         def __init__(self, **kwargs: object) -> None:
@@ -872,6 +874,8 @@ def test_stare_success_returns_last_sky_path_and_records_products(
         joinRatios = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
+        # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+        ordersTableProduct = None
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
         # NO SLIT-EDGE SPILL, MATCHING horne_extraction.slitEdgeOrders
@@ -1227,6 +1231,8 @@ def _stare_standard_recipe(
         joinRatios = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
+        # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+        ordersTableProduct = None
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
         # NO SLIT-EDGE SPILL, MATCHING horne_extraction.slitEdgeOrders
@@ -1483,6 +1489,8 @@ def test_stare_flux_calibrates_an_extracted_spectrum_when_response_exists(
         joinRatios = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
+        # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+        ordersTableProduct = None
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
         # NO SLIT-EDGE SPILL, MATCHING horne_extraction.slitEdgeOrders
@@ -1600,6 +1608,8 @@ def _cycle_recipe(
         joinRatios = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
+        # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+        ordersTableProduct = None
         slitEdgeOrders: list = []
 
         def __init__(self, **kwargs: object) -> None:

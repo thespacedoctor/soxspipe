@@ -233,6 +233,8 @@ def _extracting_nod_recipe(
         joinRatios = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
+        # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+        ordersTableProduct = None
         noddingSequence = ""
         extractionNotes: tuple = ()
         slitEdgeOrders: list = []

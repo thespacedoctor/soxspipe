@@ -2050,7 +2050,9 @@ class soxs_nod(extraction_stacking, base_recipe):
     ):
         """*optimally extract one difference frame*
 
-        Sets ``self.qc``, ``self.extractionNotes`` and ``self.orderJoinRatios`` (DY-2485). A flattened extraction
+        Sets ``self.qc``, ``self.extractionNotes`` and ``self.orderJoinRatios`` (DY-2485). With no products table
+        (``theseProducts`` False), the extraction still writes its per-order ``_EXTRACTED_ORDERS`` table, and its row
+        is added to ``self.products`` (DY-2718). A flattened extraction
         stores its ``FlatPassHandoff`` in ``self.flatPassHandoffs`` under ``extractionKey``; the not-flattened
         extraction with the same key reads it, so it applies the flattened sky shifts instead of tuning its own
         (DY-1680).
@@ -2071,6 +2073,8 @@ class soxs_nod(extraction_stacking, base_recipe):
         - ``mergedSpectrumDF`` -- the order merged spectrum (dataframe), or *None* when no object trace was found
         - ``orderJoins`` -- the order joins (*None* when no object trace was found)
         """
+        import pandas as pd
+
         from soxspipe.commonutils import horne_extraction
 
         locationSetIndex = extractionKey[0]
@@ -2106,8 +2110,12 @@ class soxs_nod(extraction_stacking, base_recipe):
             slitEndMarginArcsec=self._slit_end_margin_arcsec(bool(self.generateReponseCurve and not notFlattened)),
             # THE DIFFERENCE MIXES THE A AND B FRAMES, SO THE SATURATED PIXELS OF EVERY RAW FRAME ARE COUNTED (DY-2721)
             saturatedMask=None if notFlattened else self._saturated_mask(),
+            # THE PER-ORDER TABLE IS WRITTEN EVEN WITH NO SINGLE-FRAME PRODUCTS, AS STARE WRITES IT (DY-2718)
+            writeOrdersTable=True,
         )
         self.qc, theseProducts, mergedSpectrumDF, orderJoins, _ = optimalExtractor.extract()
+        if optimalExtractor.ordersTableProduct is not None:
+            self.products = pd.concat([self.products, optimalExtractor.ordersTableProduct], ignore_index=True)
         if not notFlattened:
             self._record_saturated_pixels_qc()
             self.orderJoinRatios = (*self.orderJoinRatios, *optimalExtractor.joinRatios)

@@ -311,6 +311,9 @@ class horne_extraction(base_util):
       object centre, or of the slit centre of a fallback extraction, inside the order's WLMIN-WLMAX window) holds one.
       It keeps the count in ``saturatedTraceCount`` and adds the ``N SATURATED TRACE`` QC (DY-2721). Default *None*
       counts nothing
+    - ``writeOrdersTable`` -- write the per-order ``_EXTRACTED_ORDERS`` table even when ``productsTable`` is False. No
+      other product is written. The flattened extraction keeps the table's products-table row in
+      ``ordersTableProduct`` for the recipe to add (DY-2718). Default *False*
 
     **Usage:**
 
@@ -404,6 +407,10 @@ class horne_extraction(base_util):
     slitEndMarginArcsec = None
     # THE ORDERS WHERE THE OBJECT IS WITHIN THAT MARGIN, AS (ORDER, WL MIN, WL MAX, FRACTION) TUPLES
     nearSlitEdgeOrders = ()
+    # TRUE TO WRITE THE ``_EXTRACTED_ORDERS`` TABLE WITHOUT A PRODUCTS TABLE (THE NOD AND OFFSET RECIPES, DY-2718)
+    writeOrdersTable = False
+    # THE PRODUCTS-TABLE ROW OF THAT TABLE, FOR THE RECIPE TO ADD, OR None WHEN NONE WAS WRITTEN OR IT HAS NO ROW
+    ordersTableProduct = None
 
     def __init__(
         self,
@@ -435,6 +442,7 @@ class horne_extraction(base_util):
         orderLevelFactors: Mapping[int, float] | None = None,
         slitEndMarginArcsec: float | None = None,
         saturatedMask: "np.ndarray | None" = None,
+        writeOrdersTable: bool = False,
     ):
         from astropy import units as u
         from astropy.nddata import CCDData
@@ -453,6 +461,7 @@ class horne_extraction(base_util):
         log.debug("instantiating a new 'horne_extraction' object")
         self.twoDMapPath = twoDMapPath
         self.products = productsTable
+        self.writeOrdersTable = writeOrdersTable
         self.qc = qcTable
         self.slitEdgeOrders = []
         self.recipeName = recipeName
@@ -842,22 +851,17 @@ class horne_extraction(base_util):
 
         self._record_extract_method_qc()
 
-        import copy
-        from contextlib import suppress
-
         # MAKE RELATIVE HOME PATH ABSOLUTE
         from datetime import datetime
 
         import pandas as pd
         from astropy.table import Table
 
-        from soxspipe.commonutils.fits_headers import set_header_card
         from soxspipe.commonutils.phase3 import PER_ARM_MODE, with_flux_calibration_cards, write_fits_table_to_disk
         from soxspipe.commonutils.toolkit import (
             add_snr_efficiency_qcs,
         )
 
-        kw = self.kw
         arm = self.arm
 
         extractions = []
@@ -1002,67 +1006,10 @@ class horne_extraction(base_util):
         )
 
         if not isinstance(self.products, bool):
-            # CONVERT TO FITS BINARY TABLE
-            header = copy.deepcopy(self.skySubtractedFrame.header)
-            with suppress(KeyError):
-                header.pop(kw("DPR_CATG"))
-            with suppress(KeyError):
-                header.pop(kw("DPR_TYPE"))
-            with suppress(KeyError):
-                header.pop(kw("DET_READ_SPEED"))
-            with suppress(KeyError):
-                header.pop(kw("CONAD"))
-            with suppress(KeyError):
-                header.pop(kw("GAIN"))
-            with suppress(KeyError):
-                header.pop(kw("RON"))
-
-            # header["HIERARCH " + kw("PRO_TECH")] = header.pop(kw("DPR_TECH"))
-
-            set_header_card(header, kw("SEQ_ARM"), arm)
-            set_header_card(header, kw("PRO_TYPE"), "REDUCED")
-            set_header_card(header, kw("PRO_CATG"), f"SCI_SLIT_FLUX_{arm}".upper())
-
-            # DISCRETE ORDERS
-            filename = self.filenameTemplate.replace(
-                ".fits",
-                f"_EXTRACTED_ORDERS{self.noddingSequence}{self.notFlattened}.fits",
-            )
-            filePath = f"{self.productDir}/{filename}"
-
-            write_fits_table_to_disk(
-                log=self.log,
-                settings=self.settings,
-                header=header,
-                tables=[extractedOrdersDF],
-                filePath=filePath,
-                qc=self.qc,
-            )
-
-            utcnow = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
-
-            if not self.notFlattened:
-                self.products = pd.concat(
-                    [
-                        self.products,
-                        pd.DataFrame(
-                            [
-                                {
-                                    "soxspipe_recipe": self.recipeName,
-                                    "product_label": f"EXTRACTED_ORDERS_TABLE{self.noddingSequence}{self.notFlattened}",
-                                    "file_name": filename,
-                                    "file_type": "FITS",
-                                    "obs_date_utc": self.dateObs,
-                                    "reduction_date_utc": utcnow,
-                                    "product_desc": "Table of the extracted source in each order",
-                                    "file_path": filePath,
-                                    "label": "PROD",
-                                }
-                            ]
-                        ),
-                    ],
-                    ignore_index=True,
-                )
+            header = self._product_header(arm)
+            orderRow = self._write_extracted_orders_table(extractedOrdersDF, header)
+            if orderRow is not None:
+                self.products = pd.concat([self.products, orderRow], ignore_index=True)
 
             # NOW MERGED SPECTRUM
             filename = self.filenameTemplate.replace(
@@ -1093,6 +1040,7 @@ class horne_extraction(base_util):
                 roundedMergedDF[col] = values
 
             mergedTable = Table.from_pandas(roundedMergedDF)
+            utcnow = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
             write_fits_table_to_disk(
                 log=self.log,
                 settings=self.settings,
@@ -1136,9 +1084,94 @@ class horne_extraction(base_util):
             extractionFilepath = filePath
         else:
             extractionFilepath = False
+            if self.writeOrdersTable:
+                self.ordersTableProduct = self._write_extracted_orders_table(
+                    extractedOrdersDF, self._product_header(arm)
+                )
 
         self.log.debug("completed the ``extract`` method")
         return self.qc, self.products, mergedSpectumDF, orderJoins, extractionFilepath
+
+    def _product_header(self, arm: str) -> "Header":
+        """*the header of the extraction products: a copy of the frame header without its raw-frame cards*
+
+        **Key Arguments:**
+
+        - ``arm`` -- the arm of the frame
+
+        **Return:**
+
+        - ``header`` -- the new header
+        """
+        import copy
+        from contextlib import suppress
+
+        from soxspipe.commonutils.fits_headers import set_header_card
+
+        kw = self.kw
+        header = copy.deepcopy(self.skySubtractedFrame.header)
+        for key in ("DPR_CATG", "DPR_TYPE", "DET_READ_SPEED", "CONAD", "GAIN", "RON"):
+            with suppress(KeyError):
+                header.pop(kw(key))
+
+        set_header_card(header, kw("SEQ_ARM"), arm)
+        set_header_card(header, kw("PRO_TYPE"), "REDUCED")
+        set_header_card(header, kw("PRO_CATG"), f"SCI_SLIT_FLUX_{arm}".upper())
+        return header
+
+    def _write_extracted_orders_table(
+        self, extractedOrdersDF: "pd.DataFrame", header: "Header"
+    ) -> "pd.DataFrame | None":
+        """*write the table of the extracted source in each order, ``<stem>_EXTRACTED_ORDERS<sequence>[_NOTFLAT].fits``*
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- the extracted orders, as measured
+        - ``header`` -- the product header from `_product_header`
+
+        **Return:**
+
+        - ``productRow`` -- the one-row products table of the file, or *None* for a not-flattened extraction, whose
+          table has no row (as in the stare recipe)
+        """
+        from datetime import datetime
+
+        import pandas as pd
+
+        from soxspipe.commonutils.phase3 import write_fits_table_to_disk
+
+        filename = self.filenameTemplate.replace(
+            ".fits",
+            f"_EXTRACTED_ORDERS{self.noddingSequence}{self.notFlattened}.fits",
+        )
+        filePath = f"{self.productDir}/{filename}"
+
+        write_fits_table_to_disk(
+            log=self.log,
+            settings=self.settings,
+            header=header,
+            tables=[extractedOrdersDF],
+            filePath=filePath,
+            qc=self.qc,
+        )
+
+        if self.notFlattened:
+            return None
+        return pd.DataFrame(
+            [
+                {
+                    "soxspipe_recipe": self.recipeName,
+                    "product_label": f"EXTRACTED_ORDERS_TABLE{self.noddingSequence}",
+                    "file_name": filename,
+                    "file_type": "FITS",
+                    "obs_date_utc": self.dateObs,
+                    "reduction_date_utc": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S"),
+                    "product_desc": "Table of the extracted source in each order",
+                    "file_path": filePath,
+                    "label": "PROD",
+                }
+            ]
+        )
 
     def _merged_spectrum_header(self, header: "Header") -> "Header":
         """*the header of the merged spectrum: the frame header with the on-target list and wavelength solution cards*
