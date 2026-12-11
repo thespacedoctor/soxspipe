@@ -216,3 +216,46 @@ def test_a_sky_line_median_that_is_not_a_whole_number_of_two_or_more_is_refused(
     # ACT / ASSERT
     with pytest.raises(ValueError, match="lacosmic-sky-line-median"):
         sky_line_background(np.ones((4, 4)), medianPixels)
+
+
+# THE SIX SOXS RECIPES THAT RUN L.A.COSMIC; WITH THE SKY-LINE BACKGROUND, NIR HITS ARE GROWN LIKE VIS HITS (DY-2716)
+LACOSMIC_RECIPES = ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+
+
+@pytest.mark.parametrize("recipeName", LACOSMIC_RECIPES)
+def test_the_soxs_registry_supersedes_the_nir_growth_of_zero_with_one(recipeName: str) -> None:
+    # ARRANGE
+    from soxspipe.commonutils.settings_migration import superseded_defaults
+
+    path = f"{recipeName}/nir/lacosmic-grow-pixels"
+
+    # ACT
+    chain = [(item.old, item.new, item.ticket) for item in superseded_defaults("soxs") if item.path == path]
+
+    # ASSERT
+    assert chain == [(0, 1, "DY-2716")]
+
+
+def test_a_session_from_before_dy2716_gets_the_sky_line_background_and_nir_growth_and_keeps_vis() -> None:
+    # ARRANGE
+    import copy
+
+    from soxspipe.commonutils.settings_migration import apply_migration, superseded_defaults
+    from tests.factories.shipped_settings import shipped_settings
+
+    defaults = shipped_settings("soxs_default_settings.yaml")
+    session = copy.deepcopy(defaults)
+    for name in LACOSMIC_RECIPES:
+        session[name]["nir"]["lacosmic-grow-pixels"] = 0
+        for arm in ("vis", "nir"):
+            del session[name][arm]["lacosmic-sky-line-median"]
+
+    # ACT
+    migrated = apply_migration(session, defaults, superseded_defaults("soxs")).settings
+
+    # ASSERT
+    for name in LACOSMIC_RECIPES:
+        assert migrated[name]["nir"]["lacosmic-grow-pixels"] == 1, name
+        assert migrated[name]["nir"]["lacosmic-sky-line-median"] == SKY_LINE_MEDIAN, name
+        assert migrated[name]["vis"]["lacosmic-grow-pixels"] == 1, name
+        assert migrated[name]["vis"]["lacosmic-sky-line-median"] is None, name
