@@ -264,6 +264,7 @@ def main(arguments=None):
     from soxspipe.commonutils.cli_colour import install_console_colour
     from soxspipe.commonutils.data_organiser import DatabasePreservationError, _UnsafePathError
     from soxspipe.commonutils.scratch import removing_new_scratch
+    from soxspipe.commonutils.terminal_lines import print_rule
 
     arguments = parse_command_line(sys.argv[1:])
     if arguments["check-phase3"]:
@@ -831,7 +832,7 @@ def main(arguments=None):
         finally:
             # THE TRAILER IS THE RECIPE'S LAST MESSAGE, SO A LATER ERROR MUST NOT REACH ITS LOG FILES
             toolkit.remove_recipe_logger(log)
-        print(f"{'=' * 70}\n")
+        print_rule()
 
     return
 

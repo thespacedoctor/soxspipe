@@ -15,7 +15,6 @@ from __future__ import annotations
 import copy
 import math
 import os
-import sys
 from contextlib import suppress
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -39,6 +38,7 @@ from soxspipe.commonutils.polynomials import (
     chebyshev_order_xy_polynomials,
     solve_linear_poly_coefficients,
 )
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import (
     QC_PLOT_DECORATION_HEIGHT_INCHES,
     QC_RESIDUAL_ROW_HEIGHT_INCHES,
@@ -249,8 +249,7 @@ class _base_detect:
             clippedCount = startCount - len(pixelList.index)
 
             if iteration > 1:
-                sys.stdout.flush()
-                sys.stdout.write("\x1b[1A\x1b[2K")
+                erase_previous_line()
             self.log.print(
                 f"\t\tGLOBAL FIT: {clippedCount} pixel positions where clipped in iteration {iteration} of fitting the polynomial"
             )

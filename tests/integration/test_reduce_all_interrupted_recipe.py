@@ -723,3 +723,95 @@ def test_a_multiprocess_batch_names_nothing_as_recovered_for_a_recipe_that_never
     # ASSERT
     assert [call for call in calls if call.get("recoveredSofs")] == []
     assert _pending(workspace) == set()
+
+
+@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
+def test_a_rule_follows_each_recipe_reduction_on_the_console_and_never_reaches_the_log(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], multiprocess: bool
+) -> None:
+    # ARRANGE (DY-2724)
+    _install_recipe_body(monkeypatch, workspace, _Observed())
+    monkeypatch.setenv("COLUMNS", "40")
+    collection = _reducer(log, workspace)
+    collection.daemon = False
+
+    # ACT
+    collection.reduce(multiprocess=multiprocess)
+
+    # ASSERT
+    consoleLines = capsys.readouterr().out.splitlines()
+    assert consoleLines.count("─" * 40) == 1
+    assert not any("─" in message or "=" * 70 in message for _, message in log.messages)
+    assert any("Recipe Run Time" in message for _, message in log.messages)
+
+
+def test_a_failed_serial_reduction_prints_one_rule_and_no_equals_line(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # ARRANGE (DY-2724)
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    def failing_run_recipe(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the recipe broke")
+
+    monkeypatch.setattr(reducerModule, "run_recipe", failing_run_recipe)
+    monkeypatch.setenv("COLUMNS", "40")
+    collection = _reducer(log, workspace)
+    collection.daemon = False
+
+    # ACT
+    collection.reduce()
+
+    # ASSERT
+    consoleText = capsys.readouterr().out
+    assert consoleText.splitlines().count("─" * 40) == 1
+    assert "=" * 70 not in consoleText
+    assert any("the recipe broke" in message for _, message in log.messages)
+
+
+def test_the_worker_warning_count_line_counts_only_the_reductions_run_in_the_batch(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE (DY-2728): ONE SOF RUNS AND ONE IS SKIPPED OVER ITS EARLIER PRODUCT, AND THE WORKERS LOGGED 3 WARNINGS
+    import contextlib
+
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    skippedName = "20261022T120001_VIS_1X1_1_MFLAT_SOXS.sof"
+    sofPaths = [f"{workspace}/sessions/{SESSION_ID}/sof/{name}" for name in (SOF_NAME, skippedName)]
+
+    @contextlib.contextmanager
+    def warned_log_queue(parentLog: Any, forwarder: Any) -> Any:
+        forwarder.warningCount = 3
+        yield None
+
+    def fixed_results(function: Any, inputDicts: list[dict], poolSize: int, log: Any, **kwargs: Any) -> list:
+        return [
+            {"status": "pass", "sof": sofPaths[0], "productPath": None, "qcTable": None, "error_message": None},
+            {
+                "status": "previous-pass",
+                "sof": sofPaths[1],
+                "productPath": None,
+                "qcTable": None,
+                "error_message": "exists",
+            },
+        ]
+
+    monkeypatch.setattr(reducerModule, "_worker_log_queue", warned_log_queue)
+    monkeypatch.setattr(reducerModule, "_run_in_spawn_pool", fixed_results)
+
+    # ACT
+    reducerModule.run_recipe_bulk(
+        log=log,
+        recipe="mflat",
+        sofList=sofPaths,
+        commandList=["soxspipe mflat a", "soxspipe mflat b"],
+        settings=_settings(workspace),
+        overwrite=False,
+        workspaceDirectory=str(workspace),
+        conn=sqlite3.connect(workspace / "soxspipe.db"),
+        sessionId=SESSION_ID,
+    )
+
+    # ASSERT
+    printed = [message for level, message in log.messages if level == "print"]
+    assert "3 warnings from 1 reduction; see the per-recipe .log files" in printed

@@ -1413,6 +1413,34 @@ def test_main_writes_the_run_trailer_to_the_recipe_log_then_detaches_its_handler
     assert attached
 
 
+def test_a_single_recipe_run_ends_with_a_rule_on_the_console_and_none_in_the_log(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # ARRANGE (DY-2724)
+    recipesModule = import_module("soxspipe.recipes")
+
+    class QuietRecipe:
+        def __init__(self, **kwargs: Any) -> None:
+            pass
+
+        def produce_product(self) -> None:
+            return None
+
+    monkeypatch.setattr(recipesModule, "soxs_mbias", QuietRecipe)
+    monkeypatch.setenv("COLUMNS", "33")
+
+    # ACT
+    cliLog, _ = _run_cli(monkeypatch, tmp_path, ["soxspipe", "mbias", "frames"])
+
+    # ASSERT
+    consoleLines = capsys.readouterr().out.splitlines()
+    assert consoleLines.count("─" * 33) == 1
+    assert any("Recipe Run Time" in message for _, message in cliLog.messages)
+    assert not any("─" in message for _, message in cliLog.messages)
+
+
 def test_main_detaches_the_recipe_log_handlers_even_when_writing_the_trailer_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

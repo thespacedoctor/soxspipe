@@ -162,7 +162,7 @@ def test_the_command_line_routes_warnings_to_the_console_after_the_logging_setup
     assert setupLogs.file_text().count(WARNING_TEXT) == 1
 
 
-def test_a_warning_queued_by_a_bulk_worker_prints_once_and_is_written_once_in_the_parent(setupLogs: SetupLogs) -> None:
+def test_a_warning_queued_by_a_bulk_worker_is_written_once_in_the_parent_and_not_printed(setupLogs: SetupLogs) -> None:
     # ARRANGE
     toolkit.route_warnings_to_console(setupLogs.log)
     forwarder: Any = import_module("soxspipe.commonutils.reducer")._parent_log_forwarder()
@@ -178,6 +178,23 @@ def test_a_warning_queued_by_a_bulk_worker_prints_once_and_is_written_once_in_th
     # ACT
     forwarder.handle(record)
 
-    # ASSERT
-    assert setupLogs.terminal.getvalue().count(WARNING_TEXT) == 1
+    # ASSERT: A BULK RUN KEEPS WARNINGS OFF THE TERMINAL (DY-2728)
+    assert WARNING_TEXT not in setupLogs.terminal.getvalue()
     assert setupLogs.file_text().count(WARNING_TEXT) == 1
+
+
+def test_a_soxspipe_warning_in_a_serial_run_prints_on_the_terminal_and_reaches_the_recipe_log(
+    tmp_path: Path, setupLogs: SetupLogs
+) -> None:
+    # ARRANGE
+    toolkit.add_recipe_logger(setupLogs.log, str(tmp_path / "A" / "A.fits"))
+
+    # ACT
+    try:
+        setupLogs.log.warning("a serial soxspipe warning")
+    finally:
+        toolkit.remove_recipe_logger(setupLogs.log)
+
+    # ASSERT
+    assert setupLogs.terminal.getvalue().count("a serial soxspipe warning") == 1
+    assert "a serial soxspipe warning" in (tmp_path / "A" / "A.log").read_text()

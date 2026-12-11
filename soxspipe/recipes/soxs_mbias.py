@@ -12,7 +12,6 @@ Date Created
 ################# GLOBAL IMPORTS ####################
 
 import os
-import sys
 
 from soxspipe.commonutils.distribution_qc import (
     HISTOGRAM_BINS,
@@ -26,6 +25,7 @@ from soxspipe.commonutils.distribution_qc import (
 )
 from soxspipe.commonutils.distribution_qc import finite_unmasked_pixels as _finite_unmasked_pixels
 from soxspipe.commonutils.master_qual import clipped_master_qual, frame_bad_pixel_map
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
@@ -226,8 +226,7 @@ class soxs_mbias(base_recipe):
         # PRINT SUMMARY OF FILES.
         self.log.print("# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
-        sys.stdout.flush()
-        sys.stdout.write("\x1b[1A\x1b[2K")
+        erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
 
         # SORT IMAGE COLLECTION
@@ -261,8 +260,7 @@ class soxs_mbias(base_recipe):
             error = "Input frames not BIAS frames"
 
         if error:
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             self.log.error("# VERIFYING INPUT FRAMES - **ERROR**\n")
             self.log.print(self.inputFrames.summary)
             self.log.print("")
