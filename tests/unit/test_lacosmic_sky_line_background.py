@@ -115,7 +115,7 @@ def test_sky_line_edges_are_flagged_when_the_sky_line_median_is_off(
 @pytest.mark.parametrize(
     ("armSettings", "expectsBackground"),
     [
-        pytest.param({"lacosmic-sky-line-median": 5}, True, id="set"),
+        pytest.param({"lacosmic-sky-line-median": SKY_LINE_MEDIAN}, True, id="set"),
         pytest.param({"lacosmic-sky-line-median": None}, False, id="null"),
         pytest.param({}, False, id="key-missing"),
     ],
@@ -146,7 +146,7 @@ def test_lacosmic_gets_a_background_only_when_the_sky_line_median_is_set(
     # ASSERT
     assert len(calls) == 1
     if expectsBackground:
-        expected = ndimage.median_filter(frame.data, size=(5, 1), mode="nearest")
+        expected = ndimage.median_filter(frame.data, size=(SKY_LINE_MEDIAN, 1), mode="nearest")
         assert np.array_equal(calls[0]["inbkg"], expected)
     else:
         assert calls[0].get("inbkg") is None
@@ -218,8 +218,16 @@ def test_a_sky_line_median_that_is_not_a_whole_number_of_two_or_more_is_refused(
         sky_line_background(np.ones((4, 4)), medianPixels)
 
 
-# THE SIX SOXS RECIPES THAT RUN L.A.COSMIC; WITH THE SKY-LINE BACKGROUND, NIR HITS ARE GROWN LIKE VIS HITS (DY-2716)
-LACOSMIC_RECIPES = ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+def _lacosmic_recipes() -> list[str]:
+    """Return the SOXS recipe blocks that run L.A.Cosmic, from the shipped settings."""
+    from tests.factories.shipped_settings import shipped_settings
+
+    settings = shipped_settings("soxs_default_settings.yaml")
+    return [name for name, block in settings.items() if isinstance(block, dict) and block.get("use_lacosmic")]
+
+
+# WITH THE SKY-LINE BACKGROUND, NIR HITS ARE GROWN LIKE VIS HITS (DY-2716)
+LACOSMIC_RECIPES = _lacosmic_recipes()
 
 
 @pytest.mark.parametrize("recipeName", LACOSMIC_RECIPES)
