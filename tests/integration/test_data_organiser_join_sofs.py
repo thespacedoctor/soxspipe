@@ -211,6 +211,7 @@ def test_arms_that_share_no_template_run_get_one_single_arm_sof_each(organiser) 
 
 def test_a_nod_sof_reduced_as_stare_feeds_the_join_with_mode_nod_from_the_file_that_was_written(organiser) -> None:
     # ARRANGE
+    organiser.settings = {"soxs-nod": {"reduce-as-stare": True}}
     for arm in ("VIS", "NIR"):
         _seed_science_sof(organiser, arm=arm, runs=[(101, TPL_A)], recipe="nod_obj", folder="soxs-stare", tech=NOD_TECH)
 
@@ -222,6 +223,30 @@ def test_a_nod_sof_reduced_as_stare_feeds_the_join_with_mode_nod_from_the_file_t
     assert list(files) == ["20240102T030500_VISNIR_JOIN_NOD_SN2024ABC.sof"]
     assert all("/soxs-stare/" in line[0] for line in next(iter(files.values())))
     assert _rows(organiser, "product_frames")[0]["eso pro tech"] == NOD_TECH
+
+
+@pytest.mark.parametrize(("isStare", "folder"), [(True, "soxs-stare"), (False, "soxs-nod")], ids=["stare", "nod"])
+def test_a_regrouped_nod_sof_feeds_the_join_only_the_spectrum_of_the_mode_in_use(organiser, isStare, folder) -> None:
+    # ARRANGE: A REGROUP KEEPS THE ROW OF THE OTHER MODE BESIDE THE ROW OF THE MODE IN USE (DY-2709)
+    organiser.settings = {"soxs-nod": {"reduce-as-stare": isStare}}
+    sof = _seed_science_sof(
+        organiser, arm="NIR", runs=[(101, TPL_A)], recipe="nod_obj", folder="soxs-nod", tech=NOD_TECH
+    )
+    stareRow = _rows(organiser, "product_frames", f"sof = '{sof}'")[0]
+    stareFile = stareRow["file"].replace("_SPECTRUM.fits", "_STAREMODE_SPECTRUM.fits")
+    _insert(
+        organiser,
+        "product_frames",
+        [{**stareRow, "uuid": None, "file": stareFile, "filepath": f"./reduced/2024-01-01/soxs-stare/{stareFile}"}],
+    )
+
+    # ACT
+    _build(organiser)
+
+    # ASSERT
+    files = _join_sof_files(organiser)
+    assert list(files) == ["20240102T030500_NIR_JOIN_NOD_SN2024ABC.sof"]
+    assert [Path(line[0]).parent.name for line in next(iter(files.values()))] == [folder]
 
 
 def test_the_join_sof_is_a_complete_join_recipe_row_that_runs_after_every_other_recipe(organiser) -> None:
