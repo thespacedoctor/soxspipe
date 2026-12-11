@@ -11,8 +11,11 @@ across an order join, so at each join the fitted traces of the two orders are re
 overlap, and the difference is the change of offset from the bluer order to the redder one. Chaining the joins gives
 the offsets of a run of overlapping orders up to one constant:
 
-- When the run holds orders with a slit-illumination offset, the constant lines the run up with them (the median over
-  those orders), and only the orders with source ``none`` take the trace offset.
+- When the run holds orders with a slit-illumination offset, only the orders with source ``none`` take a trace
+  offset, and each is lined up with its nearest such order along the run (the mean of the two when one lies at the
+  same distance on each side). A measured offset need not agree exactly with the trace, so lining an order up with a
+  distant measured order, or with the median of them all, would leave a jump at the join with its own neighbour: on
+  a NIR stare frame that put 0.56 arcsec at the 20-19 join.
 - When the run holds none, the constant makes the median offset of the run zero, so the 2D spectrum keeps the object
   near the slit position the dispersion map gives it.
 
@@ -153,12 +156,29 @@ def trace_fallback_offsets(
         if len(run) < 2:
             continue
         relative = _relative_offsets(run, traces)
-        anchors = [order for order in run if resolved[order].source != SOURCE_NONE]
-        if anchors:
-            constant = float(np.median([resolved[order].offset - relative[order] for order in anchors]))
-        else:
-            constant = -float(np.median(list(relative.values())))
-        for order in run:
-            if resolved[order].source == SOURCE_NONE:
-                filled[order] = resolved_offset(relative[order] + constant, traces[order].scatterArcsec, SOURCE_TRACE)
+        for order, offset in _run_offsets(run, relative, resolved).items():
+            filled[order] = resolved_offset(offset, traces[order].scatterArcsec, SOURCE_TRACE)
     return filled
+
+
+def _run_offsets(
+    run: list[int], relative: Mapping[int, float], resolved: Mapping[int, resolved_offset]
+) -> dict[int, float]:
+    """*the trace offset of each order of a run with source ``none``: lined up with its nearest anchored orders, or,
+    with no anchored order in the run, with a median offset of zero*"""
+    anchorIndices = [index for index, order in enumerate(run) if resolved[order].source != SOURCE_NONE]
+    if not anchorIndices:
+        constant = -float(np.median(list(relative.values())))
+        return {order: relative[order] + constant for order in run}
+    offsets = {}
+    for index, order in enumerate(run):
+        if resolved[order].source != SOURCE_NONE:
+            continue
+        nearest = min(abs(anchor - index) for anchor in anchorIndices)
+        constants = [
+            resolved[run[anchor]].offset - relative[run[anchor]]
+            for anchor in anchorIndices
+            if abs(anchor - index) == nearest
+        ]
+        offsets[order] = relative[order] + float(np.mean(constants))
+    return offsets

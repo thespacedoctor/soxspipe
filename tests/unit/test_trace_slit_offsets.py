@@ -119,3 +119,39 @@ def test_the_inputs_are_not_modified():
     # ASSERT
     assert resolved == dict.fromkeys(ORDER_RANGES, NO_OFFSET)
     pd.testing.assert_frame_equal(table, tableBefore)
+
+
+def test_a_run_of_orders_with_no_offset_lines_up_with_its_nearest_measured_order():
+    # ARRANGE: THE MEASURED OFFSETS OF ORDERS 2 AND 3 DISAGREE WITH THEIR TRACES BY 0.4 ARCSEC, AS FLEXURE AND THE
+    # TRACE NEED NOT AGREE EXACTLY. ORDERS 1 AND 4 HAVE NONE, AND ORDER 3 IS THEIR NEAREST MEASURED ORDER
+    shifts = {2: 0.0, 3: 0.0, 1: 0.6, 4: 0.9}
+    resolved = {
+        2: resolved_offset(0.4, 0.05, SOURCE_MEASURED),
+        3: resolved_offset(0.0, 0.05, SOURCE_MEASURED),
+        1: NO_OFFSET,
+        4: NO_OFFSET,
+    }
+
+    # ACT
+    filled = trace_fallback_offsets(resolved, _trace_table(_drifting_object(shifts)))
+
+    # ASSERT: ORDERS 1 AND 4 CHAIN FROM ORDER 3, SO THE 3-1 AND 1-4 JOINS ARE CONTINUOUS
+    assert filled[1].offset == pytest.approx(0.6, abs=1e-6)
+    assert filled[4].offset == pytest.approx(0.9, abs=1e-6)
+
+
+def test_an_order_with_no_offset_between_two_measured_orders_takes_the_mean_of_what_each_implies():
+    # ARRANGE: ORDER 3 SITS BETWEEN MEASURED ORDERS 2 AND 1, WHICH DISAGREE WITH THE TRACE BY 0.4 ARCSEC
+    shifts = {2: 0.0, 3: 0.0, 1: 0.0, 4: 0.0}
+    resolved = {
+        2: resolved_offset(0.4, 0.05, SOURCE_MEASURED),
+        3: NO_OFFSET,
+        1: resolved_offset(0.0, 0.05, SOURCE_MEASURED),
+        4: resolved_offset(0.0, 0.05, SOURCE_MEASURED),
+    }
+
+    # ACT
+    filled = trace_fallback_offsets(resolved, _trace_table(_drifting_object(shifts)))
+
+    # ASSERT: THE MISMATCH IS SPLIT BETWEEN THE 2-3 AND 3-1 JOINS
+    assert filled[3].offset == pytest.approx(0.2, abs=1e-6)
