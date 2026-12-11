@@ -341,7 +341,7 @@ class horne_extraction(base_util):
 
     """
 
-    # THE SATURATED-PIXEL MASK GIVEN, AND THE SATURATED-TRACE COUNT extract SETS (DY-2721). CLASS ATTRIBUTES, SO AN
+    # THE SATURATED-PIXEL MASK GIVEN, AND THE SATURATED-TRACE COUNT `extract` SETS (DY-2721). CLASS ATTRIBUTES, SO AN
     # EXTRACTOR BUILT WITHOUT `__init__` COUNTS NOTHING
     saturatedMask = None
     saturatedTraceCount = None
@@ -724,7 +724,7 @@ class horne_extraction(base_util):
             toHeader=False,
         )
 
-    def _count_saturated_trace(self, transformer) -> int | None:
+    def _count_saturated_trace(self, transformer: "image_transformer") -> int | None:
         """*count the dispersion pixels whose object trace holds a saturated raw pixel (DY-2721)*
 
         The trace of each order is the slit-centre curve the transformer centres its rectified grid on: the fitted

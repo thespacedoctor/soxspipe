@@ -59,6 +59,7 @@ from soxspipe.commonutils.unusable_flat_pixels import (
 from soxspipe.commonutils.workspace_paths import expand_workspace_root
 
 if TYPE_CHECKING:
+    import numpy as np
     from astropy.nddata import CCDData
 
     from soxspipe.commonutils.stack_counts import CountedStack
@@ -695,7 +696,7 @@ class base_recipe:
         self.log.debug("completed the ``_prepare_single_frame`` method")
         return filePath
 
-    def _find_saturated_pixels(self, frame):
+    def _find_saturated_pixels(self, frame: CCDData) -> np.ndarray | None:
         """*find the saturated pixels of a trimmed raw frame and keep a record of them (DY-2721)*
 
         Only the recipes in ``SATURATION_COUNT_RECIPES`` look, and only when the arm's detector parameters give a
@@ -728,7 +729,7 @@ class base_recipe:
             self.log.print(f"\t{pixelCount} saturated pixels (at or above {level:g} ADU) found in a raw frame")
         return saturatedMask
 
-    def _frame_saturation_keys(self, frames):
+    def _frame_saturation_keys(self, frames: list[CCDData] | None) -> list[float] | None:
         """*the MJD-OBS of each frame, which names its saturation record*
 
         **Key Arguments:**
@@ -743,7 +744,7 @@ class base_recipe:
             return None
         return [frame.header.get(self.kw("MJDOBS")) for frame in frames]
 
-    def _saturated_mask(self, frames=None):
+    def _saturated_mask(self, frames: list[CCDData] | None = None) -> np.ndarray | None:
         """*the union of the saturated pixels of the given raw frames, or of every raw frame*
 
         **Key Arguments:**
@@ -759,7 +760,7 @@ class base_recipe:
 
         return frames_mask(self.saturatedFrames, self._frame_saturation_keys(frames))
 
-    def _record_saturated_pixels_qc(self, frames=None):
+    def _record_saturated_pixels_qc(self, frames: list[CCDData] | None = None) -> None:
         """*add the ``N SATURATED PIXELS`` QC: the count of the most saturated of the given raw frames (DY-2721)*
 
         Information only. The extraction adds the ``N SATURATED TRACE`` QC that can fail the recipe. A recipe that

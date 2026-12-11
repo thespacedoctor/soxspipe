@@ -1248,7 +1248,7 @@ def test_a_workspace_without_the_saturated_trace_range_gets_it_in_every_science_
     session = copy.deepcopy(defaults)
     paths = [
         f"{recipe}/{arm}/qc-acceptable-ranges"
-        for recipe in ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset"]
+        for recipe in ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
         for arm in arms
     ]
     for path in paths:

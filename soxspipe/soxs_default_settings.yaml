@@ -1346,6 +1346,8 @@ soxs-offset-std:
             poly-clipping-iteration-limit: 5
         qc-acceptable-ranges:
             detector-temp: [0,165]
+            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
+            n-saturated-trace: [-1, 10]
     nir:
         # SUBTRACT THE STAR'S MEASURED TELLURIC-LINE SHIFT (ONE PIXEL OFFSET TIMES THE LOCAL DISPERSION) FROM THE WAVELENGTHS. 5 ARCSEC SLIT ONLY;
         # NO CHANGE WHEN NO TELLURIC BAND PASSES THE GATE. SLIT-FILLING EMISSION LINES MOVE WITH IT. FALSE SWITCHES IT OFF (DY-2462)
@@ -1393,6 +1395,8 @@ soxs-offset-std:
             poly-clipping-iteration-limit: 7
         qc-acceptable-ranges:
             detector-temp: [0,50]
+            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
+            n-saturated-trace: [-1, 10]
 
 soxs-response:
     vis:

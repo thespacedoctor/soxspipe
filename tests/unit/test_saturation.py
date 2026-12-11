@@ -64,20 +64,20 @@ def _centre_column(order: int) -> int:
     return (order - 1) * ORDER_WIDTH + ORDER_WIDTH // 2
 
 
-def test_qc_names_and_trace_half_width_follow_the_ticket():
+def test_qc_names_and_trace_half_width_follow_the_ticket() -> None:
     # ASSERT
     assert SATURATED_TRACE_QC == "N SATURATED TRACE"
     assert SATURATED_PIXELS_QC == "N SATURATED PIXELS"
     assert TRACE_HALF_WIDTH_ARCSEC == 3.0
 
 
-def test_saturation_level_reads_the_detector_parameter():
+def test_saturation_level_reads_the_detector_parameter() -> None:
     # ACT / ASSERT
     assert saturation_level({"saturation": 65535}) == VIS_LEVEL
     assert saturation_level({"gain": 1.0}) is None
 
 
-def test_vis_mask_flags_pixels_at_or_above_the_level_only():
+def test_vis_mask_flags_pixels_at_or_above_the_level_only() -> None:
     # ARRANGE
     data = np.array([[65534.0, 65535.0], [70000.0, 0.0]])
 
@@ -88,7 +88,7 @@ def test_vis_mask_flags_pixels_at_or_above_the_level_only():
     assert mask.tolist() == [[False, True], [True, False]]
 
 
-def test_nir_holes_next_to_a_saturated_pixel_are_masked():
+def test_nir_holes_next_to_a_saturated_pixel_are_masked() -> None:
     # ARRANGE: A BRIGHT CORE WITH A RING AT THE NIR LEVEL AND A 2-PIXEL HOLE NEAR 0 INSIDE IT
     data = np.full((9, 9), 300.0)
     data[2:7, 2:7] = 30000.0
@@ -106,7 +106,22 @@ def test_nir_holes_next_to_a_saturated_pixel_are_masked():
     assert not mask[2, 2] and not mask[0, 0]
 
 
-def test_nir_low_pixels_away_from_saturation_are_not_holes():
+def test_nir_hole_at_the_edge_of_a_core_with_mixed_neighbours_is_masked() -> None:
+    # ARRANGE: A HOLE AT THE CORNER OF A SATURATED CORE: 3 SATURATED NEIGHBOURS, 5 IN THE BRIGHT UNSATURATED SKIRT
+    data = np.full((9, 9), 300.0)
+    data[1:8, 1:8] = 30000.0
+    data[3:6, 3:6] = 48000.0
+    data[3, 3] = 20.0
+
+    # ACT
+    holes = nir_hole_mask(data, data >= NIR_LEVEL, NIR_LEVEL)
+
+    # ASSERT
+    assert holes[3, 3]
+    assert holes.sum() == 1
+
+
+def test_nir_low_pixels_away_from_saturation_are_not_holes() -> None:
     # ARRANGE: A DEAD PIXEL IN A FAINT REGION AND A SATURATED PIXEL FAR FROM IT
     data = np.full((9, 9), 300.0)
     data[1, 1] = 0.0
@@ -119,7 +134,7 @@ def test_nir_low_pixels_away_from_saturation_are_not_holes():
     assert not holes.any()
 
 
-def test_vis_mask_finds_no_holes():
+def test_vis_mask_finds_no_holes() -> None:
     # ARRANGE
     data = np.full((5, 5), 30000.0)
     data[2, 2] = 70000.0
@@ -132,7 +147,7 @@ def test_vis_mask_finds_no_holes():
     assert mask.sum() == 1
 
 
-def test_trace_saturated_over_ten_or_more_dispersion_pixels_reaches_ten():
+def test_trace_saturated_over_ten_or_more_dispersion_pixels_reaches_ten() -> None:
     # ARRANGE: A SATURATED CORE 3 COLUMNS WIDE OVER 12 ROWS OF ORDER 1
     mask = np.zeros((NROWS, NCOLS), dtype=bool)
     centre = _centre_column(1)
@@ -146,7 +161,7 @@ def test_trace_saturated_over_ten_or_more_dispersion_pixels_reaches_ten():
     assert count >= 10
 
 
-def test_cosmic_ray_blob_on_the_trace_stays_below_ten():
+def test_cosmic_ray_blob_on_the_trace_stays_below_ten() -> None:
     # ARRANGE: A 3x3 SATURATED COSMIC-RAY BLOB ON THE TRACE OF ORDER 2
     mask = np.zeros((NROWS, NCOLS), dtype=bool)
     centre = _centre_column(2)
@@ -156,7 +171,7 @@ def test_cosmic_ray_blob_on_the_trace_stays_below_ten():
     assert _count(mask) == 3
 
 
-def test_saturated_pixels_off_the_trace_are_not_counted():
+def test_saturated_pixels_off_the_trace_are_not_counted() -> None:
     # ARRANGE: SATURATION AT THE ORDER EDGE, 4.75 ARCSEC FROM A TRACE AT 0 ARCSEC
     mask = np.zeros((NROWS, NCOLS), dtype=bool)
     mask[40:60, 0] = True
@@ -165,7 +180,7 @@ def test_saturated_pixels_off_the_trace_are_not_counted():
     assert _count(mask) == 0
 
 
-def test_the_trace_follows_its_fitted_centre():
+def test_the_trace_follows_its_fitted_centre() -> None:
     # ARRANGE: THE SAME EDGE SATURATION, WITH THE OBJECT TRACE AT -4 ARCSEC
     mask = np.zeros((NROWS, NCOLS), dtype=bool)
     mask[40:60, 0] = True
@@ -174,7 +189,7 @@ def test_the_trace_follows_its_fitted_centre():
     assert _count(mask, _traces(centreArcsec=-4.0)) == 20
 
 
-def test_saturated_pixels_outside_wlmin_wlmax_are_not_counted():
+def test_saturated_pixels_outside_wlmin_wlmax_are_not_counted() -> None:
     # ARRANGE: ON THE TRACE, BUT IN ROWS 0-9 AND 90-99, OUTSIDE THE WINDOW OF THE ORDER (A GHOST BELOW WLMIN)
     mask = np.zeros((NROWS, NCOLS), dtype=bool)
     centre = _centre_column(1)
@@ -186,7 +201,7 @@ def test_saturated_pixels_outside_wlmin_wlmax_are_not_counted():
     assert _count(mask) == 1
 
 
-def test_orders_with_no_trace_and_inter_order_pixels_are_not_counted():
+def test_orders_with_no_trace_and_inter_order_pixels_are_not_counted() -> None:
     # ARRANGE: ORDER 2 HAS NO TRACE, AND ONE PIXEL HAS NO ORDER
     mask = np.zeros((NROWS, NCOLS), dtype=bool)
     mask[50, _centre_column(2)] = True
@@ -203,7 +218,7 @@ def test_orders_with_no_trace_and_inter_order_pixels_are_not_counted():
     assert count == 0
 
 
-def test_dispersion_along_x_counts_columns():
+def test_dispersion_along_x_counts_columns() -> None:
     # ARRANGE: THE TEST DETECTOR TRANSPOSED, SO THE DISPERSION RUNS ALONG X
     mask = np.zeros((NROWS, NCOLS), dtype=bool)
     centre = _centre_column(1)
@@ -219,7 +234,7 @@ def test_dispersion_along_x_counts_columns():
     assert count == 12
 
 
-def test_frames_mask_and_count_pick_the_named_frames():
+def test_frames_mask_and_count_pick_the_named_frames() -> None:
     # ARRANGE
     first = np.zeros((2, 2), dtype=bool)
     first[0, 0] = True
@@ -234,7 +249,7 @@ def test_frames_mask_and_count_pick_the_named_frames():
     assert frames_pixel_count(frames) == 7
 
 
-def test_frames_mask_falls_back_to_every_frame_when_no_key_matches():
+def test_frames_mask_falls_back_to_every_frame_when_no_key_matches() -> None:
     # ARRANGE
     first = np.ones((2, 2), dtype=bool)
     frames = (saturated_frame(1.0, 4, first),)
@@ -244,7 +259,7 @@ def test_frames_mask_falls_back_to_every_frame_when_no_key_matches():
     assert frames_pixel_count(frames, [9.0]) == 4
 
 
-def test_no_frames_give_no_mask_and_no_count():
+def test_no_frames_give_no_mask_and_no_count() -> None:
     # ACT / ASSERT
     assert frames_mask(()) is None
     assert frames_pixel_count(()) is None

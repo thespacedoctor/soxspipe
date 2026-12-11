@@ -36,8 +36,13 @@ HOLE_FRACTION = 0.1
 # A HOLE THAT STARTS A GROUP SITS AMONG BRIGHT PIXELS: THE MEDIAN OF ITS 8 NEIGHBOURS IS AT LEAST THIS FRACTION OF THE
 # SATURATION LEVEL (ABOUT 20000 ADU AT 45000, THE DY-1375 RULE). SKY BESIDE A SATURATED PIXEL IS THEREFORE NOT A HOLE
 HOLE_NEIGHBOUR_FRACTION = 0.4
-# THE RECIPES THAT MASK SATURATED PIXELS AND COUNT THE SATURATED TRACE
-SATURATION_MASK_RECIPES = frozenset({"soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset"})
+# THE SIDE OF THE PIXEL NEIGHBOURHOOD THE HOLE RULE LOOKS AT (3X3)
+HOLE_NEIGHBOURHOOD_SIZE = 3
+# THE RECIPES THAT MASK SATURATED PIXELS AND COUNT THE SATURATED TRACE. SOXS-OFFSET RENAMES ITSELF SOXS-OFFSET-STD WHEN
+# ITS FRAMES ARE FLUX STANDARDS
+SATURATION_MASK_RECIPES = frozenset(
+    {"soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"}
+)
 # THE RECIPES THAT RECORD THE NUMBER OF SATURATED PIXELS
 SATURATION_COUNT_RECIPES = SATURATION_MASK_RECIPES | {"soxs-mflat"}
 
@@ -129,12 +134,12 @@ def nir_hole_mask(data: np.ndarray, isSaturated: np.ndarray, level: float) -> np
         return noHoles
 
     with np.errstate(invalid="ignore"):
-        localMax = ndimage.maximum_filter(data, size=3, mode="nearest")
+        localMax = ndimage.maximum_filter(data, size=HOLE_NEIGHBOURHOOD_SIZE, mode="nearest")
         isCandidate = (data < HOLE_FRACTION * level) & (data < HOLE_FRACTION * localMax) & ~isSaturated
         if not isCandidate.any():
             return noHoles
-        ring = np.ones((3, 3), dtype=bool)
-        ring[1, 1] = False
+        ring = np.ones((HOLE_NEIGHBOURHOOD_SIZE, HOLE_NEIGHBOURHOOD_SIZE), dtype=bool)
+        ring[HOLE_NEIGHBOURHOOD_SIZE // 2, HOLE_NEIGHBOURHOOD_SIZE // 2] = False
         neighbourMedian = ndimage.median_filter(data, footprint=ring, mode="nearest")
         isStart = (
             isCandidate
