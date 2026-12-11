@@ -71,6 +71,14 @@ The `--no-stack` option sets `stack_before_extraction` to `False` for one run. I
 
 Note a boxcar extraction is also preformed alongside the Horne extraction. Use the `horne-extraction-slit-length` to control the size of the aperture used to preform the boxcar extraction on the object trace.
 
+### No object trace
+
+Each pass records whether its extractions found an object trace. `OBJECT DETECTED` is 1 when at least one nod position found a trace, and `N FRAMES NO OBJECT` counts the frames of the positions that found none. A position with no trace is left out of the stack, with a warning.
+
+If no position of a pass finds a trace, there is no spectrum to write. The recipe logs a warning, reports its QC table with `OBJECT DETECTED` = 0 and ends without a product. A standard star must always be detected, so `soxs_nod_std` fails through the `object-detected` range in the `qc-acceptable-ranges` of each arm. A science SOF has no range for it, so the recipe marks it failed with a message that says no trace was found.
+
+The `--no-stack` cycle pass of a standard records the same QCs under `<sof name>_CYCLES`. A cycle pass with no trace fails the SOF too.
+
 ### Reduce the frames in stare mode (`--stare`)
 
 Extended emission that is longer than the throw leaves a false feature in the A-B difference (see the host contamination check below). To avoid the subtraction, you can reduce the frames of a nodding SOF with the stare algorithm. Use the `--stare` option of `soxspipe nod` and `soxspipe nod_std` for one run. Set `reduce-as-stare: True` in the `soxs-nod` block (science) or the `soxs-nod-std` block (standard stars) of the settings file for `soxspipe reduce`. The option overrides the setting. The `reduce` command has no `--stare` option. The `soxs_offset` recipe has no stare mode.
@@ -89,7 +97,7 @@ In stare mode, the `soxs_stare` recipe reduces the SOF, with these differences f
 6. It models and subtracts the sky of each stack, and extracts the object with the Horne method from each stack, over the full slit. Each stack has its own sky model.
 7. It combines the two extractions as the nod mode combines its cycles: it groups the spectra by wavelength and takes the median. For two spectra the median is the mean. It then flux-calibrates the combined spectrum. For a standard star, it makes the response curve from the combined spectrum. These last steps are those of the [`soxs_stare`](soxs_stare.md) recipe.
 
-If the recipe finds no object trace in one nod position, it logs a warning and uses the extraction of the other position alone. The warning is also on the QC plots. The `EXTRACT METHOD` QC is then `optimal`. If it finds no trace in either position, the recipe stops with an error, as in nod mode. A stack of 2 frames cannot reject cosmic rays: a SOF with 2 A frames and 2 B frames gives two stacks of 2 frames.
+If the recipe finds no object trace in one nod position, it logs a warning and uses the extraction of the other position alone. The warning is also on the QC plots. The `EXTRACT METHOD` QC is then `optimal`. If it finds no trace in either position, the recipe stops with an error. Stare mode writes no `OBJECT DETECTED` QC. A stack of 2 frames cannot reject cosmic rays: a SOF with 2 A frames and 2 B frames gives two stacks of 2 frames.
 
 The numbers of A frames and B frames can differ, because stare mode stacks each position on its own. The recipe then logs a warning that gives the two numbers, for example `Found 10 A frames and 5 B frames.`, and reduces the frames. The spectra of the two positions are combined with equal weight, whatever the numbers of frames in their stacks. Each position must have at least one frame: if the A or the B position has none, the recipe stops with an error. Nod mode still needs the same number of A frames and B frames. To measure the slit position of the object in a frame for the alignment (step 4), the recipe subtracts a frame of the other position. With the same numbers of A and B frames, it pairs the frames in time order. With different numbers, it uses the frame of the other position nearest in time. These rules are the same for SOXS and X-Shooter. With `--no-stack`, the recipe reduces each frame on its own, does not align frames, and does not check the numbers of A and B frames.
 

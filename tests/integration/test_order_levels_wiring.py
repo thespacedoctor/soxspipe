@@ -249,6 +249,8 @@ def test_the_response_of_a_nod_standard_gets_the_ratios_of_its_flat_fielded_pass
             return "qc", "products", False
 
     monkeypatch.setattr(recipe, "process_single_ab_nodding_cycle", extract)
+    # THE OBJECT-DETECTION QCS (DY-2727) ARE NOT UNDER TEST HERE
+    monkeypatch.setattr(recipe, "_record_nod_object_detection", lambda *_: None)
     monkeypatch.setattr(import_module("soxspipe.commonutils"), "response_function", FakeResponse)
     sequence = import_module("soxspipe.commonutils.sequence_airmass")
     monkeypatch.setattr(sequence, "mean_airmass", lambda *_: 1.2)
