@@ -743,7 +743,11 @@ class horne_extraction(base_util):
 
         - ``ValueError`` -- if the mask does not have the shape of the 2D map
         """
-        from soxspipe.commonutils.saturation import count_saturated_trace_pixels, transformer_order_traces
+        from soxspipe.commonutils.saturation import (
+            count_saturated_trace_pixels,
+            saturated_trace_warning,
+            transformer_order_traces,
+        )
 
         if self.saturatedMask is None or self.notFlattened:
             return None
@@ -761,11 +765,9 @@ class horne_extraction(base_util):
             transformer_order_traces(transformer),
             self.dispersionAxis,
         )
-        if count:
-            self.log.warning(
-                f"The object trace holds saturated pixels at {count} dispersion pixels. The flux there is lost; the "
-                "recipe fails when this reaches the `n-saturated-trace` limit of `qc-acceptable-ranges`."
-            )
+        warning = saturated_trace_warning(count, self.recipeName, f"{self.sofName}{self.noddingSequence}")
+        if warning:
+            self.log.warning(warning)
         return count
 
     def _record_saturated_trace_qc(self) -> None:

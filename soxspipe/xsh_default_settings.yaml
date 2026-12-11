@@ -870,9 +870,6 @@ soxs-stare:
             residual_floor_percentile: 95
             # SAVE SKY-MODEL QC PLOT (EXPENSIVE)
             sky_model_qc_plot: False
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         # X-SHOOTER: 15 IS THE sigclip=15.0 THAT v0.14.1 PASSED TO L.A.COSMIC FOR EVERY INSTRUMENT (IT ALSO PASSED objlim=10, THE CODE NOW USES 5).
@@ -998,9 +995,6 @@ soxs-stare:
             residual_floor_percentile: 90
             # SAVE SKY-MODEL QC PLOT (EXPENSIVE)
             sky_model_qc_plot: False
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
     nir:
         # WAVELENGTH TUNING TO THE SKY LINES OF THE NIR ARM: ONE FIT OVER ALL ORDERS INSTEAD OF A MEDIAN SHIFT PER ORDER (DY-2682)
         sky-tuning:
@@ -1143,9 +1137,6 @@ soxs-stare:
             residual_floor_percentile: 70
             # SAVE SKY-MODEL QC PLOT (EXPENSIVE)
             sky_model_qc_plot: False
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
 
 # X-SHOOTER: THIS SECTION COPIES THE `soxs-nod` SECTION: THE SAME VALUES AND COMMENTS, FOR THE KEYS THAT SOXS GIVES THIS RECIPE.
 # THE SOXS VALUES OF THIS RECIPE THAT DIFFER FROM THE SOXS `soxs-nod` VALUES ARE NOT CARRIED OVER (v0.14.1 REDUCED STANDARDS WITH THE SETTINGS OF THE MATCHING SCIENCE RECIPE).
@@ -1403,9 +1394,6 @@ soxs-nod:
             faint-order-min-bin-snr: 3.0
             # WARN WHEN ADJACENT ORDERS DISAGREE ON THE SLIT POSITION OF THE TRACE AT THEIR JOIN BY MORE THAN THIS (ARCSEC)
             same-source-max-join-arcsec: 2.0
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         # X-SHOOTER: 15 IS THE sigclip=15.0 THAT v0.14.1 PASSED TO L.A.COSMIC FOR EVERY INSTRUMENT (IT ALSO PASSED objlim=10, THE CODE NOW USES 5).
@@ -1448,9 +1436,6 @@ soxs-nod:
             faint-order-min-bin-snr: 3.0
             # WARN WHEN ADJACENT ORDERS DISAGREE ON THE SLIT POSITION OF THE TRACE AT THEIR JOIN BY MORE THAN THIS (ARCSEC)
             same-source-max-join-arcsec: 2.0
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
     nir:
         # WAVELENGTH TUNING TO THE SKY LINES OF THE NIR ARM: ONE FIT OVER ALL ORDERS INSTEAD OF A MEDIAN SHIFT PER ORDER (DY-2682)
         sky-tuning:
@@ -1510,9 +1495,6 @@ soxs-nod:
             faint-order-min-bin-snr: 3.0
             # WARN WHEN ADJACENT ORDERS DISAGREE ON THE SLIT POSITION OF THE TRACE AT THEIR JOIN BY MORE THAN THIS (ARCSEC)
             same-source-max-join-arcsec: 2.0
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
 
 # X-SHOOTER: THIS SECTION COPIES THE `soxs-nod` SECTION: THE SAME VALUES AND COMMENTS, FOR THE KEYS THAT SOXS GIVES THIS RECIPE.
 # THE SOXS VALUES OF THIS RECIPE THAT DIFFER FROM THE SOXS `soxs-nod` VALUES ARE NOT CARRIED OVER (THIS RECIPE IS NEW FOR X-SHOOTER, SO IT FOLLOWS THE MATCHING RECIPE).
@@ -1597,9 +1579,6 @@ soxs-offset:
             faint-order-min-bin-snr: 3.0
             # WARN WHEN ADJACENT ORDERS DISAGREE ON THE SLIT POSITION OF THE TRACE AT THEIR JOIN BY MORE THAN THIS (ARCSEC)
             same-source-max-join-arcsec: 2.0
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         # X-SHOOTER: 15 IS THE sigclip=15.0 THAT v0.14.1 PASSED TO L.A.COSMIC FOR EVERY INSTRUMENT (IT ALSO PASSED objlim=10, THE CODE NOW USES 5).
@@ -1642,9 +1621,6 @@ soxs-offset:
             faint-order-min-bin-snr: 3.0
             # WARN WHEN ADJACENT ORDERS DISAGREE ON THE SLIT POSITION OF THE TRACE AT THEIR JOIN BY MORE THAN THIS (ARCSEC)
             same-source-max-join-arcsec: 2.0
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
     nir:
         # WAVELENGTH TUNING TO THE SKY LINES OF THE NIR ARM: ONE FIT OVER ALL ORDERS INSTEAD OF A MEDIAN SHIFT PER ORDER (DY-2682)
         sky-tuning:
@@ -1689,9 +1665,6 @@ soxs-offset:
             poly-fitting-residual-clipping-sigma: 7
             # MAXIMUM NUMBER OF CLIPPING ITERATIONS WHEN FITTING GLOBAL POLYNOMIAL TO OBJECT TRACE
             poly-clipping-iteration-limit: 7
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
 
 # X-SHOOTER: THIS SECTION COPIES THE `soxs-offset` SECTION: THE SAME VALUES AND COMMENTS, FOR THE KEYS THAT SOXS GIVES THIS RECIPE.
 # THE SOXS VALUES OF THIS RECIPE THAT DIFFER FROM THE SOXS `soxs-offset` VALUES ARE NOT CARRIED OVER (THIS RECIPE IS NEW FOR X-SHOOTER, SO IT FOLLOWS THE MATCHING RECIPE).

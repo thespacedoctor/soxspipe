@@ -16,10 +16,15 @@ NROWS = 30
 NCOLS = 20
 
 
-def _extractor(log: Any, saturatedMask: np.ndarray | None, notFlattened: str = "") -> horne_extraction:
+def _extractor(
+    log: Any, saturatedMask: np.ndarray | None, notFlattened: str = "", recipeName: str = "soxs-stare"
+) -> horne_extraction:
     """A bare extractor with a one-order 2D map: slit -4.75 to +4.75 arcsec across, 700-702.9 nm along the rows."""
     extractor = horne_extraction.__new__(horne_extraction)
     extractor.log = log
+    extractor.recipeName = recipeName
+    extractor.sofName = "20250603T013341_VIS_STARE_300S"
+    extractor.noddingSequence = ""
     extractor.saturatedMask = saturatedMask
     extractor.notFlattened = notFlattened
     extractor.dispersionAxis = "y"
@@ -90,3 +95,49 @@ def test_no_trace_row_is_added_when_nothing_was_counted(log: Any) -> None:
     # ACT / ASSERT: A BOOLEAN QC TABLE AND A COUNT OF NONE BOTH LEAVE THE TABLE ALONE
     extractor._record_saturated_trace_qc()
     assert extractor.qc is False
+
+
+def _saturated_core(rows: int) -> np.ndarray:
+    """A mask whose trace core saturates over ``rows`` rows inside the window."""
+    mask = np.zeros((NROWS, NCOLS), dtype=bool)
+    mask[5 : 5 + rows, 9:11] = True
+    return mask
+
+
+def _warnings(log: Any) -> list[str]:
+    return [message for level, message in log.messages if level == "warning"]
+
+
+@pytest.mark.parametrize("recipeName", ["soxs-stare", "soxs-nod", "soxs-offset"])
+def test_a_saturated_science_trace_logs_one_warning_naming_the_frame_and_count(log: Any, recipeName: str) -> None:
+    # ACT
+    count = _extractor(log, _saturated_core(12), recipeName=recipeName)._count_saturated_trace(_transformer())
+
+    # ASSERT: ONE WARNING THAT NAMES THE FRAME AND THE COUNT, AND DOES NOT SAY THE RECIPE FAILS
+    warnings = _warnings(log)
+    assert count == 12
+    assert len(warnings) == 1
+    assert "20250603T013341_VIS_STARE_300S" in warnings[0]
+    assert "12 dispersion pixels" in warnings[0]
+    assert "saturated" in warnings[0]
+    assert "fail" not in warnings[0]
+
+
+@pytest.mark.parametrize("recipeName", ["soxs-stare", "soxs-stare-std"])
+def test_a_trace_saturated_over_fewer_than_ten_dispersion_pixels_logs_no_warning(log: Any, recipeName: str) -> None:
+    # ACT
+    count = _extractor(log, _saturated_core(9), recipeName=recipeName)._count_saturated_trace(_transformer())
+
+    # ASSERT
+    assert count == 9
+    assert _warnings(log) == []
+
+
+def test_a_saturated_standard_trace_warns_that_the_recipe_fails(log: Any) -> None:
+    # ACT
+    _extractor(log, _saturated_core(12), recipeName="soxs-nod-std")._count_saturated_trace(_transformer())
+
+    # ASSERT
+    warnings = _warnings(log)
+    assert len(warnings) == 1
+    assert "fails" in warnings[0]

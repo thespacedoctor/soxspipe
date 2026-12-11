@@ -763,8 +763,8 @@ class base_recipe:
     def _record_saturated_pixels_qc(self, frames: list[CCDData] | None = None) -> None:
         """*add the ``N SATURATED PIXELS`` QC: the count of the most saturated of the given raw frames (DY-2721)*
 
-        Information only. The extraction adds the ``N SATURATED TRACE`` QC that can fail the recipe. A recipe that
-        recorded no saturation adds nothing.
+        Information only. The extraction adds the ``N SATURATED TRACE`` QC, which fails a standard-star recipe and
+        only warns in a science recipe. A recipe that recorded no saturation adds nothing.
 
         **Key Arguments:**
 

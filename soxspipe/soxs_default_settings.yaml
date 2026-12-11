@@ -744,9 +744,6 @@ soxs-stare:
             residual_floor_percentile: 80
             # SAVE SKY-MODEL QC PLOT (EXPENSIVE)
             sky_model_qc_plot: False
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
     nir:
         # SUBTRACT THE STAR'S MEASURED TELLURIC-LINE SHIFT (ONE PIXEL OFFSET TIMES THE LOCAL DISPERSION) FROM THE WAVELENGTHS. 5 ARCSEC SLIT ONLY;
         # NO CHANGE WHEN NO TELLURIC BAND PASSES THE GATE. SLIT-FILLING EMISSION LINES MOVE WITH IT. FALSE SWITCHES IT OFF (DY-2462)
@@ -872,9 +869,6 @@ soxs-stare:
             residual_floor_percentile: 80
             # SAVE SKY-MODEL QC PLOT (EXPENSIVE)
             sky_model_qc_plot: False
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
 
 
 
@@ -1104,9 +1098,6 @@ soxs-nod:
             faint-order-min-bin-snr: 3.0
             # WARN WHEN ADJACENT ORDERS DISAGREE ON THE SLIT POSITION OF THE TRACE AT THEIR JOIN BY MORE THAN THIS (ARCSEC)
             same-source-max-join-arcsec: 2.0
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
     nir:
         # SUBTRACT THE STAR'S MEASURED TELLURIC-LINE SHIFT (ONE PIXEL OFFSET TIMES THE LOCAL DISPERSION) FROM THE WAVELENGTHS. 5 ARCSEC SLIT ONLY;
         # NO CHANGE WHEN NO TELLURIC BAND PASSES THE GATE. SLIT-FILLING EMISSION LINES MOVE WITH IT. FALSE SWITCHES IT OFF (DY-2462)
@@ -1152,9 +1143,6 @@ soxs-nod:
             poly-fitting-residual-clipping-sigma: 5
             # MAXIMUM NUMBER OF CLIPPING ITERATIONS WHEN FITTING GLOBAL POLYNOMIAL TO OBJECT TRACE
             poly-clipping-iteration-limit: 7
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
             
             
 
@@ -1232,9 +1220,6 @@ soxs-offset:
             faint-order-min-bin-snr: 3.0
             # WARN WHEN ADJACENT ORDERS DISAGREE ON THE SLIT POSITION OF THE TRACE AT THEIR JOIN BY MORE THAN THIS (ARCSEC)
             same-source-max-join-arcsec: 2.0
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
     nir:
         # SUBTRACT THE STAR'S MEASURED TELLURIC-LINE SHIFT (ONE PIXEL OFFSET TIMES THE LOCAL DISPERSION) FROM THE WAVELENGTHS. 5 ARCSEC SLIT ONLY;
         # NO CHANGE WHEN NO TELLURIC BAND PASSES THE GATE. SLIT-FILLING EMISSION LINES MOVE WITH IT. FALSE SWITCHES IT OFF (DY-2462)
@@ -1280,9 +1265,6 @@ soxs-offset:
             poly-fitting-residual-clipping-sigma: 5
             # MAXIMUM NUMBER OF CLIPPING ITERATIONS WHEN FITTING GLOBAL POLYNOMIAL TO OBJECT TRACE
             poly-clipping-iteration-limit: 7            
-        qc-acceptable-ranges:
-            # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
-            n-saturated-trace: [-1, 10]
 
 soxs-offset-std:
     use_flat: True

@@ -45,6 +45,12 @@ SATURATION_MASK_RECIPES = frozenset(
 )
 # THE RECIPES THAT RECORD THE NUMBER OF SATURATED PIXELS
 SATURATION_COUNT_RECIPES = SATURATION_MASK_RECIPES | {"soxs-mflat"}
+# THE STANDARD-STAR RECIPES, WHICH FAIL ON A SATURATED TRACE THROUGH THEIR `n-saturated-trace` RANGE. A SCIENCE RECIPE
+# ONLY WARNS (DY-2721 RULING 2026-12-11)
+SATURATION_FAIL_RECIPES = frozenset({"soxs-stare-std", "soxs-nod-std", "soxs-offset-std"})
+# A TRACE SATURATED OVER THIS MANY DISPERSION PIXELS OR MORE IS SATURATED, NOT HIT BY A COSMIC RAY. IT MATCHES THE UPPER
+# LIMIT OF THE STANDARD-STAR `n-saturated-trace` RANGE
+SATURATED_TRACE_LIMIT = 10
 
 
 class order_trace(NamedTuple):
@@ -287,3 +293,27 @@ def frames_pixel_count(frames: Sequence[saturated_frame], keys: Iterable[Any] | 
     if not chosen:
         return None
     return max(frame.pixelCount for frame in chosen)
+
+
+def saturated_trace_warning(count: int | None, recipeName: str, frameName: str) -> str | None:
+    """*the warning for an object trace saturated over ``SATURATED_TRACE_LIMIT`` or more dispersion pixels*
+
+    **Key Arguments:**
+
+    - ``count`` -- the ``N SATURATED TRACE`` count, or *None* when it was not counted
+    - ``recipeName`` -- the recipe name as it appears in the settings
+    - ``frameName`` -- the name of the frame or SOF the extraction reduces
+
+    **Return:**
+
+    - ``message`` -- the warning, or *None* below the limit. A standard-star recipe also fails through its range; a
+      science recipe does not
+    """
+    if count is None or count < SATURATED_TRACE_LIMIT:
+        return None
+    message = (
+        f"The object trace of {frameName} is saturated over {count} dispersion pixels, so the flux in its core is lost."
+    )
+    if recipeName in SATURATION_FAIL_RECIPES:
+        return f"{message} A standard-star recipe fails at {SATURATED_TRACE_LIMIT} or more."
+    return message

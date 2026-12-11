@@ -137,18 +137,20 @@ def test_no_saturation_is_looked_for_when_the_recipe_or_arm_has_none(
     assert recipe.saturatedFrames == ()
 
 
-def _science_recipe(log: Any, tmp_path: Path, arm: str = "vis") -> Any:
-    """A bare stare recipe with the shipped SOXS stare QC ranges of the arm and no QC rows."""
-    recipe = _recipe(log, tmp_path, recipeName="soxs-stare", saturation=VIS_LEVEL)
+SCIENCE_RECIPES = ["soxs-stare", "soxs-nod", "soxs-offset"]
+STANDARD_RECIPES = ["soxs-stare-std", "soxs-nod-std", "soxs-offset-std"]
+
+
+def _science_recipe(log: Any, tmp_path: Path, arm: str = "vis", recipeName: str = "soxs-stare") -> Any:
+    """A bare recipe with the shipped SOXS QC ranges of the recipe and arm, and no QC rows."""
+    recipe = _recipe(log, tmp_path, recipeName=recipeName, saturation=VIS_LEVEL)
     recipe.inst = "xsh"
     # THE QC TABLE A RECIPE STARTS WITH
     recipe.qc, recipe.products = recipe._empty_qc_and_product_tables(pd)
     recipe.dateObs = "2025-06-03T01:33:41"
-    recipe.recipeSettings = {
-        "qc-acceptable-ranges": shipped_settings("soxs_default_settings.yaml")["soxs-stare"][arm][
-            "qc-acceptable-ranges"
-        ]
-    }
+    # A SCIENCE ARM MAY HAVE NO RANGES AT ALL
+    armSettings = shipped_settings("soxs_default_settings.yaml")[recipeName][arm]
+    recipe.recipeSettings = {"qc-acceptable-ranges": armSettings.get("qc-acceptable-ranges", {})}
     return recipe
 
 
@@ -184,9 +186,12 @@ def _synthetic_vis_trace_count(saturatedRows: int) -> int:
 
 
 @pytest.mark.parametrize("arm", ["vis", "nir"])
-def test_a_frame_whose_trace_saturates_over_ten_dispersion_pixels_fails(log: Any, tmp_path: Path, arm: str) -> None:
+@pytest.mark.parametrize("recipeName", STANDARD_RECIPES)
+def test_a_standard_whose_trace_saturates_over_ten_dispersion_pixels_fails(
+    log: Any, tmp_path: Path, arm: str, recipeName: str
+) -> None:
     # ARRANGE
-    recipe = _science_recipe(log, tmp_path, arm)
+    recipe = _science_recipe(log, tmp_path, arm, recipeName)
     traceCount = _synthetic_vis_trace_count(saturatedRows=12)
 
     # ACT
@@ -194,6 +199,22 @@ def test_a_frame_whose_trace_saturates_over_ten_dispersion_pixels_fails(log: Any
 
     # ASSERT
     assert _flags(recipe)[SATURATED_TRACE_QC] == (12, "fail")
+
+
+@pytest.mark.parametrize("arm", ["vis", "nir"])
+@pytest.mark.parametrize("recipeName", SCIENCE_RECIPES)
+def test_a_science_frame_whose_trace_saturates_over_ten_dispersion_pixels_passes(
+    log: Any, tmp_path: Path, arm: str, recipeName: str
+) -> None:
+    # ARRANGE: A SCIENCE FRAME WARNS ON A SATURATED TRACE BUT DOES NOT FAIL (DY-2721 RULING 2026-12-11)
+    recipe = _science_recipe(log, tmp_path, arm, recipeName)
+    traceCount = _synthetic_vis_trace_count(saturatedRows=12)
+
+    # ACT
+    _record_trace_count(recipe, traceCount)
+
+    # ASSERT
+    assert _flags(recipe)[SATURATED_TRACE_QC] == (12, "pass")
 
 
 def test_a_saturated_cosmic_ray_blob_of_fewer_than_ten_dispersion_pixels_passes(log: Any, tmp_path: Path) -> None:
@@ -223,8 +244,8 @@ def test_the_pixel_count_is_the_most_saturated_frame_and_never_fails(log: Any, t
 
 
 def test_a_later_extraction_with_fewer_hits_keeps_the_largest_trace_count(log: Any, tmp_path: Path) -> None:
-    # ARRANGE: THE A-B EXTRACTION OF A NOD HITS THE TRACE 15 TIMES, THE B-A EXTRACTION 2 TIMES
-    recipe = _science_recipe(log, tmp_path)
+    # ARRANGE: THE A-B EXTRACTION OF A NOD STANDARD HITS THE TRACE 15 TIMES, THE B-A EXTRACTION 2 TIMES
+    recipe = _science_recipe(log, tmp_path, recipeName="soxs-nod-std")
 
     # ACT
     _record_trace_count(recipe, 15)
