@@ -1,7 +1,8 @@
 """Contracts for the object test of the stare frames before they are stacked (DY-2446).
 
 A frame with no object on the slit is left out of the stack, with a warning that names it. When no frame holds an
-object, every frame is stacked, a warning says so and the ``OBJECT DETECTED`` QC is 0. The test never fails the recipe.
+object, every frame is stacked, a warning says so and the ``OBJECT DETECTED`` QC is 0. The test never fails the science
+recipe; the standard-star range is tested in ``tests/unit/test_stare_std_object_detected_qc.py`` (DY-2720).
 """
 
 from __future__ import annotations

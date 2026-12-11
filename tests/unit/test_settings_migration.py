@@ -29,7 +29,7 @@ SPECTRAL_DEG_PATH = "soxs-spat-solution/nir/order-deg"
 JOIN_SCALE_WINDOWS_PATH = "soxs-join/scale-windows-nm"
 OWN_CORRECTION_PATHS = [
     f"{recipe}/nir/sky-tuning/own-correction-orders"
-    for recipe in ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+    for recipe in ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset"]
 ]
 STARTING_KNOT_PATHS = {
     "soxs": [
@@ -1148,6 +1148,25 @@ def test_a_removed_setting_is_deleted_from_the_yaml_and_logged(log: Any, tmp_pat
     assert f"{len(STARTING_KNOT_PATHS[instrument])} removed" in _print_lines(log)[0]
 
 
+@pytest.mark.parametrize("instrument", ["soxs", "xsh"])
+def test_an_old_workspace_loses_its_offset_standard_block_and_the_removal_is_logged(
+    log: Any, tmp_path: Path, instrument: str
+) -> None:
+    # ARRANGE: A SETTINGS FILE MADE BEFORE DY-2729 HOLDS AN OFFSET STANDARD BLOCK, A COPY OF THE OFFSET BLOCK
+    settings = _shipped_defaults(instrument)
+    settings["soxs-offset-std"] = copy.deepcopy(settings["soxs-offset"])
+    yamlPath = _write_yaml(tmp_path / "soxspipe.yaml", settings)
+
+    # ACT
+    migrate_session_settings(yamlPath, instrument, log)
+
+    # ASSERT
+    assert yaml.safe_load(yamlPath.read_text()) == _shipped_defaults(instrument)
+    logged = [line for line in _info_lines(log) if "`soxs-offset-std`" in line]
+    assert len(logged) == 1
+    assert "removed" in logged[0] and "DY-2729" in logged[0]
+
+
 def test_the_shipped_flux_standards_hold_the_slit_end_margin_of_each_arm() -> None:
     # ARRANGE
     settings = _shipped_defaults("soxs")
@@ -1156,7 +1175,7 @@ def test_the_shipped_flux_standards_hold_the_slit_end_margin_of_each_arm() -> No
     assert {path: _value_at(settings, path) for path in SLIT_END_MARGIN_DEFAULTS} == SLIT_END_MARGIN_DEFAULTS
 
 
-@pytest.mark.parametrize("recipe", ["soxs-stare", "soxs-nod", "soxs-offset", "soxs-offset-std"])
+@pytest.mark.parametrize("recipe", ["soxs-stare", "soxs-nod", "soxs-offset"])
 def test_no_other_recipe_holds_a_slit_end_margin(recipe: str) -> None:
     # ARRANGE
     settings = _shipped_defaults("soxs")
@@ -1246,11 +1265,7 @@ def test_a_workspace_without_the_saturated_trace_range_gets_it_in_every_standard
     # ARRANGE: AN OLDER WORKSPACE HAS NO RANGE, AND SOME ARMS HAVE NO qc-acceptable-ranges BLOCK AT ALL (DY-2721)
     defaults = _shipped_defaults(instrument)
     session = copy.deepcopy(defaults)
-    paths = [
-        f"{recipe}/{arm}/qc-acceptable-ranges"
-        for recipe in ["soxs-stare-std", "soxs-nod-std", "soxs-offset-std"]
-        for arm in arms
-    ]
+    paths = [f"{recipe}/{arm}/qc-acceptable-ranges" for recipe in ["soxs-stare-std", "soxs-nod-std"] for arm in arms]
     for path in paths:
         ranges = _value_at(session, path)
         if list(ranges) == ["n-saturated-trace"]:

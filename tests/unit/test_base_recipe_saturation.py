@@ -138,7 +138,7 @@ def test_no_saturation_is_looked_for_when_the_recipe_or_arm_has_none(
 
 
 SCIENCE_RECIPES = ["soxs-stare", "soxs-nod", "soxs-offset"]
-STANDARD_RECIPES = ["soxs-stare-std", "soxs-nod-std", "soxs-offset-std"]
+STANDARD_RECIPES = ["soxs-stare-std", "soxs-nod-std"]
 
 
 def _science_recipe(log: Any, tmp_path: Path, arm: str = "vis", recipeName: str = "soxs-stare") -> Any:

@@ -10,7 +10,7 @@ from tests.factories.shipped_settings import shipped_settings
 pytestmark = pytest.mark.unit
 
 OWN_CORRECTION_ORDERS = [10, 11, 12]
-EXTRACTION_RECIPES = ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+EXTRACTION_RECIPES = ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset"]
 # THE X-SHOOTER NIR ORDERS (SPECTRAL_FORMAT_TAB_NIR.fits)
 XSH_NIR_ORDERS = range(11, 27)
 # THE X-SHOOTER NIR BLOCK, DERIVED FROM X-SHOOTER NIR STARES BY THE SOXS CRITERIA (DY-2682)

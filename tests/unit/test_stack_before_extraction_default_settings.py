@@ -12,7 +12,6 @@ CASES = [
     ("soxs_default_settings.yaml", "soxs-nod"),
     ("soxs_default_settings.yaml", "soxs-nod-std"),
     ("soxs_default_settings.yaml", "soxs-offset"),
-    ("soxs_default_settings.yaml", "soxs-offset-std"),
     ("xsh_default_settings.yaml", "soxs-nod"),
     ("test_settings_xsh.yaml", "soxs-nod"),
     ("soxs_default_settings.yaml", "soxs-stare"),

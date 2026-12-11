@@ -145,7 +145,6 @@ class reducer:
             "spat_solution",
             "nod_std",
             "stare_std",
-            "offset_std",
             "nod_obj",
             "stare_obj",
             "offset_obj",

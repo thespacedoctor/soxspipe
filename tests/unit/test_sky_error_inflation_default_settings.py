@@ -22,7 +22,7 @@ CASES = [
 ]
 # THE VIS SETTING IS A STOPGAP FOR THE LOW VIS ERRS PLANE. NOD AND OFFSET CARRY NO KEY: THEIR OWN RECIPES NEVER SUBTRACT
 # A SKY MODEL, AND NOD REDUCED AS STARE (reduce-as-stare, --stare) USES THE STARE BLOCKS
-NOD_AND_OFFSET_RECIPES = ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+NOD_AND_OFFSET_RECIPES = ["soxs-nod", "soxs-nod-std", "soxs-offset"]
 
 
 @pytest.mark.parametrize(("fileName", "recipe", "arm", "isOn"), CASES)

@@ -10,7 +10,7 @@ from tests.factories.shipped_settings import shipped_settings
 pytestmark = pytest.mark.unit
 
 ON_RECIPES = ("soxs-stare", "soxs-nod", "soxs-offset")
-OFF_RECIPES = ("soxs-stare-std", "soxs-nod-std", "soxs-offset-std", "soxs-order-centres")
+OFF_RECIPES = ("soxs-stare-std", "soxs-nod-std", "soxs-order-centres")
 
 
 def _shipped_block(recipe: str, arm: str) -> dict:

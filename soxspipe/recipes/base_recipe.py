@@ -252,7 +252,6 @@ class base_recipe:
         if is_standard_input(inputFrames):
             self.recipeName = self.recipeName.replace("soxs-nod", "soxs-nod-std")
             self.recipeName = self.recipeName.replace("soxs-stare", "soxs-stare-std")
-            self.recipeName = self.recipeName.replace("soxs-offset", "soxs-offset-std")
 
         self._resolve_product_path(log, inputFrames, verbose, overwrite)
 
@@ -673,7 +672,7 @@ class base_recipe:
         # THE NESTED `if` IS KEPT SO THE TWO CONDITIONS STAY SEPARATELY
         # COMMENTED, AND BECAUSE COLLAPSING IT IS COSMETIC WORK BELONGING TO
         # DY-88.
-        if self.recipeName in ["soxs-nod-std", "soxs-stare-std", "soxs-offset-std"] and self.recipeSettings["use_flat"]:  # noqa: SIM102
+        if self.recipeName in ["soxs-nod-std", "soxs-stare-std"] and self.recipeSettings["use_flat"]:  # noqa: SIM102
             # OBJECT/STANDARD FRAMES
             if frame.meta[kw("DPR_TYPE")] == "STD,FLUX" or "STD_stare" in frame.meta[kw("OBS_NAME")]:
                 # ASSUMING WE HAVE ONLY STANDARD A-B CYCLES AND NOT JITTER.
