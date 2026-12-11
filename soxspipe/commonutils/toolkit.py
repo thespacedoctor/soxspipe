@@ -30,6 +30,7 @@ from soxspipe.commonutils.instrument_identifier import (
     instrument_identifier,
     settings_instrument,
 )
+from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
 from soxspipe.commonutils.polynomials import (
     chebyshev_order_xy_polynomials,
 )
@@ -2137,7 +2138,7 @@ def predict_product_path(sofName, recipeName=False, productMarker="", rootDir=".
             print("Could not determine OBSDATE from sof filename")
             pass
 
-    if "_STARE_STD" in sofName or "_NOD_STD" in sofName or "_OFFSET_STD" in sofName:
+    if "_STARE_STD" in sofName or "_NOD_STD" in sofName:
         sofName += productMarker + "_RESP"
     elif "_STARE" in sofName or "_NOD" in sofName or "_OFFSET" in sofName:
         sofName += productMarker + SPECTRUM_SUFFIX
@@ -2238,7 +2239,7 @@ def add_recipe_logger(log, productPath):
     recipeLog = logging.FileHandler(loggingPath, mode="a", encoding=None, delay=False)
     recipeLogFormatter = logging.Formatter("%(message)s")
     recipeLog.set_name("recipeLog")
-    recipeLog.setLevel(logging.INFO + 1)
+    recipeLog.setLevel(RECIPE_LOG_LEVEL)
     recipeLog.setFormatter(recipeLogFormatter)
     recipeLog.addFilter(MaxFilter(logging.WARNING, alsoAdmit=WARNINGS_LOGGER_NAME))
     log.addHandler(recipeLog)

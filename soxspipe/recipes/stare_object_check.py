@@ -5,7 +5,8 @@ Before the stare recipe stacks its object frames, it tests each one for an objec
 ``soxspipe.commonutils.object_presence``). A frame whose object contrast is below the ``object-min-contrast`` recipe
 setting is left out of the stack, with a warning that names it and gives its contrast. When no frame holds an object,
 every frame is stacked as before and a warning says that no object was detected. The ``N FRAMES NO OBJECT`` and
-``OBJECT DETECTED`` QCs record the result in the product header. The test never fails the recipe.
+``OBJECT DETECTED`` QCs record the result in the product header. The test never fails a science recipe. The
+``soxs-stare-std`` settings give ``OBJECT DETECTED`` an acceptable range, so a standard with no object fails (DY-2720).
 
 Author
 : David Young

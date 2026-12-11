@@ -51,7 +51,7 @@ A frame taken with no target on the slit holds only sky. In a stack it lowers th
 
 On the frames of 4FGL J0427.8-6704 (DY-2446), the frames with no target on the slit have a contrast of 2.5 to 4.3. The VIS frames with the target have 20.5 to 49, and the NIR frames of the OBs whose NIR stack shows the target have 12.6 to 51. The default threshold of 8.0 sits between them. Some NIR frames taken with a good VIS frame score 2.6 to 3.4: their NIR stacks have a median S/N below 0.5, so the test finds no object in them, and the recipe stacks all of them with the no-object warning when no frame of the SOF passes. An object within 2.0 arcsec of a slit end is not seen by the test.
 
-A frame whose contrast is below `object-min-contrast` is left out of the stack. The log has a warning that names the frame and gives its contrast, and the product header lists only the frames in the stack. If no frame reaches the threshold, the recipe stacks every frame, writes the product and warns that no object was detected. A frame whose contrast cannot be measured is stacked. The `N FRAMES NO OBJECT` and `OBJECT DETECTED` QCs record the result. The test never fails the recipe. With `--no-stack`, each frame is tested on its own and is never left out. Nodding frames reduced in stare mode are not tested.
+A frame whose contrast is below `object-min-contrast` is left out of the stack. The log has a warning that names the frame and gives its contrast, and the product header lists only the frames in the stack. If no frame reaches the threshold, the recipe stacks every frame, writes the product and warns that no object was detected. A frame whose contrast cannot be measured is stacked. The `N FRAMES NO OBJECT` and `OBJECT DETECTED` QCs record the result. For science frames the test never fails the recipe, because a faint target can be undetected for a valid reason. A standard star must always be detected, so `soxs_stare_std` fails when `OBJECT DETECTED` is 0. The range is in the `qc-acceptable-ranges` of each arm. With `--no-stack`, each frame is tested on its own and is never left out. Nodding frames reduced in stare mode are not tested.
 
 ### Nodding frames reduced in stare mode
 
@@ -59,7 +59,7 @@ The recipe also reduces the frames of a nodding SOF, when you use the `--stare` 
 
 ### Flux calibration and the ASCII files
 
-The recipe flux-calibrates a science spectrum when a response curve is available. This rule applies to every science spectrum, including a nodding object that the recipe reduces in stare mode. The response curve does not need to come from the same observing mode as the science object. A response curve from a stare, nod, or offset standard star calibrates any science spectrum, and the data organiser matches the nearest wide-slit response curve of the three.
+The recipe flux-calibrates a science spectrum when a response curve is available. This rule applies to every science spectrum, including a nodding object that the recipe reduces in stare mode. The response curve does not need to come from the same observing mode as the science object. A response curve from a stare or nod standard star calibrates any science spectrum, and the data organiser matches the nearest wide-slit response curve of the two. SOXS and X-Shooter take no offset standards.
 
 The recipe writes one spectrum file for each SOF, `<sof name>_SPECTRUM.fits`. The extraction writes the spectrum in counts. Flux calibration then replaces the file with the calibrated spectrum, so the file name is the same. A nodding frame has a nod offset in its header (`ESO SEQ CUMOFF Y`), but the stare recipe does not add `_A` or `_B` to the name of its spectrum. The barycentric correction, the ASCII file, and the `SPECTRUM_TABLE` row of the products table all use this file.
 
@@ -81,7 +81,7 @@ An order with no accepted offset of its own still gets one if it can, so that it
 1. `measured`: the order's own accepted offset, from the skylines or the continuum.
 2. `halves`: a continuum order that fails only the halves check, with both halves fitted, takes the mean of the two halves. Its uncertainty is half their difference, and this must not exceed `max-order-scatter-arcsec` (0.3 arcsec by default).
 3. `partner` (VIS only): the `measured` or `halves` offset of the partner order, order 2 with order 3 and order 1 with order 4, used without a change of sign, because partners shift in the same direction along the slit. A VIS order never borrows from the other pair.
-4. `none`: the order is not masked, and the log has a warning for the order.
+4. `none`: the order is not masked, and the recipe log has a message for the order.
 
 A NIR order never borrows an offset. On a faint NIR frame, a borrowed offset masked many more orders, changed their sky subtraction and moved the object trace.
 

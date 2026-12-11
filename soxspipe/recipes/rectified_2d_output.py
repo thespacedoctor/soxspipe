@@ -169,9 +169,9 @@ class rectified_2d_output:
 
         Each order takes its slit-illumination offset (DY-2647). An order whose offset could be neither measured nor
         borrowed (source ``none``) takes an offset measured from the object trace, relative to its neighbours, when
-        the trace places it (source ``trace``, DY-2711). An order with neither is not shifted, and a warning says so.
-        Each SOXS order gets an ``ORD<n> 2D SLIT SRC`` QC naming the source the 2D build used. Only a SOXS frame is
-        shifted: X-Shooter behaviour is unchanged (DY-123).
+        the trace places it (source ``trace``, DY-2711). An order with neither is not shifted, and a recipe log
+        message says so (DY-2657). Each SOXS order gets an ``ORD<n> 2D SLIT SRC`` QC naming the source the 2D build
+        used. Only a SOXS frame is shifted: X-Shooter behaviour is unchanged (DY-123).
 
         **Key Arguments:**
 
@@ -183,6 +183,7 @@ class rectified_2d_output:
         - ``offsets`` -- ``{order: offset}`` in arcsec, or *None* when the frame has no measurement or is not SOXS
         """
         from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+        from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
         from soxspipe.commonutils.slit_illumination_offsets import SOURCE_NONE, SOURCE_TRACE, applied_offsets
         from soxspipe.commonutils.trace_slit_offsets import trace_fallback_offsets
 
@@ -197,10 +198,11 @@ class rectified_2d_output:
                     f"order by {entry.offset:+.3f} arcsec, measured from the object trace at its order joins"
                 )
             elif entry.source == SOURCE_NONE:
-                self.log.warning(
+                self.log.log(
+                    RECIPE_LOG_LEVEL,
                     f"order {order}: there is no slit-illumination offset or usable object trace, so the rectified "
                     "2D spectrum places this order with no slit shift and its trace may not line up with the "
-                    "neighbouring orders"
+                    "neighbouring orders",
                 )
         self._record_2d_slit_source_qcs(filled)
         return applied_offsets(filled)

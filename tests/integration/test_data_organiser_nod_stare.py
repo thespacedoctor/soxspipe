@@ -457,3 +457,58 @@ def test_a_science_sof_names_the_response_its_standard_writes_after_a_regroup_to
     assert _nod_sof(regrouped, "nod_obj") in before
     assert set(before.values()) == {expected}
     assert after == before
+
+
+def _join_sof_spectra(organiser):
+    """Return the spectrum paths the active session's join SOFs list, from the SOF map and from the `.sof` files."""
+    sofs = [row[0] for row in organiser.conn.execute("SELECT DISTINCT sof FROM product_frames WHERE recipe = 'join'")]
+    mapped = sorted(
+        row[0]
+        for row in organiser.conn.execute(
+            f"SELECT filepath FROM sof_map_{organiser.sessionId} WHERE sof IN "  # noqa: S608
+            "(SELECT sof FROM product_frames WHERE recipe = 'join')"
+        )
+    )
+    sofDir = Path(organiser.sessionPath) / "sof"
+    written = sorted(
+        line.split()[0] for sof in sofs if (sofDir / sof).exists() for line in (sofDir / sof).read_text().splitlines()
+    )
+    return mapped, written
+
+
+def _regrouped_join_spectra(workspaceTemplates, tmp_path, log, monkeypatch, organisers, stareBlocks, recipe):
+    """Regroup with `reduce-as-stare` on in the ``stareBlocks``, seed the session's upstream so its science SOF is
+    complete, and return the ``recipe``'s nod SOF and the spectrum paths of the join SOFs."""
+    # THE REGROUP KEEPS THE NOD-MODE SPECTRUM ROW BESIDE THE STARE-MODE ONE (DY-2709)
+    _object_and_standard_rows(workspaceTemplates, tmp_path, log, monkeypatch, organisers, stareBlocks)
+    regrouped = organisers[-1]
+    sof = _nod_sof(regrouped, recipe)
+    _seed_session_upstream(regrouped)
+    return sof, *_join_sof_spectra(regrouped)
+
+
+def test_the_join_sof_names_the_stare_mode_spectrum_after_a_regroup_to_reduce_as_stare(
+    workspace_templates, tmp_path, log, monkeypatch, organisers
+) -> None:
+    # ACT
+    sof, mapped, written = _regrouped_join_spectra(
+        workspace_templates, tmp_path, log, monkeypatch, organisers, ("soxs-nod",), "nod_obj"
+    )
+
+    # ASSERT
+    expected = f"./reduced/2024-01-01/soxs-stare/{sof.replace('.sof', '_STAREMODE_SPECTRUM.fits')}"
+    assert mapped == [expected]
+    assert [path.endswith(expected.lstrip(".")) for path in written] == [True]
+
+
+def test_no_join_sof_names_a_nod_standard_spectrum_after_a_regroup_to_reduce_as_stare(
+    workspace_templates, tmp_path, log, monkeypatch, organisers
+) -> None:
+    # ACT
+    sof, mapped, written = _regrouped_join_spectra(
+        workspace_templates, tmp_path, log, monkeypatch, organisers, ("soxs-nod-std",), "nod_std"
+    )
+
+    # ASSERT: STANDARDS ARE NEVER JOINED, IN EITHER MODE
+    assert mapped
+    assert not [path for path in mapped + written if sof.replace(".sof", "") in path]

@@ -16,6 +16,7 @@ from astropy.nddata import CCDData, StdDevUncertainty
 
 from soxspipe.commonutils.extraction_notes import extraction_note_logger
 from soxspipe.commonutils.horne_extraction import (
+    EXTRACTION_ERROR_LABEL,
     FlatPassHandoff,
     OrderExtraction,
     _slit_edge_truncated_columns,
@@ -35,7 +36,7 @@ from tests.factories import instrument_header, product_table, qc_table, soxs_mer
 from tests.factories.disp_tab import disp_tab_with_qcs
 from tests.factories.flux_calibration import calibrate_spectrum
 from tests.factories.transformer_stubs import ClipRejectMappingStub
-from tests.unit._plot_spies import probe_on_savefig
+from tests.unit._plot_spies import draw_instead_of_saving, probe_on_savefig, spy_figures
 
 horneModule = importlib.import_module("soxspipe.commonutils.horne_extraction")
 
@@ -985,7 +986,7 @@ def test_a_stare_recipe_extraction_of_a_nodding_frame_takes_no_nodding_suffix(
     assert extractor.noddingSequence == ""
 
 
-@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset"])
 @pytest.mark.parametrize(("cumulativeOffset", "suffix"), [(3.0, "_A"), (-3.0, "_B")])
 def test_a_nod_or_offset_recipe_extraction_keeps_its_nodding_suffix(
     log: object,
@@ -1489,7 +1490,7 @@ def _extract_one_nod_position(
     return products["product_label"].tolist(), filePath
 
 
-@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset"])
 def test_a_nod_mode_extraction_of_one_position_registers_no_merged_table(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
@@ -1504,7 +1505,7 @@ def test_a_nod_mode_extraction_of_one_position_registers_no_merged_table(
     assert labels == ["EXTRACTED_ORDERS_TABLE_A"]
 
 
-@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset"])
 @pytest.mark.parametrize(("cumulativeOffset", "suffix"), [(3.0, "_A"), (-3.0, "_B")])
 def test_a_nod_mode_extraction_of_one_position_writes_an_ascii_spectrum_beside_its_fits_and_registers_no_row(
     log: object,
@@ -1675,6 +1676,131 @@ def test_plot_extracted_spectrum_qc_labels_product_row_with_the_running_recipe(
 
     assert extractor.products["product_label"].tolist() == ["EXTRACTED_ORDERS_QC_PLOT"]
     assert extractor.products["soxspipe_recipe"].tolist() == [recipeName]
+
+
+def _spectrum_qc_extraction(order: int, wavelengths: np.ndarray, variance: np.ndarray) -> pd.DataFrame:
+    """One order of extraction with the columns that ``plot_extracted_spectrum_qc`` reads."""
+    return pd.DataFrame(
+        {
+            "order": [order] * len(wavelengths),
+            "wavelengthMean": wavelengths,
+            "extractedFluxOptimal": np.linspace(20.0, 40.0, len(wavelengths)),
+            "extractedFluxBoxcarRobust": np.linspace(10.0, 30.0, len(wavelengths)),
+            "varianceSpectrum": variance,
+            "skyFlux": np.linspace(0.2, 0.5, len(wavelengths)),
+            "snr": np.linspace(3.0, 6.0, len(wavelengths)),
+        }
+    )
+
+
+@pytest.mark.parametrize("isPae", [False, True], ids=["standard", "pae"])
+def test_the_optimal_flux_panel_of_the_extracted_spectrum_qc_plot_shows_the_error_from_the_variance(
+    log: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    isPae: bool,
+) -> None:
+    """The 1-sigma error, the square root of the variance spectrum, is drawn on the optimal-flux panel (DY-1333)."""
+    # ARRANGE
+    figures = spy_figures(monkeypatch)
+    draw_instead_of_saving(monkeypatch)
+    extractor = _extractor(log)
+    extractor.recipeName = "soxs-stare"
+    extractor.arm = "VIS"
+    extractor.settings = {"PAE": isPae}
+    extractor.traceFallback = False
+    extractor.skylinesDF = None
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.noddingSequence = ""
+    extractor.qcDir = str(tmp_path)
+    extractor.dateObs = "2024-01-02T03:04:05"
+    extractor.products = product_table().iloc[0:0]
+    wavelengths = np.linspace(500.0, 523.0, 24)
+    variances = {10: np.linspace(4.0, 9.0, 24), 11: np.linspace(16.0, 25.0, 24)}
+    extractions = [
+        _spectrum_qc_extraction(order, wavelengths + 30.0 * i, v) for i, (order, v) in enumerate(variances.items())
+    ]
+
+    # ACT
+    extractor.plot_extracted_spectrum_qc(extractions)
+
+    # ASSERT: ONE ERROR LINE PER ORDER ON THE TOP PANEL, ONE LEGEND ENTRY, AND THE LAYOUT IS UNCHANGED
+    figure = figures[-1]
+    assert len(figure.axes) == 4
+    assert tuple(figure.get_size_inches()) == (14, 12)
+    optimalPanel = figure.axes[0]
+    errorLines = [line for line in optimalPanel.get_lines() if line.get_gid() == EXTRACTION_ERROR_LABEL]
+    assert len(errorLines) == len(variances)
+    for errorLine, variance in zip(errorLines, variances.values(), strict=True):
+        np.testing.assert_allclose(errorLine.get_ydata(), np.sqrt(variance[10:-10]))
+    legendLabels = [text.get_text() for text in optimalPanel.get_legend().get_texts()]
+    assert legendLabels.count(EXTRACTION_ERROR_LABEL) == 1
+    for otherPanel in figure.axes[1:]:
+        assert not any(line.get_gid() == EXTRACTION_ERROR_LABEL for line in otherPanel.get_lines())
+
+
+def _spectrum_qc_extractor(log: object, tmp_path: Path) -> horne_extraction:
+    """An extractor with the attributes that ``plot_extracted_spectrum_qc`` reads, on the standard plot path."""
+    extractor = _extractor(log)
+    extractor.recipeName = "soxs-stare"
+    extractor.arm = "VIS"
+    extractor.settings = {"PAE": False}
+    extractor.traceFallback = False
+    extractor.skylinesDF = None
+    extractor.filenameTemplate = "SYNTHETIC.fits"
+    extractor.noddingSequence = ""
+    extractor.qcDir = str(tmp_path)
+    extractor.dateObs = "2024-01-02T03:04:05"
+    extractor.products = product_table().iloc[0:0]
+    return extractor
+
+
+def test_an_order_too_short_to_trim_draws_no_error_line_and_leaves_the_legend_entry_to_the_next_order(
+    log: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: THE PLOT TRIMS 10 SAMPLES FROM EACH END, SO A 15-SAMPLE ORDER HAS NOTHING LEFT TO DRAW
+    figures = spy_figures(monkeypatch)
+    draw_instead_of_saving(monkeypatch)
+    extractor = _spectrum_qc_extractor(log, tmp_path)
+    shortOrder = _spectrum_qc_extraction(10, np.linspace(500.0, 514.0, 15), np.full(15, 4.0))
+    fullOrder = _spectrum_qc_extraction(11, np.linspace(530.0, 553.0, 24), np.full(24, 9.0))
+
+    # ACT
+    extractor.plot_extracted_spectrum_qc([shortOrder, fullOrder])
+
+    # ASSERT
+    optimalPanel = figures[-1].axes[0]
+    errorLines = [line for line in optimalPanel.get_lines() if line.get_gid() == EXTRACTION_ERROR_LABEL]
+    assert len(errorLines) == 1
+    assert errorLines[0].get_label() == EXTRACTION_ERROR_LABEL
+    np.testing.assert_allclose(errorLines[0].get_ydata(), np.full(4, 3.0))
+
+
+def test_a_negative_or_missing_variance_leaves_a_gap_in_the_error_line_with_no_runtime_warning(
+    log: object,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE
+    figures = spy_figures(monkeypatch)
+    draw_instead_of_saving(monkeypatch)
+    extractor = _spectrum_qc_extractor(log, tmp_path)
+    variance = np.full(24, 4.0)
+    variance[11] = -1.0
+    variance[12] = np.nan
+    extraction = _spectrum_qc_extraction(10, np.linspace(500.0, 523.0, 24), variance)
+
+    # ACT
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        extractor.plot_extracted_spectrum_qc([extraction])
+
+    # ASSERT
+    optimalPanel = figures[-1].axes[0]
+    errorLines = [line for line in optimalPanel.get_lines() if line.get_gid() == EXTRACTION_ERROR_LABEL]
+    np.testing.assert_allclose(errorLines[0].get_ydata(), [2.0, np.nan, np.nan, 2.0])
 
 
 def test_plot_extracted_spectrum_qc_writes_pdf_and_product_record(
@@ -3637,7 +3763,7 @@ def test_per_order_plot_with_a_trace_labels_optimal_extraction_keeps_the_boxcar_
     extractor.plot_extracted_spectrum_qc([_plot_order(10)])
 
     assert len(probes) == 1
-    assert probes[0]["legend"] == ["Optimal Extraction"]
+    assert probes[0]["legend"] == ["Optimal Extraction", EXTRACTION_ERROR_LABEL]
     assert len(probes[0]["ylabels"]) == 4
     assert "boxcar flux ($e^{-}$)" in probes[0]["ylabels"]
     assert probes[0]["texts"] == []
@@ -3653,7 +3779,7 @@ def test_per_order_plot_without_a_trace_labels_a_boxcar_and_drops_the_duplicate_
     extractor.plot_extracted_spectrum_qc([_plot_order(10)])
 
     assert len(probes) == 1
-    assert probes[0]["legend"] == ["Robust Boxcar Extraction (no object trace)"]
+    assert probes[0]["legend"] == ["Robust Boxcar Extraction (no object trace)", EXTRACTION_ERROR_LABEL]
     assert len(probes[0]["ylabels"]) == 3
     assert "boxcar flux ($e^{-}$)" not in probes[0]["ylabels"]
 

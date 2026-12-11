@@ -18,7 +18,7 @@ import stat
 import sys
 import traceback
 from collections.abc import Callable, Iterable
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -83,6 +83,7 @@ from soxspipe.commonutils.missing_calibrations import (
     missing_reasons,
 )
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
+from soxspipe.commonutils.offset_standard_frames import reject_offset_standard_frames
 from soxspipe.commonutils.raw_frames_valid_view import ensure_raw_frames_valid_view
 from soxspipe.commonutils.recovered_pending import prune_recovered_pending
 from soxspipe.commonutils.refresh_stale_products import record_stale_products_of_changed_sofs
@@ -282,6 +283,41 @@ def _fsync_path(path):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def _read_text_or_none(path):
+    """Return the text of a file, or None when it is missing or is not valid text. Other read errors are raised."""
+    try:
+        with open(path) as handle:
+            return handle.read()
+    except (FileNotFoundError, UnicodeDecodeError):
+        return None
+
+
+def _open_checked_directory(path, label):
+    """Open a directory that has passed its owned-path check, refusing it if it has since become a symlink."""
+    try:
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise _UnsafePathError(f"Unsafe {label}: `{path}` is not a plain directory: {error}") from error
+
+
+def _write_text_atomically(dirFd, name, content):
+    """Write text to a temporary file in the open directory `dirFd`, then move it onto `name`, so `name` is never
+    half written. Every step is relative to `dirFd`, so a path component swapped for a symlink cannot redirect it."""
+    import secrets
+
+    temporaryName = f".{name}.{secrets.token_hex(8)}.tmp"
+    # O_EXCL NEVER REUSES A FILE THAT EXISTS; 0o644 UNDER THE UMASK GIVES THE PERMISSIONS OF A PLAIN WRITE
+    descriptor = os.open(temporaryName, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dirFd)
+    try:
+        with open(descriptor, "w", closefd=True) as handle:
+            handle.write(content)
+        os.replace(temporaryName, name, src_dir_fd=dirFd, dst_dir_fd=dirFd)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(temporaryName, dir_fd=dirFd)
+        raise
 
 
 def _validate_owned_path(path, owner, label):
@@ -2085,7 +2121,6 @@ class data_organiser:
         self.log.debug("starting the ``_write_sof_files`` method")
 
         import pandas as pd
-        from tabulate import tabulate
 
         conn, reset = self._get_or_create_db_connection()
 
@@ -2099,7 +2134,26 @@ class data_organiser:
         sofMapTableName = validate_sql_identifier(f"sof_map_{self.sessionId}", "sof map table name")
         df = pd.read_sql_query(f"select * from {sofMapTableName} where complete = 1;", conn)  # noqa: S608
 
-        # GROUP RESULTS
+        # EVERY WRITE GOES THROUGH ONE HANDLE ON THE CHECKED FOLDER, SO SWAPPING IT FOR A SYMLINK CANNOT REDIRECT IT
+        sofDirFd = _open_checked_directory(self.sofDir, "SOF directory")
+        try:
+            self._write_sof_groups(df, sofDirFd)
+        finally:
+            os.close(sofDirFd)
+
+        self.log.debug("completed the ``_write_sof_files`` method")
+        return
+
+    def _write_sof_groups(self, df, sofDirFd):
+        """*write one SOF file for each `sof` group of the SOF map rows ``df`` into the open `sof` folder*
+
+        **Key Arguments:**
+
+        - ``df`` -- the complete rows of the session's SOF map
+        - ``sofDirFd`` -- an open handle on the checked `sof` folder; every write is made relative to it
+        """
+        from tabulate import tabulate
+
         for name, group in df.groupby("sof"):
             if not isinstance(name, str) or Path(name).name != name:
                 raise _UnsafePathError("SOF filename must be a filename without directory components")
@@ -2115,16 +2169,16 @@ class data_organiser:
             if (Path(self.sofDir) / name).is_symlink():
                 self.log.warning(f"_write_sof_files: the SOF file `{name}` is a symlink, not written")
                 continue
-            # MODE "x" FAILS ON A FILE THAT EXISTS, SO AN EXISTING SOF IS KEPT
             content = tabulate(group[["filepath", "tag"]], tablefmt="plain", showindex=False)
+            # A COMPLETE, CURRENT SOF IS LEFT UNTOUCHED; A TRUNCATED OR STALE ONE IS REPLACED
             try:
-                with open(sofPath, "x") as myFile:
-                    myFile.write(content)
-            except FileExistsError:
+                current = _read_text_or_none(sofPath)
+            except OSError as e:
+                self.log.warning(f"_write_sof_files: the SOF file `{name}` could not be read, so it is kept: {e}")
                 continue
-
-        self.log.debug("completed the ``_write_sof_files`` method")
-        return
+            if current == content:
+                continue
+            _write_text_atomically(sofDirFd, name, content)
 
     def session_create(self, sessionId=False, regroup=True):
         """*create a data-reduction session with accompanying settings file and required directories*
@@ -3590,6 +3644,9 @@ class data_organiser:
     def _flag_files_to_ignore(self):
         """*Flag files to ignore based on settings and reduction order*"""
 
+        # RUNS FIRST, SO ITS LOG LINE COUNTS EVERY NEW OFFSET-MODE STANDARD FRAME, EVEN ONE A LATER RULE ALSO FLAGS
+        reject_offset_standard_frames(self.conn, self.log)
+
         # FLAG FILES TO IGNORE BASED ON REDUCTION ORDER
         c = self.conn.cursor()
         placeholders = ", ".join("?" for _ in self.reductionOrder)
@@ -4204,17 +4261,26 @@ class data_organiser:
         A UV-VIS and a NIR merged spectrum with the same observing mode and the same set of ``(OBS ID, TPL START)``
         pairs share one join SOF. Every other science spectrum gets a SOF of its own, so each arm reaches the archive
         as a single-arm product. The join runs after every other recipe, so its ``recipe_order`` follows the last
-        recipe of the SOF map. X-Shooter has no join. The SOF files are written by ``_write_sof_files``.
+        recipe of the SOF map and every set already written (see ``join_recipe_order``). A spectrum of the mode a
+        regroup turned off is never written, so no join SOF lists it (DY-2709). X-Shooter has no join. The SOF files
+        are written by ``_write_sof_files``.
 
         **Key Arguments:**
 
         - ``sofMapTableName`` -- the current session's validated ``sof_map_<id>`` table name
         """
-        from soxspipe.commonutils.join_sofs import build_join_sofs
+        from soxspipe.commonutils import join_sofs
 
         if self.instrument != SOXS_INSTRUMENT:
             return
-        rewritten = build_join_sofs(self.conn, self.log, sofMapTableName, recipeOrder=len(self.sofMapLookup))
+        recipeOrder = join_sofs.join_recipe_order(self.conn, len(self.sofMapLookup))
+        rewritten = join_sofs.build_join_sofs(
+            self.conn,
+            self.log,
+            sofMapTableName,
+            recipeOrder=recipeOrder,
+            supersededFilepaths=self._superseded_nod_product_filepaths(),
+        )
         self._delete_sof_files(Path(self.sessionPath) / "sof", rewritten)
 
     def _delete_sof_files(self, sofDir, sofs):
@@ -4794,12 +4860,13 @@ class data_organiser:
         return recipe_directory_name(recipeName), productMarker
 
     def _superseded_nod_product_filepaths(self) -> frozenset[str]:
-        """*list the nod standard product rows that the active session never writes, so no SOF is matched to one*
+        """*list the nod product rows that the active session never writes, so no SOF names one*
 
         A regroup that turns ``reduce-as-stare`` on or off keeps the rows predicted for the other mode, at the same
         ``mjd-obs`` as the rows of the mode in use (DY-2629). A row is superseded when it sits in the folder of the
-        recipe that the session's settings do not use for the SOF (see `stare_mode.unused_nod_recipe_name`). Only the
-        ``nod_std`` rows matter: no calibration rule reads a ``nod_obj`` product.
+        recipe that the session's settings do not use for the SOF (see `stare_mode.unused_nod_recipe_name`). The
+        ``reduce-as-stare`` key of the ``soxs-nod`` block decides for the ``nod_obj`` rows, which the join SOFs read
+        (DY-2709), and the key of the ``soxs-nod-std`` block for the ``nod_std`` rows, which the calibration rules read.
 
         **Return:**
 
@@ -4810,11 +4877,14 @@ class data_organiser:
 
         # WITHOUT SETTINGS THE ROWS ARE NAMED FOR NOD MODE, AND `_product_folder_and_marker` HAS ALREADY WARNED
         settings = getattr(self, "settings", None) or {}
-        unusedFolder = recipe_directory_name(unused_nod_recipe_name(settings, isStandard=True))
-        rows = self.conn.execute(
-            "SELECT filepath FROM product_frames WHERE recipe = 'nod_std' AND filepath IS NOT NULL"
-        )
-        return frozenset(filepath for (filepath,) in rows if Path(filepath).parent.name == unusedFolder)
+        superseded = set()
+        for recipe, isStandard in (("nod_obj", False), ("nod_std", True)):
+            unusedFolder = recipe_directory_name(unused_nod_recipe_name(settings, isStandard=isStandard))
+            rows = self.conn.execute(
+                "SELECT filepath FROM product_frames WHERE recipe = ? AND filepath IS NOT NULL", (recipe,)
+            )
+            superseded.update(filepath for (filepath,) in rows if Path(filepath).parent.name == unusedFolder)
+        return frozenset(superseded)
 
     def predict_product_frames(self, productTypes, rawGroups, recipe):
         """

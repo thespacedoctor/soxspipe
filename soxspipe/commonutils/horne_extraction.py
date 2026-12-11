@@ -129,6 +129,8 @@ ERROR_UNTUNED_COMMENT = "untuned arm value"
 ERROR_ATTACHED_ARC_COMMENT = "attached-arc arm value"
 # THE ERROR CARD IS WRITTEN TO THE 5TH DECIMAL (0.01 pm): THE VALUES ARE 0.0008 TO 0.08 nm
 SHIFT_ERROR_DECIMALS = 5
+# THE LEGEND LABEL (AND LINE GID) OF THE 1-SIGMA ERROR LINE ON THE OPTIMAL-FLUX PANEL OF THE EXTRACTED-SPECTRUM QC PLOT
+EXTRACTION_ERROR_LABEL = "1σ Error (√variance)"
 # THE COMMENT OF THE ERROR CARD OF AN ORDER THE TUNING LEFT UNSHIFTED, BY THE KEY OF ITS sky-shift-uncertainty-nm VALUE
 UNTUNED_ERROR_COMMENTS = {UNTUNED_KEY: ERROR_UNTUNED_COMMENT, ATTACHED_ARC_KEY: ERROR_ATTACHED_ARC_COMMENT}
 # THE COMMENT OF THE ERROR CARD OF A NIR ORDER, BY WHAT ITS ERROR IS BASED ON (nir_shift_error_for)
@@ -3947,6 +3949,7 @@ class horne_extraction(base_util):
         # if isinstance(self.products, bool) and not self.products:
         #     return
         import matplotlib.pyplot as plt
+        import numpy as np
         import pandas as pd
         from astropy.stats import sigma_clip, sigma_clipped_stats
 
@@ -3960,6 +3963,7 @@ class horne_extraction(base_util):
         thirdrow = fig.add_subplot(gs[2:3, :], sharex=toprow)
         fourthrow = fig.add_subplot(gs[3:4, :], sharex=toprow)
         addedLegend = True
+        addedErrorLegend = False
 
         allExtractions = pd.concat(extractions, ignore_index=True)
 
@@ -4089,6 +4093,23 @@ class horne_extraction(base_util):
                             verticalalignment="bottom",
                         )
                     addedLegend = False
+                # THE 1-SIGMA ERROR, IN THE UNITS OF THE FLUX, AS A THIN BLACK LINE OVER THE COLOURED ORDERS (DY-1333)
+                errorWave = extracted_wave_spectrum[10:-10]
+                if len(errorWave):
+                    errorVariance = extracted_variance_spectrum[10:-10].to_numpy(dtype=float)
+                    # A NEGATIVE OR MISSING VARIANCE LEAVES A GAP, NOT A RUNTIME WARNING
+                    errorVariance = np.where(errorVariance >= 0, errorVariance, np.nan)
+                    toprow.plot(
+                        errorWave,
+                        np.sqrt(errorVariance),
+                        color="black",
+                        alpha=0.6,
+                        zorder=3,
+                        linewidth=0.3,
+                        label=None if addedErrorLegend else EXTRACTION_ERROR_LABEL,
+                        gid=EXTRACTION_ERROR_LABEL,
+                    )
+                    addedErrorLegend = True
             except (ValueError, IndexError, KeyError, TypeError):
                 self.log.warning(f"Order skipped: {orderLabel}")
 

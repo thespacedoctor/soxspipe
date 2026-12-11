@@ -10,7 +10,7 @@ extraction and the 2D build all read, together with its source. For a SOXS order
    ``max-order-scatter-arcsec``, the gate every fitted offset passes.
 3. ``partner`` -- VIS only: the own offset (``measured`` or ``halves``) of the partner order (2 with 3, 1 with 4),
    used as it is, because partners share the same slit direction. A VIS order never borrows from the other pair.
-4. ``none`` -- no offset. The order's slit ends are not masked, and a warning is logged.
+4. ``none`` -- no offset. The order's slit ends are not masked, and a message goes to the recipe log.
 
 The rectified 2D spectrum alone has one more source, ``trace``: an order left with ``none`` takes an offset measured
 from its object trace (``trace_slit_offsets.trace_fallback_offsets``, DY-2711).
@@ -19,7 +19,7 @@ A NIR order borrows nothing. A borrowed frame-median offset was ruled out on 202
 20260115T041050 it masked nine more orders, moved their 1D flux by up to 124% and broke the object trace.
 
 An X-Shooter order keeps only its own fitted offset (``measured``) or the offset that ``measure_slit_illumination``
-borrowed for it (``partner``), and every other order is ``none`` with no warning: X-Shooter behaviour is unchanged
+borrowed for it (``partner``), and every other order is ``none`` with no message: X-Shooter behaviour is unchanged
 (DY-123). This module is pure Python and numpy and returns new objects without modifying its inputs.
 """
 
@@ -30,6 +30,7 @@ import numpy as np
 import pandas as pd
 
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
+from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
 from soxspipe.commonutils.slit_illumination import (
     METHOD_CONTINUUM,
     STATUS_BORROWED,
@@ -156,13 +157,14 @@ def resolve_order_offsets(
 
 
 def _log_fallback(log: Any, order: int, entry: resolved_offset) -> None:
-    """*log an order whose offset is not its own fit: at INFO for a fallback offset, as a warning for none*"""
+    """*log an order whose offset is not its own fit: at INFO for a fallback offset, to the recipe log for none*"""
     if entry.source == SOURCE_MEASURED:
         return
     if entry.source == SOURCE_NONE:
-        log.warning(
+        log.log(
+            RECIPE_LOG_LEVEL,
             f"order {order}: no slit-illumination offset could be measured or borrowed, so its slit ends are not "
-            "masked from the sky model"
+            "masked from the sky model",
         )
         return
     log.info(
