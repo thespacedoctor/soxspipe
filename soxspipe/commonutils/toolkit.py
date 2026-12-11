@@ -30,6 +30,7 @@ from soxspipe.commonutils.instrument_identifier import (
     instrument_identifier,
     settings_instrument,
 )
+from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
 from soxspipe.commonutils.polynomials import (
     chebyshev_order_xy_polynomials,
 )
@@ -2238,7 +2239,7 @@ def add_recipe_logger(log, productPath):
     recipeLog = logging.FileHandler(loggingPath, mode="a", encoding=None, delay=False)
     recipeLogFormatter = logging.Formatter("%(message)s")
     recipeLog.set_name("recipeLog")
-    recipeLog.setLevel(logging.INFO + 1)
+    recipeLog.setLevel(RECIPE_LOG_LEVEL)
     recipeLog.setFormatter(recipeLogFormatter)
     recipeLog.addFilter(MaxFilter(logging.ERROR, alsoAdmit=WARNINGS_LOGGER_NAME))
     log.addHandler(recipeLog)

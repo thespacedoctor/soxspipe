@@ -6,6 +6,7 @@ The recipe is a test double that holds what the mixin reads from its host. The t
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +20,7 @@ from astropy.nddata import CCDData, StdDevUncertainty
 
 from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.barycentric_correction import barycentric_correction
+from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
 from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT, COUNTS_UNIT
 from soxspipe.commonutils.qual_bits import QUAL_NO_DATA, QUAL_STACK_REJECTED
 from soxspipe.commonutils.rectified_frame import (
@@ -682,15 +684,17 @@ def test_a_soxs_stare_rectifies_each_order_on_its_resolved_slit_illumination_off
     # ACT
     kept = recipe._rectify_extraction(_extractor(), _ramp_frame())
 
-    # ASSERT: ORDER 10 IS SHIFTED BY ITS OFFSET, ORDER 11 IS NOT, AND THE ORDER WITH NO OFFSET IS WARNED ABOUT
+    # ASSERT: ORDER 10 IS SHIFTED BY ITS OFFSET, ORDER 11 IS NOT, AND THE ORDER WITH NO OFFSET GOES TO THE RECIPE LOG
     expected = _direct_rectification(log, {10: 1.0})
     unshifted = _direct_rectification(log, None)
     np.testing.assert_allclose(kept.skySubtracted[10].flux, expected[10].flux)
     assert not np.allclose(kept.skySubtracted[10].flux, unshifted[10].flux, equal_nan=True)
     np.testing.assert_allclose(kept.skySubtracted[11].flux, unshifted[11].flux)
-    warnings = [message for level, message in log.messages if level == "warning"]
-    assert any("order 11" in message and "2D" in message for message in warnings)
-    assert not any("order 10" in message for message in warnings)
+    recipeLevel = logging.getLevelName(RECIPE_LOG_LEVEL).lower()
+    recipeMessages = [message for level, message in log.messages if level == recipeLevel]
+    assert any("order 11" in message and "2D" in message for message in recipeMessages)
+    assert not any("order 10" in message for message in recipeMessages)
+    assert not any("slit-illumination offset" in message for level, message in log.messages if level == "warning")
 
 
 @pytest.mark.parametrize(

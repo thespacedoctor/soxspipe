@@ -81,7 +81,7 @@ An order with no accepted offset of its own still gets one if it can, so that it
 1. `measured`: the order's own accepted offset, from the skylines or the continuum.
 2. `halves`: a continuum order that fails only the halves check, with both halves fitted, takes the mean of the two halves. Its uncertainty is half their difference, and this must not exceed `max-order-scatter-arcsec` (0.3 arcsec by default).
 3. `partner` (VIS only): the `measured` or `halves` offset of the partner order, order 2 with order 3 and order 1 with order 4, used without a change of sign, because partners shift in the same direction along the slit. A VIS order never borrows from the other pair.
-4. `none`: the order is not masked, and the log has a warning for the order.
+4. `none`: the order is not masked, and the recipe log has a message for the order.
 
 A NIR order never borrows an offset. On a faint NIR frame, a borrowed offset masked many more orders, changed their sky subtraction and moved the object trace.
 
