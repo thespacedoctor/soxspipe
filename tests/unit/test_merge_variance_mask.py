@@ -228,7 +228,7 @@ def test_the_dropped_pixel_stays_in_the_extracted_orders_table(log: object) -> N
     [
         (
             "soxs_default_settings.yaml",
-            ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"],
+            ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset"],
         ),
         ("xsh_default_settings.yaml", ["soxs-stare", "soxs-nod"]),
     ],

@@ -388,7 +388,7 @@ def test_the_shipped_soxs_settings_grow_vis_hits_by_one_pixel_and_leave_nir_hits
         name for name, block in settings.items() if isinstance(block, dict) and block.get("use_lacosmic")
     ]
     assert sorted(lacosmicRecipes) == sorted(
-        ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+        ["soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset"]
     )
     for name in lacosmicRecipes:
         assert settings[name]["vis"]["lacosmic-grow-pixels"] == 1, name

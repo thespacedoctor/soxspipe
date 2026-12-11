@@ -19,7 +19,7 @@ CASES = [
     ("xsh_default_settings.yaml", "soxs-stare", "nir", False),
 ]
 # NOD AND OFFSET REMOVE THE SKY AT THE SAME PIXEL, SO THE GRADIENT CANCELS AND THEY CARRY NO KEY
-NOD_AND_OFFSET_RECIPES = ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"]
+NOD_AND_OFFSET_RECIPES = ["soxs-nod", "soxs-nod-std", "soxs-offset"]
 
 
 @pytest.mark.parametrize(("fileName", "recipe", "arm", "isOn"), CASES)

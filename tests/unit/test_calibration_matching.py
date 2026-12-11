@@ -29,7 +29,6 @@ RECIPE_ORDER = {
     "spat_solution": 5,
     "stare_std": 6,
     "nod_std": 7,
-    "offset_std": 8,
     "stare_obj": 9,
     "nod_obj": 10,
     "offset_obj": 11,
@@ -552,7 +551,7 @@ def test_std_flux_uses_the_nearest_wide_slit_response_from_any_std_recipe():
     downstream = pd.DataFrame(
         [
             downstream_sof("stare.sof", "stare_obj", 105.0),
-            downstream_sof("std.sof", "offset_std", 105.0),
+            downstream_sof("std.sof", "nod_std", 105.0),
         ]
     )
 

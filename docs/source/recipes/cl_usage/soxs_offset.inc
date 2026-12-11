@@ -9,7 +9,7 @@ Select `offset` when reducing science data taken in offset mode. The pipeline wi
 To rerun a previously executed `soxs_offset` recipe, you can find the execution command at the end of the [recipe log file](../../logging.md) (found in the workspace `products/soxs_offset` directory). Use the `-x` flag to overwrite the product files if they already exist. For example, from the root of your workspace, you would run a command like:
 
 ```bash
-soxspipe offset sof/20260111T041914_NIR_3_OFFSET_STD_FLUX_SLIT1_0_150_0S_SOXS.sof -s ./sessions/base/soxspipe.yaml  -x
+soxspipe offset sof/20250514T040311_NIR_3_OFFSET_OBJ_SLIT1_0_300_0S_SOXS_CD-4412736.sof -s ./sessions/base/soxspipe.yaml  -x
 ```
 
 To adjust the default settings for the `soxs_offset` and recipe, open the `soxspipe.yaml` file referenced in the command above in a text editor, navigate to the `soxs-offset` dictionary, save the file and rerun the recipe command. The settings' descriptions can be found in {numref}`soxs_offset_parameters`.

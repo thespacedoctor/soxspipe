@@ -14,7 +14,7 @@ from tests.factories.shipped_settings import shipped_settings
 pytestmark = pytest.mark.unit
 
 # THE SECTIONS AND TOP-LEVEL KEYS THAT THE X-SHOOTER DEFAULTS DID NOT HOLD BEFORE DY-2668
-ADDED_SECTIONS = ("soxs-stare-std", "soxs-nod-std", "soxs-offset", "soxs-offset-std", "soxs-join", "order-join-levels")
+ADDED_SECTIONS = ("soxs-stare-std", "soxs-nod-std", "soxs-offset", "soxs-join", "order-join-levels")
 ADDED_TOP_LEVEL_KEYS = ("PAE", "ignore-dflats", "ignore-dome-flats")
 USER_SLIT_LENGTH = 33
 

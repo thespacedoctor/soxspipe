@@ -113,13 +113,11 @@ def test_the_default_settings_files_have_every_extraction_recipe_block() -> None
         ("soxs_default_settings.yaml", "soxs-nod"),
         ("soxs_default_settings.yaml", "soxs-nod-std"),
         ("soxs_default_settings.yaml", "soxs-offset"),
-        ("soxs_default_settings.yaml", "soxs-offset-std"),
         ("xsh_default_settings.yaml", "soxs-stare"),
         ("xsh_default_settings.yaml", "soxs-stare-std"),
         ("xsh_default_settings.yaml", "soxs-nod"),
         ("xsh_default_settings.yaml", "soxs-nod-std"),
         ("xsh_default_settings.yaml", "soxs-offset"),
-        ("xsh_default_settings.yaml", "soxs-offset-std"),
     }
 
 

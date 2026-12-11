@@ -1077,7 +1077,6 @@ STACKING_SETTINGS = {
     "soxs-nod": {"stack_before_extraction": True},
     "soxs-nod-std": {"stack_before_extraction": True},
     "soxs-offset": {"stack_before_extraction": True},
-    "soxs-offset-std": {"stack_before_extraction": True},
 }
 
 

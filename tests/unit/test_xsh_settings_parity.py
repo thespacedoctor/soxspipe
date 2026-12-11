@@ -43,7 +43,6 @@ COPIED_SECTIONS = {
     "soxs-stare-std": "soxs-stare",
     "soxs-nod-std": "soxs-nod",
     "soxs-offset": "soxs-nod",
-    "soxs-offset-std": "soxs-offset",
 }
 XSH_ONLY_ALLOWED = {
     "soxs-mflat.scale-d2-to-qth": "THE UVB D2 LAMP FLAT IS SCALED TO THE QTH FLAT, WHICH SOXS HAS NO D2 LAMP FOR",

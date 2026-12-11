@@ -39,7 +39,7 @@ soxspipe reduce all . --no-stack
 The option does not change your settings file. It also works with `soxspipe reduce sof`, and with the `stare`, `stare_std`, `nod`, `nod_std` and `offset` recipe commands. It has no short form.
 
 - Science SOFs: a stare SOF extracts each frame (`<sof>_F<N>`). Nod and offset SOFs extract each cycle.
-- Standard star SOFs: the recipe first runs the normal stacked pass, which writes the response curve (`<sof>_RESP.fits`) that later science SOFs read. A stare standard then also extracts each frame as `<sof>_F<N>`, each with its own response curve and QCs. A nod or offset standard then also runs a per-cycle inspection pass under `<sof>_CYCLES`, which makes no response curve and no flux calibration.
+- Standard star SOFs: the recipe first runs the normal stacked pass, which writes the response curve (`<sof>_RESP.fits`) that later science SOFs read. A stare standard then also extracts each frame as `<sof>_F<N>`, each with its own response curve and QCs. A nod standard then also runs a per-cycle inspection pass under `<sof>_CYCLES`, which makes no response curve and no flux calibration.
 - If any pass fails a QC, the whole SOF fails, and science SOFs do not use its response curve.
 - `reduce all` skips a SOF that passed in the current session, even if you deleted its product files. A SOF that failed, or only partly reduced, is tried again. Add `-x` (overwrite) to reduce every SOF again.
 

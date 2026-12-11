@@ -25,7 +25,6 @@ SLIT_EDGE_MESSAGE = "N ORDERS SLIT EDGE: the standard star spills over the slit 
 FAMILIES = [
     pytest.param("stare_std", "soxspipe.recipes", "soxs_stare", id="stare"),
     pytest.param("nod_std", "soxspipe.commonutils.stare_mode", "nod_recipe", id="nod"),
-    pytest.param("offset_std", "soxspipe.recipes", "soxs_offset", id="offset"),
 ]
 
 
