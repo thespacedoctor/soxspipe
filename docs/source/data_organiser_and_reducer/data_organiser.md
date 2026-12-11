@@ -38,6 +38,7 @@ The DO sets the `ignore` flag of a raw frame in the `raw_frames` table when the 
 - Simulated slit wheel: `ESO INS NISE SWSIM` set to `T` makes a NIR frame simulated only when the frame needs the slit: a flat, arc, pinhole frame, or science frame. A bias or dark never uses the slit, so this keyword does not affect it. The UVB and VIS arms use their own slit-wheel keywords, as before.
 - Warm detector: the DO ignores every NIR frame, calibration or science, when `ESO INS TEMP217 VAL` is above the `nir-max-detector-temp-k` setting. The default is 80 K. A good NIR frame reads 48 K or less. The `prep` log lists the number of frames, the temperature range, and the limit for each night. A frame with no temperature, or with a temperature that is not a number, is kept. The setting must be a finite number that is not negative.
 - Undefined slit: the DO ignores a frame when its slit-wheel keyword reads `UNDEFINED` (`ESO INS NISE NAME` on the NIR arm). It does not ignore a bias or dark in any arm for this reason.
+- Offset-mode standard star: the DO ignores a frame whose `ESO DPR TYPE` is `STD,FLUX`, `STD`, `STD,TELLURIC` or `STD,SKY` and whose `ESO DPR TECH` is an offset technique (`ECHELLE,SLIT,OFFSET` or `ECHELLE,SLIT,GENOFFSET`). SOXS and X-Shooter take no standard stars in offset mode. This rule also applies to X-Shooter frames. The `prep` log gives the number of frames it ignored. The `SKY` frames of these template runs go into no SOF.
 
 To change the temperature limit, set `nir-max-detector-temp-k` in the settings file, then run `soxspipe prep --refresh` to apply it to frames that are already in the database.
 
@@ -178,7 +179,7 @@ A join SOF that uses the spectrum of a rebuilt SOF is rebuilt too, and the DO pr
 | `order_centres` | `order_centres` | None. Only `mflat` SOFs get a match. | `mjd-obs` | 1 | None |
 | `mflat` | `mflat` | Same readout speed, same slit, and same binning and gain except on NIR. A `spat_solution` SOF skips the readout speed and slit matches. On NIR, a `SLIT5.0` SOF also accepts a `SLIT1.5` upstream product. | `mjd-obs` | 2 | A `spat_solution` SOF keeps only matches whose tag starts with `ORDER` |
 | `spat_solution` | `spat_solution` | None | `mjd-obs` | 2 | None |
-| `std_flux` | `stare_std`, `nod_std`, `offset_std` | Upstream slit is a wide slit and the tag starts with `RESP_TAB`. The wide slit is `SLIT5.0` for SOXS and `5.0x11` for X-Shooter. SOFs of the three standard-star recipes get no match. | `mjd-obs` | 1 | None |
+| `std_flux` | `stare_std`, `nod_std` | Upstream slit is a wide slit and the tag starts with `RESP_TAB`. The wide slit is `SLIT5.0` for SOXS and `5.0x11` for X-Shooter. SOFs of the two standard-star recipes get no match. | `mjd-obs` | 1 | None |
 
 For `mdark`, the DO first keeps the candidates with the smallest exposure-time difference, then picks the nearest of these in time.
 

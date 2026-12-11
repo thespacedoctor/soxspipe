@@ -75,10 +75,6 @@ soxs:
     old: [10, 11]
     new: [10, 11, 12]
     ticket: DY-2498
-  - path: soxs-offset-std/nir/sky-tuning/own-correction-orders
-    old: [10, 11]
-    new: [10, 11, 12]
-    ticket: DY-2498
   - path: soxs-spat-solution/nir/wavelength-ramps/orders/13/slope-angstrom-per-nm
     old: 0.040
     new: 0.010
@@ -139,10 +135,6 @@ soxs:
     old: 0
     new: 1
     ticket: DY-2716
-  - path: soxs-offset-std/nir/lacosmic-grow-pixels
-    old: 0
-    new: 1
-    ticket: DY-2716
 
 xsh: []
 
@@ -163,6 +155,9 @@ removed:
       ticket: DY-2505
     - path: soxs-stare-std/nir/sky-subtraction/starting_points_per_knot
       ticket: DY-2505
+    # SOXS TAKES NO OFFSET STANDARDS, SO NO RECIPE READS THE OFFSET STANDARD BLOCK
+    - path: soxs-offset-std
+      ticket: DY-2729
   xsh:
     - path: soxs-stare/uvb/sky-subtraction/starting_points_per_knot
       ticket: DY-2505
@@ -170,3 +165,6 @@ removed:
       ticket: DY-2505
     - path: soxs-stare/nir/sky-subtraction/starting_points_per_knot
       ticket: DY-2505
+    # X-SHOOTER TAKES NO OFFSET STANDARDS, SO NO RECIPE READS THE OFFSET STANDARD BLOCK
+    - path: soxs-offset-std
+      ticket: DY-2729

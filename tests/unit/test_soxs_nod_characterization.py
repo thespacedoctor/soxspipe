@@ -507,25 +507,30 @@ def test_the_offset_technique_passes_only_in_the_offset_branch(
     assert recipe.imageType == "OBJECT"
 
 
-def test_std_flux_and_std_telluric_skip_the_technique_check_in_the_offset_branch(
+@pytest.mark.parametrize("standardType", ["STD,FLUX", "STD,TELLURIC", "STD"])
+def test_a_standard_frame_in_an_offset_sof_is_rejected(
     log: Any,
     monkeypatch: pytest.MonkeyPatch,
+    standardType: str,
 ) -> None:
-    """Line 148: `STD,FLUX` and `STD,TELLURIC` frames pass the offset branch regardless of technique."""
+    """SOXS and X-Shooter take no offset standards, so the offset recipe reduces only object frames (DY-2729)."""
     # ARRANGE
     recipe = _unconstructed_recipe(log, recipeName="soxs-offset")
     _stub_basics_direct(
         monkeypatch,
-        imageTypes=["STD,FLUX", "STD,TELLURIC"],
-        imageTech=["SOMETHING,UNLISTED", "SOMETHING,ELSE"],
+        imageTypes=["OBJECT", standardType],
+        imageTech=["ECHELLE,SLIT,OFFSET", "ECHELLE,SLIT,OFFSET"],
         imageCat=list(NOD_CATEGORIES),
     )
 
-    # ACT
-    recipe.verify_input_frames()
+    # ACT / ASSERT
+    with pytest.raises(TypeError) as raised:
+        recipe.verify_input_frames()
 
-    # ASSERT
-    assert recipe.imageType == "STD,FLUX"
+    assert str(raised.value) == (
+        f"Found a {standardType} file. soxspipe offset reduces only object frames, because SOXS and X-Shooter take "
+        "no offset standards (DY-2500, DY-2729). Reduce a standard star with soxspipe stare or soxspipe nod."
+    )
 
 
 def test_std_flux_and_std_telluric_skip_the_technique_check_in_the_nod_branch(

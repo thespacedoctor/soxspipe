@@ -16,7 +16,6 @@ SOXS_BLOCKS = (
     "soxs-nod",
     "soxs-nod-std",
     "soxs-offset",
-    "soxs-offset-std",
 )
 
 

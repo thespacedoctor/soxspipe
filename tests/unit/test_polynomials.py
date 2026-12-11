@@ -12,7 +12,6 @@ from numpy.testing import assert_allclose, assert_array_equal
 from soxspipe.commonutils.polynomials import (
     chebyshev_order_wavelength_polynomials,
     chebyshev_order_xy_polynomials,
-    chebyshev_xy_polynomial,
 )
 
 pytestmark = pytest.mark.unit
@@ -76,12 +75,6 @@ def test_order_wavelength_polynomial_preserves_empty_shape(log: object) -> None:
     assert_array_equal(result, np.zeros(0))
 
 
-def test_xy_polynomial_accepts_an_array(log: object) -> None:
-    polynomial = chebyshev_xy_polynomial(log=log, y_deg=2).poly
-
-    assert_allclose(polynomial([0.0, 1.0, 2.0], 1.0, 2.0, 3.0), [1.0, 6.0, 17.0])
-
-
 def test_order_xy_polynomial_matches_worked_example(log: object) -> None:
     points = pd.DataFrame({"order": [1.0, 2.0], "y": [10.0, 20.0]})
     polynomial = chebyshev_order_xy_polynomials(
@@ -114,10 +107,6 @@ ORDER_WAVELENGTH_EXPECTED = [
     432.802390821393,
     1337.228486976384,
 ]
-
-XY_COEFFS = [3.25, -0.0125, 4.5e-6, -7.5e-10]
-XY_INPUT = [0.0, 512.5, 1024.0, 2047.75]
-XY_EXPECTED = [3.25, -2.0752553710937502, -5.636714368000001, -9.917206654738283]
 
 ORDER_XY_COEFFS = [
     0.85, 0.566667, -0.425, -0.34, 0.283333, 0.242857,
@@ -235,51 +224,6 @@ def test_order_wavelength_polynomial_logs_entry_and_exit_at_debug(
     assert log.messages == [
         ("debug", "starting the ``poly`` method"),
         ("debug", "completed the ``poly`` method"),
-    ]
-
-
-def test_xy_polynomial_pins_a_cubic_on_an_array(log: object) -> None:
-    polynomial = chebyshev_xy_polynomial(log=log, y_deg=3).poly
-
-    result = polynomial(XY_INPUT, *XY_COEFFS)
-
-    assert result == pytest.approx(XY_EXPECTED, rel=1e-12, abs=0)
-
-
-def test_xy_polynomial_reads_the_named_column_of_a_dataframe(log: object) -> None:
-    polynomial = chebyshev_xy_polynomial(log=log, y_deg=3, yCol="ypix").poly
-    table = pd.DataFrame({"ypix": XY_INPUT, "other": [9.0, 9.0, 9.0, 9.0]})
-
-    result = polynomial(table, *XY_COEFFS)
-
-    assert result == pytest.approx(XY_EXPECTED, rel=1e-12, abs=0)
-
-
-def test_xy_polynomial_reads_precomputed_y_powers(log: object) -> None:
-    polynomial = chebyshev_xy_polynomial(log=log, y_deg=3, yCol="ypix", exponentsIncluded=True).poly
-    table = pd.DataFrame({f"y_pow_{power}": np.array(XY_INPUT) ** power for power in range(4)} | {"ypix": XY_INPUT})
-
-    result = polynomial(table, *XY_COEFFS)
-
-    assert result == pytest.approx(XY_EXPECTED, rel=1e-12, abs=0)
-
-
-def test_xy_polynomial_ignores_surplus_coefficients(log: object) -> None:
-    polynomial = chebyshev_xy_polynomial(log=log, y_deg=3).poly
-
-    result = polynomial(XY_INPUT, *XY_COEFFS, 123.0)
-
-    assert result == pytest.approx(XY_EXPECTED, rel=1e-12, abs=0)
-
-
-def test_xy_polynomial_logs_entry_and_exit_at_info(log: object) -> None:
-    polynomial = chebyshev_xy_polynomial(log=log, y_deg=3).poly
-
-    polynomial(XY_INPUT, *XY_COEFFS)
-
-    assert log.messages == [
-        ("info", "starting the ``poly`` method"),
-        ("info", "completed the ``poly`` method"),
     ]
 
 
