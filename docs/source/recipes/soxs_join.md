@@ -126,9 +126,14 @@ The recipe writes the products into the `reduced/<night>/soxs-join` workspace di
 
 ### The preview
 
-Each product has a preview, `<ph3 stem>_preview.png`. It is a `1200 x 480 pix` image with one panel. It shows `FLUX` as a line and `ERR` as a band against `WAVE`.
+Each product has a preview, `<ph3 stem>_preview.png`. It is a `1400 x 1000 pix` image. It looks like the flux-calibrated QC plot of the merged spectrum (`EXTRACTED_MERGED_FLUXCALIBRATED_QC_PLOT`), so the archive picture and the pipeline QC picture are the same. All the rows use the wavelength range of the product on the x axis.
 
-Bins with no data (`QUAL_NO_DATA`) are gaps in the line. Bins with any other `QUAL` bit are marked with a dot. The title reads `<OBJECT> | <arm> | FLUXCAL <state>`, with `UV-VIS + NIR` as the arm of a joined product.
+1. The spectrum. `FLUX` is a line, and the Savitzky-Golay smoothed flux is drawn over it. The telluric bands are shaded, and the skylines are marked. The title reads `<OBJECT> | <arm> | FLUXCAL <state>`, with `UV-VIS + NIR` as the arm of a joined product.
+2. The sky-subtracted rectified 2D spectra. A single-arm product has one panel the full width of the picture. A joined product has the UV-VIS panel and the NIR panel side by side. The width of each panel follows its wavelength span, so each wavelength in the 2D row is in the same column as in the spectrum. The two arms overlap in wavelength, so the panels meet half way between the end of the UV-VIS image and the start of the NIR image. If a 2D file cannot be read, its slot stays empty and carries the note `no 2D spectrum`. The recipe logs the reason at debug level, and the product is still written. If no arm has a usable 2D file, the picture has no 2D row. A product with no flux calibration still shows its 2D image, in counts.
+3. The signal-to-noise ratio, `FLUX / ERR`, smoothed.
+4. The sky, `BGFLUX`, in the flux unit of the product. The picture has no sky row when the product has no `BGFLUX` column.
+
+Bins with no data (`QUAL_NO_DATA`) are gaps in the lines. A legend below the last row names the lines, the telluric bands, and the skylines.
 
 The recipe draws the preview from the table that it writes, so the picture shows the values in the file. The product header links the preview with `ASSON1`, `ASSOC1` (`ANCILLARY.PREVIEW`) and `ASSOM1` (the md5 sum of the image).
 

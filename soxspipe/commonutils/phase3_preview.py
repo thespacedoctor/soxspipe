@@ -1,10 +1,13 @@
 #!/usr/bin/env python
 """
-*draw the single-panel PNG preview that goes with an ESO Phase 3 product*
+*draw the PNG preview that goes with an ESO Phase 3 product, in the style of the flux-calibrated QC plot*
 
-The preview is the first ancillary file of a Phase 3 product (DY-2299): ``FLUX`` with an ``ERR`` band against ``WAVE``.
-It is drawn from the ``phase3_spectrum`` projection of the product, the table that is written to the ``_ph3`` file, so
-a single-arm and a joined product use the same code and the picture shows the values in the file. The figure is built
+The preview is the first ancillary file of a Phase 3 product (DY-2299). It has the rows of the
+``EXTRACTED_MERGED_FLUXCALIBRATED_QC_PLOT`` of the merged spectrum (DY-2742), so an archive user sees the picture the
+pipeline QC shows: the spectrum with its smoothed flux, the telluric bands and the skylines, the sky-subtracted
+rectified 2D frames, the signal-to-noise ratio and the sky. ``phase3_preview_panels`` draws the rows. The picture is
+drawn from the ``phase3_spectrum`` projection of the product, the table that is written to the ``_ph3`` file, so a
+single-arm and a joined product use the same code and the picture shows the values in the file. The figure is built
 without ``pyplot`` and written through the ``Agg`` canvas, so no GUI backend is loaded, no global matplotlib state is
 changed and no figure stays open after the call.
 
@@ -17,21 +20,43 @@ Date Created
 
 from __future__ import annotations
 
+import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.file_checksum import md5_of_file
+from soxspipe.commonutils.join_sofs import NIR_ARM, VIS_ARM
 from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE
-from soxspipe.commonutils.phase3_spectrum import CALIBRATED_FLUX_UNIT, COUNTS_UNIT, WAVE_MEDIUM, WAVE_UNIT
+from soxspipe.commonutils.phase3_preview_panels import (
+    SKY_COLUMN,
+    SNR_COLUMN,
+    Preview2dError,
+    as_preview_2d_error,
+    draw_preview_rows,
+    load_arm_images,
+    load_skylines,
+)
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA
-from soxspipe.commonutils.spectrum_columns import ERR_COLUMN, EXPOSURE_COLUMN, FLUX_COLUMN, WAVE_COLUMN
+from soxspipe.commonutils.spectrum_columns import (
+    BACKGROUND_COLUMN,
+    ERR_COLUMN,
+    EXPOSURE_COLUMN,
+    FLUX_COLUMN,
+    FLUX_COUNTS_COLUMN,
+    WAVE_COLUMN,
+)
 from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, PHASE3_STEM_SUFFIX, preview_file_name
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from astropy.io.fits import Header
     from matplotlib.figure import Figure
+    from pandas import DataFrame
 
+    from soxspipe.commonutils.phase3_rectified_files import rectified_source
     from soxspipe.commonutils.phase3_spectrum import phase3_spectrum
 
 # THE CATEGORY OF THE PREVIEW IN THE ASSOCIATION CARDS OF THE PRODUCT (ASSOC1, DY-2299)
@@ -42,17 +67,11 @@ OBJECT_CARD = "OBJECT"
 ARM_CARD = "ESO SEQ ARM"
 JOINED_ARM_LABEL = "UV-VIS + NIR"
 TITLE_SEPARATOR = " | "
-# THE SIZE OF THE PICTURE IN INCHES AND ITS RESOLUTION, WHICH GIVE A 1200 BY 480 PIXEL PNG
-FIGURE_SIZE_INCHES = (10.0, 4.0)
-FIGURE_DPI = 120
-# THE Y RANGE SPANS THESE PERCENTILES OF THE FLUX BAND, SO A SPIKE OR A SKY-LINE RESIDUAL DOES NOT SET THE SCALE
-Y_LOWER_PERCENTILE = 1.0
-Y_UPPER_PERCENTILE = 99.0
-# THE FRACTION OF THE Y RANGE ADDED ABOVE AND BELOW IT
-Y_MARGIN_FRACTION = 0.08
-FLUX_LINE_COLOUR = "#1f3b73"
-ERR_BAND_COLOUR = "#9db7e8"
-FLAGGED_COLOUR = "#d1495b"
+# THE SIZE OF THE PICTURE IN INCHES AND ITS RESOLUTION, WHICH GIVE A 1400 BY 1000 PIXEL PNG, AS THE QC PLOT HAS
+FIGURE_SIZE_INCHES = (14.0, 10.0)
+FIGURE_DPI = 100
+# THE ARMS OF A JOINED PRODUCT IN WAVELENGTH ORDER
+JOINED_ARMS = (VIS_ARM, NIR_ARM)
 
 
 @dataclass(frozen=True)
@@ -65,12 +84,14 @@ class curve_arrays:
     - ``flux`` -- ``FLUX``, NaN where the bin has no data
     - ``err`` -- ``ERR``, NaN where ``flux`` is NaN
     - ``isFlagged`` -- *True* where the bin has data and a ``QUAL`` bit other than the no-data bit
+    - ``sky`` -- ``BGFLUX``, NaN where ``flux`` is NaN, or *None* when the product has no ``BGFLUX`` column
     """
 
     wave: Any
     flux: Any
     err: Any
     isFlagged: Any
+    sky: Any = None
 
 
 @dataclass(frozen=True)
@@ -102,7 +123,7 @@ def preview_curves(projection: phase3_spectrum) -> curve_arrays:
     A bin that has ``QUAL_NO_DATA`` or a flux or error that is not finite is a gap: the flux and error are NaN, so the
     line breaks there. The projection already holds 0 in such a bin, which would draw a false dip to zero. A bin with
     any other ``QUAL`` bit (masked pixel, slit edge, rejected frame) holds data, so it stays in the line and is
-    reported in ``isFlagged`` for the figure to mark.
+    reported in ``isFlagged``. ``BGFLUX`` has a gap in the same bins, and in any bin where it is not finite.
 
     **Key Arguments:**
 
@@ -126,26 +147,63 @@ def preview_curves(projection: phase3_spectrum) -> curve_arrays:
     err = np.asarray(row[ERR_COLUMN][0], dtype=np.float64)
     qual = np.asarray(row[QUAL_COLUMN][0], dtype=np.int64)
     isGap = ((qual & QUAL_NO_DATA) != 0) | ~np.isfinite(flux) | ~np.isfinite(err)
+    sky = np.asarray(row[BACKGROUND_COLUMN][0], dtype=np.float64) if BACKGROUND_COLUMN in row.colnames else None
+    isSkyGap = isGap if sky is None else isGap | ~np.isfinite(sky)
     return curve_arrays(
         wave=wave,
         flux=np.where(isGap, np.nan, flux),
         err=np.where(isGap, np.nan, err),
         isFlagged=(qual != 0) & ~isGap,
+        sky=None if sky is None else np.where(isSkyGap, np.nan, sky),
     )
 
 
-def _y_limits(curves: curve_arrays) -> tuple[float, float]:
-    """*the y range of the figure, from the 1st percentile of the lower edge of the error band to the 99th of its upper*
+def preview_frame(curves: curve_arrays) -> DataFrame:
+    """*the table the rows of the preview are drawn from: ``WAVE``, ``FLUX_COUNTS``, ``SNR`` and ``SKY``*
 
-    The percentiles take the value just inside the range (``lower`` and ``higher``), so a lone spike is never the limit.
+    The columns have the names that the helpers of the QC plot read. ``FLUX_COUNTS`` holds ``FLUX`` (counts when the
+    product is not calibrated), ``SNR`` is ``FLUX / ERR`` and ``SKY`` is ``BGFLUX``, left out when the product has none.
+    A gap of the curves, a bin with no error above 0, or a ratio that is not finite, is NaN, so a line breaks there.
+
+    **Key Arguments:**
+
+    - ``curves`` -- the ``curve_arrays`` of the product (see ``preview_curves``)
+
+    **Return:**
+
+    - ``frame`` -- the data frame
+
+    **Usage:**
+
+    ```python
+    frame = preview_frame(preview_curves(projection))
+    ```
     """
     import numpy as np
+    import pandas as pd
 
-    lowerEdge, upperEdge = curves.flux - curves.err, curves.flux + curves.err
-    low = float(np.percentile(lowerEdge[np.isfinite(lowerEdge)], Y_LOWER_PERCENTILE, method="higher"))
-    high = float(np.percentile(upperEdge[np.isfinite(upperEdge)], Y_UPPER_PERCENTILE, method="lower"))
-    margin = (high - low) * Y_MARGIN_FRACTION or abs(high) * Y_MARGIN_FRACTION or 1.0
-    return low - margin, high + margin
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        snr = np.where(curves.err > 0, curves.flux / curves.err, np.nan)
+    snr = np.where(np.isfinite(snr), snr, np.nan)
+    columns = {WAVE_COLUMN: curves.wave, FLUX_COUNTS_COLUMN: curves.flux, SNR_COLUMN: snr}
+    if curves.sky is not None:
+        columns[SKY_COLUMN] = curves.sky
+    return pd.DataFrame(columns)
+
+
+def _header_arm(header: Header) -> str:
+    """*the ``ESO SEQ ARM`` of the header of a single-arm product*
+
+    **Raises:**
+
+    - ``ValueError`` -- if the header has no such card
+    """
+    arm = header.get(ARM_CARD)
+    if not arm:
+        raise ValueError(
+            f"The header of a single-arm product needs a {ARM_CARD} card, so the preview can name the arm."
+        )
+    return str(arm)
 
 
 def preview_title(projection: phase3_spectrum, header: Header) -> str:
@@ -177,28 +235,76 @@ def preview_title(projection: phase3_spectrum, header: Header) -> str:
     objectName = header.get(OBJECT_CARD)
     if not objectName:
         raise ValueError(f"The header has no {OBJECT_CARD} card, so the preview has no object to name.")
+    arm = JOINED_ARM_LABEL if EXPOSURE_COLUMN in projection.table.colnames else _header_arm(header)
+    return TITLE_SEPARATOR.join([str(objectName), arm, f"{FLUXCAL_CARD} {projection.card_value(FLUXCAL_CARD)}"])
+
+
+def _arm_names(projection: phase3_spectrum, header: Header, rectified: Sequence[rectified_source]) -> tuple[str, ...]:
+    """*the arms of the product: both for a joined product, and for a single-arm one the arm of its 2D files*
+
+    A single-arm product has the arm of its 2D files when they all share one, so a header that spells the arm another
+    way does not drop the 2D image and the skylines. With no 2D file, or files of more than one arm, the arm is the
+    ``ESO SEQ ARM`` of the header.
+    """
     if EXPOSURE_COLUMN in projection.table.colnames:
-        arm = JOINED_ARM_LABEL
-    else:
-        arm = header.get(ARM_CARD)
-        if not arm:
-            raise ValueError(
-                f"The header of a single-arm product needs a {ARM_CARD} card, so the preview can name the arm."
-            )
-    return TITLE_SEPARATOR.join([str(objectName), str(arm), f"{FLUXCAL_CARD} {projection.card_value(FLUXCAL_CARD)}"])
+        return JOINED_ARMS
+    sourceArms = {source.arm for source in rectified}
+    return (sourceArms.pop(),) if len(sourceArms) == 1 else (_header_arm(header),)
 
 
-def preview_figure(projection: phase3_spectrum, header: Header) -> Figure:
-    """*draw the one-panel figure: ``FLUX`` as a line with its ``ERR`` band, against ``WAVE``*
+def _drawn_figure(
+    frame: DataFrame,
+    images: Mapping[str, Any],
+    skylines: DataFrame | None,
+    waveRange: tuple[float, float],
+    isCalibrated: bool,
+    title: str,
+    render: bool = False,
+) -> Figure:
+    """*a new figure with every row of the preview drawn on it (see ``draw_preview_rows``)*
 
-    The axis labels name the columns and their units, from the unit constants of ``phase3_spectrum``: the calibrated
-    flux unit when a response was applied, counts otherwise, and the wavelength medium. Bins with a ``QUAL`` flag are
-    marked with a dot.
+    With ``render`` the figure is also rendered once. A failure to render a figure with 2D images is a
+    ``Preview2dError``, and one of a figure with none is raised as it is. Only a figure with 2D images needs the render,
+    and the one that replaces it (see ``preview_figure``). A render failure carries no mark of the artist that caused
+    it, so a failure of a figure with 2D images is blamed on them, and the rebuild without them is the arbiter: a
+    failure that is not theirs fails there too and is raised.
+    """
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    figure = Figure(figsize=FIGURE_SIZE_INCHES, dpi=FIGURE_DPI, layout="constrained")
+    canvas = FigureCanvasAgg(figure)
+    draw_preview_rows(figure, frame, images, skylines, waveRange, isCalibrated, title)
+    if render:
+        # MATPLOTLIB DRAWS LAZILY, SO RENDER NOW AND A BAD ARTIST FAILS HERE, NOT WHEN THE FILE IS SAVED
+        # A FIGURE WITH NO 2D IMAGES HAS NOTHING TO BLAME ON THEM, SO ITS ERROR IS RAISED AS IT IS
+        hasImages = any(image is not None for image in images.values())
+        with as_preview_2d_error("render the figure with its 2D images") if hasImages else nullcontext():
+            canvas.draw()
+    return figure
+
+
+def preview_figure(
+    projection: phase3_spectrum,
+    header: Header,
+    rectified: Sequence[rectified_source] = (),
+    log: logging.Logger | None = None,
+    settings: Mapping[str, Any] | None = None,
+) -> Figure:
+    """*draw the figure of the preview: the spectrum, the 2D images, the SNR and the sky, as the QC plot does*
+
+    The rows share the wavelength range of the product (see ``phase3_preview_panels``). The 2D row is left out when no
+    arm has a usable image, and the sky row when the product has no ``BGFLUX``. A legend below the last row names the
+    lines, bands and marks, as the legend of the QC plot does.
 
     **Key Arguments:**
 
     - ``projection`` -- the ``phase3_spectrum`` of the product
     - ``header`` -- the primary header of the product, which gives the title (see ``preview_title``)
+    - ``rectified`` -- the sky-subtracted 2D files of the arms of the product (see ``phase3_rectified_files``). Default
+      *()*, for no 2D row
+    - ``log`` -- logger. Default *None*, the logger of this module
+    - ``settings`` -- the soxspipe settings dictionary, which finds the skylines. Default *None*, for no skylines
 
     **Return:**
 
@@ -211,50 +317,41 @@ def preview_figure(projection: phase3_spectrum, header: Header) -> Figure:
     **Usage:**
 
     ```python
-    figure = preview_figure(projection, primaryHeader)
+    figure = preview_figure(projection, primaryHeader, sources, log, settings)
     ```
     """
     import numpy as np
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
 
     title = preview_title(projection, header)
     curves = preview_curves(projection)
     if not np.isfinite(curves.flux).any():
         raise ValueError("The spectrum has no bin with a finite flux and error, so there is nothing to draw.")
-    fluxUnit = CALIBRATED_FLUX_UNIT if _is_calibrated(projection) else COUNTS_UNIT
-    figure = Figure(figsize=FIGURE_SIZE_INCHES, dpi=FIGURE_DPI, layout="constrained")
-    FigureCanvasAgg(figure)
-    axes = figure.add_subplot(1, 1, 1)
-    axes.fill_between(
-        curves.wave,
-        curves.flux - curves.err,
-        curves.flux + curves.err,
-        color=ERR_BAND_COLOUR,
-        linewidth=0,
-        label=ERR_COLUMN,
-    )
-    axes.plot(curves.wave, curves.flux, color=FLUX_LINE_COLOUR, linewidth=0.6, label=FLUX_COLUMN)
-    if curves.isFlagged.any():
-        axes.plot(
-            curves.wave[curves.isFlagged],
-            curves.flux[curves.isFlagged],
-            linestyle="none",
-            marker=".",
-            markersize=3,
-            color=FLAGGED_COLOUR,
-            label=f"{QUAL_COLUMN} flagged",
-        )
-    axes.set_xlim(curves.wave[0], curves.wave[-1])
-    axes.set_ylim(*_y_limits(curves))
-    axes.set_xlabel(f"{WAVE_COLUMN} ({WAVE_UNIT}, {WAVE_MEDIUM})")
-    axes.set_ylabel(f"{FLUX_COLUMN} ({fluxUnit})")
-    axes.set_title(title)
-    axes.legend(loc="upper right", frameon=False)
-    return figure
+    log = log or logging.getLogger(__name__)
+    isCalibrated = _is_calibrated(projection)
+    frame = preview_frame(curves)
+    waveRange = (float(curves.wave[0]), float(curves.wave[-1]))
+    arms = _arm_names(projection, header, rectified)
+
+    images = load_arm_images(rectified, arms, frame, isCalibrated, log)
+    skylines = load_skylines(log, settings, arms, waveRange)
+    hasImages = any(image is not None for image in images.values())
+    try:
+        return _drawn_figure(frame, images, skylines, waveRange, isCalibrated, title, render=hasImages)
+    except Preview2dError as error:
+        # THE 2D IMAGES ONLY DECORATE THE PREVIEW: START AGAIN ON A NEW FIGURE WITHOUT THEM, SO NO HALF-DRAWN AXES STAY.
+        # A FAILURE OF THE NEW FIGURE IS NOT ABOUT THE IMAGES, AND IS RAISED AS IT IS
+        log.warning(f"The preview has no 2D spectrum row: {error}", exc_info=True)
+        return _drawn_figure(frame, {}, skylines, waveRange, isCalibrated, title, render=True)
 
 
-def write_preview_png(projection: phase3_spectrum, ph3Path: Path | str, header: Header) -> preview_file:
+def write_preview_png(
+    projection: phase3_spectrum,
+    ph3Path: Path | str,
+    header: Header,
+    rectified: Sequence[rectified_source] = (),
+    log: logging.Logger | None = None,
+    settings: Mapping[str, Any] | None = None,
+) -> preview_file:
     """*write the PNG preview of a Phase 3 product beside it, and return the values of its association cards*
 
     The file is named ``<ph3 stem>_preview.png`` and replaces one that is already there. The projection serves single
@@ -267,6 +364,10 @@ def write_preview_png(projection: phase3_spectrum, ph3Path: Path | str, header: 
     - ``projection`` -- the ``phase3_spectrum`` of the product
     - ``ph3Path`` -- the path of the Phase 3 product, a file name that ends in ``_ph3.fits``. The file need not exist
     - ``header`` -- the primary header of the product, which gives the title (see ``preview_title``)
+    - ``rectified`` -- the sky-subtracted 2D files of the arms of the product, drawn as the 2D row (see
+      ``preview_figure``). Default *()*
+    - ``log`` -- logger. Default *None*, the logger of this module
+    - ``settings`` -- the soxspipe settings dictionary, which finds the skylines. Default *None*, for no skylines
 
     **Return:**
 
@@ -281,7 +382,9 @@ def write_preview_png(projection: phase3_spectrum, ph3Path: Path | str, header: 
     **Usage:**
 
     ```python
-    preview = write_preview_png(projection, "/path/to/SOXS_20260112T012345_STARE_ph3.fits", primaryHeader)
+    preview = write_preview_png(
+        projection, "/path/to/SOXS_20260112T012345_STARE_ph3.fits", primaryHeader, sources, log, settings
+    )
     primaryHeader["ASSON1"], primaryHeader["ASSOC1"], primaryHeader["ASSOM1"] = (
         preview.name,
         preview.category,
@@ -296,7 +399,7 @@ def write_preview_png(projection: phase3_spectrum, ph3Path: Path | str, header: 
         raise ValueError(
             f"The Phase 3 product {ph3Path.name!r} has no {PHASE3_STEM_SUFFIX} stem, so it has no preview name."
         )
-    figure = preview_figure(projection, header)
+    figure = preview_figure(projection, header, rectified, log, settings)
     path = ph3Path.with_name(preview_file_name(ph3Path.stem))
     # NO SOFTWARE CHUNK, SO THE BYTES (AND THE MD5) DO NOT CHANGE WITH THE MATPLOTLIB VERSION STRING
     figure.savefig(path, format="png", metadata={"Software": None})
