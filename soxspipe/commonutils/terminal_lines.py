@@ -22,6 +22,9 @@ ERASE_PREVIOUS_LINE_ESCAPE = "\x1b[1A\x1b[2K"
 # THE CHARACTER OF THE RULE BETWEEN RECIPE REDUCTIONS
 RULE_CHARACTER = "─"
 
+# MARKS A HANDLER THAT HAD NO INSTANCE-LEVEL `emit` BEFORE `log_lines_beside_progress_bars` WRAPPED IT
+_ABSENT = object()
+
 # SET ONCE, BY THE INITIALIZER OF A BULK WORKER PROCESS (SEE `reducer._start_worker`); NEVER RESET IN THAT PROCESS
 _isBulkWorker = False
 
@@ -91,9 +94,9 @@ def print_rule() -> None:
 
 def _terminal_log_handlers() -> list[logging.Handler]:
     """*return every stream handler of every logger that is not a file handler: the ones that write to a terminal*"""
-    loggers = [logging.getLogger()] + [
-        logger for logger in logging.Logger.manager.loggerDict.values() if isinstance(logger, logging.Logger)
-    ]
+    # A SNAPSHOT, SO A LOGGER CREATED ON ANOTHER THREAD CANNOT CHANGE THE DICTIONARY WHILE IT IS READ
+    registered = list(logging.Logger.manager.loggerDict.values())
+    loggers = [logging.getLogger()] + [logger for logger in registered if isinstance(logger, logging.Logger)]
     handlers = {}
     for logger in loggers:
         for handler in logger.handlers:
@@ -111,6 +114,10 @@ def log_lines_beside_progress_bars() -> Iterator[None]:
     cleared line and the bar is redrawn under it (DY-2734). File handlers are left alone. The handlers are restored
     when the block ends, so output outside it is unchanged.
 
+    Only the handlers present when the block opens are wrapped; a handler added inside the block writes as before.
+    The block is not safe for overlapping use from several threads, because each use replaces and restores the same
+    handler attribute. One bulk pool runs at a time in one soxspipe process, and concurrent runs are unsupported.
+
     **Usage:**
 
     ```python
@@ -126,16 +133,16 @@ def log_lines_beside_progress_bars() -> Iterator[None]:
     from tqdm import tqdm
 
     wrapped = []
-    for handler in _terminal_log_handlers():
-        # AN EMIT SET ON THE INSTANCE (FOR EXAMPLE BY AN OUTER BLOCK) IS PUT BACK; OTHERWISE THE CLASS EMIT RETURNS
-        previousEmit = handler.__dict__.get("emit")
-        handler.emit = _emit_beside_bars(handler, handler.emit, tqdm)
-        wrapped.append((handler, previousEmit))
     try:
+        for handler in _terminal_log_handlers():
+            # AN EMIT SET ON THE INSTANCE (FOR EXAMPLE BY AN OUTER BLOCK) IS PUT BACK; OTHERWISE THE CLASS EMIT RETURNS
+            previousEmit = handler.__dict__.get("emit", _ABSENT)
+            handler.emit = _emit_beside_bars(handler, handler.emit, tqdm)
+            wrapped.append((handler, previousEmit))
         yield
     finally:
         for handler, previousEmit in wrapped:
-            if previousEmit is None:
+            if previousEmit is _ABSENT:
                 del handler.emit
             else:
                 handler.emit = previousEmit

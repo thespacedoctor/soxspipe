@@ -234,7 +234,7 @@ def test_a_parent_error_logged_while_the_bar_is_open_starts_on_a_cleared_line(
     terminal = TerminalStream(isTerminal=True)
     monkeypatch.setattr("sys.stderr", terminal)
     parentLog = logging.getLogger("dy2734.parent")
-    parentLog.propagate = False
+    monkeypatch.setattr(parentLog, "propagate", False)
     consoleHandler = add_console_handler(parentLog, terminal)
     crashMessage = reducerModule.WORKER_CRASH_MESSAGE
 
@@ -250,3 +250,33 @@ def test_a_parent_error_logged_while_the_bar_is_open_starts_on_a_cleared_line(
     assert crashMessage in output
     assert output[output.index(crashMessage) - 1] == "\r"
     assert "1 failed" in output
+
+
+def test_a_forwarded_worker_error_written_while_a_bar_is_open_starts_on_a_cleared_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: A REAL TQDM BAR AND A CONSOLE HANDLER SHARE ONE TERMINAL, AS IN THE POOL
+    from tqdm import tqdm
+
+    from soxspipe.commonutils.terminal_lines import log_lines_beside_progress_bars
+
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    terminal = TerminalStream(isTerminal=True)
+    monkeypatch.setattr("sys.stderr", terminal)
+    parentLog = logging.getLogger("dy2734.forwarded")
+    monkeypatch.setattr(parentLog, "propagate", False)
+    consoleHandler = add_console_handler(parentLog, terminal)
+    record = logging.LogRecord("dy2734.forwarded", logging.ERROR, __file__, 1, "FORWARDED-WORKER-ERROR", None, None)
+
+    # ACT
+    try:
+        with tqdm(total=2) as bar, log_lines_beside_progress_bars():
+            bar.update(1)
+            reducerModule._parent_log_forwarder().emit(record)
+            bar.update(1)
+    finally:
+        parentLog.removeHandler(consoleHandler)
+
+    # ASSERT
+    output = terminal.getvalue()
+    assert output[output.index("FORWARDED-WORKER-ERROR") - 1] == "\r"
