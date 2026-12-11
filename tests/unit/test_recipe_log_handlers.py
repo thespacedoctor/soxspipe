@@ -397,8 +397,14 @@ def _log_no_sky_mask_offset(log):
 
 
 def _log_no_rectified_2d_offset(log):
-    host = SimpleNamespace(log=log, settings={"instrument": "soxs"}, slitIlluminationResolved={11: NO_OFFSET})
-    rectified_2d_output._rectified_slit_offsets(host)
+    host = SimpleNamespace(
+        log=log,
+        settings={"instrument": "soxs"},
+        slitIlluminationResolved={11: NO_OFFSET},
+        _record_2d_slit_source_qcs=lambda filled: None,
+    )
+    # AN EMPTY TRACE TABLE GIVES NO TRACE OFFSET (DY-2711), SO THE ORDER KEEPS NO OFFSET
+    rectified_2d_output._rectified_slit_offsets(host, pd.DataFrame())
 
 
 @pytest.mark.parametrize(

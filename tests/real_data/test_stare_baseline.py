@@ -146,6 +146,14 @@ CI reduces the VIS frame with a spatial solution 146 days older than the science
 read -1.363, -1.795 and +0.498 arcsec at the three VIS joins (SLIT DRIFT -1.56 arcsec), and a local reduction with
 September 2025 calibrations reproduced them to 0.04 arcsec. No VIS order of this SLIT5.0 frame has a slit-illumination
 offset, so DY-2647 cannot correct them. The NIR joins stay asserted, and CI read all 11 within 0.25 arcsec.
+
+Since DY-2711 the VIS joins are asserted too. An order with no slit-illumination offset now takes an offset measured
+from the object trace, lined up with its neighbours where the orders overlap. Local arm64 reductions with the September
+2025 calibrations (the CI case) read +0.100, -0.004 and -0.037 arcsec at the three VIS joins (contrast 170 to 286),
+against -1.378, -1.759 and +0.496 on develop e5b37331. On the NIR frame six orders (14 and 20 to 24) also take trace
+offsets, each lined up with its nearest order that has a slit-illumination offset; the 11 checked NIR joins read -0.25
+to +0.03 arcsec, as before. Only the `_2D` and `_2D_NOSKYSUB` files change. These are local values: CI must confirm
+them.
 """
 
 from __future__ import annotations
@@ -229,9 +237,9 @@ BASELINES = [
             # DY-2661: SAMPLES OUTSIDE WLMIN-WLMAX HIT BLANKED PIXELS, SO THE FRACTION FELL FROM 0.931
             detectedFraction=0.894,
             objtraceStem=_VIS_STEM,
-            # VIS JOINS ARE REPORT-ONLY UNTIL DY-2711 IS FIXED (OLD SPATIAL SOLUTION MISALIGNS THEM)
-            joinsChecked=0,
-            isJoinAsserted=False,
+            # ALL 3 JOINS. NO VIS ORDER HAS A SLIT-ILLUMINATION OFFSET, SO THE OBJECT TRACE PLACES THEM (DY-2711)
+            joinsChecked=3,
+            isJoinAsserted=True,
         ),
         id="vis",
     ),
