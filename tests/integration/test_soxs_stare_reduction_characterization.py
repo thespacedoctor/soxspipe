@@ -13,6 +13,7 @@ way.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
@@ -24,6 +25,7 @@ import pytest
 from astropy import units as u
 from astropy.nddata import StdDevUncertainty
 
+from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
 from soxspipe.commonutils.slit_illumination import (
     FLAT_EDGE_COLUMNS,
     OFFSET_COLUMNS,
@@ -1451,7 +1453,7 @@ def test_a_nir_order_rejected_by_the_halves_gate_is_masked_with_its_halves_mean_
     assert recipe.qc.set_index("qc_name").loc["ORD11 SLIT ILLUM SRC", "to_header"]
 
 
-def test_a_vis_order_with_no_partner_offset_stays_unmasked_with_source_none_and_a_warning(
+def test_a_vis_order_with_no_partner_offset_stays_unmasked_with_source_none_and_a_recipe_log_message(
     log: Any,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1468,7 +1470,9 @@ def test_a_vis_order_with_no_partner_offset_stays_unmasked_with_source_none_and_
     sources = recipe.qc.set_index("qc_name")["qc_value"]
     assert sources["ORD11 SLIT ILLUM SRC"] == "none"
     assert "SLIT ILLUM OFFSET O11" not in sources.index
-    assert any("order 11" in text and "not masked" in text for level, text in log.messages if level == "warning")
+    recipeLevel = logging.getLevelName(RECIPE_LOG_LEVEL).lower()
+    assert any("order 11" in text and "not masked" in text for level, text in log.messages if level == recipeLevel)
+    assert not any("not masked" in text for level, text in log.messages if level == "warning")
 
 
 def test_x_shooter_stare_keeps_its_measured_offsets_only_and_writes_no_source_qc(
