@@ -56,6 +56,8 @@ if TYPE_CHECKING:
 class extractor_geometry(Protocol):
     """What the 2D spectrum reads from the ``horne_extraction`` that extracted the frame."""
 
+    # THE OBJECT TRACE. AFTER THE EXTRACTION IT ALSO HOLDS THE ``wavelength`` AND ``slit_position`` OF EACH SAMPLE,
+    # WHICH THE TRACE-CENTRED TRANSFORMER OF THE EXTRACTION READ FROM THE 2D MAP
     orderPixelTable: pd.DataFrame | None
     twoDMapPath: str
     dispersionMap: str
@@ -79,6 +81,9 @@ class rectifying_host(Protocol):
     orderLevelFactors: Mapping[int, float] | None
     rectified2dPath: str | None
     slitIlluminationResolved: Mapping[int, resolved_offset] | None
+    qc: pd.DataFrame
+    recipeName: str
+    dateObs: str
 
     def _is_science_spectrum(self) -> bool: ...
 
@@ -159,11 +164,19 @@ class rectified_2d_output:
     # RECIPE MEASURED NONE. ONLY THE STARE RECIPE MEASURES IT (DY-2646); THE NOD AND OFFSET RECIPES KEEP None (DY-2649)
     slitIlluminationResolved = None
 
-    def _rectified_slit_offsets(self: rectifying_host) -> dict[int, float] | None:
-        """*the slit-illumination offset of each order, by which the 2D build shifts that order along the slit*
+    def _rectified_slit_offsets(self: rectifying_host, traceTable: pd.DataFrame) -> dict[int, float] | None:
+        """*the slit offset of each order, by which the 2D build shifts that order along the slit*
 
-        Only a SOXS frame is shifted: X-Shooter behaviour is unchanged (DY-123). An order whose offset could be neither
-        measured nor borrowed (source ``none``) is not shifted, and a recipe log message says so (DY-2647, DY-2657).
+        Each order takes its slit-illumination offset (DY-2647). An order whose offset could be neither measured nor
+        borrowed (source ``none``) takes an offset measured from the object trace, relative to its neighbours, when
+        the trace places it (source ``trace``, DY-2711). An order with neither is not shifted, and a recipe log
+        message says so (DY-2657). Each SOXS order gets an ``ORD<n> 2D SLIT SRC`` QC naming the source the 2D build
+        used. Only a SOXS frame is shifted: X-Shooter behaviour is unchanged (DY-123).
+
+        **Key Arguments:**
+
+        - ``traceTable`` -- the object trace of the extraction, with the columns ``order``, ``wavelength`` and
+          ``slit_position``. A table without them (the boxcar fallback) gives no trace offset
 
         **Return:**
 
@@ -171,19 +184,51 @@ class rectified_2d_output:
         """
         from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
         from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
-        from soxspipe.commonutils.slit_illumination_offsets import SOURCE_NONE, applied_offsets
+        from soxspipe.commonutils.slit_illumination_offsets import SOURCE_NONE, SOURCE_TRACE, applied_offsets
+        from soxspipe.commonutils.trace_slit_offsets import trace_fallback_offsets
 
         resolved = self.slitIlluminationResolved
         if resolved is None or self.settings.get("instrument", SOXS_INSTRUMENT) != SOXS_INSTRUMENT:
             return None
-        for order, entry in sorted(resolved.items()):
-            if entry.source == SOURCE_NONE:
+        filled = trace_fallback_offsets(self.log, resolved, traceTable)
+        for order, entry in sorted(filled.items()):
+            if entry.source == SOURCE_TRACE:
+                self.log.info(
+                    f"order {order}: there is no slit-illumination offset, so the rectified 2D spectrum shifts this "
+                    f"order by {entry.offset:+.3f} arcsec, measured from the object trace at its order joins"
+                )
+            elif entry.source == SOURCE_NONE:
                 self.log.log(
                     RECIPE_LOG_LEVEL,
-                    f"order {order}: there is no slit-illumination offset, so the rectified 2D spectrum places this "
-                    "order with no slit shift and its trace may not line up with the neighbouring orders",
+                    f"order {order}: there is no slit-illumination offset or usable object trace, so the rectified "
+                    "2D spectrum places this order with no slit shift and its trace may not line up with the "
+                    "neighbouring orders",
                 )
-        return applied_offsets(resolved)
+        self._record_2d_slit_source_qcs(filled)
+        return applied_offsets(filled)
+
+    def _record_2d_slit_source_qcs(self: rectifying_host, filled: Mapping[int, resolved_offset]) -> None:
+        """*add an ``ORD<n> 2D SLIT SRC`` QC for each order: the source of the slit offset the 2D build used*
+
+        **Key Arguments:**
+
+        - ``filled`` -- ``{order: resolved_offset}``, with the ``trace`` fallback applied
+        """
+        from soxspipe.commonutils.toolkit import append_qc, utcnow_string
+
+        utcnow = utcnow_string()
+        for order, entry in sorted(filled.items()):
+            self.qc = append_qc(
+                self.qc,
+                recipeName=self.recipeName,
+                qcName=f"ORD{order} 2D SLIT SRC",
+                qcValue=entry.source,
+                qcComment=f"2D slit offset source of order {order}",
+                obsDateUtc=self.dateObs,
+                reductionDateUtc=utcnow,
+                qcUnit=None,
+                toHeader=True,
+            )
 
     def _rectified_2d_wanted(self: rectifying_host) -> bool:
         """*whether the recipe makes a 2D spectrum: a SOXS science spectrum, with no ``--no-stack`` request*
@@ -242,7 +287,7 @@ class rectified_2d_output:
             frame,
             extractor.skyShiftsNm,
             extractor.skyCorrections,
-            slitOffsetsArcsec=self._rectified_slit_offsets(),
+            slitOffsetsArcsec=self._rectified_slit_offsets(extractor.orderPixelTable),
             telluricCorrection=extractor.telluricCorrection,
         )
         skySubtracted, noSkySub = _rectify_frames(
