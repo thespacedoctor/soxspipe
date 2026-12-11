@@ -14,7 +14,6 @@ from __future__ import annotations
 ################# GLOBAL IMPORTS ####################
 import os
 import sqlite3
-import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -49,6 +48,7 @@ from soxspipe.commonutils.stare_mode import is_standard_input
 # add_product DELEGATORS BELOW. IMPORTED FROM `toolkit` RATHER THAN REDEFINED
 # HERE SO THE DELEGATORS FORWARD THE SAME OBJECT `append_qc` AND
 # `append_product` TEST FOR, AND SO A CALLER MAY PASS `OMITTED` EXPLICITLY.
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import OMITTED, PREPARED_FRAME_KEYWORD
 from soxspipe.commonutils.unusable_flat_pixels import (
     flag_unusable_pixels,
@@ -1258,8 +1258,7 @@ class base_recipe:
         - ``trailingNewlines`` -- print two blank lines after the summary. Default *False*
 
         """
-        sys.stdout.flush()
-        sys.stdout.write("\x1b[1A\x1b[2K")
+        erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - **ERROR**\n")
         if showSummary:
             self.log.print(self.inputFrames.summary)

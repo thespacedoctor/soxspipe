@@ -11,10 +11,10 @@ Date Created
 
 ################# GLOBAL IMPORTS ####################
 import os
-import sys
 
 from soxspipe.commonutils import create_dispersion_map
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import append_product, concat_tables, utcnow_string
 
 from .base_recipe import base_recipe
@@ -136,8 +136,7 @@ class soxs_disp_solution(base_recipe):
         # PRINT SUMMARY OF FILES.
         self.log.print("# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
-        sys.stdout.flush()
-        sys.stdout.write("\x1b[1A\x1b[2K")
+        erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
 
     def _sort_and_report_input_frames(self):
@@ -174,8 +173,7 @@ class soxs_disp_solution(base_recipe):
             error = self._uvb_vis_input_frame_error(imageTypes, imageTech, imageCat, self.arm)
 
         if error:
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             self.log.print("# VERIFYING INPUT FRAMES - **ERROR**\n")
             self.log.print(self.inputFrames.summary)
             self.log.print("")

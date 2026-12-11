@@ -101,6 +101,7 @@ from soxspipe.commonutils.stale_files_pending import (
     read_every_stale_file_row,
     write_stale_files_pending,
 )
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.workspace_arm_views import ensure_arm_views
 from soxspipe.commonutils.workspace_paths import path_under_root
 
@@ -1216,8 +1217,7 @@ class data_organiser:
 
             if remainingFiles:
                 if passCount > 1:
-                    sys.stdout.flush()
-                    sys.stdout.write("\x1b[1A\x1b[2K")
+                    erase_previous_line()
                 print(remainingFiles, "FITS files remaining to be indexed")
 
             self._file_root_window(rawFrames)
@@ -2594,7 +2594,6 @@ class data_organiser:
         self.log.debug("starting the ``session_refresh`` method")
 
         import os
-        import sys
 
         if failure is True:
             self.log.print("\nRefeshing SOF files due to recipe failure\n")
@@ -2629,8 +2628,7 @@ class data_organiser:
         self.build_sof_files(recoveredSofs=recoveredSofs)
 
         if failure in [True, False]:
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             self.log.print("SOF file refresh complete")
 
         self.log.debug("completed the ``session_refresh`` method")
