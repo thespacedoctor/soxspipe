@@ -17,19 +17,20 @@ the offsets of a run of overlapping orders up to one constant:
   distant measured order, or with the median of them all, would leave a jump at the join with its own neighbour: on
   a NIR stare frame that put 0.56 arcsec at the 20-19 join.
 - When the run holds none, the constant makes the median offset of the run zero, so the 2D spectrum keeps the object
-  near the slit position the dispersion map gives it.
+  near the slit position the dispersion map gives it. The orders then line up with each other, but their slit
+  positions are relative, not tied to the slit centre, so a warning names the orders of the run.
 
 An order joins a run only if its trace has at least ``MIN_TRACE_SAMPLES`` samples that scatter about the fit by no
 more than ``MAX_TRACE_SCATTER_ARCSEC``. An order in a run of one, or with no usable trace, keeps ``none``. The helper
 reads the trace table only, so the nod and offset recipes can use it too (DY-2649). It is pure Python, numpy and
-pandas, and returns new objects without modifying its inputs. Only orders that are keys of ``resolved`` are
-placed.
+pandas, logs through the logger it is given, and returns new objects without modifying its inputs. Only orders that
+are keys of ``resolved`` are placed.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -123,7 +124,7 @@ def _relative_offsets(run: list[int], traces: Mapping[int, order_trace]) -> dict
 
 
 def trace_fallback_offsets(
-    resolved: Mapping[int, resolved_offset], traceTable: pd.DataFrame
+    log: Any, resolved: Mapping[int, resolved_offset], traceTable: pd.DataFrame
 ) -> dict[int, resolved_offset]:
     """*give each order with no slit-illumination offset an offset measured from the object trace, where it can*
 
@@ -131,6 +132,8 @@ def trace_fallback_offsets(
 
     **Key Arguments:**
 
+    - ``log`` -- logger. A run of orders with no slit-illumination offset, placed with a median offset of zero, is
+      logged as a warning
     - ``resolved`` -- ``{order: resolved_offset}`` of ``slit_illumination_offsets.resolve_order_offsets``
     - ``traceTable`` -- the object-trace samples, with the columns ``order``, ``wavelength`` (nm) and
       ``slit_position`` (arcsec)
@@ -144,7 +147,7 @@ def trace_fallback_offsets(
 
     ```python
     from soxspipe.commonutils.trace_slit_offsets import trace_fallback_offsets
-    filled = trace_fallback_offsets(resolved, extractor.orderPixelTable)
+    filled = trace_fallback_offsets(log, resolved, extractor.orderPixelTable)
     ```
 
     A recipe that measured no slit-illumination offset (nod and offset, DY-2649) passes
@@ -156,9 +159,22 @@ def trace_fallback_offsets(
         if len(run) < 2:
             continue
         relative = _relative_offsets(run, traces)
+        if all(resolved[order].source == SOURCE_NONE for order in run):
+            _warn_relative_run(log, run)
         for order, offset in _run_offsets(run, relative, resolved).items():
             filled[order] = resolved_offset(offset, traces[order].scatterArcsec, SOURCE_TRACE)
     return filled
+
+
+def _warn_relative_run(log: Any, run: list[int]) -> None:
+    """*warn that a run of orders with no slit-illumination offset is placed with a median trace offset of zero*"""
+    orders = ", ".join(str(order) for order in run)
+    log.warning(
+        f"orders {orders}: no order of this run has a slit-illumination offset, so their slit offsets in the "
+        "rectified 2D spectrum come from the object trace alone, set so that their median is zero. The orders line "
+        "up with each other, but their slit positions are relative and not tied to the slit centre, so the absolute "
+        "slit position of the object may be off"
+    )
 
 
 def _run_offsets(

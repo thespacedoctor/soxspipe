@@ -189,7 +189,7 @@ class rectified_2d_output:
         resolved = self.slitIlluminationResolved
         if resolved is None or self.settings.get("instrument", SOXS_INSTRUMENT) != SOXS_INSTRUMENT:
             return None
-        filled = trace_fallback_offsets(resolved, traceTable)
+        filled = trace_fallback_offsets(self.log, resolved, traceTable)
         for order, entry in sorted(filled.items()):
             if entry.source == SOURCE_TRACE:
                 self.log.info(
