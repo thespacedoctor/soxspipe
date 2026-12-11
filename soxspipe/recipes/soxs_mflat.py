@@ -532,6 +532,8 @@ class soxs_mflat(base_recipe):
             qcTable=self.qc,
             orderTablePath=orderTablePath,
         )
+        # INFORMATION ONLY: A SATURATED LAMP FLAT NEVER FAILS THE RECIPE (DY-2721)
+        self._record_saturated_pixels_qc()
 
         qcTable = self.report_output()
         self.clean_up()

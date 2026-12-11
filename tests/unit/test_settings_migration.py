@@ -1254,3 +1254,45 @@ def test_a_join_scale_window_that_a_user_chose_stays() -> None:
 
     # ASSERT
     assert result.settings["soxs-join"]["scale-windows-nm"] == [[830, 846]]
+
+
+@pytest.mark.parametrize(
+    ("instrument", "arms"), [("soxs", ["vis", "nir"]), ("xsh", ["uvb", "vis", "nir"])], ids=["soxs", "xsh"]
+)
+def test_a_workspace_without_the_saturated_trace_range_gets_it_in_every_standard_star_recipe(
+    instrument: str, arms: list[str]
+) -> None:
+    # ARRANGE: AN OLDER WORKSPACE HAS NO RANGE, AND SOME ARMS HAVE NO qc-acceptable-ranges BLOCK AT ALL (DY-2721)
+    defaults = _shipped_defaults(instrument)
+    session = copy.deepcopy(defaults)
+    paths = [f"{recipe}/{arm}/qc-acceptable-ranges" for recipe in ["soxs-stare-std", "soxs-nod-std"] for arm in arms]
+    for path in paths:
+        ranges = _value_at(session, path)
+        if list(ranges) == ["n-saturated-trace"]:
+            _delete_at(session, path)
+        else:
+            del ranges["n-saturated-trace"]
+
+    # ACT
+    result = apply_migration(session, defaults, superseded_defaults(instrument))
+
+    # ASSERT
+    assert [_value_at(result.settings, f"{path}/n-saturated-trace") for path in paths] == [[-1, 10]] * len(paths)
+
+
+@pytest.mark.parametrize(
+    ("instrument", "arms"), [("soxs", ["vis", "nir"]), ("xsh", ["uvb", "vis", "nir"])], ids=["soxs", "xsh"]
+)
+def test_science_recipes_ship_no_saturated_trace_range(instrument: str, arms: list[str]) -> None:
+    # ARRANGE: A SATURATED SCIENCE TRACE WARNS BUT DOES NOT FAIL (DY-2721 RULING 2026-12-11)
+    defaults = _shipped_defaults(instrument)
+
+    # ACT
+    ranges = [
+        (defaults[recipe][arm].get("qc-acceptable-ranges") or {}).get("n-saturated-trace")
+        for recipe in ["soxs-stare", "soxs-nod", "soxs-offset"]
+        for arm in arms
+    ]
+
+    # ASSERT
+    assert ranges == [None] * len(ranges)

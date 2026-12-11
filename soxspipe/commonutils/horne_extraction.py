@@ -306,6 +306,11 @@ class horne_extraction(base_util):
       end. An order where the object holds half its peak within the margin counts in ``nearSlitEdgeOrders`` and the
       ``N ORDERS NEAR SLIT EDGE`` QC. The slit image moves along the slit with the rotator, so the rotator-0 slit ends
       are not exact (DY-2509). Default *None* does not check
+    - ``saturatedMask`` -- boolean image of the saturated raw pixels of the frames in the extraction, the shape of the
+      frame. The flattened extraction counts the dispersion pixels whose object trace (within 3 arcsec of the fitted
+      object centre, or of the slit centre of a fallback extraction, inside the order's WLMIN-WLMAX window) holds one.
+      It keeps the count in ``saturatedTraceCount`` and adds the ``N SATURATED TRACE`` QC (DY-2721). Default *None*
+      counts nothing
 
     **Usage:**
 
@@ -337,6 +342,11 @@ class horne_extraction(base_util):
     ```
 
     """
+
+    # THE SATURATED-PIXEL MASK GIVEN, AND THE SATURATED-TRACE COUNT `extract` SETS (DY-2721). CLASS ATTRIBUTES, SO AN
+    # EXTRACTOR BUILT WITHOUT `__init__` COUNTS NOTHING
+    saturatedMask = None
+    saturatedTraceCount = None
 
     # THE NUMBER OF INTEGRATIONS THE SKY-SUBTRACTED FRAME AVERAGES; SET BY __init__ (DY-2323). A DOUBLE BUILT WITHOUT
     # __init__ THEREFORE GETS THE NDIT 1 SKY-LINE SNR
@@ -424,6 +434,7 @@ class horne_extraction(base_util):
         measureOrderLevels: bool = False,
         orderLevelFactors: Mapping[int, float] | None = None,
         slitEndMarginArcsec: float | None = None,
+        saturatedMask: "np.ndarray | None" = None,
     ):
         from astropy import units as u
         from astropy.nddata import CCDData
@@ -463,6 +474,9 @@ class horne_extraction(base_util):
         self.orderLevelFactors = orderLevelFactors
         self.slitEndMarginArcsec = slitEndMarginArcsec
         self.nearSlitEdgeOrders = []
+        self.saturatedMask = saturatedMask
+        # SET BY extract WHEN THERE IS A SATURATED-PIXEL MASK TO COUNT (DY-2721)
+        self.saturatedTraceCount = None
         # THE telluric_correction THE LAST EXTRACTION APPLIED, SET BY _apply_telluric_shift (DY-2462)
         self.telluricCorrection = None
 
@@ -712,6 +726,78 @@ class horne_extraction(base_util):
             toHeader=False,
         )
 
+    def _count_saturated_trace(self, transformer: "image_transformer") -> int | None:
+        """*count the dispersion pixels whose object trace holds a saturated raw pixel (DY-2721)*
+
+        The trace of each order is the slit-centre curve the transformer centres its rectified grid on: the fitted
+        object trace, or the slit centre of a fallback extraction.
+
+        **Key Arguments:**
+
+        - ``transformer`` -- the ``image_transformer`` of the extraction
+
+        **Return:**
+
+        - ``count`` -- the number of (order, dispersion pixel) pairs, or *None* for a not-flattened extraction or when
+          there is no saturated-pixel mask
+
+        **Raises:**
+
+        - ``ValueError`` -- if the mask does not have the shape of the 2D map
+        """
+        from soxspipe.commonutils.saturation import (
+            count_saturated_trace_pixels,
+            saturated_trace_warning,
+            transformer_order_traces,
+        )
+
+        if self.saturatedMask is None or self.notFlattened:
+            return None
+        orderImage = self.twoDMap["ORDER"].data
+        if self.saturatedMask.shape != orderImage.shape:
+            raise ValueError(
+                f"The saturated-pixel mask has shape {self.saturatedMask.shape}, but the 2D map of the frame has shape "
+                f"{orderImage.shape}."
+            )
+        count = count_saturated_trace_pixels(
+            self.saturatedMask,
+            orderImage,
+            self.twoDMap["WAVELENGTH"].data,
+            self.twoDMap["SLIT"].data,
+            transformer_order_traces(transformer),
+            self.dispersionAxis,
+        )
+        warning = saturated_trace_warning(count, self.recipeName, f"{self.sofName}{self.noddingSequence}")
+        if warning:
+            self.log.warning(warning)
+        return count
+
+    def _record_saturated_trace_qc(self) -> None:
+        """*add the ``N SATURATED TRACE`` QC when the saturated trace was counted (DY-2721)*
+
+        A nod or offset recipe extracts more than one difference into one QC table, and `report_output` keeps only the
+        last row of a QC name, so each row holds the largest count of the table so far.
+        """
+        import pandas as pd
+
+        from soxspipe.commonutils.saturation import SATURATED_TRACE_QC, SATURATED_TRACE_QC_COMMENT
+        from soxspipe.commonutils.toolkit import append_qc, utcnow_string
+
+        if self.saturatedTraceCount is None or isinstance(self.qc, bool):
+            return
+        earlier = pd.to_numeric(self.qc.loc[self.qc["qc_name"] == SATURATED_TRACE_QC, "qc_value"], errors="coerce")
+        self.qc = append_qc(
+            self.qc,
+            recipeName=self.recipeName,
+            qcName=SATURATED_TRACE_QC,
+            qcValue=int(max([self.saturatedTraceCount, *earlier.dropna()])),
+            qcComment=SATURATED_TRACE_QC_COMMENT,
+            obsDateUtc=self.dateObs,
+            reductionDateUtc=utcnow_string(),
+            qcUnit="pixel",
+            toHeader=True,
+        )
+
     def _unpack_trace(self, productPath, unpack_order_table):
         """*read the detected object trace and drop the orders of a SOXS VIS continuum that was badly fitted*
 
@@ -819,6 +905,9 @@ class horne_extraction(base_util):
         )
         if self.subtractedFrame:
             transformer.cache_image("fluxSky", self.subtractedFrame.data)
+
+        self.saturatedTraceCount = self._count_saturated_trace(transformer)
+        self._record_saturated_trace_qc()
 
         orderSlices = transformer.get_order_slices()
         wlMinMax = transformer.get_order_wavelength_ranges()

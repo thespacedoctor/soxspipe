@@ -9,6 +9,7 @@
 | `INNER ORDER PIX SUM`  | Sum of all inner-order pixel values              | electrons | VIS: [100000,700000], NIR: [1000000,1200000] |
 | `COLDPIX NUM `        | Number of cold pixels                                  |           | VIS: [0.0,0.01], NIR: [0.0,0.01] |
 | `N LOW SENS`             | Number of low-sensitivity pixels found in master flat | pixels    | - |
+| `N SATURATED PIXELS` | Number of saturated pixels (at or above the `saturation` level of the arm, plus the NIR holes) in the most saturated raw lamp flat. Information only: the pixels are not masked and the recipe never fails on them | pixel | - |
 | `ORDEXP10`             | 10th percentile of the in-order flux of each input flat frame, median over the frames | electrons | - |
 | `ORDEXP50`             | 50th percentile of the in-order flux of each input flat frame, median over the frames | electrons | - |
 | `ORDEXP90`             | 90th percentile of the in-order flux of each input flat frame, median over the frames. The range is a lamp-level band, not a linearity limit | electrons | VIS: [10000,150000], NIR: [30000,70000] |
