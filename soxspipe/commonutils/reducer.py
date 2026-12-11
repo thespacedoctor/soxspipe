@@ -1231,19 +1231,48 @@ def _run_marked(markerPath, function, inputDict, log, kwargs):
     return function(inputDict, log=log, **kwargs)
 
 
+class _pool_progress:
+    """Move a progress bar by one as each input of a pool run resolves, and show the running failure count (DY-2734).
+
+    An input is counted once, however many times it is reported, so a retry round or an isolated rerun can report a
+    result that an earlier step already counted and the bar still never passes its total.
+    """
+
+    def __init__(self, bar):
+        self.bar = bar
+        self.counted = set()
+        self.failedCount = 0
+
+    def report(self, index, result):
+        """Count the input at ``index`` as resolved with ``result``, unless it was counted before."""
+        if index in self.counted:
+            return
+        self.counted.add(index)
+        if result.get("status") == "fail":
+            self.failedCount += 1
+            self.bar.set_postfix_str(f"{self.failedCount} failed", refresh=False)
+        self.bar.update(1)
+
+
 @dataclass(frozen=True)
 class _pool_task:
-    """The fixed parts of a pool run: what to call, on what, and where the start markers go."""
+    """The fixed parts of a pool run: what to call, on what, where the start markers go, and the progress to report."""
 
     function: Callable[..., dict]
     inputDicts: list[dict]
     log: logging.Logger
     kwargs: dict
     markerDirectory: str
+    progress: _pool_progress | None = None
 
     def marker_path(self, index):
         """Return the path of the file that shows the task for ``inputDicts[index]`` has started."""
         return os.path.join(self.markerDirectory, f"{index}.started")
+
+    def report(self, index, result):
+        """Report the final result of the input at ``index`` to the progress bar, if there is one."""
+        if self.progress is not None:
+            self.progress.report(index, result)
 
 
 @dataclass(frozen=True)
@@ -1309,7 +1338,7 @@ def _run_in_spawn_pool(function, inputDicts, poolSize, log, **kwargs):
         tempfile.TemporaryDirectory() as markerDirectory,
         tqdm(total=len(inputDicts), colour=progress_bar_colour()) as progressBar,
     ):
-        task = _pool_task(function, inputDicts, log, kwargs, markerDirectory)
+        task = _pool_task(function, inputDicts, log, kwargs, markerDirectory, _pool_progress(progressBar))
         while pending:
             if deadline - time.monotonic() <= 0:
                 resolved = {
@@ -1327,7 +1356,8 @@ def _run_in_spawn_pool(function, inputDicts, poolSize, log, **kwargs):
                     unstarted = []
             for index, result in resolved.items():
                 results[index] = result
-            progressBar.update(len(resolved))
+                # MOST RESULTS WERE REPORTED AS THEY CAME IN; THIS CATCHES THE ONES SETTLED HERE, AND COUNTS NONE TWICE
+                task.report(index, result)
             pending = unstarted
     return results
 
@@ -1371,12 +1401,15 @@ def _settle_in_flight(task, inFlight, deadline):
     Once the deadline has passed, the input and all that follow fail as timed out and no pool is started.
     """
     if len(inFlight) == 1:
-        return {inFlight[0]: _crashed_result(task, inFlight[0])}
+        result = _crashed_result(task, inFlight[0])
+        task.report(inFlight[0], result)
+        return {inFlight[0]: result}
     settled = {}
     for index in inFlight:
         if deadline - time.monotonic() <= 0:
             # THE START MARKER IS FROM THE BROKEN ROUND, WHERE ANOTHER WORKER'S CRASH ENDED THIS INPUT
             settled[index] = _timed_out_result(task, index, hasStarted=False)
+            task.report(index, settled[index])
             continue
         isolatedInputs = [
             _isolated_input(inputDict) if i == index else inputDict for i, inputDict in enumerate(task.inputDicts)
@@ -1388,6 +1421,7 @@ def _settle_in_flight(task, inFlight, deadline):
             settled[index] = _crashed_result(task, index)
         else:
             settled[index] = _failed_result(task.inputDicts[index], WORKER_START_MESSAGE)
+        task.report(index, settled[index])
     return settled
 
 
@@ -1463,15 +1497,18 @@ def _collect_round(executor, task, futures, unsubmitted, timeoutSeconds):
                 resolved[index] = future.result()
             except BrokenProcessPool:
                 (inFlight if os.path.exists(task.marker_path(index)) else unstarted).append(index)
+                continue
             except Exception as error:
                 task.log.error(f"The reduction of {task.inputDicts[index]['sof']} returned no result: {error}")
                 resolved[index] = _failed_result(task.inputDicts[index], str(error))
+            task.report(index, resolved[index])
     except TimeoutError:
         _stop_workers(executor)
         settled = set(resolved) | set(inFlight) | set(unstarted)
         for index in futures.values():
             if index not in settled:
                 resolved[index] = _timed_out_result(task, index, os.path.exists(task.marker_path(index)))
+                task.report(index, resolved[index])
     return _round_outcome(resolved, sorted(unstarted), sorted(inFlight))
 
 
