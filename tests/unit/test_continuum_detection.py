@@ -31,6 +31,7 @@ def _detector(log: object, *, orderDeg: int = 0, axisBDeg: int = 1) -> detect_co
     detector.axisB = "y"
     detector.orderDeg = orderDeg
     detector.axisBDeg = axisBDeg
+    detector.recipeName = "soxs-stare"
     detector.recipeSettings = {
         "poly-fitting-residual-clipping-sigma": 2.0,
         "poly-clipping-iteration-limit": 4,
@@ -327,6 +328,69 @@ def test_gaussian_slice_fit_recovers_trace_and_leaves_low_signal_unfitted(
     np.testing.assert_allclose(result.loc[0, "gauss_stddev"], 2.0, rtol=0, atol=1e-6)
     assert np.isnan(result.loc[1, "cont_x"])
     assert np.isnan(result.loc[1, "gauss_mean"])
+
+
+def _pedestal_slice_detector(
+    log: object, monkeypatch: pytest.MonkeyPatch, pedestal: float, recipeName: str
+) -> detect_continuum:
+    """A detector whose one slice holds a 2-pixel-wide, 12-high trace at index 22 on a flat ``pedestal``."""
+    detector = _detector(log)
+    detector.traceFrame = object()
+    detector.sliceWidth = 5
+    detector.detectorParams = {"dispersion-axis": "x"}
+    detector.debug = False
+    detector.peakSigmaLimit = 2.0
+    detector.sliceAxis = "x"
+    detector.sliceAntiAxis = "y"
+    detector.recipeName = recipeName
+    samplePositions = np.arange(50, dtype=float)
+    pattern = np.tile([0.5, -0.5], 25)
+    trace = pedestal + pattern + 12.0 * np.exp(-0.5 * ((samplePositions - 22.0) / 2.0) ** 2)
+    monkeypatch.setattr(continuumModule, "cut_image_slice", lambda **kwargs: (trace, 0, 7.0))
+    return detector
+
+
+@pytest.mark.parametrize("pedestal", [-60.0, -9.0, 0.0])
+def test_object_trace_slice_fit_finds_a_trace_on_a_negative_pedestal_as_on_none(
+    log: object, monkeypatch: pytest.MonkeyPatch, pedestal: float
+) -> None:
+    # ARRANGE: A NOD DIFFERENCE OF TWO FRAMES WITH DIFFERENT BIAS LEVELS SITS ON A FLAT PEDESTAL (DY-2699)
+    detector = _pedestal_slice_detector(log, monkeypatch, pedestal, recipeName="soxs-nod")
+    pixels = pd.DataFrame({"fit_x": [25.0], "fit_y": [7.0]})
+
+    # ACT
+    result = detector.fit_1d_gaussian_to_slices(pixels, sliceLength=50)
+
+    # ASSERT: THE TRACE IS FOUND AT ITS TRUE CENTRE, WIDTH AND HEIGHT, AS IF THE PEDESTAL WERE NOT THERE
+    assert result.loc[0, "gauss_mean"] == pytest.approx(22.0, abs=0.1)
+    assert result.loc[0, "gauss_stddev"] == pytest.approx(2.0, abs=0.2)
+    assert result.loc[0, "gauss_amplitude"] == pytest.approx(12.0, abs=1.0)
+
+
+def test_a_noise_slice_with_a_slightly_negative_median_is_not_raised() -> None:
+    # ARRANGE: ZERO-MEAN NOISE WHOSE MEDIAN IS A LITTLE BELOW ZERO, WELL INSIDE ONE NOISE SIGMA
+    noise = np.random.default_rng(3).normal(0.0, 3.0, 50)
+    sliceData = noise - np.median(noise) - 0.5
+
+    # ACT
+    result = detect_continuum._raise_negative_pedestal(sliceData)
+
+    # ASSERT: THE SAME OBJECT COMES BACK, SO ORDINARY SKY-SUBTRACTED SLICES ARE UNCHANGED
+    assert result is sliceData
+
+
+def test_order_centre_slice_fit_does_not_raise_a_negative_pedestal(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: AN ORDER-CENTRE (PINHOLE LAMP) SLICE ON A NEGATIVE PEDESTAL
+    detector = _pedestal_slice_detector(log, monkeypatch, -9.0, recipeName="soxs-order-centres")
+    pixels = pd.DataFrame({"fit_x": [25.0], "fit_y": [7.0]})
+
+    # ACT
+    result = detector.fit_1d_gaussian_to_slices(pixels, sliceLength=50)
+
+    # ASSERT: THE PEDESTAL STAYS, SO THE TRACE PEAK (+3 ABSOLUTE) DOES NOT CLEAR A BACKGROUND CLAMPED TO ZERO
+    assert np.isnan(result.loc[0, "gauss_mean"])
 
 
 def test_gaussian_slice_fit_reports_the_anti_axis_centre_of_the_collapsed_rows(log: object) -> None:
