@@ -117,3 +117,31 @@ def test_no_recipe_module_writes_the_raw_erase_escape() -> None:
     # ASSERT
     assert recipeSources
     assert offenders == []
+
+
+def test_log_lines_beside_progress_bars_wraps_only_terminal_handlers_and_restores_them(tmp_path: Path) -> None:
+    # ARRANGE
+    import logging
+
+    logger = logging.getLogger("dy2734.beside_bars")
+    terminalHandler = logging.StreamHandler(TerminalStream(isTerminal=True))
+    fileHandler = logging.FileHandler(tmp_path / "beside_bars.log")
+    logger.addHandler(terminalHandler)
+    logger.addHandler(fileHandler)
+
+    # ACT
+    try:
+        with terminal_lines.log_lines_beside_progress_bars():
+            insideTerminal = "emit" in terminalHandler.__dict__
+            insideFile = "emit" in fileHandler.__dict__
+            logger.error("a line inside the block")
+    finally:
+        logger.removeHandler(terminalHandler)
+        logger.removeHandler(fileHandler)
+        fileHandler.close()
+
+    # ASSERT
+    assert insideTerminal
+    assert not insideFile
+    assert "emit" not in terminalHandler.__dict__
+    assert "a line inside the block" in terminalHandler.stream.getvalue()

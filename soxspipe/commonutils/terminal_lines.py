@@ -12,7 +12,10 @@ Author
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import sys
+from collections.abc import Iterator
 
 # CURSOR UP ONE LINE, THEN ERASE THAT LINE
 ERASE_PREVIOUS_LINE_ESCAPE = "\x1b[1A\x1b[2K"
@@ -84,3 +87,65 @@ def print_rule() -> None:
     console = Console(file=sys.stdout, highlight=False)
     console.rule(characters=RULE_CHARACTER, style="none")
     console.print()
+
+
+def _terminal_log_handlers() -> list[logging.Handler]:
+    """*return every stream handler of every logger that is not a file handler: the ones that write to a terminal*"""
+    loggers = [logging.getLogger()] + [
+        logger for logger in logging.Logger.manager.loggerDict.values() if isinstance(logger, logging.Logger)
+    ]
+    handlers = {}
+    for logger in loggers:
+        for handler in logger.handlers:
+            if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+                handlers[id(handler)] = handler
+    return list(handlers.values())
+
+
+@contextlib.contextmanager
+def log_lines_beside_progress_bars() -> Iterator[None]:
+    """*make every terminal log handler clear the open tqdm bars before it writes a line, and redraw them after*
+
+    A log line written while a bar is drawn lands on the bar's line, and the next redraw draws the bar again below it.
+    Inside this block each terminal handler writes through ``tqdm.external_write_mode``, so the line starts on a
+    cleared line and the bar is redrawn under it (DY-2734). File handlers are left alone. The handlers are restored
+    when the block ends, so output outside it is unchanged.
+
+    **Usage:**
+
+    ```python
+    from tqdm import tqdm
+
+    from soxspipe.commonutils.terminal_lines import log_lines_beside_progress_bars
+
+    with tqdm(total=3) as bar, log_lines_beside_progress_bars():
+        log.error("a line that does not break the bar")
+        bar.update(1)
+    ```
+    """
+    from tqdm import tqdm
+
+    wrapped = []
+    for handler in _terminal_log_handlers():
+        # AN EMIT SET ON THE INSTANCE (FOR EXAMPLE BY AN OUTER BLOCK) IS PUT BACK; OTHERWISE THE CLASS EMIT RETURNS
+        previousEmit = handler.__dict__.get("emit")
+        handler.emit = _emit_beside_bars(handler, handler.emit, tqdm)
+        wrapped.append((handler, previousEmit))
+    try:
+        yield
+    finally:
+        for handler, previousEmit in wrapped:
+            if previousEmit is None:
+                del handler.emit
+            else:
+                handler.emit = previousEmit
+
+
+def _emit_beside_bars(handler, emit, tqdmClass):
+    """*return ``emit`` wrapped so the tqdm bars on the handler's stream are cleared before it and redrawn after*"""
+
+    def emit_beside_bars(record):
+        with tqdmClass.external_write_mode(file=getattr(handler, "stream", None)):
+            emit(record)
+
+    return emit_beside_bars

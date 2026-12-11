@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from concurrent.futures import Future
 from importlib import import_module
@@ -9,11 +10,13 @@ from typing import Any
 
 import pytest
 
+from tests.factories.console_logging import TerminalStream, add_console_handler
 from tests.unit.test_reducer_spawn_pool import (
     CRASH_COMMAND,
     TEST_POOL_TIMEOUT_SECONDS,
     _inputs,
     reduce_or_crash,
+    unpicklable_in_worker,
 )
 
 pytestmark = pytest.mark.unit
@@ -27,11 +30,15 @@ def bounded_pool(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class _RecordingBar:
-    """*a stand-in for tqdm that records every update and postfix, in order*"""
+    """*a stand-in for tqdm that records every update and postfix, in order, and refuses to be pickled*"""
 
     def __init__(self, total: int = 0, **kwargs: Any) -> None:
         self.total = total
         self.events: list[tuple[str, Any]] = []
+
+    def __reduce__(self) -> Any:
+        # THE BAR LIVES IN THE PARENT PROCESS ONLY; PICKLING IT INTO A WORKER IS A BUG
+        raise TypeError("the progress bar must never be pickled into a pool worker")
 
     def __enter__(self) -> _RecordingBar:
         return self
@@ -87,7 +94,7 @@ class _FakeExecutor:
         return None
 
 
-def test_the_round_collector_moves_the_bar_once_per_finished_sof_in_completion_order(log: Any) -> None:
+def test_the_round_collector_moves_the_bar_once_per_finished_sof_and_counts_the_failure(log: Any) -> None:
     # ARRANGE: FOUR FINISHED FUTURES IN ONE ROUND, ONE OF THEM A FAILED SOF
     reducerModule = import_module("soxspipe.commonutils.reducer")
     bar = _RecordingBar(total=4)
@@ -186,3 +193,60 @@ def test_a_task_without_progress_reports_nothing(log: Any) -> None:
 
     # ACT / ASSERT: NO PROGRESS OBJECT, SO THE REPORT IS A NO-OP AND RAISES NOTHING
     task.report(0, {"status": "fail"})
+
+
+def test_the_main_loop_deadline_moves_the_bar_once_per_sof_and_counts_each_as_failed(
+    monkeypatch: pytest.MonkeyPatch, log: Any, recorded_bars: list[_RecordingBar]
+) -> None:
+    # ARRANGE: THE DEADLINE HAS PASSED BEFORE THE FIRST ROUND, SO THE MAIN LOOP SETTLES EVERY SOF ITSELF
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    monkeypatch.setattr(reducerModule, "POOL_TIMEOUT_SECONDS", 0)
+
+    # ACT
+    results = reducerModule._run_in_spawn_pool(reduce_or_crash, _inputs("ok", "ok"), 2, log)
+
+    # ASSERT
+    assert {result["error_message"] for result in results} == {reducerModule.WORKER_TIMEOUT_MESSAGE}
+    assert recorded_bars[0].updates == [1, 1]
+    assert recorded_bars[0].postfixes == ["1 failed", "2 failed"]
+
+
+def test_a_batch_whose_workers_cannot_start_moves_the_bar_once_per_sof_and_counts_each_as_failed(
+    log: Any, recorded_bars: list[_RecordingBar]
+) -> None:
+    # ARRANGE: THE FUNCTION CANNOT BE UNPICKLED, SO NO TASK STARTS AND THE MAIN LOOP FAILS EVERY SOF
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+
+    # ACT
+    results = reducerModule._run_in_spawn_pool(unpicklable_in_worker(), _inputs("ok", "ok"), 2, log)
+
+    # ASSERT
+    assert {result["error_message"] for result in results} == {reducerModule.WORKER_START_MESSAGE}
+    assert recorded_bars[0].updates == [1, 1]
+    assert recorded_bars[0].postfixes == ["1 failed", "2 failed"]
+
+
+def test_a_parent_error_logged_while_the_bar_is_open_starts_on_a_cleared_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: A REAL TQDM BAR AND A CONSOLE HANDLER SHARE ONE TERMINAL; THE CRASH MAKES THE PARENT LOG AN ERROR
+    reducerModule = import_module("soxspipe.commonutils.reducer")
+    terminal = TerminalStream(isTerminal=True)
+    monkeypatch.setattr("sys.stderr", terminal)
+    parentLog = logging.getLogger("dy2734.parent")
+    parentLog.propagate = False
+    consoleHandler = add_console_handler(parentLog, terminal)
+    crashMessage = reducerModule.WORKER_CRASH_MESSAGE
+
+    # ACT
+    try:
+        results = reducerModule._run_in_spawn_pool(reduce_or_crash, _inputs("ok", CRASH_COMMAND), 1, parentLog)
+    finally:
+        parentLog.removeHandler(consoleHandler)
+
+    # ASSERT: TQDM CLEARED ITS BAR WITH A CARRIAGE RETURN BEFORE THE ERROR, SO THE ERROR IS NOT APPENDED TO THE BAR
+    output = terminal.getvalue()
+    assert [result["status"] for result in results] == ["pass", "fail"]
+    assert crashMessage in output
+    assert output[output.index(crashMessage) - 1] == "\r"
+    assert "1 failed" in output

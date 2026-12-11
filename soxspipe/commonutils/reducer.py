@@ -1331,12 +1331,16 @@ def _run_in_spawn_pool(function, inputDicts, poolSize, log, **kwargs):
 
     from tqdm import tqdm
 
+    from soxspipe.commonutils.terminal_lines import log_lines_beside_progress_bars
+
     results = [None] * len(inputDicts)
     pending = list(range(len(inputDicts)))
     deadline = time.monotonic() + POOL_TIMEOUT_SECONDS
     with (
         tempfile.TemporaryDirectory() as markerDirectory,
         tqdm(total=len(inputDicts), colour=progress_bar_colour()) as progressBar,
+        # THE BAR NOW REDRAWS PER SOF, SO A LINE THE PARENT OR A FORWARDED WORKER ERROR LOGS MUST NOT LAND ON IT
+        log_lines_beside_progress_bars(),
     ):
         task = _pool_task(function, inputDicts, log, kwargs, markerDirectory, _pool_progress(progressBar))
         while pending:
