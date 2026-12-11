@@ -259,7 +259,6 @@ def test_a_science_sof_predicts_the_2d_files_its_recipe_writes_with_the_2d_categ
     [
         ("flux_standard_stare", "stare_std"),
         ("telluric_standard_nodding", "nod_std"),
-        ("flux_standard_offset", "offset_std"),
     ],
 )
 def test_a_standard_star_sof_predicts_no_2d_file(tmp_path, log, filterName, recipe) -> None:
@@ -275,7 +274,6 @@ def test_a_standard_star_sof_predicts_no_2d_file(tmp_path, log, filterName, reci
     [
         ("flux_standard_stare", "stare_std", "soxs-stare-std"),
         ("flux_standard_nodding", "nod_std", "soxs-nod-std"),
-        ("flux_standard_offset", "offset_std", "soxs-offset-std"),
     ],
 )
 def test_standard_star_product_rows_are_unchanged(tmp_path, log, filterName, recipe, directory) -> None:
@@ -297,10 +295,8 @@ def test_standard_star_product_rows_are_unchanged(tmp_path, log, filterName, rec
         ("science_offset", "offset_obj"),
         ("flux_standard_stare", "stare_std"),
         ("flux_standard_nodding", "nod_std"),
-        ("flux_standard_offset", "offset_std"),
         ("telluric_standard_stare", "stare_std"),
         ("telluric_standard_nodding", "nod_std"),
-        ("telluric_standard_offset", "offset_std"),
     ],
 )
 def test_the_merged_spectrum_row_is_tagged_sci_slit_flux_with_the_arm(

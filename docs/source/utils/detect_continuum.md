@@ -67,7 +67,7 @@ The transfer runs only when all of these are true:
 - the recipe is `soxs_stare`, `soxs_nod` or `soxs_offset`;
 - `faint-order-trace` is `True` in the `detect-continuum` block of the recipe settings.
 
-It does not run in the `-std` recipes (`soxs_stare_std`, `soxs_nod_std`, `soxs_offset_std`), in `soxs_order_centres`, or for the NIR and X-Shooter arms. In the shipped settings, `faint-order-trace` is `True` in the VIS blocks of the three science recipes. The code default is `False`, so a settings file without the key does not change.
+It does not run in the `-std` recipes (`soxs_stare_std`, `soxs_nod_std`), in `soxs_order_centres`, or for the NIR and X-Shooter arms. In the shipped settings, `faint-order-trace` is `True` in the VIS blocks of the three science recipes. The code default is `False`, so a settings file without the key does not change.
 
 #### When an order counts as faint
 

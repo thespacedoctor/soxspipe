@@ -109,7 +109,8 @@ _RECIPE_VIEWS = (
             productKeys=("slitmask",),
             isRawSortedByBinning=False,
         )
-        for mode, technique in (("nod", "NODDING"), ("offset", "OFFSET"), ("stare", "STARE"))
+        # SOXS AND X-SHOOTER TAKE NO OFFSET STANDARDS, SO THERE IS NO OFFSET STANDARD VIEW (DY-2729)
+        for mode, technique in (("nod", "NODDING"), ("stare", "STARE"))
     ),
     *(
         _recipe_views(

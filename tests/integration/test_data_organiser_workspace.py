@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import shutil
 import sqlite3
@@ -382,8 +383,8 @@ def test_session_refresh_rebuilds_the_active_session_inventory(tmp_path, log, mo
     assert calls == ["settings", "instrument", "sofs"]
 
 
-def test_write_sof_files_writes_only_complete_new_inventories(tmp_path, log) -> None:
-    """Write complete database inventories while preserving existing SOFs."""
+def _sof_map_organiser(tmp_path, log):
+    """Return an organiser whose base session maps `new.sof`, `incomplete.sof` and `existing.sof`."""
     organiser = workspace_organiser(tmp_path, log=log)
     organiser.sessionId = "base"
     organiser.sessionPath = str(Path(organiser.sessionsDir) / "base")
@@ -391,46 +392,174 @@ def test_write_sof_files_writes_only_complete_new_inventories(tmp_path, log) -> 
     organiser.conn = sqlite3.connect(":memory:")
     pd.DataFrame(
         [
-            {
-                "sof": "new.sof",
-                "filepath": "./raw/bias-1.fits",
-                "tag": "BIAS_VIS",
-                "complete": 1,
-            },
-            {
-                "sof": "new.sof",
-                "filepath": "./raw/bias-2.fits",
-                "tag": "BIAS_VIS",
-                "complete": 1,
-            },
-            {
-                "sof": "incomplete.sof",
-                "filepath": "./raw/dark.fits",
-                "tag": "DARK_VIS",
-                "complete": 0,
-            },
-            {
-                "sof": "existing.sof",
-                "filepath": "./raw/old.fits",
-                "tag": "BIAS_VIS",
-                "complete": 1,
-            },
+            {"sof": "new.sof", "filepath": "./raw/bias-1.fits", "tag": "BIAS_VIS", "complete": 1},
+            {"sof": "new.sof", "filepath": "./raw/bias-2.fits", "tag": "BIAS_VIS", "complete": 1},
+            {"sof": "incomplete.sof", "filepath": "./raw/dark.fits", "tag": "DARK_VIS", "complete": 0},
+            {"sof": "existing.sof", "filepath": "./raw/old.fits", "tag": "BIAS_VIS", "complete": 1},
         ]
     ).to_sql("sof_map_base", organiser.conn, index=False)
     sofPath = Path(organiser.sessionPath) / "sof"
     sofPath.mkdir()
-    existingPath = sofPath / "existing.sof"
-    existingPath.write_text("maintainer content\n", encoding="utf-8")
+    return organiser, sofPath
 
+
+def _sof_rows(path: Path) -> list[list[str]]:
+    return [line.split() for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_write_sof_files_writes_only_complete_inventories(tmp_path, log) -> None:
+    """Write every complete database inventory and no incomplete one."""
+    # ARRANGE
+    organiser, sofPath = _sof_map_organiser(tmp_path, log)
+
+    # ACT
     organiser._write_sof_files()
 
-    rows = [line.split() for line in (sofPath / "new.sof").read_text().splitlines()]
-    assert rows == [
+    # ASSERT
+    assert _sof_rows(sofPath / "new.sof") == [
         ["./raw/bias-1.fits", "BIAS_VIS"],
         ["./raw/bias-2.fits", "BIAS_VIS"],
     ]
+    assert _sof_rows(sofPath / "existing.sof") == [["./raw/old.fits", "BIAS_VIS"]]
     assert not (sofPath / "incomplete.sof").exists()
-    assert existingPath.read_text(encoding="utf-8") == "maintainer content\n"
+
+
+def test_write_sof_files_interrupted_write_leaves_no_partial_sof(tmp_path, log, monkeypatch) -> None:
+    """A write that fails part-way leaves no SOF under its final name, and the next build writes it whole."""
+    # ARRANGE
+    organiser, sofPath = _sof_map_organiser(tmp_path, log)
+    realOpen = open
+
+    class _HalfWriter:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def write(self, text):
+            self._handle.write(text[: len(text) // 2])
+            self._handle.flush()
+            raise OSError("simulated kill during the SOF write")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *excInfo):
+            self._handle.close()
+            return False
+
+    def _failing_open(path, mode="r", *args, **kwargs):
+        handle = realOpen(path, mode, *args, **kwargs)
+        # THE SOF WRITER OPENS ITS TEMPORARY FILE BY DESCRIPTOR, RELATIVE TO THE OPEN SOF FOLDER
+        isSofWrite = isinstance(path, int) or Path(path).resolve().parent == sofPath.resolve()
+        if isSofWrite and ("w" in mode or "x" in mode):
+            return _HalfWriter(handle)
+        return handle
+
+    # THE PACKAGE EXPORTS THE CLASS UNDER THE MODULE NAME, SO PATCH THE MODULE ITSELF
+    organiserModule = importlib.import_module("soxspipe.commonutils.data_organiser")
+    monkeypatch.setattr(organiserModule, "open", _failing_open, raising=False)
+
+    # ACT
+    with pytest.raises(OSError, match="simulated kill"):
+        organiser._write_sof_files()
+    leftAfterFailure = sorted(path.name for path in sofPath.iterdir())
+    monkeypatch.undo()
+    organiser._write_sof_files()
+
+    # ASSERT
+    assert leftAfterFailure == []
+    assert _sof_rows(sofPath / "new.sof") == [
+        ["./raw/bias-1.fits", "BIAS_VIS"],
+        ["./raw/bias-2.fits", "BIAS_VIS"],
+    ]
+    assert sorted(path.name for path in sofPath.iterdir()) == ["existing.sof", "new.sof"]
+
+
+def test_write_sof_files_repairs_a_truncated_sof(tmp_path, log) -> None:
+    """A SOF left truncated by an earlier killed write is rewritten from the SOF map."""
+    # ARRANGE
+    organiser, sofPath = _sof_map_organiser(tmp_path, log)
+    (sofPath / "new.sof").write_text("./raw/bias-1.fits  BIAS_VIS\n./raw/bi", encoding="utf-8")
+
+    # ACT
+    organiser._write_sof_files()
+
+    # ASSERT
+    assert _sof_rows(sofPath / "new.sof") == [
+        ["./raw/bias-1.fits", "BIAS_VIS"],
+        ["./raw/bias-2.fits", "BIAS_VIS"],
+    ]
+
+
+def test_write_sof_files_keeps_an_existing_sof_it_cannot_read(tmp_path, log, monkeypatch) -> None:
+    """A SOF that exists but cannot be read is kept, with a warning, rather than replaced unseen."""
+    # ARRANGE
+    organiser, sofPath = _sof_map_organiser(tmp_path, log)
+    lockedPath = sofPath / "existing.sof"
+    lockedPath.write_text("unreadable content\n", encoding="utf-8")
+    realOpen = open
+
+    def _locked_open(path, mode="r", *args, **kwargs):
+        if not isinstance(path, int) and Path(path).resolve() == lockedPath.resolve() and mode == "r":
+            raise PermissionError("simulated unreadable SOF")
+        return realOpen(path, mode, *args, **kwargs)
+
+    # THE PACKAGE EXPORTS THE CLASS UNDER THE MODULE NAME, SO PATCH THE MODULE ITSELF
+    organiserModule = importlib.import_module("soxspipe.commonutils.data_organiser")
+    monkeypatch.setattr(organiserModule, "open", _locked_open, raising=False)
+
+    # ACT
+    organiser._write_sof_files()
+
+    # ASSERT
+    assert lockedPath.read_text(encoding="utf-8") == "unreadable content\n"
+    assert (sofPath / "new.sof").exists()
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert any("existing.sof" in message for message in warnings)
+
+
+def test_write_sof_files_refuses_a_sof_folder_swapped_for_a_link_after_its_check(tmp_path, log, monkeypatch) -> None:
+    """A `sof` folder swapped for a link out of the workspace after its check gets no SOF written through it."""
+    # ARRANGE
+    organiser, sofPath = _sof_map_organiser(tmp_path, log)
+    outsidePath = tmp_path / "outside"
+    outsidePath.mkdir()
+    organiserModule = importlib.import_module("soxspipe.commonutils.data_organiser")
+    realValidate = organiserModule._validate_owned_path
+
+    def _validate_then_swap(path, owner, label):
+        checked = realValidate(path, owner, label)
+        if label == "SOF directory":
+            sofPath.rename(sofPath.with_name("sof-moved"))
+            sofPath.symlink_to(outsidePath, target_is_directory=True)
+        return checked
+
+    monkeypatch.setattr(organiserModule, "_validate_owned_path", _validate_then_swap)
+
+    # ACT
+    with pytest.raises(_UnsafePathError):
+        organiser._write_sof_files()
+
+    # ASSERT
+    assert list(outsidePath.iterdir()) == []
+
+
+def test_write_sof_files_keeps_a_complete_current_sof_untouched(tmp_path, log) -> None:
+    """A SOF whose content already matches the SOF map is not rewritten."""
+    # ARRANGE
+    organiser, sofPath = _sof_map_organiser(tmp_path, log)
+    organiser._write_sof_files()
+    oldTime = 1_000_000_000
+    for sof in sofPath.iterdir():
+        os.utime(sof, ns=(oldTime, oldTime))
+
+    # ACT
+    organiser._write_sof_files()
+
+    # ASSERT
+    assert {sof.name: sof.stat().st_mtime_ns for sof in sofPath.iterdir()} == {
+        "existing.sof": oldTime,
+        "new.sof": oldTime,
+    }
 
 
 def test_directory_sync_removes_stale_database_and_sof_rows(tmp_path, log) -> None:

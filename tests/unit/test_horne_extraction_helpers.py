@@ -985,7 +985,7 @@ def test_a_stare_recipe_extraction_of_a_nodding_frame_takes_no_nodding_suffix(
     assert extractor.noddingSequence == ""
 
 
-@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset"])
 @pytest.mark.parametrize(("cumulativeOffset", "suffix"), [(3.0, "_A"), (-3.0, "_B")])
 def test_a_nod_or_offset_recipe_extraction_keeps_its_nodding_suffix(
     log: object,
@@ -1489,7 +1489,7 @@ def _extract_one_nod_position(
     return products["product_label"].tolist(), filePath
 
 
-@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset"])
 def test_a_nod_mode_extraction_of_one_position_registers_no_merged_table(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
@@ -1504,7 +1504,7 @@ def test_a_nod_mode_extraction_of_one_position_registers_no_merged_table(
     assert labels == ["EXTRACTED_ORDERS_TABLE_A"]
 
 
-@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset", "soxs-offset-std"])
+@pytest.mark.parametrize("recipeName", ["soxs-nod", "soxs-nod-std", "soxs-offset"])
 @pytest.mark.parametrize(("cumulativeOffset", "suffix"), [(3.0, "_A"), (-3.0, "_B")])
 def test_a_nod_mode_extraction_of_one_position_writes_an_ascii_spectrum_beside_its_fits_and_registers_no_row(
     log: object,

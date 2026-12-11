@@ -793,6 +793,31 @@ def write_join_plans(conn: sqlite3.Connection, plans: list[join_plan], sofMapTab
     return sorted(listed | wanted)
 
 
+def join_recipe_order(conn: sqlite3.Connection, mapLength: int) -> int:
+    """*the ``recipe_order`` of the join recipe: after the SOF map's last recipe and every set already written*
+
+    A plain ``prep`` keeps the ``recipe_order`` of the ``raw_frame_sets`` rows it wrote before. A workspace prepared
+    with a longer SOF map (before DY-2729 removed the offset standard entries) holds science sets numbered at or above
+    the current map length, and the reducer runs the sets in ``recipe_order``. The join takes one more than the
+    highest number of a set that is not a join set when that is higher than the map length.
+
+    **Key Arguments:**
+
+    - ``conn`` -- the workspace database connection
+    - ``mapLength`` -- the number of entries of the instrument's SOF map
+
+    **Return:**
+
+    - ``recipeOrder`` -- the ``recipe_order`` of the join recipe
+    """
+    (highest,) = conn.execute(
+        "SELECT MAX(recipe_order) FROM raw_frame_sets WHERE recipe != ?", (JOIN_RECIPE,)
+    ).fetchone()
+    if highest is None:
+        return mapLength
+    return max(mapLength, int(highest) + 1)
+
+
 def build_join_sofs(conn: sqlite3.Connection, log: logging.Logger, sofMapTable: str, recipeOrder: int) -> list[str]:
     """*plan and write the ``soxs-join`` SOFs of the session, and log what the pairing found*
 

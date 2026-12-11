@@ -3,7 +3,7 @@
 `tests/integration/test_observing_recipe_orchestration.py` already covers the
 balanced single-location reduction, the multi-location (jitter) reduction and
 the unbalanced inventory. These tests pin the rest of `produce_product`
-before it is split: the flux-standard input that renames the recipe, the
+before it is split: the object-only input (no offset standards, DY-2729), the
 master flat, the raw-frame names recorded per cycle, both response-curve
 paths, flux calibration, and the empty inventory. They reuse that module's
 routing collection, recipe configuration and collaborator stubs, so both files
@@ -126,47 +126,46 @@ SINGLE_PAIR = _offset_headers([(0.0, 0.0), (20.0, 20.0)], 60000.0)
 TWO_CYCLES = _offset_headers([(0.0, 0.0), (0.0, 0.3), (20.0, 19.7), (0.0, 0.1)], 60000.0)
 
 
-def test_flux_standard_frames_rename_the_recipe_once_and_skip_later_types(
+def test_only_object_frames_are_read_and_the_recipe_keeps_its_name(
     log: Any,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no object frames, flux standards are used, the recipe becomes `-std` once, and tellurics are ignored."""
+    """SOXS and X-Shooter take no offset standards, so standard frames are never read and no `-std` rename happens."""
     # ARRANGE
-    telluricPaths = [
-        _write_prepared_frame(
-            tmp_path / f"telluric-{index}.fits",
-            seed=300 + index,
-            headerOverrides=header,
-        )
-        for index, header in enumerate(_offset_headers([(0.0, 0.0), (20.0, 20.0)], 60001.0))
-    ]
-    recipe, standardPaths = _offset_recipe(
+    standardPaths = {
+        dprType: [
+            str(
+                _write_prepared_frame(
+                    tmp_path / f"standard-{dprType.replace(',', '-')}-{index}.fits",
+                    seed=300 + index,
+                    headerOverrides=header,
+                )
+            )
+            for index, header in enumerate(_offset_headers([(0.0, 0.0), (20.0, 20.0)], 60001.0))
+        ]
+        for dprType in ("STD,FLUX", "STD,TELLURIC")
+    }
+    recipe, objectPaths = _offset_recipe(
         log,
         tmp_path,
         SINGLE_PAIR,
-        dprType="STD,FLUX",
-        extraRoutes={_route(DPR_TYPE="STD,TELLURIC", DPR_TECH=OFFSET_TECHNIQUE): [str(p) for p in telluricPaths]},
+        extraRoutes={
+            _route(DPR_TYPE=dprType, DPR_TECH=OFFSET_TECHNIQUE): paths for dprType, paths in standardPaths.items()
+        },
     )
     recipe.productDir = str(tmp_path / "products" / "soxs-offset")
-    settingsReads: list[str] = []
-    stdSettings = {"use_flat": False, "source": "std"}
-    monkeypatch.setattr(recipe, "get_recipe_settings", lambda: settingsReads.append(recipe.recipeName) or stdSettings)
     _, captured = _patch(recipe, monkeypatch, tmp_path)
 
     # ACT
     recipe.produce_product()
 
     # ASSERT
-    assert recipe.recipeName == "soxs-offset-std"
-    assert settingsReads == ["soxs-offset-std"]
-    assert recipe.recipeSettings is stdSettings
-    assert recipe.productDir == str(tmp_path / "products" / "soxs-offset-std")
-    assert recipe.masterHeaderFrame.header["ESO TPL EXPNO"] == 1
-    stackedExposures = [entry["frames"][0].header["ESO TPL EXPNO"] for entry in captured["stack"]]
-    assert stackedExposures == [1, 2]
-    assert [len(entry["frames"]) for entry in captured["stack"]] == [1, 1]
-    assert len(standardPaths) == 2
+    assert recipe.recipeName == "soxs-offset"
+    assert recipe.productDir == str(tmp_path / "products" / "soxs-offset")
+    stackedFrames = [entry["frames"][0].header["MJD-OBS"] for entry in captured["stack"]]
+    assert stackedFrames == [60000.0, pytest.approx(60000.1)]
+    assert len(objectPaths) == 2
 
 
 @pytest.mark.parametrize(
@@ -491,6 +490,27 @@ def test_an_empty_inventory_fails_at_the_first_quicklook(
         recipe.produce_product()
 
     assert calls == []
+
+
+def test_standard_frames_alone_are_not_read_and_do_not_rename_the_recipe(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With only flux-standard and sky frames, no frame is read: there are no offset standards (DY-2729)."""
+    # ARRANGE
+    recipe, standardPaths = _offset_recipe(log, tmp_path, SINGLE_PAIR, dprType="STD,FLUX")
+    recipe.productDir = str(tmp_path / "products" / "soxs-offset")
+    calls, _ = _patch(recipe, monkeypatch, tmp_path)
+
+    # ACT / ASSERT
+    with pytest.raises(IndexError):
+        recipe.produce_product()
+
+    assert calls == []
+    assert recipe.recipeName == "soxs-offset"
+    assert recipe.productDir == str(tmp_path / "products" / "soxs-offset")
+    assert len(standardPaths) == 2
 
 
 def test_the_offset_ascii_spectrum_falls_back_to_the_stacked_table_without_a_response(

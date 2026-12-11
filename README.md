@@ -53,6 +53,27 @@ The real-data acceptance test is opt-in. The `Real-data tests` GitHub Actions wo
 SOXSPIPE_REAL_DATA_DIR=/absolute/path/to/workspace python -m pytest tests/real_data
 ```
 
+### Quick runs of the affected tests
+
+While you work, you can run only the tests that a change affects. The `tests` extra installs `pytest-testmon`, which records which tests run which code. A later run selects only the tests whose code changed since the last run, and the tests that failed last time:
+
+```bash
+python -m pytest tests/unit tests/integration -m "not slow" --testmon-forceselect -n 4
+```
+
+- Use `--testmon-forceselect`, not `--testmon`. With `-m "not slow"`, `--testmon` turns its selection off and runs every test.
+- The first run in a checkout runs every test and writes the data to `.testmondata` in the repository root. Each clone or worktree keeps its own data. Git ignores these files.
+- To rebuild the data from scratch, delete `.testmondata` and the `.testmondata-*` files beside it, then run the command again.
+- testmon works with `-n` (pytest-xdist). It needs `coverage` 7.9.0 or later, which the `tests` extra requires.
+- Do not add `--cov`. testmon stops with an error when pytest-cov measures branch coverage, which this repository turns on.
+- A testmon run is a quick check only. Before you commit or open a pull request, run the full offline suite above (or `tools/ci_local.sh`). CI and `tools/ci_local.sh` always run the full suite.
+
+testmon follows only the Python code that runs in the pytest process. Run the full suite after a change that it cannot see:
+
+- settings YAML, line lists and other files in `soxspipe/resources/`, and test data
+- dependencies or the Python version
+- code that runs only in worker processes, for example the order images that `create_dispersion_map` makes in a process pool when the recipe does not run serially
+
 ### Checking products with fitsverify
 
 Every FITS file that the pipeline writes must pass `fitsverify` with no warnings and no errors. To check the products of a reduction, install `fitsverify` (it comes with CFITSIO, for example `brew install cfitsio`) and run:
