@@ -369,7 +369,7 @@ def forwarding_logger(tmp_path: Path) -> Iterator[tuple[logging.Logger, Path, io
     parentLog.propagate = True
 
 
-def test_forwarder_gives_file_handlers_every_record_and_terminal_handlers_only_warnings(
+def test_forwarder_gives_file_handlers_every_record_and_terminal_handlers_only_errors(
     forwarding_logger: tuple[logging.Logger, Path, io.StringIO],
 ) -> None:
     # ARRANGE: THE RECORDS COME FROM A CHILD LOGGER, SO THEY MUST REACH THE HANDLERS OF ITS PARENT
@@ -377,7 +377,11 @@ def test_forwarder_gives_file_handlers_every_record_and_terminal_handlers_only_w
     forwarder = import_module("soxspipe.commonutils.reducer")._parent_log_forwarder()
     records = [
         logging.makeLogRecord({"name": "dy1534.forward.child", "msg": text, "levelno": level, "levelname": name})
-        for text, level, name in (("quiet", logging.INFO, "INFO"), ("loud", logging.WARNING, "WARNING"))
+        for text, level, name in (
+            ("quiet", logging.INFO, "INFO"),
+            ("loud", logging.WARNING, "WARNING"),
+            ("broken", logging.ERROR, "ERROR"),
+        )
     ]
 
     # ACT
@@ -385,8 +389,45 @@ def test_forwarder_gives_file_handlers_every_record_and_terminal_handlers_only_w
         forwarder.handle(record)
 
     # ASSERT
-    assert filePath.read_text().splitlines() == ["INFO: quiet", "WARNING: loud"]
-    assert terminal.getvalue().splitlines() == ["WARNING: loud"]
+    assert filePath.read_text().splitlines() == ["INFO: quiet", "WARNING: loud", "ERROR: broken"]
+    assert terminal.getvalue().splitlines() == ["ERROR: broken"]
+
+
+def test_forwarder_counts_the_warnings_it_keeps_off_the_terminal() -> None:
+    # ARRANGE
+    forwarder = import_module("soxspipe.commonutils.reducer")._parent_log_forwarder()
+    levels = [logging.INFO, logging.WARNING, logging.WARNING, logging.ERROR, logging.CRITICAL]
+
+    # ACT
+    for level in levels:
+        forwarder.handle(logging.makeLogRecord({"name": "dy2728.unhandled", "msg": "x", "levelno": level}))
+
+    # ASSERT
+    assert forwarder.warningCount == 2
+
+
+@pytest.mark.parametrize(
+    ("warningCount", "reductionCount", "expected"),
+    [
+        (0, 5, []),
+        (7, 5, ["7 warnings from 5 reductions; see the per-recipe .log files"]),
+        (1, 1, ["1 warning from 1 reduction; see the per-recipe .log files"]),
+    ],
+)
+def test_the_worker_warning_count_line_prints_only_when_a_worker_warned(
+    warningCount: int, reductionCount: int, expected: list[str]
+) -> None:
+    # ARRANGE
+    printed: list[str] = []
+    recordingLog = type("recordingLog", (), {"print": staticmethod(printed.append)})()
+
+    # ACT
+    import_module("soxspipe.commonutils.reducer")._print_worker_warning_count(
+        recordingLog, warningCount, reductionCount
+    )
+
+    # ASSERT
+    assert printed == expected
 
 
 def test_forwarder_respects_the_level_of_each_parent_handler(

@@ -184,6 +184,7 @@ class reducer:
         from fundamentals import times
 
         from soxspipe.commonutils import data_organiser, toolkit
+        from soxspipe.commonutils.terminal_lines import print_rule
 
         # A RECIPE KILLED DURING AN EARLIER RUN LEAVES ITS SCRATCH FRAMES BEHIND
         clear_workspace_scratch(self.log, self.workspaceDirectory)
@@ -247,6 +248,8 @@ class reducer:
                     runningTime = times.calculate_time_difference(startTime, endTime)
                     self.log.print(f"Multiprocess for {rootRecipe} recipe completed for {len(sofList)} files.")
                     self.log.print(f"Multiprocess Recipe Run Time: {runningTime}\n\n")
+                    if not self.daemon:
+                        print_rule()
                     break
 
                 needsRefresh = False
@@ -286,9 +289,6 @@ class reducer:
                             if self.reductionTarget != "all":
                                 self.overwrite = False
 
-                            if not self.daemon:
-                                print(f"{'=' * 70}\n")
-
                         ## FINISH LOGGING ##
                         endTime = times.get_now_sql_datetime()
                         runningTime = times.calculate_time_difference(startTime, endTime)
@@ -305,7 +305,7 @@ class reducer:
                     if hasReturned and self._recorded_new_failure(row["sof"], priorRows):
                         needsRefresh = True
                     if not self.daemon:
-                        print(f"{'=' * 70}\n")
+                        print_rule()
 
                 if needsRefresh:
                     do = data_organiser(log=self.log, rootDir=self.workspaceDirectory)
@@ -945,21 +945,45 @@ class _parent_log_forwarder(logging.Handler):
     Each handler keeps its own level.
 
     Bulk workers are muted: a handler that is not a ``logging.FileHandler`` is treated as a terminal handler,
-    and gets only warnings and above. This is the rule the workers' own handlers used before the queue.
+    and gets only errors and above. Warnings repeat once per worker and would flood the terminal, so they go to the
+    log files only (DY-2728); ``warningCount`` counts them, for the line `_print_worker_warning_count` prints.
 
     A `QueueHandler` formats a record before it queues it, so the traceback of an ``exc_info`` is folded into the
     message text and ``exc_info`` and ``stack_info`` are dropped. The line the parent's file handler writes is
     the same as before.
     """
 
+    def __init__(self):
+        super().__init__()
+        self.warningCount = 0
+
     def emit(self, record):
+        if logging.WARNING <= record.levelno < logging.ERROR:
+            self.warningCount += 1
         logger = logging.getLogger(record.name)
         while logger is not None:
             for handler in logger.handlers:
-                isShown = isinstance(handler, logging.FileHandler) or record.levelno >= logging.WARNING
+                isShown = isinstance(handler, logging.FileHandler) or record.levelno >= logging.ERROR
                 if isShown and record.levelno >= handler.level:
                     handler.handle(record)
             logger = logger.parent if logger.propagate else None
+
+
+def _print_worker_warning_count(log, warningCount, reductionCount):
+    """*print how many warnings the workers of a bulk batch logged, which the terminal did not show; nothing if none*
+
+    **Key Arguments:**
+
+    - ``log`` -- the parent logger
+    - ``warningCount`` -- the number of warning records the workers logged
+    - ``reductionCount`` -- the number of reductions the batch ran (passed or failed), not those skipped over an
+      earlier product
+    """
+    if not warningCount:
+        return
+    warningWord = "warning" if warningCount == 1 else "warnings"
+    reductionWord = "reduction" if reductionCount == 1 else "reductions"
+    log.print(f"{warningCount} {warningWord} from {reductionCount} {reductionWord}; see the per-recipe .log files")
 
 
 def _report_log_failure(log, action, function):
@@ -1017,7 +1041,7 @@ def _start_log_manager():
 
 
 @contextlib.contextmanager
-def _worker_log_queue(log):
+def _worker_log_queue(log, forwarder=None):
     """*run a listener in this process that writes the log records spawned workers queue, and yield the queue*
 
     The queue comes from a manager process, so it pickles into any spawned worker and a worker killed
@@ -1031,13 +1055,17 @@ def _worker_log_queue(log):
     **Key Arguments:**
 
     - ``log`` -- the parent logger, used to report a failure to stop the listener or the manager
+    - ``forwarder`` -- the `_parent_log_forwarder` that writes the records, so the caller can read its
+      ``warningCount`` once the block ends. Default *None*, which makes a new one
     """
     from logging.handlers import QueueListener
 
+    if forwarder is None:
+        forwarder = _parent_log_forwarder()
     manager = _start_log_manager()
     try:
         logQueue = manager.Queue()
-        listener = QueueListener(logQueue, _parent_log_forwarder())
+        listener = QueueListener(logQueue, forwarder)
         listener.start()
         try:
             yield logQueue
@@ -1183,9 +1211,13 @@ def _failed_result(inputDict, message, crashed=True):
 def _start_worker():
     """*set up a bulk worker process: silence its printed output, and make it end with its parent (DY-2515)*
 
-    The silence is what ``fmultiprocess(mute=True)`` gave the workers.
+    The silence is what ``fmultiprocess(mute=True)`` gave the workers. The process is also marked as a bulk worker,
+    so it never rewrites a line of the terminal it shares with the parent (DY-2724).
     """
+    from soxspipe.commonutils.terminal_lines import mark_bulk_worker
+
     sys.stdout = open(os.devnull, "w")  # noqa: SIM115
+    mark_bulk_worker()
     _exit_with_parent()
 
 
@@ -1816,7 +1848,8 @@ def _run_recipe_bulk(  # noqa: PLR0915
 
     statusColumn = validate_sql_identifier(f"status_{sessionId}", "status column")
 
-    with _worker_log_queue(log) as logQueue:
+    forwarder = _parent_log_forwarder()
+    with _worker_log_queue(log, forwarder) as logQueue:
         # THE WORKERS RECORD NO STATUS OF THEIR OWN, SO A PARENT THAT DIES MID-BATCH WOULD LEAVE EVERY SOF AS IT WAS.
         # THE WRITE COMES AFTER THE MANAGER IS UP, SO A BATCH THAT CANNOT START MARKS NOTHING
         priorRows = _mark_batch_dispatched(conn, statusColumn, sessionId, [os.path.basename(sof) for sof in sofList])
@@ -1844,6 +1877,8 @@ def _run_recipe_bulk(  # noqa: PLR0915
     )
     for sof, message in outcome.skipMessages.items():
         log.print(f"Skipped the {recipe} recipe for `{sof}`: {message}")
+    # ONLY THE PASSED AND FAILED SOFS RAN IN THIS BATCH; A PRE-EXISTING PRODUCT WAS SKIPPED
+    _print_worker_warning_count(log, forwarder.warningCount, sum(statusCounts))
 
     ## COLLECT TOGETHER THE RESULTS AND UPDATE THE DATABASE
     # THE VERDICT WRITES SHARE ONE TRANSACTION: A KILL BETWEEN THE MARKER CLEAR AND THE STATUS WRITE WOULD LEAVE A
