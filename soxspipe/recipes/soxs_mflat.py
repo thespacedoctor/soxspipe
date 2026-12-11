@@ -11,7 +11,6 @@ Date Created
 
 #
 import os
-import sys
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -26,6 +25,7 @@ from soxspipe.commonutils.master_qual import (
     read_reason_bits,
 )
 from soxspipe.commonutils.qual_bits import bad_pixels
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import (
     append_product,
     append_qc,
@@ -187,8 +187,7 @@ class soxs_mflat(base_recipe):
         # PRINT SUMMARY OF FILES.
         self.log.print("# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
-        sys.stdout.flush()
-        sys.stdout.write("\x1b[1A\x1b[2K")
+        erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
 
         return
@@ -252,8 +251,7 @@ class soxs_mflat(base_recipe):
                         error = f"Input {l} frames for soxspipe mflat need to have a unique exptime"
 
         if error:
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             self.log.print("# VERIFYING INPUT FRAMES - **ERROR**\n")
             self.log.print(self.inputFrames.summary)
             self.log.print("")

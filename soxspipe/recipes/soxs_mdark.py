@@ -12,7 +12,6 @@ Date Created
 ################# GLOBAL IMPORTS ####################
 
 import os
-import sys
 
 from soxspipe.commonutils.distribution_qc import (
     cover_pixels,
@@ -25,6 +24,7 @@ from soxspipe.commonutils.distribution_qc import (
     stats_table,
 )
 from soxspipe.commonutils.master_qual import clipped_master_qual, frame_bad_pixel_map
+from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import append_product, generic_quality_checks, utcnow_string
 
 from .base_recipe import base_recipe
@@ -222,8 +222,7 @@ class soxs_mdark(base_recipe):
         # PRINT SUMMARY OF FILES.
         self.log.print("# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
-        sys.stdout.flush()
-        sys.stdout.write("\x1b[1A\x1b[2K")
+        erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
 
         return
@@ -271,8 +270,7 @@ class soxs_mdark(base_recipe):
                 error = "Input frames have differing exposure-times %(exptimes)s" % locals()
 
         if error:
-            sys.stdout.flush()
-            sys.stdout.write("\x1b[1A\x1b[2K")
+            erase_previous_line()
             self.log.print("# VERIFYING INPUT FRAMES - **ERROR**\n")
             self.log.print(self.inputFrames.summary)
             self.log.print("")
