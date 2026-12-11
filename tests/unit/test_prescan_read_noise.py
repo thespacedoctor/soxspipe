@@ -132,7 +132,7 @@ def test_a_prescan_of_nan_cannot_be_measured() -> None:
         ("VIS", "soxs-stare", True),
         ("VIS", "soxs-stare-std", True),
         ("VIS", "soxs-nod", True),
-        ("VIS", "soxs-offset-std", True),
+        ("VIS", "soxs-offset", True),
         ("UVB", "soxs-stare", True),
         ("NIR", "soxs-stare", False),
         ("VIS", "soxs-mflat", False),

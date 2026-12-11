@@ -33,7 +33,6 @@ RECIPE_ORDER = {
     "spat_solution": 5,
     "stare_std": 6,
     "nod_std": 7,
-    "offset_std": 8,
     "stare_obj": 9,
     "nod_obj": 10,
     "offset_obj": 11,
@@ -46,7 +45,6 @@ PRODUCT_TAGS = {
     "spat_solution": ["DISP_TAB", "DISP_IMAGE"],
     "stare_std": ["SCI_SLIT_FLUX", "RESP_TAB"],
     "nod_std": ["SCI_SLIT_FLUX", "RESP_TAB"],
-    "offset_std": ["SCI_SLIT_FLUX", "RESP_TAB"],
 }
 
 PRODUCT_COLUMNS = [

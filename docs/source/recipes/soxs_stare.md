@@ -59,7 +59,7 @@ The recipe also reduces the frames of a nodding SOF, when you use the `--stare` 
 
 ### Flux calibration and the ASCII files
 
-The recipe flux-calibrates a science spectrum when a response curve is available. This rule applies to every science spectrum, including a nodding object that the recipe reduces in stare mode. The response curve does not need to come from the same observing mode as the science object. A response curve from a stare, nod, or offset standard star calibrates any science spectrum, and the data organiser matches the nearest wide-slit response curve of the three.
+The recipe flux-calibrates a science spectrum when a response curve is available. This rule applies to every science spectrum, including a nodding object that the recipe reduces in stare mode. The response curve does not need to come from the same observing mode as the science object. A response curve from a stare or nod standard star calibrates any science spectrum, and the data organiser matches the nearest wide-slit response curve of the two. SOXS and X-Shooter take no offset standards.
 
 The recipe writes one spectrum file for each SOF, `<sof name>_SPECTRUM.fits`. The extraction writes the spectrum in counts. Flux calibration then replaces the file with the calibrated spectrum, so the file name is the same. A nodding frame has a nod offset in its header (`ESO SEQ CUMOFF Y`), but the stare recipe does not add `_A` or `_B` to the name of its spectrum. The barycentric correction, the ASCII file, and the `SPECTRUM_TABLE` row of the products table all use this file.
 

@@ -369,11 +369,11 @@ class soxs_offset(soxs_nod):
         return paths
 
     def _read_offset_object_frames(self, kw):
-        """*read the offset science frames of the first frame type that has any, and the sky frames with them*
+        """*read the offset object frames and the sky frames with them*
 
-        The frames are of either offset template. Sky frames (``DPR TYPE`` SKY) follow the science frames, so the first
-        frame is always a science frame. Sets ``self.masterHeaderFrame``. Flux-standard input also renames the recipe
-        to its ``-std`` variant, re-reads ``self.recipeSettings`` and moves ``self.productDir`` to match.
+        The frames are of either offset template. Sky frames (``DPR TYPE`` SKY) follow the object frames, so the first
+        frame is always an object frame. Sets ``self.masterHeaderFrame``. An offset SOF holds no standard-star frames:
+        SOXS and X-Shooter take no offset standards (DY-2729).
 
         **Key Arguments:**
 
@@ -388,18 +388,12 @@ class soxs_offset(soxs_nod):
 
         from soxspipe.commonutils.fits_headers import read_ccd
 
-        # THE FIRST FRAME TYPE WITH ANY FRAMES SETS THE SCIENCE FRAMES. THE SKY FRAMES OF EITHER TEMPLATE FOLLOW THEM
-        types = ["OBJECT", "STD,FLUX", "STD,TELLURIC"]
-        typesWithPaths = ((t, self._offset_frame_paths(kw, t)) for t in types)
-        chosenType, paths = next(((t, p) for t, p in typesWithPaths if p), (None, []))
+        # THE SKY FRAMES OF EITHER TEMPLATE FOLLOW THE OBJECT FRAMES
+        paths = self._offset_frame_paths(kw, "OBJECT")
 
         allObjectFrames, allFilenames = [], []
         self.masterHeaderFrame = False
-        if chosenType == "STD,FLUX" and "-std" not in self.recipeName:
-            self.recipeName += "-std"
-            self.recipeSettings = self.get_recipe_settings()
-            self.productDir = self.productDir.replace("soxs-offset", "soxs-offset-std")
-        for i in paths + (self._offset_frame_paths(kw, SKY_TYPE) if chosenType else []):
+        for i in paths + (self._offset_frame_paths(kw, SKY_TYPE) if paths else []):
             singleFrame = read_ccd(
                 i,
                 hdu=0,

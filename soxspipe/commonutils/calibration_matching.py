@@ -112,7 +112,7 @@ class CalibrationRule:
 # THE `lamp` VALUES THAT NAME NO LAMP: THE ORGANISER FILLS A MISSING VALUE WITH `--`
 NO_LAMP_VALUES = ("--", "")
 
-STD_RECIPES = ("stare_std", "nod_std", "offset_std")
+STD_RECIPES = ("stare_std", "nod_std")
 
 
 @dataclass(frozen=True)
