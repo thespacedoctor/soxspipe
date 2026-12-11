@@ -253,7 +253,8 @@ def test_a_kill_after_the_refresh_commits_still_rewrites_the_sof_files_from_the_
     k4x_refreshable_workspace: data_organiser, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE: A CALIBRATION RECOVERED. THE REFRESH COMMITS ITS PENDING ROWS, THEN THE PROCESS DIES BEFORE IT DELETES
-    # ANY FILE, SO THE STANDARD'S SOF FILE STILL NAMES THE FALLBACK CALIBRATION
+    # ANY FILE, SO THE STALE PRODUCTS AND THEIR PENDING ROWS ARE LEFT. THE SOF BUILD BEFORE THE KILL ALREADY REWROTE THE
+    # STANDARD'S SOF FILE, WHICH DIFFERED FROM THE SOF MAP (DY-2697)
     organiser = k4x_refreshable_workspace
     nearest, standard, stare, stale = _fall_back_then_recover(organiser)
     fallbackStamp = _sof(organiser, "spat_solution", 1).split("_SPAT")[0]
@@ -265,7 +266,8 @@ def test_a_kill_after_the_refresh_commits_still_rewrites_the_sof_files_from_the_
         _kill_before_the_stale_files_are_deleted(patch)
         with pytest.raises(_Killed):
             organiser.prepare(refresh=True, report=False)
-    assert fallbackStamp in sofPath.read_text()
+    assert all(path.exists() for path in stale)
+    assert pending_stale_files(organiser.conn, SESSION) != []
 
     # ACT: THE NEXT RUN IS A PLAIN SOF BUILD, AS THE START OF `reduce` DOES
     _refresh(organiser, failure=None)
