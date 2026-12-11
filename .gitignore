@@ -9,6 +9,9 @@ _git*
 *.orig
 .coverage
 .coverage.*
+# pytest-testmon DATA (DY-2712)
+.testmondata
+.testmondata-*
 .noseids
 cover/
 html_test_coverage_report/

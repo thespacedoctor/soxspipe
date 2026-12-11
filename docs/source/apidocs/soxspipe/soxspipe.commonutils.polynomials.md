@@ -23,10 +23,6 @@
   - ```{autodoc2-docstring} soxspipe.commonutils.polynomials.chebyshev_order_xy_polynomials
     :summary:
     ```
-* - {py:obj}`chebyshev_xy_polynomial <soxspipe.commonutils.polynomials.chebyshev_xy_polynomial>`
-  - ```{autodoc2-docstring} soxspipe.commonutils.polynomials.chebyshev_xy_polynomial
-    :summary:
-    ```
 ````
 
 ### API
@@ -69,28 +65,6 @@
 :canonical: soxspipe.commonutils.polynomials.chebyshev_order_xy_polynomials.poly
 
 ```{autodoc2-docstring} soxspipe.commonutils.polynomials.chebyshev_order_xy_polynomials.poly
-```
-
-````
-
-`````
-
-`````{py:class} chebyshev_xy_polynomial(log, y_deg, yCol=False, exponentsIncluded=False)
-:canonical: soxspipe.commonutils.polynomials.chebyshev_xy_polynomial
-
-```{autodoc2-docstring} soxspipe.commonutils.polynomials.chebyshev_xy_polynomial
-```
-
-```{rubric} Initialization
-```
-
-```{autodoc2-docstring} soxspipe.commonutils.polynomials.chebyshev_xy_polynomial.__init__
-```
-
-````{py:method} poly(orderPixelTable, *coeff)
-:canonical: soxspipe.commonutils.polynomials.chebyshev_xy_polynomial.poly
-
-```{autodoc2-docstring} soxspipe.commonutils.polynomials.chebyshev_xy_polynomial.poly
 ```
 
 ````
