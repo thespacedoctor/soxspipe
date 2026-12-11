@@ -163,13 +163,14 @@ class rectified_2d_output:
         """*the slit-illumination offset of each order, by which the 2D build shifts that order along the slit*
 
         Only a SOXS frame is shifted: X-Shooter behaviour is unchanged (DY-123). An order whose offset could be neither
-        measured nor borrowed (source ``none``) is not shifted, and a warning says so (DY-2647).
+        measured nor borrowed (source ``none``) is not shifted, and a recipe log message says so (DY-2647, DY-2657).
 
         **Return:**
 
         - ``offsets`` -- ``{order: offset}`` in arcsec, or *None* when the frame has no measurement or is not SOXS
         """
         from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+        from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
         from soxspipe.commonutils.slit_illumination_offsets import SOURCE_NONE, applied_offsets
 
         resolved = self.slitIlluminationResolved
@@ -177,9 +178,10 @@ class rectified_2d_output:
             return None
         for order, entry in sorted(resolved.items()):
             if entry.source == SOURCE_NONE:
-                self.log.warning(
+                self.log.log(
+                    RECIPE_LOG_LEVEL,
                     f"order {order}: there is no slit-illumination offset, so the rectified 2D spectrum places this "
-                    "order with no slit shift and its trace may not line up with the neighbouring orders"
+                    "order with no slit shift and its trace may not line up with the neighbouring orders",
                 )
         return applied_offsets(resolved)
 
