@@ -3048,7 +3048,7 @@ def plot_merged_spectrum_qc(
         _mark_order_joins(orderJoins, [top_panel])
 
     # PLOT SKY LINES AS VERTICAL LINES ON SKY PANEL, BUT NOT ON THE 2D IMAGE
-    hasCalibrationSkylines, hasOtherSkylines = _mark_skylines(
+    hasCalibrationSkylines, hasOtherSkylines = mark_skylines(
         skylinesDF, _drawn([top_panel, log_panel, bottom_panel, sky_panel])
     )
 
@@ -3461,7 +3461,7 @@ def _mark_order_joins(orderJoins, panels):
             )
 
 
-def _mark_skylines(skylinesDF, panels):
+def mark_skylines(skylinesDF: "pd.DataFrame", panels: "Sequence[Axes]") -> tuple[bool, bool]:
     """*mark the sky lines as faint vertical lines on the merged-spectrum QC panels*
 
     The lines carry no label: the figure legend names them with proxy handles.
@@ -3475,6 +3475,13 @@ def _mark_skylines(skylinesDF, panels):
 
     - ``hasCalibrationSkylines`` -- was any calibration (isolated) skyline marked?
     - ``hasOtherSkylines`` -- was any other skyline marked?
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import mark_skylines
+    hasCalibrationSkylines, hasOtherSkylines = mark_skylines(skylinesDF, [fluxPanel, snrPanel])
+    ```
     """
     import pandas as pd
 

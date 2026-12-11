@@ -198,7 +198,15 @@ def write_phase3_product(
     staged: list[staged_file] = []
     try:
         staged = stage_rectified_files(rectified, directory, target.stem, isJoined, nirScale, mayReplace=not isNew)
-        preview = write_preview_png(product.projection, target, header)
+        # THE PREVIEW DRAWS THE ORIGINAL SKY-SUBTRACTED 2D FILES, NOT THE NIR-SCALED COPIES THAT ARE STAGED
+        preview = write_preview_png(
+            product.projection,
+            target,
+            header,
+            rectified=[source for source in rectified if source.isSkySubtracted],
+            log=log,
+            settings=settings,
+        )
         _set_association_cards(header, preview, staged)
         write_fits_table_to_disk(
             log=log,

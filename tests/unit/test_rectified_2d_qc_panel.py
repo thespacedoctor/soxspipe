@@ -1724,3 +1724,56 @@ def test_the_excluded_flag_is_false_and_no_overlay_is_drawn_when_only_a_minority
     assert not image.qual.any()
     assert not has_excluded_cells(image)
     assert len([artist for artist in panel.collections if isinstance(artist, QuadMesh)]) == 1
+
+
+def test_a_counts_file_is_usable_when_a_calibrated_image_is_not_required(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    path = _write_2d(tmp_path / "files", isCalibrated=False)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log, requireCalibrated=False)
+
+    # ASSERT
+    assert image is not None
+    assert not image.isCalibrated
+    assert image.vmin is not None and image.vmax is not None
+
+
+def test_a_counts_file_is_refused_by_default_and_the_reason_is_logged(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    path = _write_2d(tmp_path / "files", isCalibrated=False)
+
+    # ACT
+    image = usable_rectified_2d_image(path, log)
+
+    # ASSERT
+    assert image is None
+    assert "not flux calibrated" in log.messages[0][1]
+    assert "QC plot" not in log.messages[0][1]
+    assert log.messages[0][1].startswith("No 2D spectrum panel")
+
+
+def test_a_panel_caption_replaces_the_default_title(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files"), log)
+    fig = plt.figure()
+
+    # ACT
+    panel = draw_rectified_2d_panel(fig, fig.add_gridspec(1, 1)[0, :], image, synthetic_merged_orders(), caption="NIR")
+
+    # ASSERT
+    assert panel.get_title(loc="left") == "NIR"
+
+
+def test_a_wave_range_replaces_the_x_limits_taken_from_the_spectrum(tmp_path: Path, log: object) -> None:
+    # ARRANGE
+    image = usable_rectified_2d_image(_write_2d(tmp_path / "files"), log)
+    fig = plt.figure()
+
+    # ACT
+    panel = draw_rectified_2d_panel(
+        fig, fig.add_gridspec(1, 1)[0, :], image, synthetic_merged_orders(), waveRange=(510.0, 530.0)
+    )
+
+    # ASSERT
+    assert panel.get_xlim() == (510.0, 530.0)
