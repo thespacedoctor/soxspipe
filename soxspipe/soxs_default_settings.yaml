@@ -464,6 +464,9 @@ soxs-stare-std:
             residual_floor_percentile: 90
             # SAVE SKY-MODEL QC PLOT (EXPENSIVE)
             sky_model_qc_plot: False
+        qc-acceptable-ranges:
+            # A STANDARD STAR MUST BE DETECTED: OBJECT DETECTED = 0 FAILS THE RECIPE (BOUNDS ARE EXCLUSIVE). SCIENCE ONLY WARNS (DY-2720)
+            object-detected: [0.5,1.5]
     nir:
         # SUBTRACT THE STAR'S MEASURED TELLURIC-LINE SHIFT (ONE PIXEL OFFSET TIMES THE LOCAL DISPERSION) FROM THE WAVELENGTHS. 5 ARCSEC SLIT ONLY;
         # NO CHANGE WHEN NO TELLURIC BAND PASSES THE GATE. SLIT-FILLING EMISSION LINES MOVE WITH IT. FALSE SWITCHES IT OFF (DY-2462)
@@ -593,6 +596,8 @@ soxs-stare-std:
             sky_model_qc_plot: False
         qc-acceptable-ranges:
             detector-temp: [0,50]
+            # A STANDARD STAR MUST BE DETECTED: OBJECT DETECTED = 0 FAILS THE RECIPE (BOUNDS ARE EXCLUSIVE). SCIENCE ONLY WARNS (DY-2720)
+            object-detected: [0.5,1.5]
 
 soxs-stare:
     # STACK ALL OBJECT FRAMES OF THE SOF BEFORE EXTRACTION. SET TO False TO EXTRACT EACH FRAME ON ITS OWN
