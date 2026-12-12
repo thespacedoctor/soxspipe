@@ -183,6 +183,8 @@ class _FakeExtractor:
     joinRatios = ()
     # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
     nearSlitEdgeOrders = ()
+    # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+    ordersTableProduct = None
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs

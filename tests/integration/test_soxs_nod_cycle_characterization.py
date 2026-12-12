@@ -97,6 +97,8 @@ def _patch_extraction_collaborators(
         joinRatios = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
+        # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+        ordersTableProduct = None
         noddingSequence = ""
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
@@ -408,6 +410,8 @@ def test_save_single_frame_extractions_e712_comparison_controls_the_products_tab
         joinRatios = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
+        # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+        ordersTableProduct = None
 
         def __init__(self, **kwargs: object) -> None:
             productsSeen.append(kwargs["productsTable"])
