@@ -385,6 +385,77 @@ def test_the_generic_per_order_path_writes_source_cards_too(log: object, tmp_pat
     assert {sources[o] for o in NIR_ORDERS[:-1]} == {"measured"}
 
 
+# THE GENERIC PER-ORDER PATH COUNTS DISTINCT CATALOGUE LINES (DY-2731)
+
+GENERIC_ORDER = NIR_ORDERS[0]
+
+
+def _generic_order_scene() -> pd.DataFrame:
+    scene = build_nir_orders()
+    return scene.loc[scene["order"] == GENERIC_ORDER].reset_index(drop=True)
+
+
+def _tune_generic(extractor: horne_extraction, catalogue: np.ndarray, centres) -> None:
+    """*tune one X-Shooter NIR order on the generic path, with the catalogue and the line centres replaced*"""
+    extractor._get_local_skylines_for_order = lambda wmin, wmax, order, col: (catalogue, catalogue)
+    extractor._measure_peak_centres = lambda shiftArray, skyVals, peaks: centres(np.asarray(shiftArray))
+    extractor.tune_wavelength_calibration_to_skylines(_generic_order_scene(), "NIR")
+
+
+def test_the_generic_path_gives_no_shift_from_one_catalogue_line_matched_by_two_peaks(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE: TWO PEAKS, 0.05 nm BELOW AND 0.10 nm ABOVE ONE CATALOGUE LINE, THAT FOLLOW EACH ITERATION'S SHIFT
+    extractor = build_nir_extractor(log, tmp_path, inst="xsh")
+    start = float(_generic_order_scene()["wavelengthMean"].min())
+    catalogue = np.array([start + 5.0])
+
+    # ACT
+    _tune_generic(extractor, catalogue, lambda shifted: shifted[[99, 102]])
+
+    # ASSERT
+    assert qc_by_name(extractor, f"SKY SHIFT O{GENERIC_ORDER}")["qc_value"] == 0.0
+    source = qc_by_name(extractor, f"SKY SHIFT O{GENERIC_ORDER} SRC")
+    assert source["qc_value"] == "none"
+    assert source["qc_comment"] == "1 sky lines kept (min 2)"
+
+
+def test_the_generic_path_writes_a_zero_shift_when_the_last_iteration_keeps_no_line(
+    log: object, tmp_path: Path
+) -> None:
+    # ARRANGE: TWO FIXED CENTRES 0.25 nm FROM THEIR LINES MATCH THE 0.5 nm FIRST ITERATION ONLY
+    extractor = build_nir_extractor(log, tmp_path, inst="xsh")
+    start = float(_generic_order_scene()["wavelengthMean"].min())
+    catalogue = np.array([start + 5.0, start + 10.0])
+    centres = catalogue - 0.25
+
+    # ACT
+    _tune_generic(extractor, catalogue, lambda shifted: centres)
+
+    # ASSERT
+    assert qc_by_name(extractor, f"SKY SHIFT O{GENERIC_ORDER}")["qc_value"] == 0.0
+    assert qc_by_name(extractor, f"SKY SHIFT O{GENERIC_ORDER} SRC")["qc_value"] == "none"
+    assert extractor.skyShiftsNm[GENERIC_ORDER] == 0.0
+
+
+def test_the_generic_path_counts_distinct_catalogue_lines_in_the_source_comment(log: object, tmp_path: Path) -> None:
+    # ARRANGE: THREE CATALOGUE LINES, EACH WITH A SECOND PEAK 0.06 nm ABOVE ITS OWN
+    extractor = build_nir_extractor(log, tmp_path, inst="xsh")
+    start = float(_generic_order_scene()["wavelengthMean"].min())
+    offsets = np.array([100, 200, 300])
+    catalogue = start + 0.05 * offsets
+
+    # ACT
+    _tune_generic(
+        extractor, catalogue, lambda shifted: np.sort(np.concatenate([shifted[offsets], shifted[offsets] + 0.06]))
+    )
+
+    # ASSERT
+    source = qc_by_name(extractor, f"SKY SHIFT O{GENERIC_ORDER} SRC")
+    assert source["qc_value"] == "measured"
+    assert source["qc_comment"] == "3 sky lines kept"
+
+
 # EVERY SHIFT CARD HAS A SOURCE CARD
 
 

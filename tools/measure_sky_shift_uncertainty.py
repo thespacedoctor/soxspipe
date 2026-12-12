@@ -226,8 +226,8 @@ def _unmeasured_vis_orders(header: fits.Header) -> dict[int, str]:
     The result may name an order whose shift is not 0. ``unmeasured_orders`` drops those.
     """
     common.ensure_repo_on_path()
+    from soxspipe.commonutils.horne_extraction import MIN_SHIFT_LINES
     from soxspipe.commonutils.ug_wavelength_transfer import (
-        MIN_SHIFT_LINES,
         MIN_SKY_LINE_SNR,
         PREDICTED_ORDERS,
         VIS_I_ORDER,
