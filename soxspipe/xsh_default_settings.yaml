@@ -1849,6 +1849,8 @@ order-join-levels:
         max-ratio-error: 0.05
         # X-SHOOTER: NONE: THE SOXS VALUE NAMES THE SOXS VIS g/u JOIN, WHICH X-SHOOTER HAS NOT
         skip-joins: []
+        # X-SHOOTER: NONE: THE SOXS ORDER NUMBERS ARE NOT X-SHOOTER ORDERS
+        curve-orders: []
     vis:
         # X-SHOOTER: null SWITCHES THE ORDER-LEVEL CORRECTION OFF: THE SOXS ORDER NUMBERS ARE NOT X-SHOOTER ORDERS. MEASURE ON X-SHOOTER FLUX STANDARDS (DY-2675)
         reference-order: null
@@ -1856,6 +1858,8 @@ order-join-levels:
         max-ratio-error: 0.05
         # X-SHOOTER: NONE: THE SOXS VALUE NAMES THE SOXS VIS g/u JOIN, WHICH X-SHOOTER HAS NOT
         skip-joins: []
+        # X-SHOOTER: NONE: THE SOXS ORDER NUMBERS ARE NOT X-SHOOTER ORDERS
+        curve-orders: []
     nir:
         # X-SHOOTER: null SWITCHES THE ORDER-LEVEL CORRECTION OFF: THE SOXS ORDER NUMBERS ARE NOT X-SHOOTER ORDERS. MEASURE ON X-SHOOTER FLUX STANDARDS (DY-2675)
         reference-order: null
@@ -1863,6 +1867,8 @@ order-join-levels:
         # TIGHTER THAN VIS: THE NIR RATIOS OF 15/16 AND 16/17 (ERROR 0.036 AND 0.042 ON LTT3218) DRIFT ACROSS THE OVERLAP, AND APPLYING THEM MADE THE STEP AT THE CUT WORSE THAN NO CORRECTION
         max-ratio-error: 0.03
         skip-joins: []
+        # X-SHOOTER: NONE: THE SOXS VALUE NAMES SOXS NIR ORDER 24, WHICH IS NOT AN X-SHOOTER ORDER
+        curve-orders: []
 
 # UTILS
 background-subtraction:

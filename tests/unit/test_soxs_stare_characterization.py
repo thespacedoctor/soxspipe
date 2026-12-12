@@ -1044,6 +1044,7 @@ class SpillingExtractor:
     flatPassHandoff = "flat-pass hand-off"
     # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
     joinRatios = ()
+    curveSamples = ()
     # A STAND-IN THAT HAS NO TRACE TABLE KEEPS NO 2D SPECTRUM, LIKE AN EXTRACTION THAT FOUND NO TRACE
     orderPixelTable = None
 
@@ -1305,6 +1306,7 @@ def test_the_not_flattened_response_extraction_is_handed_the_flat_pass(
     class RecordingExtractor:
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        curveSamples = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
 

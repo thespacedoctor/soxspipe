@@ -44,6 +44,7 @@ class _extractor:
     flatPassHandoff = HANDOFF
     # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
     joinRatios = ()
+    curveSamples = ()
     # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
     nearSlitEdgeOrders = ()
 
@@ -259,7 +260,7 @@ def test_the_finishing_half_builds_the_response_from_the_inputs_of_a_stack_extra
     assert calls["response"] == [
         (
             ("UNFLAT", "SKY", "map.fits", "disp.fits", "extracted.fits", {"10-11": 11}, HANDOFF),
-            {"objectFrames": frames, "orderJoinRatios": ()},
+            {"objectFrames": frames, "orderJoinRatios": (), "orderCurveSamples": ()},
         )
     ]
 

@@ -95,6 +95,7 @@ def _patch_extraction_collaborators(
     class RecordingExtractor:
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        curveSamples = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
         noddingSequence = ""
@@ -406,6 +407,7 @@ def test_save_single_frame_extractions_e712_comparison_controls_the_products_tab
         flatPassHandoff = None
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        curveSamples = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
 

@@ -30,11 +30,25 @@ With `smoothing_penalty` above zero, the pipeline fits a penalised cubic spline 
 
 Bins are clipped in log space. Each residual is divided by the error of its bin, and the robust sigma is 1.4826 times the median absolute deviation of these scaled residuals. A noisy bin, for example at the low-signal end of an arm, is therefore judged against its own noise. Bins more than `clip_sigma_low` sigma below the spline or `clip_sigma_high` sigma above it are removed, and the fit is repeated until no bin changes or `max_iteration` is reached. The upper limit is the tighter one because absorption raises $S(\lambda)$. An arm-end guard limits the upper clip. Take the usable bins in wavelength order and start at either end. If the upper clip rejects the first `arm_end_min_run_bins` bins or more in a row, those bins stay in the fit, and an info message names them. A run of high bins at an arm end comes from a response that rises steeply there, for example at the blue end of the SOXS NIR arm, not from absorption. One high bin at an arm end is still clipped, and a high run inside the arm is clipped as absorption. The lower clip still applies to the run. Set `arm_end_min_run_bins` to 0 to switch the guard off. The SOXS default is 2 for both arms; the X-Shooter default is 0. If the cap is reached while bins are still changing, the spline is refitted on the surviving bins and an info message is logged. If too few bins remain, `response_function` raises an exception.
 
-The saved FITS table holds the spline response, evaluated at each extracted wavelength, in its `RESPONSE` extension. Flux calibration interpolates this curve in log space. Outside the fitted range the curve is not extrapolated, and the calibrated flux is NaN. `RESPONSE` is the only table extension. Products from earlier releases also held a table of polynomial coefficients in their first extension; it is no longer written.
+The saved FITS table holds the spline response, evaluated at each extracted wavelength, in its `RESPONSE` extension. Flux calibration interpolates this curve in log space. Outside the fitted range the curve is not extrapolated, and the calibrated flux is NaN. The `ORDER_JOINS` and `ORDER_LEVELS` extensions hold the order-level ratios and factors (DY-2485), and the `ORDER_CURVES` extension holds the order curves (see [Order curves](#order-curves)). Products from earlier releases also held a table of polynomial coefficients in their first extension; it is no longer written.
 
 The primary header of the product records the basis of the `RESPONSE` curve in the card `ESO PRO RESP BASIS = PER_UNBINNED_PIXEL`. Because of this basis, a response from an unbinned standard star also calibrates a binned science spectrum. A `RESP` file from an earlier release has no such card. The stare, nod and offset recipes check the card as soon as they find the `RESP` file in the SOF, before any extraction, and refuse the file with a message that asks you to rebuild the response from the standard star. Flux calibration checks the card again.
 
 All settings above are per arm, in the `soxs-response` block of the settings file. A workspace settings file from an earlier release is still accepted: its `poly_order` is ignored, and any missing key is taken from the packaged defaults.
+
+## Order curves
+
+In SOXS NIR order 24, the blaze of the star falls toward the red faster than the blaze of the flat lamp. After flat-fielding, the order is 20 to 30% low over its overlap with order 23 (810 to 840 nm). One level factor per order cannot correct this tilt. The `curve-orders` key of the `order-join-levels` settings block lists, per arm, the orders that get a correction curve. The SOXS default is `[24]` for NIR and `[]` for VIS. X-Shooter lists no order.
+
+The standard measures each curve after the response fit, in fixed 5 nm bins over each overlap that the order has with a neighbouring order:
+
+1. For each extracted sample of the order, the correction is the catalogue flux divided by the product of the order counts and the response. The UV-VIS arms also apply the extinction correction.
+2. The corrections of each extraction are divided by their median in the anchor bin. The anchor bin is the 5 nm bin just outside the overlap, toward the middle of the order, where the response follows the order itself. The curve is therefore 1.0 there.
+3. The corrections of all the extractions are pooled per bin, and the curve takes their median. A bin with fewer than 5 samples, or with a signal-to-noise below 10, is left out.
+
+The curve is linear between the bin centres. Beyond the last measured bin it keeps that bin's value, and on the far side of the anchor it is 1.0. The `ORDER_CURVES` extension has one row per node: `ORDER`, `WAVE` (nm), `FACTOR` and `FACTOR_ERR`. An empty table means that the standard measured no curve. In that case a warning names the order.
+
+Stare, nod and offset science spectra multiply each listed order by its curve before the 1D order merge and the sky-subtracted 2D merge, after the order-level factors. A response made before this change has no `ORDER_CURVES` extension. The order then keeps its flat-fielded shape, and a warning says so. The curve is measured and applied even when the order-level factors are switched off (`reference-order: null`).
 
 ## Response curve QCs
 

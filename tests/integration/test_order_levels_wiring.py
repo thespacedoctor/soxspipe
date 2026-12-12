@@ -19,6 +19,7 @@ import pandas as pd
 import pytest
 from astropy.io import fits
 
+from soxspipe.commonutils.order_blaze_curves import order_curve, order_curves_hdu
 from soxspipe.commonutils.order_join_levels import join_ratio, levels_from_ratios, order_levels_hdus
 from soxspipe.recipes import soxs_nod
 from tests.factories import synthetic_ccd
@@ -27,9 +28,16 @@ from tests.factories.stare_recipes import patch_stare, stare_recipe
 
 pytestmark = pytest.mark.integration
 
-LEVEL_SETTINGS = {"order-join-levels": {"vis": {"reference-order": 3, "overlap-bins": 8, "max-ratio-error": 0.05}}}
+LEVEL_SETTINGS = {
+    "order-join-levels": {
+        "vis": {"reference-order": 3, "overlap-bins": 8, "max-ratio-error": 0.05, "curve-orders": [4]}
+    }
+}
 JOINS = {"4-1": 672.9}
 MEASURED = (join_ratio(4, 1, 0.9, 0.003),)
+# STAND-INS FOR THE CURVE SAMPLES A STANDARD COLLECTS AND THE CURVES A RESPONSE HOLDS (DY-2717)
+SAMPLES = ("order 4 samples",)
+CURVES = {4: order_curve((667.5, 672.5), (1.0, 1.2), (0.0, 0.01))}
 
 
 def _fake_extractor(captured: list[dict[str, Any]]) -> type:
@@ -46,6 +54,7 @@ def _fake_extractor(captured: list[dict[str, Any]]) -> type:
         def __init__(self, **kwargs: Any) -> None:
             captured.append(kwargs)
             self.joinRatios = MEASURED if kwargs.get("measureOrderLevels") else ()
+            self.curveSamples = SAMPLES if kwargs.get("measureOrderLevels") else ()
 
         def extract(self) -> tuple[Any, Any, Any, dict[str, float], str]:
             return "qc", "products", pd.DataFrame({"WAVE": [500.0]}), JOINS, "extraction.fits"
@@ -95,6 +104,7 @@ def test_the_flat_fielded_extractions_of_a_nod_standard_measure_and_collect_the_
     # ASSERT
     assert [call["measureOrderLevels"] for call in captured] == [True, True, False]
     assert recipe.orderJoinRatios == MEASURED + MEASURED
+    assert recipe.orderCurveSamples == SAMPLES + SAMPLES
 
 
 def test_a_nod_science_extraction_applies_the_factors_of_its_response(
@@ -104,6 +114,7 @@ def test_a_nod_science_extraction_applies_the_factors_of_its_response(
     captured: list[dict[str, Any]] = []
     recipe = _nod(log, monkeypatch, captured)
     recipe.orderLevelFactors = {4: 1 / 0.9}
+    recipe.orderCurves = CURVES
     frame = synthetic_ccd(seed=561, prepared=True)
 
     # ACT
@@ -112,13 +123,15 @@ def test_a_nod_science_extraction_applies_the_factors_of_its_response(
     # ASSERT
     assert captured[0]["measureOrderLevels"] is False
     assert captured[0]["orderLevelFactors"] == {4: 1 / 0.9}
+    assert captured[0]["orderCurves"] == CURVES
     assert recipe.orderJoinRatios == ()
+    assert recipe.orderCurveSamples == ()
 
 
 def _response_file(tmp_path: Path, log: Any) -> Path:
     path = tmp_path / "STD_RESP.fits"
     levels = levels_from_ratios([join_ratio(4, 1, 0.9, 0.003), join_ratio(1, 3, 1.0, math.nan, "noisy")], 3, log)
-    fits.HDUList([fits.PrimaryHDU(), *order_levels_hdus(levels)]).writeto(path)
+    fits.HDUList([fits.PrimaryHDU(), *order_levels_hdus(levels), order_curves_hdu(CURVES)]).writeto(path)
     return path
 
 
@@ -181,6 +194,7 @@ def test_the_stare_recipe_reads_the_factors_and_hands_them_to_the_science_extrac
     # ASSERT
     assert foundResponse == str(responsePath)
     assert recipe.orderLevelFactors == pytest.approx({4: 1 / 0.9, 1: 1.0, 3: 1.0})
+    assert recipe.orderCurves == CURVES
 
 
 def test_a_stare_standard_measures_the_levels_and_its_response_gets_the_ratios(
@@ -217,7 +231,9 @@ def test_a_stare_standard_measures_the_levels_and_its_response_gets_the_ratios(
     # ASSERT: THE FLAT-FIELDED EXTRACTION MEASURES, THE NOT-FLATTENED ONE DOES NOT, AND THE RESPONSE GETS THE RATIOS
     assert [call.get("measureOrderLevels", False) for call in extractors] == [True, False]
     assert extractors[0]["orderLevelFactors"] is None
+    assert extractors[0]["orderCurves"] is None
     assert responses[0]["orderJoinRatios"] == MEASURED
+    assert responses[0]["orderCurveSamples"] == SAMPLES
     assert captured["extractor"] == []
     np.testing.assert_equal(len(responses), 1)
 
@@ -233,10 +249,12 @@ def test_the_response_of_a_nod_standard_gets_the_ratios_of_its_flat_fielded_pass
     _stacked_pair_recipe(recipe, monkeypatch, [_counts(), _counts()])
     recipe.generateReponseCurve = True
     recipe.orderJoinRatios = (join_ratio(9, 8, 2.0, 0.1),)
+    recipe.orderCurveSamples = ("stale samples",)
     late = join_ratio(1, 3, 1.5, 0.01)
 
     def extract(notFlattened: bool = False, **_: Any) -> tuple[Any, Any, dict[str, float]]:
         recipe.orderJoinRatios = (*recipe.orderJoinRatios, late if notFlattened else MEASURED[0])
+        recipe.orderCurveSamples = (*recipe.orderCurveSamples, "late samples" if notFlattened else SAMPLES[0])
         return pd.DataFrame(), False, JOINS
 
     responses: list[dict[str, Any]] = []
@@ -264,3 +282,4 @@ def test_the_response_of_a_nod_standard_gets_the_ratios_of_its_flat_fielded_pass
 
     # ASSERT
     assert responses[0]["orderJoinRatios"] == MEASURED
+    assert responses[0]["orderCurveSamples"] == SAMPLES

@@ -259,10 +259,13 @@ def test_prep_adds_skip_joins_to_a_workspace_settings_file_that_lacks_it() -> No
     # ASSERT
     assert result.settings["order-join-levels"]["vis"]["skip-joins"] == ["3-2"]
     assert result.settings["order-join-levels"]["nir"]["skip-joins"] == []
+    # THE PRE-DY-2585 VIS BLOCK ALSO LACKS THE DY-2717 curve-orders KEY, WHICH PREP ADDS THE SAME WAY
     assert {change.path for change in result.changes} == {
         "order-join-levels/vis/skip-joins",
         "order-join-levels/nir/skip-joins",
+        "order-join-levels/vis/curve-orders",
     }
+    assert result.settings["order-join-levels"]["vis"]["curve-orders"] == []
 
 
 def test_a_skip_joins_setting_that_is_a_bare_string_raises() -> None:

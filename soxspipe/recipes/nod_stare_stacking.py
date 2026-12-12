@@ -57,7 +57,8 @@ class stack_extraction(NamedTuple):
     ``notFlatSpectrum`` when it already ran. All three are None for a science stack. ``rectified`` holds the rectified
     orders of each stack of the extraction that gets a 2D spectrum, which the recipe merges at the joins of the final
     1D spectrum (DY-2367). ``joinRatios`` holds the order-level join ratios a standard's flat-fielded extraction
-    measured, which its response product stores (DY-2485). ``nearSlitEdge`` is True when the object of a flux standard
+    measured, which its response product stores (DY-2485), and ``curveSamples`` the curve samples it collected
+    (DY-2717). ``nearSlitEdge`` is True when the object of a flux standard
     came within the slit-end margin of a usable slit end in some order (DY-2509).
     """
 
@@ -75,6 +76,7 @@ class stack_extraction(NamedTuple):
     rectified: tuple[RectifiedExtraction, ...] = ()
     joinRatios: tuple[Any, ...] = ()
     nearSlitEdge: bool = False
+    curveSamples: tuple[Any, ...] = ()
 
 
 class position_stack(NamedTuple):
@@ -586,6 +588,7 @@ class nod_stare_stacking:
             rectified=tuple(item for extraction in kept.values() for item in extraction.rectified),
             # THE RESPONSE COMBINES THE JOIN RATIOS OF THE POSITIONS THAT ARE IN THE 1D SPECTRUM (DY-2485)
             joinRatios=tuple(ratio for extraction in kept.values() for ratio in extraction.joinRatios),
+            curveSamples=tuple(one for extraction in kept.values() for one in extraction.curveSamples),
         )
 
     def _record_position_read_noise(self, reference: dict[str, stack_extraction]) -> None:

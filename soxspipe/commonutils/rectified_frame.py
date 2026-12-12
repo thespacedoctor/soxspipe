@@ -518,29 +518,39 @@ def mean_merged(merged: Sequence[RectifiedMerged], stepKms: float) -> RectifiedM
 
 
 def scaled_orders(
-    orders: Mapping[int, RectifiedOrder], orderFactors: Mapping[int, float] | None
+    orders: Mapping[int, RectifiedOrder],
+    orderFactors: Mapping[int, float] | None,
+    orderCurves: Mapping[int, Any] | None = None,
 ) -> Mapping[int, RectifiedOrder]:
-    """*each rectified order with its flux times its order-level factor and its variance times the factor squared*
+    """*each rectified order with its flux times its order-level factor and curve, and its variance times their square*
 
     **Key Arguments:**
 
     - ``orders`` -- the rectified order of each order number
     - ``orderFactors`` -- the level factor of each order (DY-2485), or *None*. An order with no factor is unchanged
+    - ``orderCurves`` -- the ``order_curve`` of each order (DY-2717), evaluated at the wavelength of each column, or
+      *None*. Default *None*
 
     **Return:**
 
-    - ``scaled`` -- the orders, as given when there is no factor to apply
+    - ``scaled`` -- the orders, as given when there is nothing to apply
     """
-    if not orderFactors:
+    orderFactors = orderFactors or {}
+    orderCurves = orderCurves or {}
+    if not orderFactors and not orderCurves:
         return orders
-    return {
-        number: replace(
-            order, flux=order.flux * orderFactors[number], variance=order.variance * orderFactors[number] ** 2
+    scaled = {}
+    for number, order in orders.items():
+        if number not in orderFactors and number not in orderCurves:
+            scaled[number] = order
+            continue
+        perColumn = np.full(order.wavelength.shape, float(orderFactors.get(number, 1.0)))
+        if number in orderCurves:
+            perColumn = perColumn * orderCurves[number].factor_at(order.wavelength)
+        scaled[number] = replace(
+            order, flux=order.flux * perColumn[np.newaxis, :], variance=order.variance * perColumn[np.newaxis, :] ** 2
         )
-        if number in orderFactors
-        else order
-        for number, order in orders.items()
-    }
+    return scaled
 
 
 def _mean_of_merged_orders(
@@ -548,6 +558,7 @@ def _mean_of_merged_orders(
     orderJoins: Mapping[str, float],
     imageSet: str,
     orderFactors: Mapping[int, float] | None = None,
+    orderCurves: Mapping[int, Any] | None = None,
 ) -> RectifiedMerged:
     """*merge the orders of one image set of every extraction at the joins, and take the mean of the extractions*
 
@@ -557,10 +568,13 @@ def _mean_of_merged_orders(
     - ``orderJoins`` -- the joins the 1D stack used
     - ``imageSet`` -- ``"skySubtracted"`` or ``"noSkySub"``, the attribute of an extraction that holds the orders
     - ``orderFactors`` -- the order-level factors to apply before the merge (DY-2485), or *None*. Default *None*
+    - ``orderCurves`` -- the order curves to apply before the merge (DY-2717), or *None*. Default *None*
     """
     return mean_merged(
         [
-            merge_extracted_orders(scaled_orders(getattr(one, imageSet), orderFactors), orderJoins, one.stepKms)
+            merge_extracted_orders(
+                scaled_orders(getattr(one, imageSet), orderFactors, orderCurves), orderJoins, one.stepKms
+            )
             for one in extractions
         ],
         extractions[0].stepKms,
@@ -571,6 +585,7 @@ def merge_extractions(
     extractions: Sequence[RectifiedExtraction],
     orderJoins: Mapping[str, float],
     orderFactors: Mapping[int, float] | None = None,
+    orderCurves: Mapping[int, Any] | None = None,
 ) -> RectifiedMergedSet:
     """*merge the rectified orders of each stack at the joins of the final 1D spectrum, and combine the stacks*
 
@@ -581,6 +596,7 @@ def merge_extractions(
     - ``orderJoins`` -- the joins the 1D stack used
     - ``orderFactors`` -- the order-level factors of the response (DY-2485), applied to the sky-subtracted orders only,
       as the 1D merge applies them to the object counts and not to the sky. Default *None*
+    - ``orderCurves`` -- the order curves of the response (DY-2717), applied like ``orderFactors``. Default *None*
 
     **Return:**
 
@@ -595,7 +611,7 @@ def merge_extractions(
     first = extractions[0]
     hasNoSkySub = all(one.noSkySub is not None for one in extractions)
     return RectifiedMergedSet(
-        skySubtracted=_mean_of_merged_orders(extractions, orderJoins, "skySubtracted", orderFactors),
+        skySubtracted=_mean_of_merged_orders(extractions, orderJoins, "skySubtracted", orderFactors, orderCurves),
         noSkySub=_mean_of_merged_orders(extractions, orderJoins, "noSkySub") if hasNoSkySub else None,
         stepKms=first.stepKms,
         slitStepArcsec=first.slitStepArcsec,
