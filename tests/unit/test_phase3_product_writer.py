@@ -832,6 +832,36 @@ def test_the_preview_is_given_the_log_and_the_settings_of_the_writer(
     assert list(call["kwargs"]["rectified"]) == []
 
 
+def test_the_preview_is_given_the_order_joins_of_the_writer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    calls = _spy_on_preview(monkeypatch)
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+
+    # ACT
+    write_phase3_product(product, tmp_path / "out", log, pipeline_settings(tmp_path), orderJoins=(745.0, 850.0))
+
+    # ASSERT
+    (call,) = calls
+    assert call["kwargs"]["orderJoins"] == (745.0, 850.0)
+
+
+def test_the_preview_is_given_no_order_joins_when_the_writer_has_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    calls = _spy_on_preview(monkeypatch)
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+
+    # ACT
+    write_phase3_product(product, tmp_path / "out", log, pipeline_settings(tmp_path))
+
+    # ASSERT
+    (call,) = calls
+    assert list(call["kwargs"]["orderJoins"]) == []
+
+
 def test_asson1_and_assom1_match_the_preview_that_is_written_beside_a_product_with_2d_files(
     tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
 ) -> None:

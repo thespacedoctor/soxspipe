@@ -1240,6 +1240,8 @@ soxs-nod-std:
         qc-acceptable-ranges:
             # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
             n-saturated-trace: [-1, 10]
+            # A STANDARD STAR MUST BE DETECTED: OBJECT DETECTED = 0 FAILS THE RECIPE (BOUNDS ARE EXCLUSIVE). SCIENCE NOD HAS NO RANGE (DY-2727)
+            object-detected: [0.5,1.5]
     vis:
         # LA COSMIC SIGMA CLIPPING LIMIT
         # X-SHOOTER: 15 IS THE sigclip=15.0 THAT v0.14.1 PASSED TO L.A.COSMIC FOR EVERY INSTRUMENT (IT ALSO PASSED objlim=10, THE CODE NOW USES 5).
@@ -1275,6 +1277,8 @@ soxs-nod-std:
         qc-acceptable-ranges:
             # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
             n-saturated-trace: [-1, 10]
+            # A STANDARD STAR MUST BE DETECTED: OBJECT DETECTED = 0 FAILS THE RECIPE (BOUNDS ARE EXCLUSIVE). SCIENCE NOD HAS NO RANGE (DY-2727)
+            object-detected: [0.5,1.5]
     nir:
         # WAVELENGTH TUNING TO THE SKY LINES OF THE NIR ARM: ONE FIT OVER ALL ORDERS INSTEAD OF A MEDIAN SHIFT PER ORDER (DY-2682)
         sky-tuning:
@@ -1327,6 +1331,8 @@ soxs-nod-std:
         qc-acceptable-ranges:
             # FAIL WHEN THE OBJECT TRACE IS SATURATED OVER 10 OR MORE DISPERSION PIXELS (DY-2721)
             n-saturated-trace: [-1, 10]
+            # A STANDARD STAR MUST BE DETECTED: OBJECT DETECTED = 0 FAILS THE RECIPE (BOUNDS ARE EXCLUSIVE). SCIENCE NOD HAS NO RANGE (DY-2727)
+            object-detected: [0.5,1.5]
 
 
 

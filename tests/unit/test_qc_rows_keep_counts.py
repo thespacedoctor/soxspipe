@@ -76,7 +76,7 @@ def _spectrum() -> pd.DataFrame:
 
 
 def test_add_snr_efficiency_qcs_keeps_a_count_an_integer(log: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    # ARRANGE: EFF MEDIAN, 2 EFF ORDER ROWS, SNR MEDIAN AND 2 SNR ORDER ROWS ARE SIX APPENDS
+    # ARRANGE: EFF MEDIAN, 2 EFF ORDER ROWS, SNR MEDIAN, 2 SNR ORDER ROWS AND THE ORDER JOIN ROWS ARE SEVEN APPENDS
     qcTable = _count_table()
     calls = _spy_on_concat_tables(monkeypatch)
 
@@ -84,8 +84,8 @@ def test_add_snr_efficiency_qcs_keeps_a_count_an_integer(log: Any, monkeypatch: 
     result = toolkit.add_snr_efficiency_qcs(log, _spectrum(), qcTable, {"10-11": 500.0}, RECIPE, OBS_DATE, "NIR")
 
     # ASSERT
-    _assert_count_kept_and_rows_float(result, addedRows=6)
-    assert len(calls) == 6
+    _assert_count_kept_and_rows_float(result, addedRows=7)
+    assert len(calls) == 7
 
 
 def test_add_snr_efficiency_qcs_leaves_the_table_alone_when_no_order_joins_were_supplied(log: Any) -> None:

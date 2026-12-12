@@ -49,6 +49,7 @@ from soxspipe.commonutils import detector_lookup, keyword_lookup
 from soxspipe.commonutils.dispersion_map_to_pixel_arrays import (
     dispersion_map_to_pixel_arrays,
 )
+from soxspipe.commonutils.end_pinhole_spacing import flag_off_spacing_end_pinholes
 from soxspipe.commonutils.figure_guard import closes_its_figures
 from soxspipe.commonutils.filenamer import filenamer
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
@@ -1205,6 +1206,41 @@ class create_dispersion_map:
             )
         return self.orderGeometryCache
 
+    def _reject_off_spacing_end_pinholes(self, orderPixelTable):
+        """*return the line table with the end-pinhole detections that break the pinhole spacing made non-detections*
+
+        When an end pinhole is vignetted in an order, its detection window latches onto the neighbouring pinhole or
+        measures a truncated spot. Those detections sit several pixels off the model and inflate the residual scatter
+        so much that the sigma clip keeps them (DY-2713). Only the SOXS VIS multi-pinhole frame is tested, as the
+        vignetting was seen there; the NIR and X-Shooter spatial solutions are unchanged.
+
+        **Key Arguments:**
+
+        - ``orderPixelTable`` -- the line table after detection, one row per predicted pinhole position
+
+        **Return:**
+
+        - ``orderPixelTable`` -- a copy with ``observed_x`` and ``observed_y`` set to NaN for each rejected detection,
+          or the table itself when the frame is not tested
+        """
+        import numpy as np
+
+        if not self.firstGuessMap or self.inst != SOXS_INSTRUMENT or self.arm.upper() != "VIS":
+            return orderPixelTable
+
+        isOff = flag_off_spacing_end_pinholes(orderPixelTable, axis=self.axisA)
+        if not isOff.any():
+            return orderPixelTable
+
+        for order, count in orderPixelTable.loc[isOff].groupby("order").size().items():
+            self.log.info(
+                f"order {order}: {count} end-pinhole detections are not one pinhole spacing from their neighbour; "
+                "they are rejected as a vignetted or cut pinhole"
+            )
+        orderPixelTable = orderPixelTable.copy()
+        orderPixelTable.loc[isOff, ["observed_x", "observed_y"]] = np.nan
+        return orderPixelTable
+
     def _pinhole_count_passes_qc(self):
         """*return True when the minimum pinhole count lies inside the PINHOLE COUNT MIN QC range*
 
@@ -1507,6 +1543,9 @@ class create_dispersion_map:
                         ignore_index=True,
                     )
                     bigShift = True
+
+                # DETECTIONS AT A VIGNETTED END PINHOLE BECOME MISSING LINES BEFORE THE SETS ARE COUNTED (DY-2713)
+                orderPixelTable = self._reject_off_spacing_end_pinholes(orderPixelTable)
 
             # MAKE A CLEAN COPY OF THE DETECTION TABLE ... USED FOR PIPELINE TUNING ONLY
             lineDetectionTable = orderPixelTable.copy()
