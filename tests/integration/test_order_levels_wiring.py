@@ -46,6 +46,8 @@ def _fake_extractor(captured: list[dict[str, Any]]) -> type:
     class FakeExtractor:
         slitEdgeOrders: list = []
         nearSlitEdgeOrders = ()
+        # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
+        ordersTableProduct = None
         extractionNotes: list = []
         flatPassHandoff = None
         orderPixelTable = None
