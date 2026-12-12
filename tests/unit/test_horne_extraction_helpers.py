@@ -2141,18 +2141,20 @@ def test_skyline_tuning_recovers_the_offset_of_a_flat_topped_line_with_a_central
     # ARRANGE
     extractor = _extractor(log)
     extractor.debug = False
-    catalogueLine = 510.0
+    # TWO LINES, BECAUSE AN ORDER SHIFT NEEDS TWO DISTINCT CATALOGUE LINES (DY-2731)
+    catalogueLines = np.array([506.0, 514.0])
     trueOffsetNm = 0.137
     wavelength = np.arange(500.0, 520.0, SYNTHETIC_PIXEL_NM)
+    skyFlux = 1.0 + sum(_flat_topped_dipped_line(wavelength, line + trueOffsetNm) - 1.0 for line in catalogueLines)
     extraction = pd.DataFrame(
         {
             "order": 1,
             "wavelengthMean": wavelength,
             "pixelScaleNm": SYNTHETIC_PIXEL_NM,
-            "skyFlux": _flat_topped_dipped_line(wavelength, catalogueLine + trueOffsetNm),
+            "skyFlux": skyFlux,
         }
     )
-    extractor._get_local_skylines_for_order = lambda *args: (np.array([catalogueLine]), np.array([catalogueLine]))
+    extractor._get_local_skylines_for_order = lambda *args: (catalogueLines, catalogueLines)
     recordedShifts: list[float] = []
     extractor._record_order_shift_qc = lambda order, shift, shiftPx=None: recordedShifts.append(shift)
     extractor._record_order_source_qc = lambda *args, **kwargs: None
@@ -2161,7 +2163,6 @@ def test_skyline_tuning_recovers_the_offset_of_a_flat_topped_line_with_a_central
     extractor.detectorParams = {}
 
     # ACT
-    # NIR, WHERE ONE MATCHED LINE STILL GIVES A SHIFT (THE VIS ARM NEEDS TWO)
     extractor.tune_wavelength_calibration_to_skylines(extraction, "NIR")
 
     # ASSERT
@@ -2542,6 +2543,38 @@ def test_skyline_matching_and_clipped_shift_reject_outliers(log: object) -> None
     assert clippedShifts.tolist() == [10.0]
     assert medianShift == pytest.approx(0.1)
     assert keptShifts.tolist() == pytest.approx([0.1] * 20)
+
+
+def test_skyline_matching_keeps_only_the_nearest_of_two_peaks_near_one_catalogue_line(log: object) -> None:
+    # ARRANGE: ONE CATALOGUE LINE WITH TWO PEAKS INSIDE THE TOLERANCE (THE DY-2731 X-SHOOTER VIS O2 B-BAND CASE)
+    extractor = _extractor(log)
+
+    # ACT
+    matchedPixels, matchedShifts = extractor._match_peaks_to_skylines(
+        np.array([686.340, 686.461]),
+        np.array([686.397]),
+        tolerance=0.5,
+    )
+
+    # ASSERT
+    assert matchedPixels == [686.397]
+    assert matchedShifts == pytest.approx([0.057])
+
+
+def test_skyline_matching_pairs_each_peak_with_at_most_one_catalogue_line(log: object) -> None:
+    # ARRANGE: ONE PEAK BETWEEN TWO CATALOGUE LINES PAIRS ONLY WITH ITS NEAREST
+    extractor = _extractor(log)
+
+    # ACT
+    matchedPixels, matchedShifts = extractor._match_peaks_to_skylines(
+        np.array([500.1]),
+        np.array([500.0, 500.3]),
+        tolerance=0.5,
+    )
+
+    # ASSERT
+    assert matchedPixels == [500.0]
+    assert matchedShifts == pytest.approx([-0.1])
 
 
 def test_local_skylines_filters_wavelengths_and_projects_single_order(
