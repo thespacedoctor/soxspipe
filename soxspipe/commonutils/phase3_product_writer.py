@@ -151,6 +151,7 @@ def write_phase3_product(
     log: logging.Logger,
     settings: dict[str, Any],
     rectified: Sequence[rectified_source] = (),
+    orderJoins: Sequence[float] = (),
 ) -> Path:
     """*write a Phase 3 product, its preview and its copied 2D files into a folder*
 
@@ -166,6 +167,8 @@ def write_phase3_product(
       joined product multiplies the NIR ``FLUX`` and ``ERR`` of the copies by its ``NIR SCALE``. The copies are staged
       under temporary names and moved into place after the product is written, so a failed write leaves the 2D files
       of the product it replaces as they were. Default *()*
+    - ``orderJoins`` -- the wavelength of each order join of the arms in nm, which the preview marks on its spectrum
+      row. Default *()*, for no marks
 
     **Return:**
 
@@ -198,7 +201,16 @@ def write_phase3_product(
     staged: list[staged_file] = []
     try:
         staged = stage_rectified_files(rectified, directory, target.stem, isJoined, nirScale, mayReplace=not isNew)
-        preview = write_preview_png(product.projection, target, header)
+        # THE PREVIEW DRAWS THE ORIGINAL SKY-SUBTRACTED 2D FILES, NOT THE NIR-SCALED COPIES THAT ARE STAGED
+        preview = write_preview_png(
+            product.projection,
+            target,
+            header,
+            rectified=[source for source in rectified if source.isSkySubtracted],
+            log=log,
+            settings=settings,
+            orderJoins=orderJoins,
+        )
         _set_association_cards(header, preview, staged)
         write_fits_table_to_disk(
             log=log,

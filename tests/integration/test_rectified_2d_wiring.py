@@ -257,6 +257,8 @@ def _stacked_pair_recipe(recipe: Any, monkeypatch: pytest.MonkeyPatch, counts: l
     monkeypatch.setattr(recipe, "clip_and_stack_with_counts", stack)
     monkeypatch.setattr(recipe, "update_fits_keywords", lambda **_: None)
     monkeypatch.setattr(recipe, "process_single_ab_nodding_cycle", extract)
+    # THE OBJECT-DETECTION QCS (DY-2727) ARE NOT UNDER TEST HERE
+    monkeypatch.setattr(recipe, "_record_nod_object_detection", lambda *_: None)
     monkeypatch.setattr(recipe, "_record_host_contamination", lambda *_: None)
     monkeypatch.setattr(recipe, "_leave_untraced_frames_out", lambda *_: None)
     monkeypatch.setattr(recipe, "stack_extractions", lambda *_, **__: (pd.DataFrame(), "spectrum.fits"))
@@ -328,6 +330,8 @@ def test_the_nod_2d_merges_at_the_joins_the_1d_stack_uses_and_hands_the_merge_ba
         return pd.DataFrame(), "spectrum.fits"
 
     monkeypatch.setattr(recipe, "process_single_ab_nodding_cycle", extract)
+    # THE OBJECT-DETECTION QCS (DY-2727) ARE NOT UNDER TEST HERE
+    monkeypatch.setattr(recipe, "_record_nod_object_detection", lambda *_: None)
     monkeypatch.setattr(recipe, "stack_extractions", stack_extractions)
 
     # ACT

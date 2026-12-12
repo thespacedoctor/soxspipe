@@ -17,9 +17,11 @@ from astropy.io import fits
 from matplotlib.figure import Figure
 from matplotlib.text import Text
 
+from soxspipe.commonutils.file_checksum import md5_of_file
 from soxspipe.commonutils.join_inputs import load_arm, sof_entry
 from soxspipe.commonutils.keyword_lookup import keyword_lookup
 from soxspipe.commonutils.phase3_check import FAILURE, check_phase3
+from soxspipe.commonutils.phase3_preview import write_preview_png
 from soxspipe.commonutils.phase3_product import build_joined_product, build_single_arm_product
 from soxspipe.commonutils.phase3_product_writer import (
     Phase3CollisionError,
@@ -778,6 +780,104 @@ def test_the_renamed_files_of_a_failed_joined_product_are_found_under_the_failed
     assert found == sorted(
         f"{rejected.stem}_{field}{tag}.fits" for field in ("UVVIS", "NIR") for tag in ("_2D", "_2D_NOSKYSUB")
     )
+
+
+def _spy_on_preview(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    """Record the arguments of each ``write_preview_png`` call of the writer, and let the call go through."""
+    calls: list[dict[str, object]] = []
+    original = write_preview_png
+
+    def spy(*args: object, **kwargs: object) -> object:
+        calls.append({"args": args, "kwargs": kwargs})
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr("soxspipe.commonutils.phase3_product_writer.write_preview_png", spy)
+    return calls
+
+
+def test_the_preview_is_given_the_original_sky_subtracted_2d_files_and_no_other(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    calls = _spy_on_preview(monkeypatch)
+    product = build_joined_product(arms["VIS"], arms["NIR"], shipped_join_settings(), "STARE", kw)
+    sources = _rectified_sources(tmp_path, ("VIS", "NIR"))
+
+    # ACT
+    _write_with_2d(product, tmp_path, log, sources)
+
+    # ASSERT
+    (call,) = calls
+    previewSources = list(call["kwargs"]["rectified"])
+    assert previewSources == [source for source in sources if source.isSkySubtracted]
+    assert all(source.path.parent == tmp_path / "arm_files" for source in previewSources)
+    assert len(previewSources) == 2
+
+
+def test_the_preview_is_given_the_log_and_the_settings_of_the_writer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    calls = _spy_on_preview(monkeypatch)
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+    settings = pipeline_settings(tmp_path)
+
+    # ACT
+    write_phase3_product(product, tmp_path / "out", log, settings)
+
+    # ASSERT
+    (call,) = calls
+    assert call["kwargs"]["log"] is log
+    assert call["kwargs"]["settings"] is settings
+    assert list(call["kwargs"]["rectified"]) == []
+
+
+def test_the_preview_is_given_the_order_joins_of_the_writer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    calls = _spy_on_preview(monkeypatch)
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+
+    # ACT
+    write_phase3_product(product, tmp_path / "out", log, pipeline_settings(tmp_path), orderJoins=(745.0, 850.0))
+
+    # ASSERT
+    (call,) = calls
+    assert call["kwargs"]["orderJoins"] == (745.0, 850.0)
+
+
+def test_the_preview_is_given_no_order_joins_when_the_writer_has_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    calls = _spy_on_preview(monkeypatch)
+    product = build_single_arm_product(arms["VIS"], "STARE", kw)
+
+    # ACT
+    write_phase3_product(product, tmp_path / "out", log, pipeline_settings(tmp_path))
+
+    # ASSERT
+    (call,) = calls
+    assert list(call["kwargs"]["orderJoins"]) == []
+
+
+def test_asson1_and_assom1_match_the_preview_that_is_written_beside_a_product_with_2d_files(
+    tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
+) -> None:
+    # ARRANGE
+    product = build_joined_product(arms["VIS"], arms["NIR"], shipped_join_settings(), "STARE", kw)
+    sources = _rectified_sources(tmp_path, ("VIS", "NIR"))
+
+    # ACT
+    path = _write_with_2d(product, tmp_path, log, sources)
+
+    # ASSERT
+    header = fits.getheader(path, 0)
+    preview = path.parent / header["ASSON1"]
+    assert preview.name == f"{path.stem}_preview.png"
+    assert header["ASSOM1"] == md5_of_file(preview)
+    assert header["ASSOC1"] == "ANCILLARY.PREVIEW"
 
 
 def test_a_joined_nod_product_links_only_the_two_sky_subtracted_files(

@@ -39,10 +39,14 @@ from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
 from soxspipe.commonutils.workspace_paths import CURRENT_DIRECTORY_ROOTS, expand_workspace_root, path_under_root
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     import numpy as np
     import pandas as pd
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
+
+    from soxspipe.commonutils.merged_spectrum_qc_overlays import skyline_style
 
 os.environ["TERM"] = "vt100"
 
@@ -113,6 +117,14 @@ NOTE_LEFT_MARGIN = 0.01
 NOTE_ERROR_COLOUR = "#dc322f"
 NOTE_WARNING_COLOUR = "darkorange"
 NOTE_SUMMARY_COLOUR = "dimgrey"
+
+# THE QC ROW OF AN ORDER JOIN IS NAMED "ORDER JOIN WAVE <RED ORDER>-<BLUE ORDER>" (DY-2744), LIKE "ORDER JOIN RATIO ..."
+ORDER_JOIN_QC_PREFIX = "ORDER JOIN WAVE"
+ORDER_JOIN_CARD_PATTERN = re.compile(rf"(?:HIERARCH )?ESO QC {ORDER_JOIN_QC_PREFIX} \d+-\d+")
+# SHORT ENOUGH FOR THE 80-CHARACTER CARD OF "ESO QC ORDER JOIN WAVE <N>-<N>" WITH ITS VALUE, SO THE COMMENT IS NOT CUT
+ORDER_JOIN_QC_COMMENT = "Order join wavelength (nm)"
+# THE JOIN WAVELENGTH IN THE HEADER KEEPS THIS MANY DECIMALS (nm)
+ORDER_JOIN_DECIMALS = 3
 
 # SKY-LINE BLEND MERGE (DY-1645): FAINTEST CATALOGUE LINE THAT TAKES PART, IN THE CATALOGUE'S FLUX UNITS
 SKYLINE_MIN_LINE_FLUX = 0.5
@@ -3045,10 +3057,10 @@ def plot_merged_spectrum_qc(
     # TELLURIC BANDS AND ORDER JOINS GO ON THE TOP PANEL ONLY
     hasTellurics = shade_telluric_bands(top_panel, *top_panel.get_xlim())
     if orderJoins:
-        _mark_order_joins(orderJoins, [top_panel])
+        mark_order_joins(orderJoins.values(), [top_panel])
 
     # PLOT SKY LINES AS VERTICAL LINES ON SKY PANEL, BUT NOT ON THE 2D IMAGE
-    hasCalibrationSkylines, hasOtherSkylines = _mark_skylines(
+    hasCalibrationSkylines, hasOtherSkylines = mark_skylines(
         skylinesDF, _drawn([top_panel, log_panel, bottom_panel, sky_panel])
     )
 
@@ -3438,15 +3450,22 @@ def _draw_sky_panel(fig, gs, merged_orders, fluxCalibrated, row=3):
     return sky_panel
 
 
-def _mark_order_joins(orderJoins, panels):
+def mark_order_joins(joinWavelengths: "Iterable[float]", panels: "Sequence[Axes]") -> None:
     """*mark each order join on the merged-spectrum QC panels*
 
     **Key Arguments:**
 
-    - ``orderJoins`` -- a dictionary of order-join wavelengths
+    - ``joinWavelengths`` -- the wavelength of each order join in nm
     - ``panels`` -- the panels to mark
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import mark_order_joins
+    mark_order_joins([550.0, 650.0], [top_panel])
+    ```
     """
-    for v in orderJoins.values():
+    for v in joinWavelengths:
         for panel in panels:
             panel.axvline(v, color="black", linestyle="--", linewidth=0.5, alpha=0.5)
             panel.text(
@@ -3461,7 +3480,9 @@ def _mark_order_joins(orderJoins, panels):
             )
 
 
-def _mark_skylines(skylinesDF, panels):
+def mark_skylines(
+    skylinesDF: "pd.DataFrame", panels: "Sequence[Axes]", otherStyle: "skyline_style | None" = None
+) -> tuple[bool, bool]:
     """*mark the sky lines as faint vertical lines on the merged-spectrum QC panels*
 
     The lines carry no label: the figure legend names them with proxy handles.
@@ -3470,11 +3491,20 @@ def _mark_skylines(skylinesDF, panels):
 
     - ``skylinesDF`` -- the sky-line table, with ``WAVELENGTH`` and ``ISOLATED`` columns
     - ``panels`` -- the panels to mark
+    - ``otherStyle`` -- the style to draw the other (not isolated) skylines in. Default *None*, the faint style of the
+      QC plot
 
     **Return:**
 
     - ``hasCalibrationSkylines`` -- was any calibration (isolated) skyline marked?
     - ``hasOtherSkylines`` -- was any other skyline marked?
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import mark_skylines
+    hasCalibrationSkylines, hasOtherSkylines = mark_skylines(skylinesDF, [fluxPanel, snrPanel])
+    ```
     """
     import pandas as pd
 
@@ -3501,16 +3531,13 @@ def _mark_skylines(skylinesDF, panels):
                 alpha=CALIBRATION_SKYLINE_ALPHA,
                 zorder=0,
             )
+    if otherStyle is None:
+        otherColour, otherAlpha, otherLinewidth = OTHER_SKYLINE_COLOUR, SKYLINE_ALPHA, SKYLINE_LINEWIDTH
+    else:
+        otherColour, otherAlpha, otherLinewidth = otherStyle.colour, otherStyle.alpha, otherStyle.linewidth
     for ww in otherSkylines:
         for panel in panels:
-            panel.axvline(
-                ww,
-                color=OTHER_SKYLINE_COLOUR,
-                linestyle="-",
-                linewidth=SKYLINE_LINEWIDTH,
-                alpha=SKYLINE_ALPHA,
-                zorder=0,
-            )
+            panel.axvline(ww, color=otherColour, linestyle="-", linewidth=otherLinewidth, alpha=otherAlpha, zorder=0)
     return len(calibrationSkylines) > 0, len(otherSkylines) > 0
 
 
@@ -3704,6 +3731,98 @@ def parse_order_join_key(key: str) -> tuple[int, int]:
     return int(parts[0]), int(parts[1])
 
 
+def order_join_qc_name(redOrder: int, blueOrder: int) -> str:
+    """*build the QC name of the row that holds the wavelength of the join between two neighbouring orders*
+
+    **Key Arguments:**
+
+    - ``redOrder`` -- the order on the red side of the join
+    - ``blueOrder`` -- the order on the blue side of the join
+
+    **Return:**
+
+    - ``name`` -- the QC name, ``"ORDER JOIN WAVE <red order>-<blue order>"``, which makes the header card
+      ``ESO QC ORDER JOIN WAVE <red order>-<blue order>``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import order_join_qc_name
+    name = order_join_qc_name(4, 1)
+    ```
+    """
+    return f"{ORDER_JOIN_QC_PREFIX} {order_join_key(redOrder, blueOrder)}"
+
+
+def order_joins_from_header(header: "Mapping[str, object]") -> tuple[float, ...]:
+    """*read the order-join wavelengths from the* ``ESO QC ORDER JOIN`` *cards of a spectrum header*
+
+    **Key Arguments:**
+
+    - ``header`` -- the header of a merged spectrum. An arm reduced before DY-2744 has no such cards
+
+    **Return:**
+
+    - ``joins`` -- the wavelength of each join in nm, from the blue end to the red end. A card whose value is not a
+      finite number is left out. The tuple is empty when the header has no join card
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import order_joins_from_header
+    joins = order_joins_from_header(header)
+    ```
+    """
+    import math
+
+    joins = [
+        float(value)
+        for key, value in header.items()
+        if ORDER_JOIN_CARD_PATTERN.fullmatch(str(key))
+        and isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    ]
+    return tuple(sorted(joins))
+
+
+def _order_join_qc_rows(
+    orderJoins: "Mapping[str, object]", recipeName: str, dateObs: str, utcnow: str
+) -> "pd.DataFrame":
+    """*one QC row for each order join with a finite wavelength, holding it in nm, from the blue end to the red end*
+
+    A FITS header cannot hold a wavelength that is not finite, so such a join, and one that is not a number, has no row.
+    """
+    import math
+
+    import pandas as pd
+
+    joins = []
+    for key, value in orderJoins.items():
+        try:
+            wavelength = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(wavelength):
+            joins.append((wavelength, key))
+    rows = []
+    for wavelength, key in sorted(joins):
+        redOrder, blueOrder = parse_order_join_key(key)
+        rows.append(
+            {
+                "soxspipe_recipe": recipeName,
+                "qc_name": order_join_qc_name(redOrder, blueOrder),
+                "qc_value": round(wavelength, ORDER_JOIN_DECIMALS),
+                "qc_comment": ORDER_JOIN_QC_COMMENT,
+                "qc_unit": "nm",
+                "obs_date_utc": dateObs,
+                "reduction_date_utc": utcnow,
+                "to_header": True,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def add_snr_efficiency_qcs(log, spectrumDF, qcTable, orderJoins, recipeName, dateObs, arm):
     """*add quality checks to the qc table*
 
@@ -3724,8 +3843,9 @@ def add_snr_efficiency_qcs(log, spectrumDF, qcTable, orderJoins, recipeName, dat
 
     - ``qcTable`` -- the updated qc table with SNR checks added. The all-order medians are named ``SNR MEDIAN``
       and ``EFF MEDIAN``. Each order gets its own ``SNR MEDIAN O<N>`` and ``EFF MEDIAN O<N>`` row, where ``N`` is
-      the order number (for SOXS VIS, 1=r, 2=u, 3=g and 4=i), so the header keeps one card per order.
-      The table is returned unchanged when ``orderJoins`` is *None*.
+      the order number (for SOXS VIS, 1=r, 2=u, 3=g and 4=i), so the header keeps one card per order. Each order join
+      gets an ``ORDER JOIN WAVE <red>-<blue>`` row with the join wavelength in nm (``order_joins_from_header`` reads it
+      back from the header). The table is returned unchanged when ``orderJoins`` is *None*.
 
     **Usage:**
 
@@ -3860,6 +3980,11 @@ def add_snr_efficiency_qcs(log, spectrumDF, qcTable, orderJoins, recipeName, dat
                 ],
                 ignore_index=True,
             )
+
+    joinRows = _order_join_qc_rows(orderJoins, recipeName, dateObs, utcnow)
+    if not joinRows.empty:
+        # THE JOINS GO IN THE HEADER SO THE JOIN RECIPE CAN MARK THEM ON THE PHASE 3 PREVIEW (DY-2744)
+        qcTable = concat_tables([qcTable, joinRows], ignore_index=True)
 
     return qcTable
 

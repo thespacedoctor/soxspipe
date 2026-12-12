@@ -513,8 +513,14 @@ def test_nod_success_records_qc_and_characterizes_none_product_path(
         "NOD COMBINED": 0,
         "NOD COMBINE FALLBACK NUM": 0,
     }
+    # BOTH NOD POSITIONS FOUND A TRACE, SO THE OBJECT WAS DETECTED IN EVERY FRAME (DY-2727)
+    isObjectQc = returnedQc["qc_name"].isin(["OBJECT DETECTED", "N FRAMES NO OBJECT"])
+    assert dict(zip(returnedQc.loc[isObjectQc, "qc_name"], returnedQc.loc[isObjectQc, "qc_value"], strict=True)) == {
+        "OBJECT DETECTED": 1,
+        "N FRAMES NO OBJECT": 0,
+    }
     pd.testing.assert_frame_equal(
-        returnedQc.loc[~isAlignQc & ~isCombineQc].reset_index(drop=True), expectedQc, check_dtype=False
+        returnedQc.loc[~isAlignQc & ~isCombineQc & ~isObjectQc].reset_index(drop=True), expectedQc, check_dtype=False
     )
     _assert_merged_product(recipe.products, plotPath)
     assert calls == [

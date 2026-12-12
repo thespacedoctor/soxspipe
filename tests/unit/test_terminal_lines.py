@@ -6,6 +6,7 @@ must never write it: on a shared terminal it erases a line the parent printed, s
 
 from __future__ import annotations
 
+import logging
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -117,3 +118,75 @@ def test_no_recipe_module_writes_the_raw_erase_escape() -> None:
     # ASSERT
     assert recipeSources
     assert offenders == []
+
+
+def test_log_lines_beside_progress_bars_wraps_only_terminal_handlers_and_restores_them(tmp_path: Path) -> None:
+    # ARRANGE
+    logger = logging.getLogger("dy2734.beside_bars")
+    terminalHandler = logging.StreamHandler(TerminalStream(isTerminal=True))
+    fileHandler = logging.FileHandler(tmp_path / "beside_bars.log")
+    logger.addHandler(terminalHandler)
+    logger.addHandler(fileHandler)
+
+    # ACT
+    try:
+        with terminal_lines.log_lines_beside_progress_bars():
+            insideTerminal = "emit" in terminalHandler.__dict__
+            insideFile = "emit" in fileHandler.__dict__
+            logger.error("a line inside the block")
+    finally:
+        logger.removeHandler(terminalHandler)
+        logger.removeHandler(fileHandler)
+        fileHandler.close()
+
+    # ASSERT
+    assert insideTerminal
+    assert not insideFile
+    assert "emit" not in terminalHandler.__dict__
+    assert "a line inside the block" in terminalHandler.stream.getvalue()
+
+
+def test_log_lines_beside_progress_bars_restores_the_handlers_when_the_block_raises() -> None:
+    # ARRANGE
+    logger = logging.getLogger("dy2734.beside_bars_raise")
+    handler = logging.StreamHandler(TerminalStream(isTerminal=True))
+    logger.addHandler(handler)
+
+    # ACT
+    try:
+        with pytest.raises(RuntimeError), terminal_lines.log_lines_beside_progress_bars():
+            raise RuntimeError("raised inside the block")
+    finally:
+        logger.removeHandler(handler)
+
+    # ASSERT
+    assert "emit" not in handler.__dict__
+
+
+def test_log_lines_beside_progress_bars_wraps_a_shared_handler_once_and_restores_an_earlier_instance_emit() -> None:
+    # ARRANGE: ONE HANDLER ON TWO LOGGERS, AND A SECOND HANDLER WHOSE EMIT WAS ALREADY SET ON THE INSTANCE
+    firstLogger = logging.getLogger("dy2734.beside_bars_first")
+    secondLogger = logging.getLogger("dy2734.beside_bars_second")
+    sharedHandler = logging.StreamHandler(TerminalStream(isTerminal=True))
+    patchedHandler = logging.StreamHandler(TerminalStream(isTerminal=True))
+    earlierEmit = patchedHandler.emit
+    patchedHandler.emit = earlierEmit
+    firstLogger.addHandler(sharedHandler)
+    secondLogger.addHandler(sharedHandler)
+    secondLogger.addHandler(patchedHandler)
+
+    # ACT
+    try:
+        with terminal_lines.log_lines_beside_progress_bars():
+            firstLogger.error("shared line")
+            patchedInside = patchedHandler.__dict__["emit"]
+    finally:
+        firstLogger.removeHandler(sharedHandler)
+        secondLogger.removeHandler(sharedHandler)
+        secondLogger.removeHandler(patchedHandler)
+
+    # ASSERT: A SHARED HANDLER WRAPPED TWICE WOULD BE LEFT WITH THE FIRST WRAPPER ON ITS INSTANCE
+    assert sharedHandler.stream.getvalue().count("shared line") == 1
+    assert patchedInside is not earlierEmit
+    assert "emit" not in sharedHandler.__dict__
+    assert patchedHandler.__dict__["emit"] is earlierEmit

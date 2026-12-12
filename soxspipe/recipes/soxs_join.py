@@ -62,6 +62,17 @@ PREVIEW_LABEL = "PHASE3_PREVIEW"
 DATABASE_NAME = "soxspipe.db"
 
 
+def _order_joins_of_arms(product: phase3_product, armsByName: dict[str, loaded_arm]) -> tuple[float, ...]:
+    """*the wavelengths of the order joins that the arm headers of a product hold, in nm, from blue to red*
+
+    An arm reduced before the joins were saved (DY-2744), or one with no readable header, adds none.
+    """
+    from soxspipe.commonutils.toolkit import order_joins_from_header
+
+    headers = [armsByName[name].header for name in product.arms]
+    return tuple(sorted(wave for header in headers if header is not None for wave in order_joins_from_header(header)))
+
+
 class JoinFailedError(RuntimeError):
     """*the join SOF has no good arm, or a product that the Phase 3 checker fails*"""
 
@@ -259,7 +270,14 @@ class soxs_join(base_recipe):
         paths: list[Path] = []
         failures: list[str] = []
         for product, sources in zip(products, sourcesByProduct, strict=True):
-            path = write_phase3_product(product, self.productDir, self.log, self.settings, rectified=sources)
+            path = write_phase3_product(
+                product,
+                self.productDir,
+                self.log,
+                self.settings,
+                rectified=sources,
+                orderJoins=_order_joins_of_arms(product, armsByName),
+            )
             problems = failures_of(path, [armsByName[name].path for name in product.arms])
             if problems:
                 failures.append(f"{self._reject(path)}: {'; '.join(problems)}")

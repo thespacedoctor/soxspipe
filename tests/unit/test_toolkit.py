@@ -604,10 +604,16 @@ def test_add_snr_efficiency_qcs_records_global_and_per_order_values(
         "SNR MEDIAN",
         "SNR MEDIAN O10",
         "SNR MEDIAN O11",
+        "ORDER JOIN WAVE 10-11",
     ]
-    assert result["qc_value"].tolist() == [0.25, 0.35, 0.15, 25.0, 35.0, 15.0]
+    assert result["qc_value"].tolist() == [0.25, 0.35, 0.15, 25.0, 35.0, 15.0, 500.0]
     assert result["qc_order"].iloc[1:].dropna().tolist() == [10, 11, 10, 11]
     assert "ORDER" not in spectrum.columns
+
+
+def _snr_order_rows(qcTable: pd.DataFrame) -> pd.DataFrame:
+    """The ``SNR MEDIAN O<N>`` rows of a QC table, without the all-order median and the order-join rows."""
+    return qcTable[qcTable["qc_name"].str.fullmatch(r"SNR MEDIAN O\d+")]
 
 
 def test_add_snr_efficiency_qcs_names_soxs_vis_orders_by_trace_number_and_band(log: object) -> None:
@@ -628,7 +634,7 @@ def test_add_snr_efficiency_qcs_names_soxs_vis_orders_by_trace_number_and_band(l
         "VIS",
     )
 
-    perOrder = result.iloc[1:]
+    perOrder = _snr_order_rows(result)
     assert perOrder["qc_name"].tolist() == ["SNR MEDIAN O1", "SNR MEDIAN O2", "SNR MEDIAN O3", "SNR MEDIAN O4"]
     assert perOrder["qc_order"].tolist() == [1, 2, 3, 4]
     assert perOrder["qc_value"].tolist() == [30.0, 10.0, 20.0, 40.0]
@@ -676,7 +682,7 @@ def test_add_snr_efficiency_qcs_assigns_each_wavelength_to_its_order_whatever_th
 
     result = toolkit.add_snr_efficiency_qcs(log, spectrum, pd.DataFrame(), joins, "soxs-stare", "2024-01-02", arm)
 
-    perOrder = result.iloc[1:].set_index("qc_order")["qc_value"].to_dict()
+    perOrder = _snr_order_rows(result).set_index("qc_order")["qc_value"].to_dict()
     assert perOrder == {order: float(i + 1) for i, order in enumerate(expectedOrders)}
 
 
@@ -687,7 +693,7 @@ def test_add_snr_efficiency_qcs_labels_bands_only_when_told_the_arm_is_vis(log: 
         log, spectrum, pd.DataFrame(), {"1-2": 500.0}, "soxs-stare", "2024-01-02", "NIR"
     )
 
-    assert result["qc_comment"].iloc[1:].tolist() == ["Median SNR in order 1", "Median SNR in order 2"]
+    assert _snr_order_rows(result)["qc_comment"].tolist() == ["Median SNR in order 1", "Median SNR in order 2"]
 
 
 def test_add_snr_efficiency_qcs_returns_qc_table_unchanged_and_warns_when_no_trace_was_found(log: object) -> None:
