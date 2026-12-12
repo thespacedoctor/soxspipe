@@ -263,17 +263,15 @@ def test_any_vis_order_with_fewer_than_two_kept_lines_gets_no_shift(log: object,
     assert ("info", "order 4: 1 sky lines kept (min 2); no shift applied") in log.messages
 
 
-def test_the_nir_arm_still_applies_a_shift_from_a_single_line_and_records_no_r_source(
-    log: object, tmp_path: Path
-) -> None:
+def test_the_nir_arm_applies_a_shift_from_two_lines_and_records_no_r_source(log: object, tmp_path: Path) -> None:
     # ARRANGE
     offsetNm = 0.03
     extractor = build_extractor(log, tmp_path, night_header(), detectorParams={"dispersion-axis": "y"})
     scene = _scene(CATALOGUE + offsetNm)
     before = scene.copy()
 
-    # ACT
-    after, lookup, tolerances = _tune(extractor, scene, {1: CATALOGUE[:1]}, arm="NIR")
+    # ACT: TWO LINES, THE FEWEST THAT GIVE A SHIFT ON EVERY PATH (DY-2731)
+    after, lookup, tolerances = _tune(extractor, scene, {1: CATALOGUE[:2]}, arm="NIR")
 
     # ASSERT
     assert lookup.measured_orders == [1, 2, 3, 4]
@@ -340,7 +338,7 @@ def test_xshooter_vis_keeps_the_old_per_order_behaviour(log: object, tmp_path: P
     before = scene.copy()
 
     # ACT
-    after, lookup, tolerances = _tune(extractor, scene, {1: CATALOGUE[:1], 4: CATALOGUE[:1]})
+    after, lookup, tolerances = _tune(extractor, scene, {1: CATALOGUE[:2], 4: CATALOGUE[:2]})
 
     # ASSERT
     assert lookup.measured_orders == [1, 4]
@@ -351,7 +349,7 @@ def test_xshooter_vis_keeps_the_old_per_order_behaviour(log: object, tmp_path: P
     assert not any("no shift applied" in message for _, message in log.messages)
 
 
-def test_global_tuning_in_soxs_vis_applies_a_single_line_shift_with_the_old_tolerances(
+def test_global_tuning_in_soxs_vis_applies_a_two_line_shift_with_the_old_tolerances(
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE
@@ -362,7 +360,7 @@ def test_global_tuning_in_soxs_vis_applies_a_single_line_shift_with_the_old_tole
     before = scene.copy()
 
     # ACT
-    after, lookup, tolerances = _tune(extractor, scene, {"all": CATALOGUE[:1]}, byOrder=False)
+    after, lookup, tolerances = _tune(extractor, scene, {"all": CATALOGUE[:2]}, byOrder=False)
 
     # ASSERT
     assert set(lookup.orders) == {"all"}
