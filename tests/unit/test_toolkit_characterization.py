@@ -470,7 +470,7 @@ def test_add_snr_efficiency_qcs_pins_full_row_contract_under_frozen_clock(log: o
     )
 
     assert list(result.columns) == _EXPECTED_SNR_EFFICIENCY_QC_COLUMNS
-    assert result["soxspipe_recipe"].tolist() == ["soxs-stare"] * 6
+    assert result["soxspipe_recipe"].tolist() == ["soxs-stare"] * 7
     assert result["qc_name"].tolist() == [
         "EFF MEDIAN",
         "EFF MEDIAN O10",
@@ -478,8 +478,9 @@ def test_add_snr_efficiency_qcs_pins_full_row_contract_under_frozen_clock(log: o
         "SNR MEDIAN",
         "SNR MEDIAN O10",
         "SNR MEDIAN O11",
+        "ORDER JOIN WAVE 10-11",
     ]
-    assert result["qc_value"].tolist() == [0.25, 0.35, 0.15, 25.0, 35.0, 15.0]
+    assert result["qc_value"].tolist() == [0.25, 0.35, 0.15, 25.0, 35.0, 15.0, 500.0]
     assert result["qc_comment"].tolist() == [
         "Median efficiency across all orders",
         "Median efficiency in order 10",
@@ -487,12 +488,13 @@ def test_add_snr_efficiency_qcs_pins_full_row_contract_under_frozen_clock(log: o
         "Median SNR across all orders",
         "Median SNR in order 10",
         "Median SNR in order 11",
+        "Order join wavelength (nm)",
     ]
-    assert result["qc_unit"].isna().all()
-    assert result["obs_date_utc"].tolist() == ["2024-01-02T03:04:05"] * 6
-    assert result["reduction_date_utc"].tolist() == [_FROZEN_TIMESTAMP] * 6
-    assert result["to_header"].tolist() == [True] * 6
-    assert result["qc_order"].iloc[[0, 3]].isna().all()
+    assert result["qc_unit"].tolist() == [None] * 6 + ["nm"]
+    assert result["obs_date_utc"].tolist() == ["2024-01-02T03:04:05"] * 7
+    assert result["reduction_date_utc"].tolist() == [_FROZEN_TIMESTAMP] * 7
+    assert result["to_header"].tolist() == [True] * 7
+    assert result["qc_order"].iloc[[0, 3, 6]].isna().all()
     assert result["qc_order"].iloc[[1, 2, 4, 5]].tolist() == [10, 11, 10, 11]
 
 

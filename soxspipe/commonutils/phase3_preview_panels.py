@@ -38,6 +38,7 @@ from soxspipe.commonutils.merged_spectrum_qc_overlays import (
     SPECTRUM_COLOUR_UNCALIBRATED,
     savgol_smooth,
     shade_telluric_bands,
+    skyline_style,
     to_float_array,
 )
 from soxspipe.commonutils.phase3_product import ARM_LABELS
@@ -92,8 +93,13 @@ SKY_RATIO = 1.0
 # THE NARROWEST A 2D PANEL OF A JOINED PRODUCT MAY BE, AS A FRACTION OF THE WAVELENGTH RANGE OF THE PRODUCT
 MIN_ARM_SPAN_FRACTION = 0.02
 NO_2D_NOTE = "no 2D spectrum"
-# THE ERRORS OF A SKYLINE TABLE THAT IS MISSING OR MALFORMED. ANY OTHER ERROR IS A BUG AND IS NOT HIDDEN
+# THE ERRORS OF A SKYLINE TABLE THAT IS MISSING OR MALFORMED. THE GUARD ALSO COVERS THE SELECTION FROM THE TABLE, SO
+# A KEYERROR OR VALUEERROR THERE ONLY DROPS THE ARM WITH A WARNING; ANY OTHER ERROR IS RAISED
 SKYLINE_ERRORS = (OSError, KeyError, ValueError)
+# THE 30 SKYLINES OF THE PREVIEW ARE DRAWN CLEARLY, UNLIKE THE FAINT MARKS OF THE QC PLOT, WHICH MARK MANY MORE LINES
+PREVIEW_SKYLINE_STYLE = skyline_style(colour="#808080", alpha=0.6, linewidth=0.6)
+# THE PREVIEW MARKS THIS MANY SKYLINES IN ALL, SHARED BETWEEN THE ARMS BY THE WAVELENGTH SPAN EACH HAS IN THE PICTURE
+PREVIEW_SKYLINE_COUNT = 30
 # THE COLUMNS OF THE TABLE THE ROWS ARE DRAWN FROM (SEE phase3_preview.preview_frame)
 SNR_COLUMN = "SNR"
 SKY_COLUMN = "SKY"
@@ -482,21 +488,87 @@ def align_arm_panels(figure: Figure, spectrumPanel: Axes, row: image_row) -> Non
         left += width
 
 
+def skyline_arm_ranges(
+    images: Mapping[str, rectified_2d_image | None], waveRange: tuple[float, float]
+) -> dict[str, tuple[float, float]]:
+    """*the wavelength span each arm has in the preview, which shares the skylines between the arms*
+
+    A single-arm product has the whole range. A joined product has the span of the panel of each arm (see
+    ``arm_wave_ranges``), or the whole range for each arm when no arm has an image to say where the panels meet.
+
+    **Key Arguments:**
+
+    - ``images`` -- the image of each arm of the product, in wavelength order (see ``load_arm_images``)
+    - ``waveRange`` -- the ``(lower, upper)`` wavelength range of the product in nm
+
+    **Return:**
+
+    - ``ranges`` -- the ``(lower, upper)`` span of each arm in nm
+
+    **Usage:**
+
+    ```python
+    ranges = skyline_arm_ranges({"VIS": visImage, "NIR": nirImage}, (350.0, 2400.0))
+    ```
+    """
+    if len(images) == 1 or all(image is None for image in images.values()):
+        return dict.fromkeys(images, waveRange)
+    return arm_wave_ranges(images, waveRange)
+
+
+def skyline_shares(spans: Sequence[float], count: int = PREVIEW_SKYLINE_COUNT) -> list[int]:
+    """*split ``count`` skylines between arms in proportion to their spans, by the largest-remainder rule*
+
+    Each arm gets the whole part of its exact share, and the lines left over go one each to the arms with the largest
+    fractions, so the shares always add up to ``count``. A span that is not finite or is
+    negative counts as 0, and spans that add up to nothing share the lines equally.
+
+    **Key Arguments:**
+
+    - ``spans`` -- the wavelength span of each arm in nm
+    - ``count`` -- the number of lines to share. Default ``PREVIEW_SKYLINE_COUNT``
+
+    **Return:**
+
+    - ``shares`` -- the number of lines of each arm, in the order of ``spans``
+
+    **Usage:**
+
+    ```python
+    shares = skyline_shares([400.0, 200.0])
+    ```
+    """
+    usable = [span if np.isfinite(span) and span > 0 else 0.0 for span in spans]
+    total = sum(usable)
+    exact = [count * span / total if total > 0 else count / len(usable) for span in usable]
+    shares = [int(value) for value in exact]
+    byFraction = sorted(range(len(usable)), key=lambda index: exact[index] - shares[index], reverse=True)
+    for index in byFraction[: count - sum(shares)]:
+        shares[index] += 1
+    return shares
+
+
 def load_skylines(
-    log: logging.Logger, settings: Mapping[str, Any] | None, arms: Sequence[str], waveRange: tuple[float, float]
+    log: logging.Logger, settings: Mapping[str, Any] | None, armRanges: Mapping[str, tuple[float, float]]
 ) -> DataFrame | None:
-    """*the strong skylines of the arms of the product that lie in its wavelength range*
+    """*the brightest skylines of the arms of the product, ``PREVIEW_SKYLINE_COUNT`` in all, all in one style*
 
     The table of each arm is read as the QC plot reads it (``get_skylines_dataframe``). Skylines are only a mark on
-    the picture, so a table that cannot be read (see ``SKYLINE_ERRORS``) is logged as a warning and left out. An arm
-    that is not in ``ARM_LABELS`` has no table and is skipped.
+    the picture, so a table that cannot be read or lacks a ``WAVELENGTH`` or ``FLUX`` column (see ``SKYLINE_ERRORS``) is
+    logged as a warning and left out, and the arms that are left share the lines. An arm that is not in ``ARM_LABELS``
+    has no table and is skipped. The lines are shared between the arms in proportion to the span of each (see
+    ``skyline_shares``), and each arm keeps the lines with the highest ``FLUX`` inside its span. An arm with fewer
+    lines in its span than its share leaves the slots to the other arms, so ``PREVIEW_SKYLINE_COUNT`` lines are marked
+    whenever that many exist. The arms are served from the blue end of the spectrum, whatever order ``armRanges`` is
+    in. A wavelength is kept once, even when two tables hold it. The table is sorted by wavelength. Every kept line is
+    marked as a plain skyline (``ISOLATED`` is *False*), so
+    the preview has one skyline style and one legend entry.
 
     **Key Arguments:**
 
     - ``log`` -- logger
     - ``settings`` -- the soxspipe settings dictionary, or *None* for no skylines
-    - ``arms`` -- the arms of the product
-    - ``waveRange`` -- the ``(lower, upper)`` wavelength range of the product in nm
+    - ``armRanges`` -- the ``(lower, upper)`` span in nm that each arm has in the preview (see ``skyline_arm_ranges``)
 
     **Return:**
 
@@ -505,7 +577,7 @@ def load_skylines(
     **Usage:**
 
     ```python
-    skylines = load_skylines(log, settings, ("VIS", "NIR"), (350.0, 2400.0))
+    skylines = load_skylines(log, settings, {"VIS": (350.0, 1000.0), "NIR": (1000.0, 2400.0)})
     ```
     """
     import pandas as pd
@@ -514,22 +586,46 @@ def load_skylines(
 
     if settings is None:
         return None
-    tables = []
-    for arm in arms:
+    candidates: dict[str, DataFrame] = {}
+    for arm in sorted(armRanges, key=lambda name: armRanges[name][0]):
         if arm not in ARM_LABELS:
             log.debug(f"The preview marks no skylines for the arm {arm!r}: it is not one of {', '.join(ARM_LABELS)}.")
             continue
         try:
-            tables.append(get_skylines_dataframe(log, settings, arm))
+            candidates[arm] = _candidates_in_span(get_skylines_dataframe(log, settings, arm), armRanges[arm])
         except SKYLINE_ERRORS as error:
             log.warning(f"The preview marks no {arm} skylines: {type(error).__name__}: {error}")
-    if not tables:
+    if not candidates:
         return None
-    skylines = pd.concat(tables, ignore_index=True)
-    if "ISOLATED" not in skylines.columns:
-        skylines["ISOLATED"] = False
-    inRange = (skylines["WAVELENGTH"] >= waveRange[0]) & (skylines["WAVELENGTH"] <= waveRange[1])
-    return skylines.loc[inRange, ["WAVELENGTH", "ISOLATED"]]
+    shares = skyline_shares([armRanges[arm][1] - armRanges[arm][0] for arm in candidates])
+    chosen: dict[float, None] = {}
+    for arm, share in zip(candidates, shares, strict=True):
+        _take_brightest(candidates[arm], share, chosen)
+    # AN ARM WITH FEWER LINES THAN ITS SHARE LEAVES SLOTS, WHICH THE ARMS WITH LINES TO SPARE FILL, BLUE FIRST
+    for table in candidates.values():
+        _take_brightest(table, PREVIEW_SKYLINE_COUNT - len(chosen), chosen)
+    return pd.DataFrame({"WAVELENGTH": sorted(chosen), "ISOLATED": False})
+
+
+def _candidates_in_span(table: DataFrame, span: tuple[float, float]) -> DataFrame:
+    """*the lines of the table in the span that have a flux, the brightest first (the lowest wavelength on a tie)*"""
+    inSpan = table[(table["WAVELENGTH"] >= span[0]) & (table["WAVELENGTH"] <= span[1]) & table["FLUX"].notna()]
+    return inSpan.sort_values(["FLUX", "WAVELENGTH"], ascending=[False, True])
+
+
+def _take_brightest(candidates: DataFrame, count: int, chosen: dict[float, None]) -> None:
+    """*add up to ``count`` of the brightest candidates to ``chosen``, skipping a wavelength that is already there*
+
+    A line on the boundary of two arms is in the table of both, and so is a line that two tables share, so a wavelength
+    is marked once.
+    """
+    added = 0
+    for wavelength in candidates["WAVELENGTH"]:
+        if added >= count:
+            return
+        if wavelength not in chosen:
+            chosen[float(wavelength)] = None
+            added += 1
 
 
 def _row_ratios(hasImages: bool, hasSky: bool) -> list[float]:
@@ -541,7 +637,13 @@ def _row_ratios(hasImages: bool, hasSky: bool) -> list[float]:
 
 
 def _add_legend(
-    figure: Figure, panels: list[Axes], row: image_row, hasSmoothed: bool, hasTellurics: bool, marks: tuple[bool, bool]
+    figure: Figure,
+    panels: list[Axes],
+    row: image_row,
+    hasSmoothed: bool,
+    hasTellurics: bool,
+    hasJoins: bool,
+    marks: tuple[bool, bool],
 ) -> None:
     """*add the legend of the QC plot below the last row, naming the lines, bands and marks the figure shows*"""
     from soxspipe.commonutils.merged_spectrum_qc_overlays import merged_qc_legend_handles
@@ -554,12 +656,13 @@ def _add_legend(
     handles = merged_qc_legend_handles(
         hasSmoothed=hasSmoothed,
         hasTellurics=hasTellurics,
-        hasJoins=False,
+        hasJoins=hasJoins,
         hasCalibrationSkylines=marks[0],
         hasOtherSkylines=marks[1],
         hasMasked=hasMasked,
         hasExcluded=hasExcluded,
         spectrumColour=panels[0].lines[0].get_color(),
+        otherSkylineStyle=PREVIEW_SKYLINE_STYLE,
     )
     legend_below_axis(
         panels[-1],
@@ -579,13 +682,17 @@ def draw_preview_rows(
     waveRange: tuple[float, float],
     isCalibrated: bool,
     title: str,
+    orderJoins: Sequence[float] = (),
 ) -> None:
-    """*draw every row of the preview on the figure, with the telluric bands, the skylines and the legend*
+    """*draw every row of the preview on the figure, with the telluric bands, the joins, the skylines and the legend*
 
     The rows are the spectrum, the 2D images, the SNR and the sky, in the height ratios 3, 0.7, 1 and 1. The 2D row is
     left out when no arm has an image, and the sky row when the table has no sky. A failure of a step that only the 2D
     images need raises ``Preview2dError``; any other failure is raised unchanged. The telluric bands go on the spectrum
-    only, and the skylines on the spectrum, SNR and sky rows, not on the 2D images, as in the QC plot.
+    only, and the skylines on the spectrum, SNR and sky rows, not on the 2D images, as in the QC plot. The order joins
+    go on the spectrum row only, with the mark of the QC plot (``mark_order_joins``). A join outside the wavelength
+    range of the product is left out. The panels of the arms tile the range, so this keeps each join inside the panel of
+    its own arm.
 
     **Key Arguments:**
 
@@ -596,14 +703,15 @@ def draw_preview_rows(
     - ``waveRange`` -- the ``(lower, upper)`` wavelength range of the product in nm
     - ``isCalibrated`` -- *True* when the flux is in physical units
     - ``title`` -- the title of the spectrum row
+    - ``orderJoins`` -- the wavelength of each order join in nm. Default *()*, for no join marks and no legend entry
 
     **Usage:**
 
     ```python
-    draw_preview_rows(figure, frame, images, skylines, (350.0, 2400.0), True, title)
+    draw_preview_rows(figure, frame, images, skylines, (350.0, 2400.0), True, title, (545.0, 710.0))
     ```
     """
-    from soxspipe.commonutils.toolkit import mark_skylines
+    from soxspipe.commonutils.toolkit import mark_order_joins, mark_skylines
 
     hasImages = any(image is not None for image in images.values())
     hasSky = has_sky_values(frame)
@@ -619,7 +727,9 @@ def draw_preview_rows(
     if hasSky:
         panels.append(draw_sky_row(figure, grid[next(rows), :], frame, waveRange, isCalibrated))
     hasTellurics = shade_telluric_bands(spectrumPanel, *waveRange)
-    marks = (False, False) if skylines is None else mark_skylines(skylines, panels)
-    _add_legend(figure, panels, imageRow, hasSmoothed, hasTellurics, marks)
+    joins = [wave for wave in orderJoins if np.isfinite(wave) and waveRange[0] <= wave <= waveRange[1]]
+    mark_order_joins(joins, [spectrumPanel])
+    marks = (False, False) if skylines is None else mark_skylines(skylines, panels, PREVIEW_SKYLINE_STYLE)
+    _add_legend(figure, panels, imageRow, hasSmoothed, hasTellurics, bool(joins), marks)
     with as_preview_2d_error("place the 2D panels under the spectrum"):
         align_arm_panels(figure, spectrumPanel, imageRow)

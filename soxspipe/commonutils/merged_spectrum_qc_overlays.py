@@ -19,6 +19,7 @@ Date Created
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -66,6 +67,23 @@ LEGEND_LINEWIDTH = 0.8
 CALIBRATION_SKYLINE_COLOUR = "blue"
 OTHER_SKYLINE_COLOUR = "grey"
 ORDER_JOIN_ALPHA = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class skyline_style:
+    """*how the marks of the ordinary (not calibration) skylines are drawn, to replace the faint style of the QC plot*
+
+    **Key Arguments:**
+
+    - ``colour`` -- the colour of the lines and of the legend handle
+    - ``alpha`` -- the opacity of the lines and of the legend handle
+    - ``linewidth`` -- the width of the lines
+    """
+
+    colour: str
+    alpha: float
+    linewidth: float
+
 
 SPECTRUM_LEGEND_LABEL = "spectrum"
 SMOOTHED_LEGEND_LABEL = "Savitzky-Golay smoothed"
@@ -190,6 +208,7 @@ def merged_qc_legend_handles(
     hasMasked: bool,
     hasExcluded: bool = False,
     spectrumColour: str,
+    otherSkylineStyle: skyline_style | None = None,
 ) -> list[Artist]:
     """*the proxy handles for the one legend of the merged-spectrum QC plot, in a fixed order*
 
@@ -207,6 +226,8 @@ def merged_qc_legend_handles(
     - ``hasExcluded`` -- does the plot have a 2D image with cells that the extraction leaves out? Default *False*
     - ``hasSmoothed`` -- did the plot draw a smoothed spectrum?
     - ``spectrumColour`` -- the colour of the raw flux line
+    - ``otherSkylineStyle`` -- the style the other skylines are drawn in, if not that of the QC plot. Its colour and
+      opacity give the legend handle, which keeps ``LEGEND_LINEWIDTH`` as its width. Default *None*
 
     **Return:**
 
@@ -268,13 +289,16 @@ def merged_qc_legend_handles(
             )
         )
     if hasOtherSkylines:
+        colour, alpha = (OTHER_SKYLINE_COLOUR, SKYLINE_LEGEND_ALPHA)
+        if otherSkylineStyle is not None:
+            colour, alpha = otherSkylineStyle.colour, otherSkylineStyle.alpha
         handles.append(
             Line2D(
                 [],
                 [],
-                color=OTHER_SKYLINE_COLOUR,
+                color=colour,
                 linewidth=LEGEND_LINEWIDTH,
-                alpha=SKYLINE_LEGEND_ALPHA,
+                alpha=alpha,
                 label=OTHER_SKYLINE_LEGEND_LABEL,
             )
         )
