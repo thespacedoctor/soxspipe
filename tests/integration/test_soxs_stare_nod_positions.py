@@ -80,6 +80,7 @@ def _recipe(
         slitEdgeOrders: list = []
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        curveSamples = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)

@@ -46,6 +46,7 @@ def _fake_extractor(captured: list[dict[str, Any]]) -> type:
         extractionNotes: list = []
         flatPassHandoff = None
         joinRatios = ()
+        curveSamples = ()
 
         def __init__(self, **kwargs: Any) -> None:
             captured.append(kwargs)

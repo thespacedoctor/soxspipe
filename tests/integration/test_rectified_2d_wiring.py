@@ -181,6 +181,7 @@ class _FakeExtractor:
     flatPassHandoff = None
     # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
     joinRatios = ()
+    curveSamples = ()
     # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
     nearSlitEdgeOrders = ()
     # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)

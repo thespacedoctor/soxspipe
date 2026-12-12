@@ -365,6 +365,7 @@ def test_nod_cycle_extracts_both_difference_frames_without_flattening(
         flatPassHandoff = None
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        curveSamples = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
         # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
@@ -878,6 +879,7 @@ def test_stare_success_returns_last_sky_path_and_records_products(
         flatPassHandoff = None
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        curveSamples = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
         # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
@@ -1235,6 +1237,7 @@ def _stare_standard_recipe(
         flatPassHandoff = None
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        curveSamples = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
         # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
@@ -1493,6 +1496,7 @@ def test_stare_flux_calibrates_an_extracted_spectrum_when_response_exists(
         flatPassHandoff = None
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        curveSamples = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
         # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
@@ -1612,6 +1616,7 @@ def _cycle_recipe(
         flatPassHandoff = None
         # NO ORDER-LEVEL JOIN RATIOS MEASURED, MATCHING horne_extraction.joinRatios (DY-2485)
         joinRatios = ()
+        curveSamples = ()
         # NO ORDER WITHIN THE SLIT-END MARGIN, MATCHING horne_extraction.nearSlitEdgeOrders (DY-2509)
         nearSlitEdgeOrders = ()
         # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)

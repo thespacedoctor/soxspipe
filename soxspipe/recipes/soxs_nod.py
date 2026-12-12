@@ -135,6 +135,8 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
     # THE ORDER-LEVEL JOIN RATIOS THAT THE FLAT-FIELDED EXTRACTIONS OF A STANDARD MEASURED SINCE THE LAST RESET, FOR ITS
     # RESPONSE PRODUCT (DY-2485). AN IMMUTABLE DEFAULT, REBOUND (NEVER MUTATED) WHEN AN EXTRACTION ADDS RATIOS
     orderJoinRatios = ()
+    # THE CURVE SAMPLES THOSE EXTRACTIONS COLLECTED, RESET AND REBOUND WITH THE RATIOS (DY-2717)
+    orderCurveSamples = ()
 
     # {(locationSetIndex, slot): FlatPassHandoff} OF THE FLATTENED EXTRACTIONS, READ BY THE NOT-FLATTENED PASS OF THE
     # SAME DIFFERENCE (DY-1680). AN IMMUTABLE DEFAULT, REBOUND (NEVER MUTATED) WHEN A FLAT EXTRACTION RUNS
@@ -1361,6 +1363,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
 
         # THE RESPONSE TAKES THE ORDER-LEVEL RATIOS OF THIS FLAT-FIELDED PASS ONLY (DY-2485)
         self.orderJoinRatios = ()
+        self.orderCurveSamples = ()
         # THE 2D SPECTRUM IS THE A-B FRAME (OR THE COMBINED FRAME) OF THIS FIRST, FLAT-FIELDED PASS
         with self._rectifying_extractions(stackCounts) as keptExtractions:
             mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
@@ -1372,6 +1375,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
                 shiftAndAdd=shiftAndAdd,
             )
         joinRatios = self.orderJoinRatios
+        curveSamples = self.orderCurveSamples
         # THE ORDERS ARE CUT AT THE JOINS THE 1D STACK USES BELOW: THOSE OF THE B-A EXTRACTION, OR THE A-B ONE'S WHEN
         # THE B-A EXTRACTION FOUND NO TRACE. THE A-B EXTRACTION ALONE DOES NOT KNOW THEM
         rectified = self._merge_rectified(keptExtractions(), orderJoins)
@@ -1426,6 +1430,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
                 # THE MERGED SPECTRUM HOLDS THE SUMMED EXPOSURE TIME OF THE FRAMES, THE COUNTS ARE FOR ONE OF THEM
                 exptime=one_frame_exposure_time([frame.header for frame in (*allFrameA, *allFrameB)], self.kw),
                 orderJoinRatios=joinRatios,
+                orderCurveSamples=curveSamples,
             )
             self.qc, self.products, forceFailure = response.get()
             forceFailure = slit_edge_failure(self.log, forceFailure, self.slitEdgeSpill, self.nearSlitEdge)
@@ -2084,9 +2089,9 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
     ):
         """*optimally extract one difference frame*
 
-        Sets ``self.qc``, ``self.extractionNotes`` and ``self.orderJoinRatios`` (DY-2485). With no products table
-        (``theseProducts`` False), the extraction still writes its per-order ``_EXTRACTED_ORDERS`` table, and its row
-        is added to ``self.products`` (DY-2718). A flattened extraction
+        Sets ``self.qc``, ``self.extractionNotes``, ``self.orderJoinRatios`` (DY-2485) and ``self.orderCurveSamples``
+        (DY-2717). With no products table (``theseProducts`` False), the extraction still writes its per-order
+        ``_EXTRACTED_ORDERS`` table, and its row is added to ``self.products`` (DY-2718). A flattened extraction
         stores its ``FlatPassHandoff`` in ``self.flatPassHandoffs`` under ``extractionKey``; the not-flattened
         extraction with the same key reads it, so it applies the flattened sky shifts instead of tuning its own
         (DY-1680).
@@ -2141,6 +2146,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
             # (combine_join_ratios), WHICH IS WHAT SCIENCE FRAMES APPLY
             measureOrderLevels=bool(self.generateReponseCurve and not notFlattened),
             orderLevelFactors=self.orderLevelFactors,
+            orderCurves=self.orderCurves,
             slitEndMarginArcsec=self._slit_end_margin_arcsec(bool(self.generateReponseCurve and not notFlattened)),
             # THE DIFFERENCE MIXES THE A AND B FRAMES, SO THE SATURATED PIXELS OF EVERY RAW FRAME ARE COUNTED (DY-2721)
             saturatedMask=None if notFlattened else self._saturated_mask(),
@@ -2153,6 +2159,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         if not notFlattened:
             self._record_saturated_pixels_qc()
             self.orderJoinRatios = (*self.orderJoinRatios, *optimalExtractor.joinRatios)
+            self.orderCurveSamples = (*self.orderCurveSamples, *optimalExtractor.curveSamples)
         # ONLY THE FLAT-FIELDED A-B (OR COMBINED) FRAME OF A STACKED PAIR GIVES THE 2D SPECTRUM, NOT THE B-A FRAME
         if not notFlattened and extractionKey[1] == "A":
             self._keep_requested_extraction(optimalExtractor, skySubtractedFrame)

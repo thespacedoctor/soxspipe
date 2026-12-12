@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from soxspipe.commonutils.barycentric_correction import barycentric_correction
     from soxspipe.commonutils.image_transformer import image_transformer
     from soxspipe.commonutils.nir_sky_refit import order_sky_correction
+    from soxspipe.commonutils.order_blaze_curves import order_curve
     from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction, RectifiedMergedSet
     from soxspipe.commonutils.rectified_spectrum import RectifiedOrder
     from soxspipe.commonutils.slit_illumination_offsets import resolved_offset
@@ -79,6 +80,7 @@ class rectifying_host(Protocol):
     filenameTemplate: str
     barycentricCorrection: barycentric_correction | None
     orderLevelFactors: Mapping[int, float] | None
+    orderCurves: Mapping[int, order_curve] | None
     rectified2dPath: str | None
     slitIlluminationResolved: Mapping[int, resolved_offset] | None
     qc: pd.DataFrame
@@ -157,6 +159,8 @@ class rectified_2d_output:
     # {ORDER: LEVEL FACTOR} OF THE RESPONSE PRODUCT, WHICH A SCIENCE EXTRACTION APPLIES BEFORE THE 1D ORDER MERGE AND
     # THE SKY-SUBTRACTED 2D MERGE, OR None WHEN THERE IS NONE (DY-2485)
     orderLevelFactors = None
+    # {ORDER: order_curve} OF THE RESPONSE PRODUCT, APPLIED WITH THE LEVEL FACTORS, OR None WHEN THERE IS NONE (DY-2717)
+    orderCurves = None
     # THE PATH OF THE SKY-SUBTRACTED 2D FILE THE LAST WRITE RECORDED, OR None WHEN IT WROTE NONE. THE QC PLOT DRAWS IT.
     # THE PATH IS RECORDED, NEVER FOUND ON DISK, SO A FILE OF AN EARLIER RUN IS NOT PICKED UP
     rectified2dPath = None
@@ -321,7 +325,9 @@ class rectified_2d_output:
             self.log.info("The 1D spectrum has no order joins, so there is no rectified 2D spectrum.")
             return None
         try:
-            return merge_extractions(extractions, orderJoins, orderFactors=self.orderLevelFactors)
+            return merge_extractions(
+                extractions, orderJoins, orderFactors=self.orderLevelFactors, orderCurves=self.orderCurves
+            )
         except ValueError as error:
             self.log.warning(f"No rectified 2D spectrum was made: {error}")
             return None

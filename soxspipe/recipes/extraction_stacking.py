@@ -133,18 +133,21 @@ class extraction_stacking(rectified_2d_output):
     barycentricCorrection = None
 
     def _read_order_level_factors(self, responseFunctionPath: str | bool, arm: str) -> None:
-        """*read the order-level factors of the response the recipe located, for its science extractions (DY-2485)*
+        """*read the order-level factors and curves of the response the recipe located, for its science extractions*
 
-        Sets ``self.orderLevelFactors`` (see ``order_join_levels.response_order_level_factors``).
+        Sets ``self.orderLevelFactors`` (DY-2485, see ``order_join_levels.response_order_level_factors``) and
+        ``self.orderCurves`` (DY-2717, see ``order_blaze_curves.response_order_curves``).
 
         **Key Arguments:**
 
         - ``responseFunctionPath`` -- the path to the response table, or *False* when the SOF has none
         - ``arm`` -- the arm the frames were taken with
         """
+        from soxspipe.commonutils.order_blaze_curves import response_order_curves
         from soxspipe.commonutils.order_join_levels import response_order_level_factors
 
         self.orderLevelFactors = response_order_level_factors(responseFunctionPath, self.settings, arm, self.log)
+        self.orderCurves = response_order_curves(responseFunctionPath, self.settings, arm, self.log)
 
     def _slit_end_margin_arcsec(self, buildsResponse: bool) -> float | None:
         """*the slit-end margin (arcsec) that an extraction must keep, or None when it keeps none (DY-2509)*

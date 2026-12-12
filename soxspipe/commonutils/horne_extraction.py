@@ -58,6 +58,8 @@ if TYPE_CHECKING:
     import pandas as pd
     from astropy.io.fits import Header
 
+    from soxspipe.commonutils.order_blaze_curves import order_curve
+
     from .image_transformer import image_transformer
     from .log_grid_merge import OrderPixels
     from .nir_sky_refit import order_sky_correction, sky_refit_result, sky_tuning_settings
@@ -406,6 +408,10 @@ class horne_extraction(base_util):
     orderLevelFactors = None
     # THE ``join_ratio`` OF EACH JOIN THAT THIS EXTRACTION MEASURED, EMPTY WHEN IT MEASURED NONE (DY-2485)
     joinRatios = ()
+    # {ORDER: order_curve} FROM THE RESPONSE PRODUCT, APPLIED BEFORE THE MERGE, OR None (DY-2717)
+    orderCurves = None
+    # THE ``curve_samples`` OF THE CURVE ORDERS THAT THIS STANDARD'S EXTRACTION COLLECTED FOR THE RESPONSE (DY-2717)
+    curveSamples = ()
     # THE MARGIN (ARCSEC) A FLUX STANDARD'S OBJECT MUST KEEP FROM A USABLE SLIT END, OR None FOR NO CHECK (DY-2509)
     slitEndMarginArcsec = None
     # THE ORDERS WHERE THE OBJECT IS WITHIN THAT MARGIN, AS (ORDER, WL MIN, WL MAX, FRACTION) TUPLES
@@ -443,6 +449,7 @@ class horne_extraction(base_util):
         onTargetFrames: Sequence[Any] | None = None,
         measureOrderLevels: bool = False,
         orderLevelFactors: Mapping[int, float] | None = None,
+        orderCurves: "Mapping[int, order_curve] | None" = None,
         slitEndMarginArcsec: float | None = None,
         saturatedMask: "np.ndarray | None" = None,
         writeOrdersTable: bool = False,
@@ -484,6 +491,7 @@ class horne_extraction(base_util):
         self.onTargetFrames = onTargetFrames
         self.measureOrderLevels = measureOrderLevels
         self.orderLevelFactors = orderLevelFactors
+        self.orderCurves = orderCurves
         self.slitEndMarginArcsec = slitEndMarginArcsec
         self.nearSlitEdgeOrders = []
         self.saturatedMask = saturatedMask
@@ -3507,11 +3515,13 @@ class horne_extraction(base_util):
         return orderJoins, orderGaps
 
     def _level_corrected_orders(self, extractedOrdersDF: "pd.DataFrame") -> "pd.DataFrame":
-        """*the orders to merge, with each order's counts scaled by its level factor (DY-2485)*
+        """*the orders to merge, with each order's counts scaled by its level factor (DY-2485) and curve (DY-2717)*
 
         A flux standard (``measureOrderLevels``) measures the ratio of each join and chains the factors from the
-        reference order of the ``order-join-levels`` settings; ``joinRatios`` keeps the ratios for the response. A
-        science extraction applies ``orderLevelFactors``. The not-flattened extraction is never corrected.
+        reference order of the ``order-join-levels`` settings; ``joinRatios`` keeps the ratios for the response. It
+        also keeps, in ``curveSamples``, the level-corrected samples of the arm's ``curve-orders`` over their overlaps,
+        from which the response measures the curves. A science extraction applies ``orderLevelFactors``, then
+        multiplies the curve orders by ``orderCurves``. The not-flattened extraction is never corrected.
 
         **Key Arguments:**
 
@@ -3521,19 +3531,28 @@ class horne_extraction(base_util):
 
         - ``orders`` -- a corrected copy of the table, or the table itself when there is nothing to apply
         """
+        from soxspipe.commonutils.order_blaze_curves import apply_order_curves, collect_curve_samples, read_curve_orders
         from soxspipe.commonutils.order_join_levels import correct_order_levels, read_order_level_settings
 
         if self.notFlattened:
             return extractedOrdersDF
+        orderSequence = self._orders_red_to_blue(extractedOrdersDF)
         levelSettings = read_order_level_settings(self.settings, self.arm) if self.measureOrderLevels else None
         corrected, self.joinRatios = correct_order_levels(
             extractedOrdersDF,
-            self._orders_red_to_blue(extractedOrdersDF),
+            orderSequence,
             levelSettings,
             self.orderLevelFactors,
             self.log,
             arm=self.arm,
         )
+        if self.measureOrderLevels:
+            # THE SAMPLES ARE TAKEN BEFORE ANY CURVE IS APPLIED, SO A STANDARD THAT ALSO HAS A RESPONSE MEASURES AFRESH
+            self.curveSamples = collect_curve_samples(
+                corrected, orderSequence, read_curve_orders(self.settings, self.arm)
+            )
+        if self.orderCurves:
+            corrected = apply_order_curves(corrected, self.orderCurves)
         return corrected
 
     def _uses_log_wavelength_grid(self) -> bool:

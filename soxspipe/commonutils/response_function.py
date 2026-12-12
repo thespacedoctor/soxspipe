@@ -29,7 +29,12 @@ from soxspipe.commonutils.response_fit import (
 from soxspipe.commonutils.toolkit import extinction_correction_factor
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import numpy as np
     from astropy.io import fits
+
+    from soxspipe.commonutils.order_blaze_curves import curve_samples
 
 os.environ["TERM"] = "vt100"
 
@@ -114,6 +119,9 @@ class response_function:
           measured (DY-2485), in any number per join. They are combined, chained from the reference order of the
           ``order-join-levels`` settings and stored in the ``ORDER_JOINS`` and ``ORDER_LEVELS`` extensions. Default
           ``()`` stores none.
+        - ``orderCurveSamples`` -- the ``curve_samples`` of the arm's ``curve-orders`` that the standard's flat-fielded
+          extractions collected (DY-2717). The curve of each order is measured from them after the response fit and
+          stored in the ``ORDER_CURVES`` extension. Default ``()``
 
     **Usage:**
 
@@ -149,6 +157,10 @@ class response_function:
     # THE JOIN RATIOS THE STANDARD'S FLAT-FIELDED EXTRACTIONS MEASURED, AND THE ORDER LEVELS BUILT FROM THEM (DY-2485)
     orderJoinRatios = ()
     orderLevels = None
+    # THE CURVE SAMPLES THE STANDARD'S FLAT-FIELDED EXTRACTIONS COLLECTED, AND THE CURVES MEASURED FROM THEM, OR None
+    # WHEN THE ARM LISTS NO CURVE ORDER (DY-2717)
+    orderCurveSamples = ()
+    orderCurves = None
     # THE ORDER JOINS OF THE STANDARD'S MERGE, KEYED "<RED>-<BLUE>", OR None (SET BY __init__)
     orderJoins = None
 
@@ -168,6 +180,7 @@ class response_function:
         *,
         exptime: float,
         orderJoinRatios: Sequence[Any] = (),
+        orderCurveSamples: "Sequence[curve_samples]" = (),
     ):
         self.log = log
         log.debug("instansiating a new 'response_function' object")
@@ -181,6 +194,7 @@ class response_function:
         self.sofName = sofName
         self.orderJoins = orderJoins
         self.orderJoinRatios = tuple(orderJoinRatios)
+        self.orderCurveSamples = tuple(orderCurveSamples)
 
         from astropy.io import fits
         from astropy.table import Table
@@ -418,6 +432,7 @@ class response_function:
         self.response_function_raw = fit.ratio
         qcWarnings = self._add_response_qcs(fit, fitSettings)
         self._record_order_levels()
+        self._record_order_curves(fit.evaluate)
 
         # WRITE RESPONSE FUNCTION TO FITS BINARY TABLE
         self.write_response_function_to_file(wavelength=stdExtWave, response=fit.evaluate(stdExtWave))
@@ -514,6 +529,49 @@ class response_function:
             )
         summary = ", ".join(f"{order}: {one.factor:.4f}" for order, one in sorted(self.orderLevels.factors.items()))
         self.log.print(f"\tOrder level factors (reference order {self.orderLevels.referenceOrder}): {summary}")
+
+    def _record_order_curves(self, responseAt: "Callable[[np.ndarray], np.ndarray]") -> None:
+        """*measure the curve of each of the arm's curve orders from the standard's samples (DY-2717)*
+
+        Sets ``self.orderCurves``, which stays *None* when the arm lists no curve order. Each curve is the absolute
+        catalogue / (order counts per second x response) in each bin (see ``order_blaze_curves``). A listed order with
+        no curve logs a WARNING; the recipe does not fail, and the order keeps its flat-fielded shape in science
+        spectra.
+
+        **Key Arguments:**
+
+        - ``responseAt`` -- the fitted response at given wavelengths
+        """
+        import numpy as np
+
+        from soxspipe.commonutils.order_blaze_curves import measure_order_curves, read_curve_orders
+
+        curveOrders = read_curve_orders(self.settings, self.arm)
+        if not curveOrders:
+            self.orderCurves = None
+            return
+
+        def calibration(wavelength: np.ndarray) -> np.ndarray:
+            # THE MERGED COUNTS THE RESPONSE IS FITTED TO ARE PER SECOND AND PER UNBINNED PIXEL
+            scale = responseAt(wavelength) / (
+                self.texp * self.dispersionBinning * self.std_wavelength_to_abs_flux(wavelength)
+            )
+            if self.arm in ("UVB", "VIS"):
+                scale = scale * extinction_correction_factor(
+                    wavelength, self.calibrationRootPath + "/" + self.detectorParams["extinction"], self.airmass
+                )
+            return np.asarray(scale, dtype=float)
+
+        self.orderCurves = measure_order_curves(self.orderCurveSamples, calibration)
+        missing = [order for order in curveOrders if order not in self.orderCurves]
+        if missing:
+            self.log.warning(
+                f"No correction curve was measured for {self.arm} order {', '.join(map(str, missing))} on the flux "
+                "standard, so science spectra keep its flat-fielded shape."
+            )
+        for order, curve in sorted(self.orderCurves.items()):
+            nodes = ", ".join(f"{w:.1f}: {f:.3f}" for w, f in zip(curve.wavelength, curve.factor, strict=True))
+            self.log.print(f"\tOrder {order} correction curve (nm: factor): {nodes}")
 
     def _register_product(self, productLabel, fileName, fileType, productDesc, filePath, label):
         """*append one row describing an output product to the products table*
@@ -669,7 +727,8 @@ class response_function:
 
         The ``RESPONSE`` extension holds the fitted spline response at each finite ``wavelength``, sorted by wavelength.
         Flux calibration reads it. With order levels (DY-2485), the ``ORDER_JOINS`` and ``ORDER_LEVELS`` extensions
-        follow it (see ``order_join_levels.order_levels_hdus``).
+        follow it (see ``order_join_levels.order_levels_hdus``). With curve orders (DY-2717), the ``ORDER_CURVES``
+        extension comes last (see ``order_blaze_curves.order_curves_hdu``).
 
         **Key Arguments:**
 
@@ -717,6 +776,10 @@ class response_function:
             from soxspipe.commonutils.order_join_levels import order_levels_hdus
 
             hduList.extend(order_levels_hdus(self.orderLevels))
+        if self.orderCurves is not None:
+            from soxspipe.commonutils.order_blaze_curves import order_curves_hdu
+
+            hduList.append(order_curves_hdu(self.orderCurves))
         hduList.verify("fix")
         write_hdulist_atomically(hduList, filePath, checksum=True, overwrite=True)
 
