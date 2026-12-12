@@ -40,13 +40,12 @@ if TYPE_CHECKING:
     import logging
     from collections.abc import Mapping, Sequence
 
-    from soxspipe.commonutils.order_blaze_curves import order_curve
-
     import pandas as pd
     from astropy.nddata import CCDData
 
     from soxspipe.commonutils.image_transformer import image_transformer
     from soxspipe.commonutils.nir_sky_refit import order_sky_correction
+    from soxspipe.commonutils.order_blaze_curves import order_curve
     from soxspipe.commonutils.rectified_spectrum import RectifiedMerged, RectifiedOrder, RectifiedSpectrum
     from soxspipe.commonutils.slit_alignment import two_d_map_images
     from soxspipe.commonutils.telluric_correction import telluric_correction

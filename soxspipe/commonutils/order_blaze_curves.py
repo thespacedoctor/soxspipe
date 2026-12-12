@@ -10,12 +10,14 @@ corrections of every extraction of the standard are pooled per bin. The response
 ``ORDER_CURVES`` extension, and science spectra multiply the listed orders by them before the merge.
 
 Each curve also has a node of 1.0 at the centre of the bin just outside its measured bins, toward the middle of the
-order, so the correction falls back to none over one bin instead of changing the rest of the order. Between the nodes
-the curve is linear; beyond the last measured bin it keeps that bin's value to the end of the order, and on the other
-side of the 1.0 node it is 1.0.
+order, so the correction falls back to none instead of changing the rest of the order. Between the nodes the curve is
+linear; beyond the last measured bin it keeps that bin's value to the end of the order, and on the other side of the
+1.0 node it is 1.0. Where the 1.0 node of one overlap falls on a measured bin of another overlap of the same order,
+the 1.0 node wins.
 
 A bin needs ``MIN_SAMPLES_PER_BIN`` samples and a signal-to-noise of at least ``MIN_BIN_SNR``; other bins are left out
-and the curve bridges them.
+and the curve bridges them. When the bins next to the 1.0 node are left out, the curve ramps from 1.0 across the gap
+to the nearest measured bin, so the fall back takes more than one bin.
 
 The module holds no recipe state: every function takes and returns numbers, arrays and tables.
 
@@ -265,10 +267,13 @@ def _pooled_bins(
 
 
 def _curve_from_bins(perBin: Mapping[float, list[np.ndarray]], unitNodes: set[float]) -> order_curve:
-    """*the curve of one order: the median of the pooled corrections of each bin, and 1.0 at each 1.0 node*"""
+    """*the curve of one order: the median of the pooled corrections of each bin, and 1.0 at each 1.0 node*
+
+    A 1.0 node replaces a measured bin at the same centre, so a correction never leaks past the overlap it belongs to.
+    """
     nodes = {centre: _median_and_error(np.concatenate(values)) for centre, values in perBin.items()}
     for centre in unitNodes:
-        nodes.setdefault(centre, (1.0, 0.0))
+        nodes[centre] = (1.0, 0.0)
     centres = sorted(nodes)
     return order_curve(tuple(centres), tuple(nodes[c][0] for c in centres), tuple(nodes[c][1] for c in centres))
 

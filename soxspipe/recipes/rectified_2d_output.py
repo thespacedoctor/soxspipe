@@ -44,9 +44,9 @@ if TYPE_CHECKING:
     from astropy.nddata import CCDData
 
     from soxspipe.commonutils.barycentric_correction import barycentric_correction
-    from soxspipe.commonutils.order_blaze_curves import order_curve
     from soxspipe.commonutils.image_transformer import image_transformer
     from soxspipe.commonutils.nir_sky_refit import order_sky_correction
+    from soxspipe.commonutils.order_blaze_curves import order_curve
     from soxspipe.commonutils.rectified_frame import RectifiedCalibration, RectifiedExtraction, RectifiedMergedSet
     from soxspipe.commonutils.rectified_spectrum import RectifiedOrder
     from soxspipe.commonutils.slit_illumination_offsets import resolved_offset

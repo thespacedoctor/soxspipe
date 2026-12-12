@@ -153,6 +153,81 @@ def test_the_curve_is_absolute_so_a_low_response_raises_every_bin() -> None:
     assert curve.factor_at(np.array([807.5])) == pytest.approx([1.0])
 
 
+def test_a_dropped_bin_next_to_the_unit_node_makes_the_curve_ramp_across_the_gap() -> None:
+    # ARRANGE: THE 810-815 NM BIN OF ORDER 24, NEXT TO THE 1.0 NODE AT 807.5 NM, IS PURE NOISE
+    orders = nir_like_orders()
+    noisy = (orders["order"] == 24) & orders["wavelengthMean"].between(810.0, 815.0)
+    orders.loc[noisy, "varianceSpectrum"] = 1e12
+    samples = collect_curve_samples(orders, [23, 24], (24,))
+
+    # ACT
+    curve = measure_order_curves(samples, _flat_calibration)[24]
+
+    # ASSERT: THE CURVE RUNS STRAIGHT FROM 1.0 AT 807.5 NM TO THE 817.5 NM BIN
+    assert 812.5 not in curve.wavelength
+    nextFactor = curve.factor[curve.wavelength.index(817.5)]
+    assert curve.factor_at(np.array([812.5])) == pytest.approx([(1.0 + nextFactor) / 2.0])
+
+
+def test_the_blue_overlap_of_a_redder_order_returns_to_one_above_its_measured_bins() -> None:
+    # ARRANGE: ORDER 23 IS 20% LOW EVERYWHERE, AND ONLY ITS BLUE OVERLAP WITH ORDER 24 IS MEASURED
+    orders = pd.concat([synthetic_order(23, 810.3, 890.0, 0.8), synthetic_order(24, 770.0, 840.6)], ignore_index=True)
+    samples = collect_curve_samples(orders, [23, 24], (23,))
+
+    # ACT
+    curve = measure_order_curves(samples, _flat_calibration)[23]
+
+    # ASSERT: 1.25 OVER THE OVERLAP, 1.0 FROM THE NODE AT 847.5 NM TO THE RED END OF THE ORDER
+    assert curve.wavelength[-1] == pytest.approx(847.5)
+    assert curve.factor[-1] == 1.0
+    assert curve.factor_at(np.array([817.5, 837.5])) == pytest.approx(1.25, rel=1e-6)
+    assert curve.factor_at(np.array([860.0, 889.0])) == pytest.approx(1.0)
+
+
+def _three_orders(blueHigh: float) -> pd.DataFrame:
+    """ORDERS 23 AND 25 AROUND AN ORDER 24 THAT IS 20% LOW AND RUNS FROM 800 NM TO 840.6 NM"""
+    return pd.concat(
+        [
+            synthetic_order(23, 810.3, 890.0),
+            synthetic_order(24, 800.0, 840.6, 0.8),
+            synthetic_order(25, 760.0, blueHigh),
+        ],
+        ignore_index=True,
+    )
+
+
+def test_an_order_with_two_overlaps_gets_a_unit_node_beside_each() -> None:
+    # ARRANGE: ORDER 25 ENDS AT 801 NM, SO ORDER 24 HAS A BLUE OVERLAP (800-805 NM) AND A RED ONE (810-845 NM)
+    samples = collect_curve_samples(_three_orders(801.0), [23, 24, 25], (24,))
+
+    # ACT
+    curve = measure_order_curves(samples, _flat_calibration)[24]
+
+    # ASSERT
+    nodes = dict(zip(curve.wavelength, curve.factor, strict=True))
+    assert nodes[802.5] == pytest.approx(1.25)
+    assert nodes[807.5] == 1.0
+    assert nodes[812.5] == pytest.approx(1.25)
+
+
+def test_a_unit_node_wins_over_a_measured_bin_of_the_other_overlap() -> None:
+    # ARRANGE: ORDER 25 ENDS AT 811 NM, SO THE BLUE BINS (800-815 NM) AND THE RED BINS (810-845 NM) OF ORDER 24 OVERLAP,
+    # AND EACH REGION'S 1.0 NODE (817.5 AND 807.5 NM) FALLS ON A MEASURED BIN OF THE OTHER
+    samples = collect_curve_samples(_three_orders(811.0), [23, 24, 25], (24,))
+    regions = {(one.region.low, one.region.high, one.region.unitNode) for one in samples}
+    assert regions == {(800.0, 815.0, 817.5), (810.0, 845.0, 807.5)}
+
+    # ACT
+    curve = measure_order_curves(samples, _flat_calibration)[24]
+
+    # ASSERT
+    nodes = dict(zip(curve.wavelength, curve.factor, strict=True))
+    assert nodes[807.5] == 1.0
+    assert nodes[817.5] == 1.0
+    assert nodes[802.5] == pytest.approx(1.25)
+    assert nodes[822.5] == pytest.approx(1.25)
+
+
 def test_the_curve_is_stored_in_the_response_product_and_read_back(tmp_path: Path) -> None:
     # ARRANGE
     curves = {24: order_curve((807.5, 812.5, 817.5), (1.0, 1.1, 1.3), (0.0, 0.01, 0.02))}

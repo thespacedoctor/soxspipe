@@ -551,7 +551,7 @@ class response_function:
             self.orderCurves = None
             return
 
-        def calibration(wavelength: Any) -> Any:
+        def calibration(wavelength: np.ndarray) -> np.ndarray:
             # THE MERGED COUNTS THE RESPONSE IS FITTED TO ARE PER SECOND AND PER UNBINNED PIXEL
             scale = responseAt(wavelength) / (
                 self.texp * self.dispersionBinning * self.std_wavelength_to_abs_flux(wavelength)
