@@ -916,12 +916,14 @@ def _stub_skylines(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
     def skylines(log: object, settings: object, arm: str) -> pd.DataFrame:
         calls.append(arm)
         wave = {"VIS": [742.0, 744.0], "NIR": [750.0]}[arm]
-        return pd.DataFrame({"WAVELENGTH": wave + [900.0], "ISOLATED": [True] + [False] * len(wave)})
+        return pd.DataFrame(
+            {"WAVELENGTH": wave + [900.0], "FLUX": [10.0] * (len(wave) + 1), "ISOLATED": [True] + [False] * len(wave)}
+        )
 
     monkeypatch.setattr(toolkit, "get_skylines_dataframe", skylines)
 
 
-def test_the_skylines_of_both_arms_mark_the_spectrum_snr_and_sky_rows_but_not_the_2d_panels(
+def test_the_skylines_of_both_arms_mark_the_spectrum_snr_and_sky_rows_in_one_style_but_not_the_2d_panels(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: object
 ) -> None:
     # ARRANGE
@@ -938,10 +940,9 @@ def test_the_skylines_of_both_arms_mark_the_spectrum_snr_and_sky_rows_but_not_th
     ]
     assert len(marked) == 3
     assert not any(line.get_xdata()[0] == 742.0 for axes in _image_axes(figure) for line in axes.lines)
-    assert [text.get_text() for text in figure.axes[-1].get_legend().get_texts()][-2:] == [
-        "calibration skyline",
-        "skyline",
-    ]
+    legend = [text.get_text() for text in figure.axes[-1].get_legend().get_texts()]
+    assert legend[-1] == "skyline"
+    assert "calibration skyline" not in legend
 
 
 def test_a_single_arm_figure_loads_the_skylines_of_its_own_arm_only(
@@ -1007,7 +1008,9 @@ def test_a_skyline_table_with_no_isolated_column_marks_every_line_as_an_ordinary
 ) -> None:
     # ARRANGE
     monkeypatch.setattr(
-        toolkit, "get_skylines_dataframe", lambda log, settings, arm: pd.DataFrame({"WAVELENGTH": [745.0, 750.0]})
+        toolkit,
+        "get_skylines_dataframe",
+        lambda log, settings, arm: pd.DataFrame({"WAVELENGTH": [745.0, 750.0], "FLUX": [1.0, 2.0]}),
     )
 
     # ACT

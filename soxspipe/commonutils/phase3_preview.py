@@ -37,6 +37,7 @@ from soxspipe.commonutils.phase3_preview_panels import (
     draw_preview_rows,
     load_arm_images,
     load_skylines,
+    skyline_arm_ranges,
 )
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA
 from soxspipe.commonutils.spectrum_columns import (
@@ -259,6 +260,7 @@ def _drawn_figure(
     waveRange: tuple[float, float],
     isCalibrated: bool,
     title: str,
+    orderJoins: Sequence[float] = (),
     render: bool = False,
 ) -> Figure:
     """*a new figure with every row of the preview drawn on it (see ``draw_preview_rows``)*
@@ -274,7 +276,7 @@ def _drawn_figure(
 
     figure = Figure(figsize=FIGURE_SIZE_INCHES, dpi=FIGURE_DPI, layout="constrained")
     canvas = FigureCanvasAgg(figure)
-    draw_preview_rows(figure, frame, images, skylines, waveRange, isCalibrated, title)
+    draw_preview_rows(figure, frame, images, skylines, waveRange, isCalibrated, title, orderJoins)
     if render:
         # MATPLOTLIB DRAWS LAZILY, SO RENDER NOW AND A BAD ARTIST FAILS HERE, NOT WHEN THE FILE IS SAVED
         # A FIGURE WITH NO 2D IMAGES HAS NOTHING TO BLAME ON THEM, SO ITS ERROR IS RAISED AS IT IS
@@ -290,12 +292,14 @@ def preview_figure(
     rectified: Sequence[rectified_source] = (),
     log: logging.Logger | None = None,
     settings: Mapping[str, Any] | None = None,
+    orderJoins: Sequence[float] = (),
 ) -> Figure:
     """*draw the figure of the preview: the spectrum, the 2D images, the SNR and the sky, as the QC plot does*
 
     The rows share the wavelength range of the product (see ``phase3_preview_panels``). The 2D row is left out when no
-    arm has a usable image, and the sky row when the product has no ``BGFLUX``. A legend below the last row names the
-    lines, bands and marks, as the legend of the QC plot does.
+    arm has a usable image, and the sky row when the product has no ``BGFLUX``. The spectrum row marks the order joins,
+    and the rows mark the 30 brightest skylines. A legend below the last row names the lines, bands and marks, as the
+    legend of the QC plot does.
 
     **Key Arguments:**
 
@@ -305,6 +309,8 @@ def preview_figure(
       *()*, for no 2D row
     - ``log`` -- logger. Default *None*, the logger of this module
     - ``settings`` -- the soxspipe settings dictionary, which finds the skylines. Default *None*, for no skylines
+    - ``orderJoins`` -- the wavelength of each order join of the arms in nm. Default *()*, for no join marks, as for an
+      arm that was reduced before the joins were saved
 
     **Return:**
 
@@ -333,15 +339,17 @@ def preview_figure(
     arms = _arm_names(projection, header, rectified)
 
     images = load_arm_images(rectified, arms, frame, isCalibrated, log)
-    skylines = load_skylines(log, settings, arms, waveRange)
+    skylines = load_skylines(log, settings, skyline_arm_ranges(images, waveRange))
     hasImages = any(image is not None for image in images.values())
     try:
-        return _drawn_figure(frame, images, skylines, waveRange, isCalibrated, title, render=hasImages)
+        return _drawn_figure(frame, images, skylines, waveRange, isCalibrated, title, orderJoins, render=hasImages)
     except Preview2dError as error:
         # THE 2D IMAGES ONLY DECORATE THE PREVIEW: START AGAIN ON A NEW FIGURE WITHOUT THEM, SO NO HALF-DRAWN AXES STAY.
         # A FAILURE OF THE NEW FIGURE IS NOT ABOUT THE IMAGES, AND IS RAISED AS IT IS
         log.warning(f"The preview has no 2D spectrum row: {error}", exc_info=True)
-        return _drawn_figure(frame, {}, skylines, waveRange, isCalibrated, title, render=True)
+        # dict.fromkeys(arms) HAS NO IMAGE FOR ANY ARM, SO EACH ARM GETS THE WHOLE RANGE; THE SKYLINES ARE CHOSEN AGAIN
+        skylines = load_skylines(log, settings, skyline_arm_ranges(dict.fromkeys(arms), waveRange))
+        return _drawn_figure(frame, {}, skylines, waveRange, isCalibrated, title, orderJoins, render=True)
 
 
 def write_preview_png(
@@ -351,6 +359,7 @@ def write_preview_png(
     rectified: Sequence[rectified_source] = (),
     log: logging.Logger | None = None,
     settings: Mapping[str, Any] | None = None,
+    orderJoins: Sequence[float] = (),
 ) -> preview_file:
     """*write the PNG preview of a Phase 3 product beside it, and return the values of its association cards*
 
@@ -368,6 +377,8 @@ def write_preview_png(
       ``preview_figure``). Default *()*
     - ``log`` -- logger. Default *None*, the logger of this module
     - ``settings`` -- the soxspipe settings dictionary, which finds the skylines. Default *None*, for no skylines
+    - ``orderJoins`` -- the wavelength of each order join of the arms in nm, marked on the spectrum row (see
+      ``preview_figure``). Default *()*
 
     **Return:**
 
@@ -399,7 +410,7 @@ def write_preview_png(
         raise ValueError(
             f"The Phase 3 product {ph3Path.name!r} has no {PHASE3_STEM_SUFFIX} stem, so it has no preview name."
         )
-    figure = preview_figure(projection, header, rectified, log, settings)
+    figure = preview_figure(projection, header, rectified, log, settings, orderJoins=orderJoins)
     path = ph3Path.with_name(preview_file_name(ph3Path.stem))
     # NO SOFTWARE CHUNK, SO THE BYTES (AND THE MD5) DO NOT CHANGE WITH THE MATPLOTLIB VERSION STRING
     figure.savefig(path, format="png", metadata={"Software": None})

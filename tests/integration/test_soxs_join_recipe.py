@@ -8,6 +8,7 @@ the recipe logger and the output directories. The checker is the verdict on ever
 from __future__ import annotations
 
 import sqlite3
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -809,3 +810,66 @@ def test_a_name_collision_on_the_second_of_two_uncalibrated_products_writes_no_f
     assert [row[0] for row in conn.execute("SELECT file FROM product_frames WHERE recipe = 'join'")] == [
         Path(nirPath).name
     ]
+
+
+VIS_JOIN_CARD = "ESO QC ORDER JOIN WAVE 4-1"
+NIR_JOIN_CARD = "ESO QC ORDER JOIN WAVE 12-11"
+VIS_JOIN_NM = 745.0
+NIR_JOIN_NM = 850.0
+
+
+@pytest.fixture(name="writtenJoins")
+def _written_joins(monkeypatch: pytest.MonkeyPatch) -> list[tuple[tuple[str, ...], tuple[float, ...]]]:
+    """The arms and ``orderJoins`` of each product that the recipe writes, as the writer gets them."""
+    joinModule = import_module("soxspipe.recipes.soxs_join")
+    seen: list[tuple[tuple[str, ...], tuple[float, ...]]] = []
+    realWriter = joinModule.write_phase3_product
+
+    def spy(product: Any, *args: Any, **kwargs: Any) -> Path:
+        seen.append((tuple(product.arms), tuple(kwargs["orderJoins"])))
+        return realWriter(product, *args, **kwargs)
+
+    monkeypatch.setattr(joinModule, "write_phase3_product", spy)
+    return seen
+
+
+def test_a_joined_product_gets_the_order_joins_of_both_arm_headers_in_wavelength_order(
+    log: Any, workspace: Path, writtenJoins: list[Any]
+) -> None:
+    # ARRANGE
+    vis = _write_arm(workspace, "VIS", **{VIS_JOIN_CARD: VIS_JOIN_NM})
+    nir = _write_arm(workspace, "NIR", **{NIR_JOIN_CARD: NIR_JOIN_NM})
+
+    # ACT
+    productPath, _ = _run(log, workspace)
+
+    # ASSERT
+    assert writtenJoins == [(("VIS", "NIR"), (VIS_JOIN_NM, NIR_JOIN_NM))]
+    assert failures_of(productPath, [vis, nir]) == []
+
+
+def test_a_single_arm_product_gets_the_order_joins_of_its_own_arm_only(
+    log: Any, workspace: Path, writtenJoins: list[Any]
+) -> None:
+    # ARRANGE
+    _write_arm(workspace, "NIR", **{NIR_JOIN_CARD: NIR_JOIN_NM})
+
+    # ACT
+    _run(log, workspace)
+
+    # ASSERT
+    assert writtenJoins == [(("NIR",), (NIR_JOIN_NM,))]
+
+
+def test_arms_reduced_before_the_joins_were_saved_give_a_product_with_no_order_joins(
+    log: Any, workspace: Path, writtenJoins: list[Any]
+) -> None:
+    # ARRANGE
+    vis, nir = _write_arm(workspace, "VIS"), _write_arm(workspace, "NIR")
+
+    # ACT
+    productPath, _ = _run(log, workspace)
+
+    # ASSERT
+    assert writtenJoins == [(("VIS", "NIR"), ())]
+    assert failures_of(productPath, [vis, nir]) == []
