@@ -4,15 +4,18 @@
 
 In NIR order 24 the star's blaze falls toward the red faster than the flat lamp's blaze does, so after flat division
 the order is 20-30% low over its overlap with order 23 (DY-2618). One scalar per order (``order_join_levels``) cannot
-correct a tilt. The flux standard measures, for each order listed in the arm's ``curve-orders`` setting, the curve
-catalogue / (order rate x response) in fixed 5 nm bins over each overlap the order has with a neighbour. Each curve is
-normalised to 1.0 in the anchor bin: the bin just outside the overlap, toward the middle of the order, where the
-response follows the order itself. The response product stores the curves in its ``ORDER_CURVES`` extension, and
-science spectra multiply the listed orders by them before the merge. Between the bin centres the curve is linear; beyond
-the last measured bin it keeps that bin's value to the end of the order, and on the other side of the anchor it is 1.0.
+correct a tilt. The flux standard measures, for each order listed in the arm's ``curve-orders`` setting, the absolute
+curve catalogue / (order rate x response) in fixed 5 nm bins over each overlap the order has with a neighbour. The
+corrections of every extraction of the standard are pooled per bin. The response product stores the curves in its
+``ORDER_CURVES`` extension, and science spectra multiply the listed orders by them before the merge.
+
+Each curve also has a node of 1.0 at the centre of the bin just outside its measured bins, toward the middle of the
+order, so the correction falls back to none over one bin instead of changing the rest of the order. Between the nodes
+the curve is linear; beyond the last measured bin it keeps that bin's value to the end of the order, and on the other
+side of the 1.0 node it is 1.0.
 
 A bin needs ``MIN_SAMPLES_PER_BIN`` samples and a signal-to-noise of at least ``MIN_BIN_SNR``; other bins are left out
-and the curve bridges them. A set of samples whose anchor bin fails gives no curve.
+and the curve bridges them.
 
 The module holds no recipe state: every function takes and returns numbers, arrays and tables.
 
@@ -84,24 +87,20 @@ class curve_region:
     **Key Arguments:**
 
     - ``order`` -- the order the curve belongs to
-    - ``anchorLow``, ``anchorHigh`` -- the edges (nm) of the anchor bin, where the curve is 1.0
     - ``low``, ``high`` -- the edges (nm) of the bins the curve is measured in
+    - ``unitNode`` -- the centre (nm) of the bin just outside the measured bins, toward the middle of the order, where
+      the curve is 1.0
     """
 
     order: int
-    anchorLow: float
-    anchorHigh: float
     low: float
     high: float
+    unitNode: float
 
     def bins(self) -> list[tuple[float, float]]:
         """*the edges of each measured bin, from low to high*"""
         count = round((self.high - self.low) / BIN_WIDTH_NM)
         return [(self.low + index * BIN_WIDTH_NM, self.low + (index + 1) * BIN_WIDTH_NM) for index in range(count)]
-
-    def span(self) -> tuple[float, float]:
-        """*the lowest and highest wavelength (nm) of the anchor and the measured bins together*"""
-        return min(self.anchorLow, self.low), max(self.anchorHigh, self.high)
 
 
 def _wavelength_range(extractedOrdersDF: pd.DataFrame, order: int) -> tuple[float, float]:
@@ -115,8 +114,8 @@ def curve_regions(
     """*the regions of the listed orders: one for each overlap a listed order has with a neighbouring order*
 
     In the overlap with the redder neighbour the bins start at the bin edge at or below the start of the overlap, and
-    the anchor is the bin below that. In the overlap with the bluer neighbour the bins end at the bin edge at or above
-    the end of the overlap, and the anchor is the bin above that.
+    the 1.0 node is the centre of the bin below that. In the overlap with the bluer neighbour the bins end at the bin
+    edge at or above the end of the overlap, and the 1.0 node is the centre of the bin above that.
 
     **Key Arguments:**
 
@@ -139,13 +138,13 @@ def curve_regions(
             if orderHigh > redLow:
                 edge = math.floor(redLow / BIN_WIDTH_NM) * BIN_WIDTH_NM
                 high = math.ceil(orderHigh / BIN_WIDTH_NM) * BIN_WIDTH_NM
-                regions.append(curve_region(order, edge - BIN_WIDTH_NM, edge, edge, high))
+                regions.append(curve_region(order, edge, high, edge - BIN_WIDTH_NM / 2.0))
         if index < len(orderSequence) - 1:
             _, blueHigh = _wavelength_range(extractedOrdersDF, orderSequence[index + 1])
             if blueHigh > orderLow:
                 edge = math.ceil(blueHigh / BIN_WIDTH_NM) * BIN_WIDTH_NM
                 low = math.floor(orderLow / BIN_WIDTH_NM) * BIN_WIDTH_NM
-                regions.append(curve_region(order, edge, edge + BIN_WIDTH_NM, low, edge))
+                regions.append(curve_region(order, low, edge, edge + BIN_WIDTH_NM / 2.0))
     return tuple(regions)
 
 
@@ -187,7 +186,7 @@ def collect_curve_samples(
         return ()
     collected = []
     for region in curve_regions(extractedOrdersDF, orderSequence, curveOrders):
-        low, high = region.span()
+        low, high = region.low, region.high
         rows = extractedOrdersDF.loc[
             (extractedOrdersDF["order"] == region.order) & extractedOrdersDF["wavelengthMean"].between(low, high)
         ]
@@ -208,9 +207,9 @@ class order_curve:
 
     **Key Arguments:**
 
-    - ``wavelength`` -- the node wavelengths (nm), ascending: the anchor bin centres and the measured bin centres
-    - ``factor`` -- the factor at each node, 1.0 at an anchor
-    - ``error`` -- the error of each factor, 0.0 at an anchor
+    - ``wavelength`` -- the node wavelengths (nm), ascending: the 1.0 nodes and the measured bin centres
+    - ``factor`` -- the factor at each node, 1.0 at a 1.0 node
+    - ``error`` -- the error of each factor, 0.0 at a 1.0 node
     """
 
     wavelength: tuple[float, ...]
@@ -241,58 +240,60 @@ def _median_and_error(values: np.ndarray) -> tuple[float, float]:
     return median, MEDIAN_ERROR_FACTOR * MAD_TO_SIGMA * mad / math.sqrt(values.size)
 
 
-def measure_order_curves(
-    samples: Sequence[curve_samples], calibration: Callable[[np.ndarray], np.ndarray], log: Any = None
-) -> dict[int, order_curve]:
-    """*measure the curve of each listed order from the standard's samples*
+def _sample_corrections(samples: curve_samples, calibration: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
+    """*the absolute correction catalogue / (counts x response) of each sample, NaN where it is not positive*"""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        corrections = 1.0 / (samples.counts * calibration(samples.wavelength))
+    corrections[~np.isfinite(corrections) | (corrections <= 0)] = np.nan
+    return corrections
 
-    Each sample's correction is 1 / (counts x ``calibration``), that is catalogue / (counts x response). Each set of
-    samples is divided by the median correction of its anchor bin, so the level of an extraction does not matter. The
-    corrections of every set are pooled per bin, and the curve takes their median.
+
+def _pooled_bins(
+    samples: Sequence[curve_samples], calibration: Callable[[np.ndarray], np.ndarray]
+) -> tuple[dict[int, dict[float, list[np.ndarray]]], dict[int, set[float]]]:
+    """*the corrections of every set of samples, pooled per order and bin centre, and the 1.0 nodes of each order*"""
+    pooled: dict[int, dict[float, list[np.ndarray]]] = defaultdict(lambda: defaultdict(list))
+    unitNodes: dict[int, set[float]] = defaultdict(set)
+    for one in samples:
+        corrections = _sample_corrections(one, calibration)
+        for low, high in one.region.bins():
+            values = _bin_corrections(one, corrections, low, high)
+            if values is not None:
+                pooled[one.region.order][(low + high) / 2.0].append(values)
+                unitNodes[one.region.order].add(one.region.unitNode)
+    return pooled, unitNodes
+
+
+def _curve_from_bins(perBin: Mapping[float, list[np.ndarray]], unitNodes: set[float]) -> order_curve:
+    """*the curve of one order: the median of the pooled corrections of each bin, and 1.0 at each 1.0 node*"""
+    nodes = {centre: _median_and_error(np.concatenate(values)) for centre, values in perBin.items()}
+    for centre in unitNodes:
+        nodes.setdefault(centre, (1.0, 0.0))
+    centres = sorted(nodes)
+    return order_curve(tuple(centres), tuple(nodes[c][0] for c in centres), tuple(nodes[c][1] for c in centres))
+
+
+def measure_order_curves(
+    samples: Sequence[curve_samples], calibration: Callable[[np.ndarray], np.ndarray]
+) -> dict[int, order_curve]:
+    """*measure the absolute curve of each listed order from the standard's samples*
+
+    Each sample's correction is 1 / (counts x ``calibration``), that is catalogue / (counts per second x response).
+    The corrections of every set of samples are pooled per bin, and the curve takes their median. The samples carry
+    the same order levels as the merged spectrum the response is fitted to.
 
     **Key Arguments:**
 
     - ``samples`` -- the ``curve_samples`` of every flat-fielded extraction of the standard
-    - ``calibration`` -- the response times the extinction correction over the catalogue flux, at given wavelengths
-    - ``log`` -- logger, for the INFO line of each set of samples whose anchor bin fails. Default: none
+    - ``calibration`` -- the response times the extinction correction, over the exposure time, the dispersion binning
+      and the catalogue flux, at given wavelengths
 
     **Return:**
 
     - ``curves`` -- the ``order_curve`` of each order with at least one measured bin
     """
-    pooled: dict[int, dict[float, list[np.ndarray]]] = defaultdict(lambda: defaultdict(list))
-    anchors: dict[int, set[float]] = defaultdict(set)
-    for one in samples:
-        region = one.region
-        with np.errstate(divide="ignore", invalid="ignore"):
-            corrections = 1.0 / (one.counts * calibration(one.wavelength))
-        corrections[~np.isfinite(corrections) | (corrections <= 0)] = np.nan
-        anchor = _bin_corrections(one, corrections, region.anchorLow, region.anchorHigh)
-        if anchor is None:
-            if log is not None:
-                log.info(
-                    f"The anchor bin {region.anchorLow:.0f}-{region.anchorHigh:.0f} nm of order {region.order} has too "
-                    "little signal, so this extraction gives no correction curve."
-                )
-            continue
-        anchors[region.order].add((region.anchorLow + region.anchorHigh) / 2.0)
-        scale = float(np.median(anchor))
-        for low, high in region.bins():
-            values = _bin_corrections(one, corrections, low, high)
-            if values is not None:
-                pooled[region.order][(low + high) / 2.0].append(values / scale)
-
-    curves = {}
-    for order, perBin in pooled.items():
-        nodes = dict.fromkeys(anchors[order], (1.0, 0.0))
-        for centre, values in perBin.items():
-            if centre not in nodes:
-                nodes[centre] = _median_and_error(np.concatenate(values))
-        centres = sorted(nodes)
-        curves[order] = order_curve(
-            tuple(centres), tuple(nodes[c][0] for c in centres), tuple(nodes[c][1] for c in centres)
-        )
-    return curves
+    pooled, unitNodes = _pooled_bins(samples, calibration)
+    return {order: _curve_from_bins(perBin, unitNodes[order]) for order, perBin in pooled.items()}
 
 
 def order_curves_hdu(curves: Mapping[int, order_curve]) -> Any:

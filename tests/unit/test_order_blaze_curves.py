@@ -2,8 +2,8 @@
 
 In NIR order 24 the star's blaze falls toward the red faster than the flat lamp's, so after flat-fielding the order is
 20-30% low over its overlap with order 23. The standard measures the curve catalogue / (order rate x response) in 5 nm
-bins, normalised to 1.0 in the bin just outside the overlap, the response product stores it, and science spectra
-multiply the order by it before the merge.
+bins, pooled over the standard's extractions, the response product stores it, and science spectra multiply the order by
+it before the merge. One bin outside the measured bins the curve is 1.0 again.
 """
 
 from __future__ import annotations
@@ -52,17 +52,16 @@ def test_an_order_that_is_not_a_whole_number_is_refused() -> None:
         read_curve_orders({"order-join-levels": {"nir": {"curve-orders": ["24"]}}}, "NIR")
 
 
-def test_the_red_overlap_region_has_an_anchor_bin_just_outside_the_overlap() -> None:
+def test_the_red_overlap_region_returns_to_one_in_the_bin_just_outside_the_overlap() -> None:
     # ARRANGE
     orders = nir_like_orders()
 
     # ACT
     (region,) = curve_regions(orders, [23, 24], (24,))
 
-    # ASSERT: THE OVERLAP STARTS AT 810.3 NM, SO THE ANCHOR IS 805-810 NM AND THE BINS RUN FROM 810 NM TO 845 NM
+    # ASSERT: THE OVERLAP STARTS AT 810.3 NM, SO THE BINS RUN FROM 810 NM TO 845 NM AND THE 1.0 NODE IS AT 807.5 NM
     assert region.order == 24
-    assert (region.anchorLow, region.anchorHigh) == (805.0, 810.0)
-    assert (region.low, region.high) == (810.0, 845.0)
+    assert (region.low, region.high, region.unitNode) == (810.0, 845.0, 807.5)
 
 
 def test_an_order_that_is_not_listed_or_has_no_overlap_gets_no_region() -> None:
@@ -74,13 +73,12 @@ def test_an_order_that_is_not_listed_or_has_no_overlap_gets_no_region() -> None:
     assert curve_regions(apart, [23, 24], (24,)) == ()
 
 
-def test_the_blue_overlap_region_of_the_red_order_is_anchored_above_the_overlap() -> None:
+def test_the_blue_overlap_region_of_the_red_order_returns_to_one_above_the_overlap() -> None:
     # ACT
     (region,) = curve_regions(nir_like_orders(), [23, 24], (23,))
 
-    # ASSERT: THE OVERLAP ENDS AT 840.6 NM, SO THE BINS RUN FROM 810 NM TO 845 NM AND THE ANCHOR IS 845-850 NM
-    assert (region.order, region.anchorLow, region.anchorHigh) == (23, 845.0, 850.0)
-    assert (region.low, region.high) == (810.0, 845.0)
+    # ASSERT: THE OVERLAP ENDS AT 840.6 NM, SO THE BINS RUN FROM 810 NM TO 845 NM AND THE 1.0 NODE IS AT 847.5 NM
+    assert (region.order, region.low, region.high, region.unitNode) == (23, 810.0, 845.0, 847.5)
 
 
 def test_the_samples_are_the_listed_order_counts_per_pixel_in_its_region() -> None:
@@ -92,12 +90,12 @@ def test_the_samples_are_the_listed_order_counts_per_pixel_in_its_region() -> No
 
     # ASSERT
     assert samples.region.order == 24
-    assert samples.wavelength.min() >= 805.0
+    assert samples.wavelength.min() >= 810.0
     assert samples.wavelength.max() < 841.0
     assert np.allclose(samples.counts, UNIT_COUNTS * order_24_tilt(samples.wavelength))
 
 
-def test_the_measured_curve_undoes_the_tilt_and_is_one_at_the_anchor() -> None:
+def test_the_measured_curve_undoes_the_tilt_and_is_one_just_outside_the_overlap() -> None:
     # ARRANGE
     samples = collect_curve_samples(nir_like_orders(), [23, 24], (24,))
 
@@ -128,16 +126,31 @@ def test_a_bin_whose_signal_to_noise_is_too_low_is_left_out() -> None:
     assert 822.5 in curve.wavelength
 
 
-def test_extractions_at_different_levels_give_one_curve() -> None:
-    # ARRANGE: THE SECOND EXTRACTION IS 20% BRIGHTER EVERYWHERE
-    first = collect_curve_samples(nir_like_orders(), [23, 24], (24,))
-    second = collect_curve_samples(nir_like_orders(lambda w: 1.2 * order_24_tilt(w)), [23, 24], (24,))
+def test_the_curve_is_the_median_of_the_pooled_extractions() -> None:
+    # ARRANGE: TWO UNTILTED EXTRACTIONS AND A THIRD 20% BRIGHTER EVERYWHERE
+    same = collect_curve_samples(nir_like_orders(lambda w: np.ones(np.shape(w))), [23, 24], (24,))
+    brighter = collect_curve_samples(nir_like_orders(lambda w: np.full(np.shape(w), 1.2)), [23, 24], (24,))
 
     # ACT
-    curve = measure_order_curves((*first, *second), _flat_calibration)[24]
+    curve = measure_order_curves((*same, *same, *brighter), _flat_calibration)[24]
 
-    # ASSERT
-    assert curve.factor_at(np.array([837.5])) == pytest.approx(1.0 / order_24_tilt(np.array([837.5])), rel=0.01)
+    # ASSERT: THE MEDIAN OF EACH BIN IS THAT OF THE TWO MATCHING EXTRACTIONS
+    assert curve.factor_at(np.array([812.5, 822.5, 837.5])) == pytest.approx(1.0, rel=1e-6)
+
+
+def test_the_curve_is_absolute_so_a_low_response_raises_every_bin() -> None:
+    # ARRANGE: THE RESPONSE IS 20% LOW AT EVERY WAVELENGTH, SO EVEN AN UNTILTED ORDER CALIBRATES 20% LOW
+    samples = collect_curve_samples(nir_like_orders(lambda w: np.ones(np.shape(w))), [23, 24], (24,))
+
+    def low_calibration(wavelength: np.ndarray) -> np.ndarray:
+        return 0.8 * _flat_calibration(wavelength)
+
+    # ACT
+    curve = measure_order_curves(samples, low_calibration)[24]
+
+    # ASSERT: EVERY MEASURED BIN IS 1 / 0.8, AND THE 1.0 NODE STAYS JUST OUTSIDE THE OVERLAP
+    assert curve.factor_at(np.array([812.5, 822.5, 837.5])) == pytest.approx(1.25, rel=1e-6)
+    assert curve.factor_at(np.array([807.5])) == pytest.approx([1.0])
 
 
 def test_the_curve_is_stored_in_the_response_product_and_read_back(tmp_path: Path) -> None:

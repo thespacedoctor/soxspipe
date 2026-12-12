@@ -42,11 +42,10 @@ In SOXS NIR order 24, the blaze of the star falls toward the red faster than the
 
 The standard measures each curve after the response fit, in fixed 5 nm bins over each overlap that the order has with a neighbouring order:
 
-1. For each extracted sample of the order, the correction is the catalogue flux divided by the product of the order counts and the response. The UV-VIS arms also apply the extinction correction.
-2. The corrections of each extraction are divided by their median in the anchor bin. The anchor bin is the 5 nm bin just outside the overlap, toward the middle of the order, where the response follows the order itself. The curve is therefore 1.0 there.
-3. The corrections of all the extractions are pooled per bin, and the curve takes their median. A bin with fewer than 5 samples, or with a signal-to-noise below 10, is left out.
+1. For each extracted sample of the order, the correction is the catalogue flux divided by the product of the order counts per second and the response. The UV-VIS arms also apply the extinction correction. The correction is absolute: a bin where the calibrated standard is 20% low gets a factor of 1.25.
+2. The corrections of all the extractions are pooled per bin, and the curve takes their median. A bin with fewer than 5 samples, or with a signal-to-noise below 10, is left out.
 
-The curve is linear between the bin centres. Beyond the last measured bin it keeps that bin's value, and on the far side of the anchor it is 1.0. The `ORDER_CURVES` extension has one row per node: `ORDER`, `WAVE` (nm), `FACTOR` and `FACTOR_ERR`. An empty table means that the standard measured no curve. In that case a warning names the order.
+The curve also has a node of 1.0 at the centre of the 5 nm bin just outside the measured bins, toward the middle of the order. The correction therefore falls back to none over one bin and does not change the rest of the order. The curve is linear between the nodes. Beyond the last measured bin it keeps that bin's value, and on the far side of the 1.0 node it is 1.0. The `ORDER_CURVES` extension has one row per node: `ORDER`, `WAVE` (nm), `FACTOR` and `FACTOR_ERR`. An empty table means that the standard measured no curve. In that case a warning names the order.
 
 Stare, nod and offset science spectra multiply each listed order by its curve before the 1D order merge and the sky-subtracted 2D merge, after the order-level factors. A response made before this change has no `ORDER_CURVES` extension. The order then keeps its flat-fielded shape, and a warning says so. The curve is measured and applied even when the order-level factors are switched off (`reference-order: null`).
 

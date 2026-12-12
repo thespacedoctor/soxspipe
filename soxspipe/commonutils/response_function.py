@@ -29,7 +29,12 @@ from soxspipe.commonutils.response_fit import (
 from soxspipe.commonutils.toolkit import extinction_correction_factor
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import numpy as np
     from astropy.io import fits
+
+    from soxspipe.commonutils.order_blaze_curves import curve_samples
 
 os.environ["TERM"] = "vt100"
 
@@ -175,7 +180,7 @@ class response_function:
         *,
         exptime: float,
         orderJoinRatios: Sequence[Any] = (),
-        orderCurveSamples: Sequence[Any] = (),
+        orderCurveSamples: "Sequence[curve_samples]" = (),
     ):
         self.log = log
         log.debug("instansiating a new 'response_function' object")
@@ -525,12 +530,13 @@ class response_function:
         summary = ", ".join(f"{order}: {one.factor:.4f}" for order, one in sorted(self.orderLevels.factors.items()))
         self.log.print(f"\tOrder level factors (reference order {self.orderLevels.referenceOrder}): {summary}")
 
-    def _record_order_curves(self, responseAt: Any) -> None:
+    def _record_order_curves(self, responseAt: "Callable[[np.ndarray], np.ndarray]") -> None:
         """*measure the curve of each of the arm's curve orders from the standard's samples (DY-2717)*
 
-        Sets ``self.orderCurves``, which stays *None* when the arm lists no curve order. Each curve is catalogue /
-        (order counts x response), normalised in its anchor bin (see ``order_blaze_curves``). A listed order with no
-        curve logs a WARNING; the recipe does not fail, and the order keeps its flat-fielded shape in science spectra.
+        Sets ``self.orderCurves``, which stays *None* when the arm lists no curve order. Each curve is the absolute
+        catalogue / (order counts per second x response) in each bin (see ``order_blaze_curves``). A listed order with
+        no curve logs a WARNING; the recipe does not fail, and the order keeps its flat-fielded shape in science
+        spectra.
 
         **Key Arguments:**
 
@@ -546,14 +552,17 @@ class response_function:
             return
 
         def calibration(wavelength: Any) -> Any:
-            scale = responseAt(wavelength) / self.std_wavelength_to_abs_flux(wavelength)
+            # THE MERGED COUNTS THE RESPONSE IS FITTED TO ARE PER SECOND AND PER UNBINNED PIXEL
+            scale = responseAt(wavelength) / (
+                self.texp * self.dispersionBinning * self.std_wavelength_to_abs_flux(wavelength)
+            )
             if self.arm in ("UVB", "VIS"):
                 scale = scale * extinction_correction_factor(
                     wavelength, self.calibrationRootPath + "/" + self.detectorParams["extinction"], self.airmass
                 )
             return np.asarray(scale, dtype=float)
 
-        self.orderCurves = measure_order_curves(self.orderCurveSamples, calibration, log=self.log)
+        self.orderCurves = measure_order_curves(self.orderCurveSamples, calibration)
         missing = [order for order in curveOrders if order not in self.orderCurves]
         if missing:
             self.log.warning(

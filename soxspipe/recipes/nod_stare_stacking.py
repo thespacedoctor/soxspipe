@@ -20,6 +20,7 @@ from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL, SPECTRUM_T
 if TYPE_CHECKING:
     import numpy as np
 
+    from soxspipe.commonutils.order_blaze_curves import curve_samples
     from soxspipe.commonutils.rectified_frame import RectifiedExtraction
     from soxspipe.commonutils.slit_alignment import two_d_map_images
     from soxspipe.commonutils.stack_counts import CountedStack, StackCounts
@@ -76,7 +77,7 @@ class stack_extraction(NamedTuple):
     rectified: tuple[RectifiedExtraction, ...] = ()
     joinRatios: tuple[Any, ...] = ()
     nearSlitEdge: bool = False
-    curveSamples: tuple[Any, ...] = ()
+    curveSamples: tuple[curve_samples, ...] = ()
 
 
 class position_stack(NamedTuple):

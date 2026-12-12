@@ -47,6 +47,7 @@ from .stare_object_check import stare_object_check
 if TYPE_CHECKING:
     import numpy as np
 
+    from soxspipe.commonutils.order_blaze_curves import curve_samples
     from soxspipe.commonutils.slit_illumination import slit_illumination_result
     from soxspipe.commonutils.stack_counts import StackCounts
 
@@ -1830,7 +1831,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         *,
         objectFrames,
         orderJoinRatios=(),
-        orderCurveSamples: tuple[Any, ...] = (),
+        orderCurveSamples: tuple[curve_samples, ...] = (),
     ):
         """*extract the unflattened standard-star spectrum and compute the response function from it*
 
@@ -1920,7 +1921,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         orderJoins,
         objectFrames,
         orderJoinRatios=(),
-        orderCurveSamples: tuple[Any, ...] = (),
+        orderCurveSamples: tuple[curve_samples, ...] = (),
     ):
         """*compute the response function from the flat-fielded and not-flattened extractions of a standard*
 

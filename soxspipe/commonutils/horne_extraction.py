@@ -58,6 +58,8 @@ if TYPE_CHECKING:
     import pandas as pd
     from astropy.io.fits import Header
 
+    from soxspipe.commonutils.order_blaze_curves import order_curve
+
     from .image_transformer import image_transformer
     from .log_grid_merge import OrderPixels
     from .nir_sky_refit import order_sky_correction, sky_refit_result, sky_tuning_settings
@@ -437,7 +439,7 @@ class horne_extraction(base_util):
         onTargetFrames: Sequence[Any] | None = None,
         measureOrderLevels: bool = False,
         orderLevelFactors: Mapping[int, float] | None = None,
-        orderCurves: Mapping[int, Any] | None = None,
+        orderCurves: "Mapping[int, order_curve] | None" = None,
         slitEndMarginArcsec: float | None = None,
         saturatedMask: "np.ndarray | None" = None,
     ):

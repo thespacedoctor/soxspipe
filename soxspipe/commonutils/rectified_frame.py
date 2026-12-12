@@ -40,6 +40,8 @@ if TYPE_CHECKING:
     import logging
     from collections.abc import Mapping, Sequence
 
+    from soxspipe.commonutils.order_blaze_curves import order_curve
+
     import pandas as pd
     from astropy.nddata import CCDData
 
@@ -520,7 +522,7 @@ def mean_merged(merged: Sequence[RectifiedMerged], stepKms: float) -> RectifiedM
 def scaled_orders(
     orders: Mapping[int, RectifiedOrder],
     orderFactors: Mapping[int, float] | None,
-    orderCurves: Mapping[int, Any] | None = None,
+    orderCurves: Mapping[int, order_curve] | None = None,
 ) -> Mapping[int, RectifiedOrder]:
     """*each rectified order with its flux times its order-level factor and curve, and its variance times their square*
 
@@ -558,7 +560,7 @@ def _mean_of_merged_orders(
     orderJoins: Mapping[str, float],
     imageSet: str,
     orderFactors: Mapping[int, float] | None = None,
-    orderCurves: Mapping[int, Any] | None = None,
+    orderCurves: Mapping[int, order_curve] | None = None,
 ) -> RectifiedMerged:
     """*merge the orders of one image set of every extraction at the joins, and take the mean of the extractions*
 
@@ -585,7 +587,7 @@ def merge_extractions(
     extractions: Sequence[RectifiedExtraction],
     orderJoins: Mapping[str, float],
     orderFactors: Mapping[int, float] | None = None,
-    orderCurves: Mapping[int, Any] | None = None,
+    orderCurves: Mapping[int, order_curve] | None = None,
 ) -> RectifiedMergedSet:
     """*merge the rectified orders of each stack at the joins of the final 1D spectrum, and combine the stacks*
 
