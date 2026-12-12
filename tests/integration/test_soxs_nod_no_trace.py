@@ -11,9 +11,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pandas as pd
 import pytest
 
 from soxspipe.recipes import soxs_nod, soxs_offset
+from soxspipe.recipes.nod_object_check import NoObjectTraceError
+from tests.factories.science_flow import nod_flow_recipe
 from tests.integration.test_soxs_nod_cycle_characterization import _ab_frames, _spectrum_frames, _stack_recipe
 
 pytestmark = pytest.mark.integration
@@ -339,3 +342,108 @@ def test_only_a_pass_that_made_one_extraction_stacks_one_spectrum(spectrumB: obj
 
     assert len(spectra) == expectedLength
     assert spectra[0] == "spectrum A"
+
+
+# THE OBJECT-DETECTION QC OF THE NOD RECIPES (DY-2727)
+
+
+def _qc_value(recipe: Any, qcName: str) -> Any:
+    """Return the value of the one QC row named `qcName`."""
+    values = recipe.qc.loc[recipe.qc["qc_name"] == qcName, "qc_value"].tolist()
+    assert len(values) == 1
+    return values[0]
+
+
+def test_nod_cycle_loop_records_a_detected_object_and_counts_the_untraced_position(
+    log: Any, tmp_path: Path, passthrough_snr_qcs: None
+) -> None:
+    # ARRANGE
+    recipe = _cycle_loop_recipe(soxs_nod, log, tmp_path, "soxs-nod")
+    first, second = _spectrum_frames()
+
+    # ACT
+    _run_nod_cycles(recipe, [(first, None, {"10-11": 1}), (first, second, {"10-11": 1})])
+
+    # ASSERT
+    assert _qc_value(recipe, "OBJECT DETECTED") == 1
+    assert _qc_value(recipe, "N FRAMES NO OBJECT") == 1
+
+
+def test_nod_cycle_loop_records_no_detected_object_before_it_stops(
+    log: Any, tmp_path: Path, passthrough_snr_qcs: None
+) -> None:
+    # ARRANGE
+    recipe = _cycle_loop_recipe(soxs_nod, log, tmp_path, "soxs-nod")
+
+    # ACT
+    with pytest.raises(NoObjectTraceError, match="No object trace was found in either nod position"):
+        _run_nod_cycles(recipe, [(None, None, None), (None, None, None)])
+
+    # ASSERT
+    assert _qc_value(recipe, "OBJECT DETECTED") == 0
+    assert _qc_value(recipe, "N FRAMES NO OBJECT") == 4
+    assert any("No object trace was found" in str(message) for _, message in log.messages)
+
+
+def _no_object_flow_recipe(log: Any, monkeypatch: pytest.MonkeyPatch, objectDetectedFlag: str) -> tuple[Any, dict]:
+    """Return a nod recipe whose stacked pass finds no trace, and the record of its `clean_up` call."""
+    recipe = nod_flow_recipe(log, monkeypatch, None)
+    recipe.qc = pd.DataFrame([{"qc_name": "OBJECT DETECTED", "qc_value": 0, "qc_flag": objectDetectedFlag}])
+
+    def no_trace(*args: Any, **kwargs: Any) -> Any:
+        raise NoObjectTraceError("No object trace was found in either nod position of any nodding cycle.")
+
+    cleanUp: dict = {}
+    monkeypatch.setattr(recipe, "_reduce_stacked_ab_pair", no_trace)
+    monkeypatch.setattr(recipe, "clean_up", lambda forceFail=False: cleanUp.setdefault("forceFail", forceFail))
+    return recipe, cleanUp
+
+
+def test_a_nod_with_no_trace_and_a_failed_qc_fails_through_the_qc_not_a_message(
+    log: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, cleanUp = _no_object_flow_recipe(log, monkeypatch, "fail")
+
+    # ACT
+    productPath, qcTable = recipe.produce_product()
+
+    # ASSERT
+    assert productPath is None
+    assert qcTable == "qc"
+    assert cleanUp == {"forceFail": False}
+
+
+def test_a_science_nod_with_no_trace_ends_without_an_error_and_is_marked_failed(
+    log: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, cleanUp = _no_object_flow_recipe(log, monkeypatch, "pass")
+
+    # ACT
+    productPath, qcTable = recipe.produce_product()
+
+    # ASSERT
+    assert productPath is None
+    assert qcTable == "qc"
+    assert "No object trace was found" in cleanUp["forceFail"]
+
+
+def test_the_cycle_inspection_pass_reports_its_qcs_when_no_cycle_found_a_trace(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A standard's `--no-stack` cycle pass that finds no trace reports, so `OBJECT DETECTED = 0` fails the SOF."""
+    # ARRANGE
+    recipe = _cycle_loop_recipe(soxs_nod, log, tmp_path, "soxs-nod-std")
+
+    def no_trace(*args: Any, **kwargs: Any) -> Any:
+        raise NoObjectTraceError("No object trace was found in either nod position of any nodding cycle.")
+
+    monkeypatch.setattr(recipe, "_reduce_each_nodding_cycle", no_trace)
+    monkeypatch.setattr(recipe, "report_output", lambda: "cycle qc")
+
+    # ACT
+    qcTable = recipe._inspect_each_cycle(((), (), (), ()), "orders.fits", False)
+
+    # ASSERT
+    assert qcTable == "cycle qc"
