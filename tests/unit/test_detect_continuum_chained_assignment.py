@@ -274,7 +274,7 @@ def test_trace_sampling_outside_soxs_vis_retries_every_row_when_both_strided_pro
     assert len(result.index) == 120
 
 
-def test_trace_sampling_outside_soxs_vis_raises_flux_too_low_only_after_trying_every_row(
+def test_trace_sampling_outside_soxs_vis_raises_only_after_trying_every_row(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -289,12 +289,61 @@ def test_trace_sampling_outside_soxs_vis_raises_flux_too_low_only_after_trying_e
     monkeypatch.setattr(detector, "fit_1d_gaussian_to_slices", fit_slices)
 
     # ACT
-    with pytest.raises(ValueError, match="FLUX IN THE INPUT FLAT FRAMES IS TOO LOW"):
+    with pytest.raises(ValueError, match="NO OBJECT TRACE"):
         detector.sample_trace()
 
     # ASSERT: THE EVERY-ROW PROBE WAS ISSUED BEFORE GIVING UP
     assert 120 in calls
     assert calls[-1] == 120
+
+
+def test_object_trace_sampling_failure_names_the_object_frame_and_orders_not_the_flat(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: ORDER 10 HOLDS A TRACE, ORDER 11 HOLDS NONE AT ANY SAMPLING DENSITY (DY-2699)
+    detector = _trace_sampler(log, monkeypatch, inst="soxs", orders=[10.0, 11.0])
+    detector.arm = "NIR"
+    detector.recipeName = "soxs-nod"
+
+    def fit_slices(orderPixelTable: pd.DataFrame, **_: object) -> pd.DataFrame:
+        found = _found(orderPixelTable)
+        isOrder11 = (found["order"] == 11.0).to_numpy()
+        return found.assign(
+            cont_x=found["cont_x"].where(~isOrder11),
+            cont_y=found["cont_y"].where(~isOrder11),
+            gauss_stddev=found["gauss_stddev"].where(~isOrder11),
+        )
+
+    monkeypatch.setattr(detector, "fit_1d_gaussian_to_slices", fit_slices)
+
+    # ACT
+    with pytest.raises(ValueError) as raised:
+        detector.sample_trace()
+
+    # ASSERT
+    message = str(raised.value)
+    assert "FLAT" not in message
+    assert "OBJECT TRACE" in message
+    assert "NIR FRAME OBSERVED 2024-01-02T03:04:05" in message
+    assert "ORDER(S) 11 " in message
+
+
+def test_order_centre_trace_sampling_failure_still_blames_the_flat_lamp_frames(
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ARRANGE: AN ORDER-CENTRE LAMP FRAME WITH NO TRACE ANYWHERE
+    detector = _trace_sampler(log, monkeypatch, inst="xsh", orders=[10.0, 11.0])
+    detector.recipeName = "soxs-order-centres"
+    monkeypatch.setattr(detector, "fit_1d_gaussian_to_slices", lambda orderPixelTable, **_: _not_found(orderPixelTable))
+
+    # ACT
+    with pytest.raises(ValueError) as raised:
+        detector.sample_trace()
+
+    # ASSERT
+    assert "FLUX IN THE INPUT FLAT FRAMES IS TOO LOW" in str(raised.value)
 
 
 def test_trace_sampling_outside_soxs_vis_fits_the_full_table_with_the_retry_trace_width(

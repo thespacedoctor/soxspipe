@@ -40,6 +40,7 @@ from soxspipe.commonutils.toolkit import (
 
 from .base_recipe import base_recipe
 from .extraction_stacking import extraction_stacking, slit_edge_failure
+from .nod_object_check import NoObjectTraceError, nod_object_check, traced_positions
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -99,7 +100,7 @@ def _offset_standard_frame_error(imageTypes: Sequence[str]) -> str | bool:
     return False
 
 
-class soxs_nod(extraction_stacking, base_recipe):
+class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
     """
     *Reduce SOXS/Xshooter data taken in nodding mode*
 
@@ -450,31 +451,34 @@ class soxs_nod(extraction_stacking, base_recipe):
         )
         # A ROW LEFT BY AN EARLIER RUN WOULD DECIDE THE STATUS OF THIS SOF IF THIS RUN'S CYCLE PASS FAILS OR IS EMPTY
         self._delete_stale_cycle_qc_rows()
-        if shouldStack:
-            allFrameA, allFrameB, shiftAndAdd = self._align_ab_frames(
-                allFrameA, allFrameB, allFrameANames, allFrameBNames
-            )
-            stacked = self._reduce_stacked_ab_pair(
-                allFrameA,
-                allFrameB,
-                orderTablePath=orderTablePath,
-                master_flat=master_flat,
-                shiftAndAdd=shiftAndAdd,
-                frameNames=(allFrameANames, allFrameBNames),
-            )
-            stackedSpectrum, orderJoins = stacked.stackedSpectrum, stacked.orderJoins
-            forceFailure, rectified = stacked.forceFailure, stacked.rectified
-        else:
-            # NO 2D SPECTRUM FOR A RUN WITH NO STACK
-            rectified = None
-            stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
-                allFrameA,
-                allFrameB,
-                allFrameANames,
-                allFrameBNames,
-                orderTablePath=orderTablePath,
-                master_flat=master_flat,
-            )
+        try:
+            if shouldStack:
+                allFrameA, allFrameB, shiftAndAdd = self._align_ab_frames(
+                    allFrameA, allFrameB, allFrameANames, allFrameBNames
+                )
+                stacked = self._reduce_stacked_ab_pair(
+                    allFrameA,
+                    allFrameB,
+                    orderTablePath=orderTablePath,
+                    master_flat=master_flat,
+                    shiftAndAdd=shiftAndAdd,
+                    frameNames=(allFrameANames, allFrameBNames),
+                )
+                stackedSpectrum, orderJoins = stacked.stackedSpectrum, stacked.orderJoins
+                forceFailure, rectified = stacked.forceFailure, stacked.rectified
+            else:
+                # NO 2D SPECTRUM FOR A RUN WITH NO STACK
+                rectified = None
+                stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
+                    allFrameA,
+                    allFrameB,
+                    allFrameANames,
+                    allFrameBNames,
+                    orderTablePath=orderTablePath,
+                    master_flat=master_flat,
+                )
+        except NoObjectTraceError as error:
+            return self._finish_with_no_object(str(error))
 
         # CHECK IF FLUX CALIBRATION IS REQUESTED
         filePathFluxcal = None
@@ -497,6 +501,26 @@ class soxs_nod(extraction_stacking, base_recipe):
         self.log.debug("completed the ``produce_product`` method")
 
         return productPath, qcTable
+
+    def _finish_with_no_object(self, message: str) -> tuple[None, Any]:
+        """*report the QC table of a pass that found no object trace, and mark the recipe failed*
+
+        The pass has no spectrum, so no product is written. A standard star fails through its ``OBJECT DETECTED``
+        range. A science nod has no range for it, so it is marked failed with ``message`` (DY-2727).
+
+        **Key Arguments:**
+
+        - ``message`` -- why the pass stopped
+
+        **Return:**
+
+        - ``productPath`` -- always *None*
+        - ``qcTable`` -- the quality control table the recipe reports
+        """
+        qcTable = self.report_output()
+        hasFailedQc = bool((self.qc["qc_flag"] == "fail").any())
+        self.clean_up(forceFail=False if hasFailedQc else message)
+        return None, qcTable
 
     def _build_on_target_frames(self, allFilenames: Sequence[str]) -> None:
         """*list the frames the recipe read, and take every one of them as on target*
@@ -675,9 +699,13 @@ class soxs_nod(extraction_stacking, base_recipe):
 
         - ``qcTable`` -- the QCs of the cycle pass
         """
-        stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
-            *cycleFrames, orderTablePath=orderTablePath, master_flat=master_flat
-        )
+        try:
+            stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
+                *cycleFrames, orderTablePath=orderTablePath, master_flat=master_flat
+            )
+        except NoObjectTraceError:
+            # NO CYCLE FOUND A TRACE: THE PASS REPORTS ITS QCS, AND A STANDARD FAILS ON `OBJECT DETECTED` (DY-2727)
+            return self.report_output()
         self._write_ascii_spectrum(False)
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, None)
         return self.report_output()
@@ -1169,6 +1197,7 @@ class soxs_nod(extraction_stacking, base_recipe):
 
         cycleSpectraA = []
         cycleSpectraB = []
+        positions = ()
         orderJoins = None
         sequenceCount = 1
         cycleRons = ()
@@ -1241,11 +1270,13 @@ class soxs_nod(extraction_stacking, base_recipe):
             )
             cycleSpectraA.append(mergedSpectrumDF_A)
             cycleSpectraB.append(mergedSpectrumDF_B)
+            positions = (*positions, *traced_positions((mergedSpectrumDF_A, mergedSpectrumDF_B), (1, 1)))
 
             sequenceCount += 1
         self._record_host_contamination(allFrameA[0])
         # THE STACKED SPECTRUM IS BUILT FROM ALL THE CYCLES, SO IT CARRIES THEIR ROOT MEAN SQUARE READ NOISE
         self._record_cycle_read_noise(cycleRons)
+        self._record_nod_object_detection(positions)
         stackedSpectrum, extractionPath = self.stack_extractions(
             [*cycleSpectraA, *cycleSpectraB], orderJoins=orderJoins
         )
@@ -1347,6 +1378,9 @@ class soxs_nod(extraction_stacking, base_recipe):
         self._record_host_contamination(aFrame)
         self._leave_untraced_frames_out(
             (mergedSpectrumDF_A, mergedSpectrumDF_B), frameNames, ("stacked A frames", "stacked B frames")
+        )
+        self._record_nod_object_detection(
+            traced_positions((mergedSpectrumDF_A, mergedSpectrumDF_B), (len(allFrameA), len(allFrameB)))
         )
         stackedSpectrum, extractionPath = self.stack_extractions(
             self._spectra_to_stack(mergedSpectrumDF_A, mergedSpectrumDF_B), orderJoins=orderJoins

@@ -72,6 +72,15 @@ ORDER_TRACES_EXTNAME = "ORDER_TRACES"
 # FALLBACK FOR SETTINGS FILES WRITTEN BEFORE `max-unsampled-trace-fraction` EXISTED; MATCHES THE DEFAULT SETTINGS
 DEFAULT_MAX_UNSAMPLED_TRACE_FRACTION = 0.2
 
+# AN ORDER WITH FEWER ACCEPTED SAMPLES THAN THIS STOPS THE TRACE SAMPLING FROM CONVERGING
+MIN_TRACE_SAMPLES_PER_ORDER = 5
+
+# A SLICE PIXEL BELOW THIS VALUE IS DROPPED BEFORE THE TRACE IS SEARCHED FOR
+LOW_PIXEL_CUT = -50.0
+
+# AN OBJECT-TRACE SLICE WHOSE MEDIAN IS MORE THAN THIS MANY NOISE SIGMA BELOW ZERO SITS ON A PEDESTAL
+PEDESTAL_MIN_SIGMA = 1.0
+
 
 def longest_unsampled_stretch(
     sampledWavelengths: Sequence[float] | np.ndarray | pd.Series,
@@ -1017,6 +1026,57 @@ class detect_continuum(_base_detect):
             orderMetaTable,
         )
 
+    def _is_object_trace(self) -> bool:
+        """*True for an object trace, False for the order-centre recipe's lamp trace*"""
+        return "centre" not in self.recipeName
+
+    @staticmethod
+    def _raise_negative_pedestal(sliceData: np.ndarray) -> np.ndarray:
+        """*raise a slice that sits on a negative pedestal so its median is zero*
+
+        A nod difference of two frames with different bias levels sits on a flat pedestal (DY-2699). On a negative
+        pedestal the trace peak stays below a background clamped to zero, and the Gaussian, which has no background
+        term, cannot fit it. A slice whose median is more than ``PEDESTAL_MIN_SIGMA`` noise sigma (MAD) below zero is
+        raised by its median. Any other slice, including a noise-dominated one with a slightly negative median, comes
+        back as the same object.
+
+        **Key Arguments:**
+
+        - ``sliceData`` -- the cross-dispersion slice, NaN where it has no data
+
+        **Return:**
+
+        - ``sliceData`` -- the slice, raised when it sits on a negative pedestal
+        """
+        import numpy as np
+        from astropy.stats import mad_std
+
+        if not np.isfinite(sliceData).any():
+            return sliceData
+        median = float(np.nanmedian(sliceData))
+        noise = float(mad_std(sliceData, ignore_nan=True))
+        if median >= -PEDESTAL_MIN_SIGMA * noise:
+            return sliceData
+        return sliceData - median
+
+    def _no_trace_message(self, starvedOrders: list[float]) -> str:
+        """*the error for a trace frame in which no trace could be found*
+
+        An order-centre lamp frame blames the flat-lamp flux. An object frame names the frame and the orders that kept
+        too few samples (DY-2699).
+
+        **Key Arguments:**
+
+        - ``starvedOrders`` -- the orders that kept fewer than ``MIN_TRACE_SAMPLES_PER_ORDER`` samples
+        """
+        if not self._is_object_trace():
+            return "FLUX IN THE INPUT FLAT FRAMES IS TOO LOW TO PROCEED. PLEASE CHECK THE RAW FRAMES"
+        orders = ", ".join(str(int(o)) for o in sorted(starvedOrders))
+        return (
+            f"NO OBJECT TRACE COULD BE FOUND IN THE {self.arm} FRAME OBSERVED {self.dateObs}: ORDER(S) {orders} "
+            f"KEPT FEWER THAN {MIN_TRACE_SAMPLES_PER_ORDER} TRACE SAMPLES. THE OBJECT MAY BE TOO FAINT OR OFF THE SLIT"
+        )
+
     def _faint_trace_settings(self):
         """*the faint-order trace settings, or None where the trace is off*
 
@@ -1255,6 +1315,10 @@ class detect_continuum(_base_detect):
             for x, y in zip(fitx, fity)
         ]
 
+        # AN OBJECT-TRACE SLICE ON A NEGATIVE PEDESTAL IS RAISED TO ZERO BEFORE THE SEARCH (DY-2699). ORDER-CENTRE LAMP
+        # SLICES ARE NOT
+        isObjectTrace = self._is_object_trace()
+
         # Initialize fitter once
         fit_g = fitting.LevMarLSQFitter()
         fitTally = least_squares_fit_tally()
@@ -1268,8 +1332,11 @@ class detect_continuum(_base_detect):
                 if slice_data is None:
                     continue
 
-                # Replace values < -500 with NaN
-                slice_data = np.where(slice_data < -50, np.nan, slice_data)
+                if isObjectTrace:
+                    slice_data = self._raise_negative_pedestal(slice_data)
+
+                # PIXELS FAR BELOW THE BACKGROUND (THE NEGATIVE TRACE OF A NOD DIFFERENCE, DEAD PIXELS) ARE DROPPED
+                slice_data = np.where(slice_data < LOW_PIXEL_CUT, np.nan, slice_data)
 
                 # AN ALL-NaN SLICE (OFF THE DETECTOR OR WHOLLY MASKED) HAS NO PEAK TO FIND; SKIP IT BEFORE THE NaN-AWARE
                 # STATISTICS, WHICH WOULD ONLY WARN AND RETURN NaN
@@ -1282,9 +1349,6 @@ class detect_continuum(_base_detect):
 
                 if baseline < 0:
                     baseline = 0
-
-                if baseline is None:
-                    continue
 
                 # Find peaks using vectorized operations
                 peaks, _ = find_peaks(slice_data, height=baseline + self.peakSigmaLimit * std_r, width=1)
@@ -1911,6 +1975,9 @@ class detect_continuum(_base_detect):
         else:
             self.log.print("\n# FINDING & FITTING OBJECT CONTINUUM TRACES\n")
 
+        # THE ORDERS OF THE LATEST PASS THAT KEPT TOO FEW SAMPLES, FOR THE ERROR RAISED WHEN NO PASS FINDS THE TRACE
+        starvedOrders = []
+
         def find_centre_points(orderPixelTable, medianShift=False, medianStddev=False):
             """*find the central peak of the continuum trace*"""
             import numpy as np
@@ -1962,7 +2029,7 @@ class detect_continuum(_base_detect):
             mask = orderPixelTable["gauss_stddev"] < 0.3
             orderPixelTable.loc[mask, "pre-clipped"] = True
             # THE ORDER-CENTRE RECIPE KEEPS EVERY ROW; OBJECT TRACES ARE PRE-CLIPPED AND SIGMA-CLIPPED
-            isObjectTrace = "centre" not in self.recipeName
+            isObjectTrace = self._is_object_trace()
 
             # A SLICE WITH NO DATA, NO PEAK OR A REJECTED FIT KEEPS A NaN WIDTH AND IS NOT A USABLE FIT (DY-2281)
             if isObjectTrace:
@@ -1971,10 +2038,12 @@ class detect_continuum(_base_detect):
                 self.log.debug(f"find_centre_points: {mask.sum()} slices have no finite Gaussian width")
 
             increaseSlitLength = False
+            starvedOrders.clear()
             for o in orderPixelTable["order"].unique():
                 mask = (orderPixelTable["order"] == o) & (orderPixelTable["pre-clipped"] == False)
-                if len(orderPixelTable.loc[mask].index) < 5:
+                if len(orderPixelTable.loc[mask].index) < MIN_TRACE_SAMPLES_PER_ORDER:
                     increaseSlitLength = True
+                    starvedOrders.append(o)
                     continue
 
             # FIND HOW FAR AWAY FROM THE CENTRE THE CONTINUUM WAS FOUND
@@ -2192,8 +2261,9 @@ class detect_continuum(_base_detect):
                     continue
 
                 if np.isnan(medianShift):
-                    self.log.error("FLUX IN THE INPUT FLAT FRAMES IS TOO LOW TO PROCEED. PLEASE CHECK THE RAW FRAMES")
-                    raise ValueError("FLUX IN THE INPUT FLAT FRAMES IS TOO LOW TO PROCEED. PLEASE CHECK THE RAW FRAMES")
+                    message = self._no_trace_message(starvedOrders)
+                    self.log.error(message)
+                    raise ValueError(message)
 
                 orderPixelTable, medianShift, medianStddev = find_centre_points(
                     orderPixelTable=tmpOrderPixelTable,

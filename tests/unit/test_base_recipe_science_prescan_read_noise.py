@@ -676,6 +676,8 @@ def test_the_stacked_spectrum_of_the_cycles_carries_the_root_mean_square_of_the_
     monkeypatch.setattr(recipe, "_leave_untraced_frames_out", lambda *args, **kwargs: None)
     monkeypatch.setattr(recipe, "_record_host_contamination", lambda *args, **kwargs: None)
     monkeypatch.setattr(recipe, "stack_extractions", stack)
+    # THE OBJECT-DETECTION QCS (DY-2727) ARE NOT UNDER TEST HERE
+    monkeypatch.setattr(recipe, "_record_nod_object_detection", lambda *_: None)
     framesA = [_nod_frame(100.0, 3.0), _nod_frame(100.0, 6.0)]
     framesB = [_nod_frame(90.0, 4.0), _nod_frame(90.0, 8.0)]
     for index, frame in enumerate(framesA + framesB):

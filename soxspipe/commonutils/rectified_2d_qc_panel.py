@@ -461,9 +461,12 @@ def _stretch_limits(image: rectified_2d_image, merged_orders: Any, log: logging.
 
 
 def _read_or_explain(
-    path: str | os.PathLike[str] | None, merged_orders: Any, log: logging.Logger
+    path: str | os.PathLike[str] | None, merged_orders: Any, log: logging.Logger, requireCalibrated: bool = True
 ) -> tuple[rectified_2d_image | None, str | None]:
-    """*read the 2D file and judge it: the image with its limits and no reason, or no image and the reason*"""
+    """*read the 2D file and judge it: the image with its limits and no reason, or no image and the reason*
+
+    An image in counts is refused when ``requireCalibrated`` is set, which is the default.
+    """
     if path is None:
         return None, "the recipe wrote no 2D file"
     try:
@@ -472,7 +475,7 @@ def _read_or_explain(
         limits = _stretch_limits(image, merged_orders, log)
     except (OSError, KeyError, ValueError, TypeError, ZeroDivisionError) as error:
         return None, f"the 2D file {path} cannot be read ({type(error).__name__}: {error})"
-    if not image.isCalibrated:
+    if requireCalibrated and not image.isCalibrated:
         return None, f"the 2D file {path} is not flux calibrated"
     if limits is None:
         return None, f"the 2D file {path} has no good cell, or no range of flux, to display"
@@ -480,7 +483,10 @@ def _read_or_explain(
 
 
 def usable_rectified_2d_image(
-    path: str | os.PathLike[str] | None, log: logging.Logger, merged_orders: Any = None
+    path: str | os.PathLike[str] | None,
+    log: logging.Logger,
+    merged_orders: Any = None,
+    requireCalibrated: bool = True,
 ) -> rectified_2d_image | None:
     """*the image of a 2D file for the QC plot, with its display limits, or no image and a debug line that says why*
 
@@ -490,14 +496,16 @@ def usable_rectified_2d_image(
     - ``log`` -- logger
     - ``merged_orders`` -- the 1D spectrum with ``WAVE`` and ``SNR`` columns, whose high-SNR columns set the display
       limits (see ``trace_columns``). Default *None*, for the limits of all the good cells
+    - ``requireCalibrated`` -- refuse an image whose ``BUNIT`` is not the calibrated unit, as the flux-calibrated QC
+      plot does. Pass *False* to accept an image in counts. Default *True*
 
     **Return:**
 
-    - ``image`` -- the flux-calibrated image, with ``vmin`` and ``vmax`` set and its columns averaged to at most
-      ``DISPLAY_COLUMNS`` (see ``bin_columns``), or *None* when the path is *None*, the
-      file is missing, unreadable or malformed (see ``read_rectified_2d_image``), its ``BUNIT`` is not the calibrated
-      unit, no cell is good, or the good cells are flat. A flat image gives no stretch, so it counts as unusable on
-      purpose
+    - ``image`` -- the flux-calibrated image (an image in counts too when ``requireCalibrated`` is *False*), with
+      ``vmin`` and ``vmax`` set and its columns averaged to at most ``DISPLAY_COLUMNS`` (see ``bin_columns``), or
+      *None* when the path is *None*, the file is missing, unreadable or malformed (see ``read_rectified_2d_image``),
+      its ``BUNIT`` is not the calibrated unit (unless ``requireCalibrated`` is *False*), no cell is good, or the good
+      cells are flat. A flat image gives no stretch, so it counts as unusable on purpose
 
     **Usage:**
 
@@ -505,9 +513,9 @@ def usable_rectified_2d_image(
     image = usable_rectified_2d_image(rectified2dPath, log)
     ```
     """
-    image, reason = _read_or_explain(path, merged_orders, log)
+    image, reason = _read_or_explain(path, merged_orders, log, requireCalibrated)
     if image is None:
-        log.debug(f"The QC plot has no 2D spectrum panel: {reason}.")
+        log.debug(f"No 2D spectrum panel: {reason}.")
     return image
 
 
@@ -541,13 +549,18 @@ def has_excluded_cells(image: rectified_2d_image) -> bool:
 
 
 def draw_rectified_2d_panel(
-    fig: Figure, gridCell: SubplotSpec, image: rectified_2d_image, merged_orders: DataFrame
+    fig: Figure,
+    gridCell: SubplotSpec,
+    image: rectified_2d_image,
+    merged_orders: DataFrame,
+    caption: str = PANEL_CAPTION,
+    waveRange: tuple[float, float] | None = None,
 ) -> Axes:
     """*draw the 2D spectrum on a grid cell of the QC figure, on the wavelength axis of the 1D spectrum*
 
     The image takes one asinh stretch (see ``asinh_display_limits``). The cells with no data are masked and drawn in
     ``MASKED_COLOUR``. A second mesh draws the excluded cells (see ``_excluded_cells``) in a solid ``EXCLUDED_COLOUR``
-    over the image, and is left out when there are none. ``PANEL_CAPTION`` is the title of the panel, above the image,
+    over the image, and is left out when there are none. ``caption`` is the title of the panel, above the image,
     and the panel has no legend. The y axis shows the slit from -``SLIT_DISPLAY_LIMIT`` to +``SLIT_DISPLAY_LIMIT``
     arcsec, clipped to the edges of the image. It has no colour bar, because a colour bar would narrow the axes and
     break the alignment of the x axis with the panels above.
@@ -558,6 +571,9 @@ def draw_rectified_2d_panel(
     - ``gridCell`` -- the grid cell to draw in, such as ``gs[1, :]``
     - ``image`` -- the image to draw, from ``usable_rectified_2d_image``, which sets its display limits
     - ``merged_orders`` -- the order-merged spectrum, which sets the x limits as it does for the other panels
+    - ``caption`` -- the title of the panel. Default ``PANEL_CAPTION``
+    - ``waveRange`` -- the ``(lower, upper)`` x limits in nm, in place of the wavelength range of ``merged_orders``.
+      Default *None*
 
     **Return:**
 
@@ -598,6 +614,9 @@ def draw_rectified_2d_panel(
     panel.set_ylim(max(-SLIT_DISPLAY_LIMIT, slitLow), min(SLIT_DISPLAY_LIMIT, slitHigh))
     panel.set_ylabel(SLIT_AXIS_LABEL, fontsize=LABEL_FONT_SIZE)
     panel.set_xlabel(WAVELENGTH_AXIS_LABEL, fontsize=LABEL_FONT_SIZE)
-    panel.set_title(PANEL_CAPTION, loc="left", fontsize=CAPTION_FONT_SIZE)
-    _set_wavelength_xlim(panel, merged_orders)
+    panel.set_title(caption, loc="left", fontsize=CAPTION_FONT_SIZE)
+    if waveRange is None:
+        _set_wavelength_xlim(panel, merged_orders)
+    else:
+        panel.set_xlim(*waveRange)
     return panel
