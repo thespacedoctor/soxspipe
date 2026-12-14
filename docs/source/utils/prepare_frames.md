@@ -23,7 +23,7 @@ The saturated pixels are added to the bad-pixel mask, so sky modelling and optim
 - `N SATURATED PIXELS`: the number of saturated pixels in the most saturated raw frame of the spectrum. Information only.
 - `N SATURATED TRACE`: the number of dispersion pixels whose object trace holds a saturated pixel. The trace is the slit within 3 arcsec of the fitted object centre (the slit centre when no object was found), and only pixels inside the `WLMIN`-`WLMAX` window of their order count. A nod or offset recipe counts the saturated pixels of every raw frame in each extraction and keeps the largest count. A count of 10 or more separates a saturated trace from a cosmic-ray hit. A standard-star recipe (`soxs_stare`, `soxs_nod` or `soxs_offset` reducing a standard star) fails at 10 or more, through the `n-saturated-trace` range `[-1, 10]` in the `qc-acceptable-ranges` of every arm. A science recipe does not fail: at 10 or more it logs a warning that names the frame and the count, because the flux in the core of the trace is lost.
 
-`soxs_mflat` writes `N SATURATED PIXELS` too, for information only. It does not mask the pixels, and a saturated lamp flat does not fail the recipe.
+`soxs_mflat` writes `N SATURATED PIXELS` too, for information only. It does not mask the pixels. On SOXS VIS it keeps the saturated pixels of each lamp flat, leaves a flat with more than 200 saturated in-order pixels out of the stack, and fails when fewer than 5 flats are left (see [`soxs_mflat`](../recipes/soxs_mflat.md)).
 
 **2. ADU to Electrons**
 

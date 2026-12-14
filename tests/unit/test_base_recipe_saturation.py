@@ -99,12 +99,30 @@ def test_nir_holes_next_to_saturated_pixels_are_masked(log: Any, tmp_path: Path)
     assert mask.sum() == 9
 
 
-def test_a_lamp_flat_recipe_counts_saturated_pixels_without_masking_them(log: Any, tmp_path: Path) -> None:
+def test_a_vis_lamp_flat_recipe_keeps_the_saturated_pixels_without_masking_them(log: Any, tmp_path: Path) -> None:
     # ARRANGE
     _bad_pixel_map(tmp_path / "calibrations")
     recipe = _recipe(log, tmp_path, recipeName="soxs-mflat", saturation=VIS_LEVEL)
     data = np.full((8, 8), 1000.0)
     data[0, 0:3] = VIS_LEVEL
+    rawPath = _raw_frame_with(tmp_path, data)
+
+    # ACT
+    preparedPath = recipe._prepare_single_frame(rawPath)
+
+    # ASSERT -- THE MASK IS KEPT SO THE MASTER FLAT CAN COUNT THE SATURATED IN-ORDER PIXELS (DY-2749)
+    assert _prepared_mask(preparedPath).sum() == 0
+    (record,) = recipe.saturatedFrames
+    assert (record.key, record.pixelCount) == (MJD, 3)
+    assert np.array_equal(np.nonzero(record.mask), (np.array([0, 0, 0]), np.array([0, 1, 2])))
+
+
+def test_a_nir_lamp_flat_recipe_counts_saturated_pixels_without_keeping_them(log: Any, tmp_path: Path) -> None:
+    # ARRANGE
+    _bad_pixel_map(tmp_path / "calibrations")
+    recipe = _recipe(log, tmp_path, recipeName="soxs-mflat", arm="NIR", saturation=NIR_LEVEL)
+    data = np.full((8, 8), 1000.0)
+    data[0, 0:3] = NIR_LEVEL
     rawPath = _raw_frame_with(tmp_path, data)
 
     # ACT

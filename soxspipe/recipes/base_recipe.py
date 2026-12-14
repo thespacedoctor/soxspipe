@@ -699,7 +699,8 @@ class base_recipe:
         """*find the saturated pixels of a trimmed raw frame and keep a record of them (DY-2721)*
 
         Only the recipes in ``SATURATION_COUNT_RECIPES`` look, and only when the arm's detector parameters give a
-        ``saturation`` level. The record keeps the mask itself only for the recipes that mask saturated pixels.
+        ``saturation`` level. The record keeps the mask itself only for the recipes that mask saturated pixels, and for
+        the SOXS VIS lamp-flat recipe, which counts the saturated in-order pixels of each flat (DY-2749).
 
         **Key Arguments:**
 
@@ -711,7 +712,12 @@ class base_recipe:
         """
         import numpy as np
 
-        from soxspipe.commonutils.saturation import saturated_frame, saturated_pixel_mask, saturation_level
+        from soxspipe.commonutils.saturation import (
+            keeps_saturated_mask,
+            saturated_frame,
+            saturated_pixel_mask,
+            saturation_level,
+        )
 
         level = saturation_level(self.detectorParams)
         if self.recipeName not in SATURATION_COUNT_RECIPES or level is None:
@@ -721,7 +727,7 @@ class base_recipe:
             frame.data, level, findHoles=bool(self.detectorParams.get("saturation-holes", False))
         )
         pixelCount = int(np.count_nonzero(saturatedMask))
-        keptMask = saturatedMask if self.recipeName in SATURATION_MASK_RECIPES else None
+        keptMask = saturatedMask if keeps_saturated_mask(self.recipeName, self.inst, self.arm) else None
         record = saturated_frame(frame.header.get(self.kw("MJDOBS")), pixelCount, keptMask)
         self.saturatedFrames = (*self.saturatedFrames, record)
         if pixelCount:

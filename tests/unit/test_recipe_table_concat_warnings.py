@@ -180,8 +180,8 @@ def test_the_master_flat_recipe_merges_the_edge_detection_qc_without_a_concat_wa
     # ACT
     recipe.produce_product()
 
-    # ASSERT
-    assert recipe.qc["qc_name"].tolist() == ["RON"]
+    # ASSERT -- A SOXS VIS MASTER FLAT ALSO ADDS THE TWO SATURATED-FLAT QCS (DY-2749)
+    assert recipe.qc["qc_name"].tolist() == ["RON", "N SATURATED FLATS", "N SATURATED ORDER PIX"]
     assert recipe.qc["qc_value"].dtype == qcTable["qc_value"].dtype
     assert list(recipe.qc.columns) == list(_empty_qc().columns)
 
