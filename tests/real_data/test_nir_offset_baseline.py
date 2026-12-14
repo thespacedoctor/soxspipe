@@ -89,6 +89,8 @@ def test_nir_offset_reduction_matches_approved_baseline(reduced_workspace: Path)
         f"{_PRODUCT_STEM}_2D.fits",
         f"{_PRODUCT_STEM}_OBJTRACE_STACK.fits",
         f"{_PRODUCT_STEM}_ONOFF_STACK.fits",
+        # THE PER-ORDER EXTRACTION TABLE OF THE STACKED FRAME (DY-2718)
+        f"{_PRODUCT_STEM}_EXTRACTED_ORDERS_STACK.fits",
     }
     productNames = {path.name for path in product_directory.iterdir()}
 
