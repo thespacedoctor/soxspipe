@@ -36,7 +36,8 @@ __all__ = [
 
 
 # THE SLIT-END ROLL-OFF OF THE SOXS NIR MASTER FLAT REACHES THIS FAR (ARCSEC) INSIDE ITS LIT EDGE (DY-1958), SO A FIT OF
-# THE FLAT'S SLIT PROFILE STARTS NO NEARER THE EDGE (DY-2147). THE SHIPPED OVERLAP MARGIN IS THE SAME DISTANCE
+# THE FLAT'S SLIT PROFILE STARTS NO NEARER THE EDGE (DY-2147). THE SHIPPED VIS OVERLAP MARGIN IS THE SAME DISTANCE; THE
+# SHIPPED NIR MARGIN (0.9, DY-2745) IS WIDER
 FLAT_FIT_CLEARANCE_ARCSEC = 0.45
 
 
@@ -137,8 +138,9 @@ def flat_fit_ranges_from_result(result):
     The both-lit range of the order (``kept_slit_range``) for its offset (``flat_fit_offsets``), inset at each end by
     what the overlap margin leaves short of ``FLAT_FIT_CLEARANCE_ARCSEC``, so the fit stays that far from the flat's lit
     edge whatever overlap margin the workspace settings hold. A workspace that kept the older 0.3 arcsec margin is inset
-    by 0.15 arcsec, and one with the shipped 0.45 arcsec is not inset. A frame with no usable offset is inset by a
-    further ``max-order-scatter-arcsec`` at each end. An order whose range is empty is left out.
+    by 0.15 arcsec, and one with a shipped SOXS margin (0.45 arcsec VIS, 0.9 arcsec NIR) is not inset. A frame with no
+    usable offset is inset by a further ``max-order-scatter-arcsec`` at each end. An order whose range is empty is left
+    out.
 
     **Key Arguments:**
 

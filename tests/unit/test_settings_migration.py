@@ -439,6 +439,25 @@ def test_the_soxs_registry_lowers_the_nir_spatial_solution_detection_threshold_f
     assert _value_at(_shipped_defaults("soxs"), NIR_SSOL_DETECTION_PATH) == 3
 
 
+@pytest.mark.parametrize("recipe", ["soxs-stare", "soxs-stare-std"])
+def test_the_soxs_registry_chains_the_nir_overlap_margin_from_0_3_to_0_45_to_0_9_and_keeps_vis_at_0_45(
+    recipe: str,
+) -> None:
+    # ARRANGE
+    nirPath = f"{recipe}/nir/slit-illumination/overlap-margin-arcsec"
+    visPath = f"{recipe}/vis/slit-illumination/overlap-margin-arcsec"
+
+    # ACT
+    nirChain = _registry_chain(nirPath)
+    visChain = _registry_chain(visPath)
+
+    # ASSERT
+    assert nirChain == [(0.3, 0.45, "DY-1958"), (0.45, 0.9, "DY-2745")]
+    assert visChain == [(0.3, 0.45, "DY-1958")]
+    assert _value_at(_shipped_defaults("soxs"), nirPath) == 0.9
+    assert _value_at(_shipped_defaults("soxs"), visPath) == 0.45
+
+
 def test_the_xsh_registry_is_read_from_its_own_section_in_any_letter_case(monkeypatch: pytest.MonkeyPatch) -> None:
     # ARRANGE
     # THE PACKAGED XSH SECTION IS EMPTY TODAY, SO A REGISTRY WITH ONE ENTRY PER INSTRUMENT SHOWS WHICH SECTION IS READ

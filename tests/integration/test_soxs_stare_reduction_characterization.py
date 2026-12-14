@@ -353,7 +353,8 @@ def test_raw_stack_surface_plot_is_shown_only_in_debug_mode(
     assert captured["quicklook"][1]["show"] is True
 
 
-# THE SLIT-ILLUMINATION BLOCK THE SOXS DEFAULT SETTINGS CARRY WITH THE MEASUREMENT SWITCHED ON
+# THE SLIT-ILLUMINATION BLOCK THE SOXS VIS DEFAULT SETTINGS CARRY WITH THE MEASUREMENT SWITCHED ON (NIR HAS A 0.9
+# MARGIN)
 ILLUMINATION_BLOCK = {
     "measure-offset": True,
     "overlap-margin-arcsec": 0.45,
