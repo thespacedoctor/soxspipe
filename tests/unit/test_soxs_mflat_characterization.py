@@ -663,8 +663,9 @@ def test_single_lamp_background_subtraction_records_bkground_and_mflat_rows(
     assert receivedKwargs["sofName"] == "MASTER_FLAT_VIS"
     assert receivedKwargs["recipeName"] == "soxs-mflat"
     assert receivedKwargs["lamp"] == ""
-    # EACH OF THE TWO ROWS READS THE CLOCK ONCE: BKGROUND, FINAL MFLAT
-    assert clockReads == ["read"] * 2
+    # EACH OF THE TWO ROWS READS THE CLOCK ONCE: BKGROUND, FINAL MFLAT. THE SOXS VIS SATURATED-FLAT QCS READ IT ONCE
+    # MORE (DY-2749)
+    assert clockReads == ["read"] * 3
 
 
 def _assert_multi_lamp_products(recipe: soxs_mflat) -> None:
@@ -742,8 +743,8 @@ def test_multi_lamp_master_flat_records_one_mflat_row(
     _assert_multi_lamp_products(recipe)
     # EACH LAMP'S INTERMEDIATE MASTER FLAT IS STILL WRITTEN TO THE SOF NAME, THEN THE FINAL FRAME WITH NO OVERRIDE
     assert [call.get("filename") for call in writeCalls] == ["MASTER_FLAT_VIS.fits"] * 3 + [None]
-    # ONE CLOCK READ, FOR THE FINAL MFLAT ROW
-    assert clockReads == ["read"]
+    # ONE CLOCK READ FOR THE FINAL MFLAT ROW, AND ONE FOR THE SOXS VIS SATURATED-FLAT QCS (DY-2749)
+    assert clockReads == ["read"] * 2
 
 
 def _run_single_lamp_and_capture_exclude_mask(

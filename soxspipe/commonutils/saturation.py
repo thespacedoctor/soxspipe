@@ -9,7 +9,8 @@ low pixels joined to a saturated pixel. The NIR arc recipes are to reuse `satura
 
 The science and standard recipes add the saturated pixels to the bad-pixel mask, record the most saturated raw frame
 in the ``N SATURATED PIXELS`` QC (information only) and the hits on the object trace in ``N SATURATED TRACE``, which
-``qc-acceptable-ranges`` fails at 10. The lamp-flat recipe records ``N SATURATED PIXELS`` only.
+``qc-acceptable-ranges`` fails at 10. The lamp-flat recipe records ``N SATURATED PIXELS`` and does not mask the pixels.
+On VIS it keeps each frame's mask, to leave saturated flats out of the master flat (`saturated_flats`, DY-2749).
 
 :Author:
     David Young & Marco Landoni
@@ -42,6 +43,9 @@ HOLE_NEIGHBOURHOOD_SIZE = 3
 SATURATION_MASK_RECIPES = frozenset({"soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset"})
 # THE RECIPES THAT RECORD THE NUMBER OF SATURATED PIXELS
 SATURATION_COUNT_RECIPES = SATURATION_MASK_RECIPES | {"soxs-mflat"}
+# THE LAMP-FLAT RECIPE KEEPS THE SATURATED-PIXEL MASK OF EACH RAW FRAME ON THIS ARM, TO COUNT ITS SATURATED IN-ORDER
+# PIXELS (DY-2749). IT DOES NOT MASK THEM
+SATURATED_FLAT_MASK_ARM = "VIS"
 # THE STANDARD-STAR RECIPES, WHICH FAIL ON A SATURATED TRACE THROUGH THEIR `n-saturated-trace` RANGE. A SCIENCE RECIPE
 # ONLY WARNS (DY-2721 RULING 2026-12-11)
 SATURATION_FAIL_RECIPES = frozenset({"soxs-stare-std", "soxs-nod-std"})
@@ -82,6 +86,42 @@ def saturation_level(detectorParams: Mapping[str, Any]) -> float | None:
     """
     level = detectorParams.get("saturation")
     return None if level is None else float(level)
+
+
+def checks_saturated_flats(instrument: str, arm: str) -> bool:
+    """*say whether the lamp-flat recipe leaves saturated flats out of the master flat: SOXS VIS only (DY-2749)*
+
+    **Key Arguments:**
+
+    - ``instrument`` -- the instrument identifier, `soxs` or `xsh`
+    - ``arm`` -- the arm of the frames
+
+    **Return:**
+
+    - ``checks`` -- True for SOXS VIS
+    """
+    from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+
+    return instrument == SOXS_INSTRUMENT and str(arm).upper() == SATURATED_FLAT_MASK_ARM
+
+
+def keeps_saturated_mask(recipeName: str, instrument: str, arm: str) -> bool:
+    """*say whether a recipe keeps the saturated-pixel mask of each raw frame in its saturation record*
+
+    **Key Arguments:**
+
+    - ``recipeName`` -- the recipe name as it appears in the settings
+    - ``instrument`` -- the instrument identifier, `soxs` or `xsh`
+    - ``arm`` -- the arm of the frames
+
+    **Return:**
+
+    - ``keeps`` -- True for the recipes that mask saturated pixels, and for the lamp-flat recipe where it checks for
+      saturated flats
+    """
+    if recipeName in SATURATION_MASK_RECIPES:
+        return True
+    return recipeName == "soxs-mflat" and checks_saturated_flats(instrument, arm)
 
 
 def saturated_pixel_mask(rawData: np.ndarray, level: float, findHoles: bool = False) -> np.ndarray:

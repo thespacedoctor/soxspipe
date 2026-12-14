@@ -120,6 +120,10 @@ class soxs_mflat(base_recipe):
     upstreamQual = None
     # EACH REDUCED LAMP'S PRODUCTS, KEYED BY LAMP TAG. EMPTY AND READ-ONLY UNTIL produce_product REBUILDS IT
     lampProducts = MappingProxyType({})
+    # THE SATURATED IN-ORDER PIXEL COUNT OF EACH VIS INPUT LAMP FLAT, AND THE NUMBER OF FLATS DROPPED FOR SATURATION
+    # (DY-2749). EMPTY UNTIL THE FLATS ARE CHECKED
+    saturatedFlatCounts = ()
+    droppedFlatCount = 0
 
     def __init__(
         self,
@@ -377,6 +381,10 @@ class soxs_mflat(base_recipe):
 
         outDir = expand_workspace_root(self.settings["workspace-root-dir"])
 
+        # A SECOND RUN STARTS THE SATURATED-FLAT COUNTS AGAIN (DY-2749)
+        self.saturatedFlatCounts = ()
+        self.droppedFlatCount = 0
+
         # CALIBRATE THE FRAMES BY SUBTRACTING BIAS AND/OR DARK
         calibratedFlats, dcalibratedFlats, qcalibratedFlats, domecalibratedFlats = self.calibrate_frame_set()
 
@@ -425,6 +433,8 @@ class soxs_mflat(base_recipe):
 
             orderTablePath = orderTablePaths[0]
             thisPath = orderTablePath
+
+            cf, files = self._drop_saturated_flats(cf, files, orderTablePath)
 
             combined_normalised_flat = self._normalise_and_stack_lamp_flats(cf, orderTablePath, tag, frameNames=files)
 
@@ -532,14 +542,147 @@ class soxs_mflat(base_recipe):
             qcTable=self.qc,
             orderTablePath=orderTablePath,
         )
-        # INFORMATION ONLY: A SATURATED LAMP FLAT NEVER FAILS THE RECIPE (DY-2721)
+        # INFORMATION ONLY: N SATURATED PIXELS NEVER FAILS THE RECIPE (DY-2721). SOXS VIS FLATS WITH TOO MANY SATURATED
+        # IN-ORDER PIXELS ARE DROPPED BEFORE THE STACK INSTEAD (DY-2749)
         self._record_saturated_pixels_qc()
+        self._record_saturated_flat_qcs()
 
         qcTable = self.report_output()
         self.clean_up()
 
         self.log.debug("completed the ``produce_product`` method")
         return productPath, qcTable
+
+    def _drop_saturated_flats(self, flats, frameNames, orderTablePath):
+        """*leave the saturated flats of a SOXS VIS lamp out of the stack, and fail when too few are left (DY-2749)*
+
+        A flat is saturated when more than ``SATURATED_FLAT_PIXEL_LIMIT`` of its in-order pixels were saturated in the
+        raw frame. Each dropped flat is logged by name with its count. The counts feed the saturated-flat QCs. Other
+        arms and instruments are returned unchanged.
+
+        **Key Arguments:**
+
+        - ``flats`` -- the calibrated flat frames of one lamp
+        - ``frameNames`` -- the SOF filenames of ``flats``, in the same order
+        - ``orderTablePath`` -- path to the order table of the lamp
+
+        **Return:**
+
+        - ``keptFlats`` -- the flats to stack
+        - ``keptNames`` -- their filenames
+
+        **Raise:**
+
+        - ``ValueError`` -- when flats were dropped and fewer than ``SOXS_MIN_FLATS`` are left
+        """
+        from soxspipe.commonutils.group_minimum_frames import SOXS_MIN_FLATS
+        from soxspipe.commonutils.saturated_flats import (
+            SATURATED_FLAT_PIXEL_LIMIT,
+            select_unsaturated_flats,
+            too_few_flats_message,
+        )
+        from soxspipe.commonutils.saturation import checks_saturated_flats
+
+        if not flats or not checks_saturated_flats(self.inst, self.arm):
+            return flats, frameNames
+
+        counts = self._saturated_in_order_counts(flats, orderTablePath)
+        keptIndices, droppedIndices = select_unsaturated_flats(counts)
+
+        self.saturatedFlatCounts = (*self.saturatedFlatCounts, *counts)
+        self.droppedFlatCount += len(droppedIndices)
+        for index in droppedIndices:
+            self.log.warning(
+                f"{frameNames[index]} is left out of the master flat: it has {counts[index]} saturated in-order "
+                f"pixels (more than {SATURATED_FLAT_PIXEL_LIMIT})"
+            )
+
+        message = too_few_flats_message(len(droppedIndices), len(flats), SOXS_MIN_FLATS)
+        if message:
+            raise ValueError(message)
+
+        return [flats[i] for i in keptIndices], [frameNames[i] for i in keptIndices]
+
+    def _half_order_width(self):
+        """*half the slit length, in binned pixels across the orders: the half width of the in-order window*
+
+        **Return:**
+
+        - ``halfWidth`` -- whole pixels
+        """
+        halfWidthUnbinned = self.detectorParams["slit_length"] / 2 / self.detectorParams["slit-step-arcsec"]
+        crossOrderBinning = self.binx if self.axisA == "x" else self.biny
+        return int(round(halfWidthUnbinned / crossOrderBinning))
+
+    def _saturated_in_order_counts(self, flats, orderTablePath):
+        """*the number of saturated in-order raw pixels of each flat, from the saturation records of the recipe*
+
+        A flat with no record counts 0. A record with no mask, or with a mask of another shape, counts all its
+        saturated pixels, so the count never falls short. The order table is read only when a flat has a saturated
+        pixel.
+
+        **Key Arguments:**
+
+        - ``flats`` -- the calibrated flat frames of one lamp
+        - ``orderTablePath`` -- path to the order table of the lamp
+
+        **Return:**
+
+        - ``counts`` -- one saturated in-order pixel count per flat
+        """
+        from soxspipe.commonutils.saturated_flats import frame_record, in_order_saturated_count
+
+        records = [frame_record(self.saturatedFrames, flat.header.get(self.kw("MJDOBS"))) for flat in flats]
+        if not any(record is not None and record.pixelCount for record in records):
+            return [0] * len(flats)
+
+        self._read_binning_ratios(flats, orderTablePath, self.kw)
+        outsideOrders = self._order_window_mask(flats[0].data.shape, orderTablePath, self._half_order_width())
+        counts = []
+        for record in records:
+            if record is None:
+                self.log.warning("A flat frame has no saturation record, so it counts no saturated pixels")
+                counts.append(0)
+            elif record.mask is None or record.mask.shape != outsideOrders.shape:
+                counts.append(record.pixelCount)
+            else:
+                counts.append(in_order_saturated_count(record.mask, outsideOrders))
+        return counts
+
+    def _record_saturated_flat_qcs(self):
+        """*add the QCs of the saturated-flat rule: the flats dropped and the median saturated in-order count*
+
+        Adds nothing when no flat was checked (any arm but SOXS VIS).
+        """
+        import numpy as np
+
+        from soxspipe.commonutils.saturated_flats import (
+            SATURATED_FLATS_QC,
+            SATURATED_FLATS_QC_COMMENT,
+            SATURATED_ORDER_PIXELS_QC,
+            SATURATED_ORDER_PIXELS_QC_COMMENT,
+        )
+
+        if not self.saturatedFlatCounts:
+            return
+        utcnow = utcnow_string()
+        self.add_qc(
+            qcName=SATURATED_FLATS_QC,
+            # A FLOAT KEEPS THE qc_value COLUMN NUMERIC
+            qcValue=float(self.droppedFlatCount),
+            qcComment=SATURATED_FLATS_QC_COMMENT,
+            reductionDateUtc=utcnow,
+            qcUnit="frame",
+            toHeader=True,
+        )
+        self.add_qc(
+            qcName=SATURATED_ORDER_PIXELS_QC,
+            qcValue=float(np.median(self.saturatedFlatCounts)),
+            qcComment=SATURATED_ORDER_PIXELS_QC_COMMENT,
+            reductionDateUtc=utcnow,
+            qcUnit="pixel",
+            toHeader=True,
+        )
 
     def _order_edge_exclude_mask(self, mflat):
         """*return the edge-only mask to leave out of the cold-pixel count, or None if it does not fit the master flat*
@@ -1186,29 +1329,47 @@ class soxs_mflat(base_recipe):
         """
         import numpy as np
 
+        mask = self._order_window_mask(inputFlats[0].data.shape, orderTablePath, window)
+        # COMBINE MASK WITH THE BAD PIXEL MASK
+        return np.logical_or(mask, inputFlats[0].mask)
+
+    def _order_window_mask(self, shape, orderTablePath, window):
+        """*build a mask that leaves only a window around each order centre*
+
+        **Key Arguments:**
+
+        - ``shape`` -- the shape of the flat frames
+        - ``orderTablePath`` -- path to the order table
+        - ``window`` -- the half-width of the unmasked window around each order centre, in pixels
+
+        **Return:**
+
+        - ``mask`` -- boolean mask, True where a pixel is outside every window
+        """
+        import numpy as np
+
         # UNPACK THE ORDER TABLE & CREATE ORDER CENTRE MASK
         orderTableMeta, orderTablePixels, orderMetaTable = unpack_order_table(
             log=self.log, orderTablePath=orderTablePath, binx=self.binx, biny=self.biny
         )
-        mask = np.ones((inputFlats[0].data.shape[0], inputFlats[0].data.shape[1]), dtype=bool)
+        mask = np.ones((shape[0], shape[1]), dtype=bool)
         axisAcoords = orderTablePixels[f"{self.axisA}coord_centre"].values
         axisBcoords = orderTablePixels[f"{self.axisB}coord"].values
         axisAcoords = axisAcoords.astype(int)
         # UPDATE THE MASK
         if self.axisA == "x":
-            for x, y in zip(axisAcoords, axisBcoords):
+            for x, y in zip(axisAcoords, axisBcoords, strict=True):
                 x_start = max(0, x - window)
                 x_end = min(mask.shape[1], x + window)
                 if 0 <= y < mask.shape[0] and x_start < x_end:
                     mask[y, x_start:x_end] = 0
         else:
-            for y, x in zip(axisAcoords, axisBcoords):
+            for y, x in zip(axisAcoords, axisBcoords, strict=True):
                 y_start = max(0, y - window)
                 y_end = min(mask.shape[0], y + window)
                 if 0 <= x < mask.shape[1] and y_start < y_end:
                     mask[y_start:y_end, x] = 0
-        # COMBINE MASK WITH THE BAD PIXEL MASK
-        return np.logical_or(mask, inputFlats[0].mask)
+        return mask
 
     def _flat_frame_name(self, frame, frameIndex, frameNames=None):
         """*resolve a human-readable name for a flat frame, for use in error messages*

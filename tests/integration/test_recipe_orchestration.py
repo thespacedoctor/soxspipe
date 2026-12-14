@@ -779,13 +779,12 @@ def test_single_lamp_master_flat_records_stable_product_and_preserves_qc(
 
     assert returnedPath == str(productPath)
     assert returnedQc is recipe.qc
-    pd.testing.assert_frame_equal(
-        recipe.qc.reset_index(drop=True),
-        pd.concat(
-            [originalQc, maskQc, originalQc, genericQc, spectroscopicQc],
-            ignore_index=True,
-        ),
-    )
+    expectedQc = pd.concat([originalQc, maskQc, originalQc, genericQc, spectroscopicQc], ignore_index=True)
+    pd.testing.assert_frame_equal(recipe.qc.iloc[: len(expectedQc)].reset_index(drop=True), expectedQc)
+    # A SOXS VIS MASTER FLAT ENDS WITH THE TWO SATURATED-FLAT QCS: THE SYNTHETIC FLAT HAS NO SATURATION RECORD (DY-2749)
+    saturationQc = recipe.qc.iloc[len(expectedQc) :]
+    assert saturationQc["qc_name"].tolist() == ["N SATURATED FLATS", "N SATURATED ORDER PIX"]
+    assert saturationQc["qc_value"].tolist() == [0.0, 0.0]
     genericArgs = qcArguments["generic_qc"]
     assert genericArgs["frame"] is maskedFrame
     assert genericArgs["settings"] is recipe.settings

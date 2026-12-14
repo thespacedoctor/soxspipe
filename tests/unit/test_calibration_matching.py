@@ -476,6 +476,26 @@ def test_mflat_keeps_the_two_nearest_rows_with_matching_slit_and_rospeed():
     assert sorted(matches["rank"]) == [1, 2]
 
 
+def test_a_failed_master_flat_is_passed_over_for_the_next_master_flat_of_the_same_setup():
+    # ARRANGE -- A MASTER FLAT THAT FAILED ON SATURATED FLATS RECORDS `fail` ON EVERY PRODUCT OF ITS SOF (DY-2749)
+    upstream = pd.DataFrame(
+        [
+            product("flat-saturated-mflat", "mflat", 104.9, status="fail", sof="saturated.sof"),
+            product("flat-saturated-order", "mflat", 104.9, status="fail", sof="saturated.sof"),
+            product("flat-older-mflat", "mflat", 100.0, sof="older.sof", **{"eso pro catg": "MFLAT_VIS"}),
+            product("flat-older-order", "mflat", 100.0, sof="older.sof", **{"eso pro catg": "ORDER_TAB_VIS"}),
+            product("flat-other-slit", "mflat", 104.0, slit="SLIT5.0", **{"eso pro catg": "MFLAT_VIS"}),
+        ]
+    )
+    downstream = pd.DataFrame([downstream_sof("stare.sof", "stare_obj", 105.0)])
+
+    # ACT
+    matches = match_calibrations(upstream, downstream, CALIBRATION_RULES["mflat"], instrument=SOXS_INSTRUMENT)
+
+    # ASSERT
+    assert matched_files(matches) == {"stare.sof": ["flat-older-mflat", "flat-older-order"]}
+
+
 def test_mflat_for_spat_solution_waives_slit_and_rospeed_and_keeps_only_order_tables():
     # ARRANGE
     upstream = pd.DataFrame(

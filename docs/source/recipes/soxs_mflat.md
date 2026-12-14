@@ -32,7 +32,18 @@ The algorithm used in the `soxs_mflat` recipe is shown in {numref}`soxs_mflat_di
 The `soxs_mflat` recipe algorithm. At the top of the diagram, NIR input data is found on the right and VIS on the left. 
 :::
 
-The individual flat field frames have bias and dark signatures removed using the [`detrend`](../utils/detrend.md) utility. Here is an example of one such calibrated flat frame:
+The individual flat field frames have bias and dark signatures removed using the [`detrend`](../utils/detrend.md) utility.
+
+### Dropping saturated VIS lamp flats
+
+A saturated lamp flat puts a flat plateau at the ADC ceiling into the stacked master flat. The normalised flat is then much too low over the blaze peak of the brightest orders, and a spectrum flat-fielded with it comes out too bright. For SOXS VIS, the recipe therefore checks each lamp flat (QTH or DOME) before it normalises the flats:
+
+1. A raw pixel is saturated when its raw value, before bias subtraction, is at or above the VIS `saturation` level in the detector parameters file (65535 ADU, the 16-bit ADC ceiling). See [`prepare_frames`](../utils/prepare_frames.md).
+2. A pixel is in the order when it is within half the slit length (`slit_length`, in units of `slit-step-arcsec`) of an order centre in the order table.
+3. A flat with more than 200 saturated in-order pixels is left out of the stack. The recipe logs a warning that names the frame and its count. A flat with 200 or fewer is kept: a small bright spot seen in some flats holds at most 149 such pixels.
+4. When flats were left out and fewer than 5 are left (the fewest frames of a SOXS flat set), the recipe fails with a message such as `4 of 5 flats saturated (more than 200 saturated in-order pixels); too few left to build the master flat (1 left, at least 5 needed)`. The reducer then uses another master flat of the same setup for the recipes that need one, as it does for any failed master flat.
+
+The rule does not apply to NIR, whose detector has no hard ceiling (the up-the-ramp fit compresses values above about 40000 to 45000 ADU), or to X-Shooter. The `N SATURATED FLATS` and `N SATURATED ORDER PIX` QCs report the result.
 
 ### Normalising Exposure Levels in Individual Flat Frames
 
