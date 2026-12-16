@@ -101,6 +101,13 @@ either mask. In the star order the pixels that left lie within 3 arcsec of the s
 has no object, so its profile peak is a noise bin, and the rays within 3 arcsec of it left the mask too (NIR -5.3 to
 -1.1 arcsec, VIS -4.1 to -0.4 arcsec). The model, sky-subtracted and ``ERRS`` arrays of both arms are the stored arrays.
 
+DY-2738 re-recorded both mask arrays only, because the pixels the b-spline residual clip flagged above the sky model
+(DY-2601) are now also left unmasked within 3 arcsec of the order's own object centre. The NIR mask loses 11 pixels (91
+to 80) and the VIS mask 13 (67 to 54), and no pixel joined either mask. Every one that left is a synthetic cosmic ray
+within 3 arcsec of the order's centre, five per arm in the star order and the rest near the sky order's noise peak. The
+model, sky-subtracted and ``ERRS`` arrays of both arms are the stored arrays, and re-running the frame gives them to
+within 6.1e-05 e-.
+
 The file pins the default sky subtraction. To re-record it, run ``record_golden(path, log, workDir)`` with ``soxspipe``
 imported from a checkout of the commit that is the new reference and this module imported from its file path. ``log`` is
 the ``log`` fixture of ``tests/conftest.py`` or any object with ``print``, ``debug`` and ``warning``. Recording from

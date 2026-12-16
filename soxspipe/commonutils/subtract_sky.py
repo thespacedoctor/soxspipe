@@ -3553,6 +3553,10 @@ class subtract_sky:
         without the wings. The sky model is good at these pixels, so its mask is not changed.
         The pixels the pre-fit clip removed that lie far above the final model (``flagged_prefit_clipped_high``, see
         ``_flag_prefit_clipped_outliers``) are masked the same way (DY-2622).
+        A pixel within ``FAR_SLIT_ARCSEC`` of the order's own object centre (``_order_object_centre``) is never masked
+        here: the object sits at a different slit position in each order, so its wing can lie outside the object ranges
+        found from all orders together, and the clip then flags the wing as too high (DY-2738). In an order with no
+        object centre, every flagged pixel is masked.
 
         **Key Arguments:**
 
@@ -3562,6 +3566,8 @@ class subtract_sky:
         - ``skySubtractedCCDData`` -- the sky-subtracted frame. Its mask is updated in place.
         """
         import numpy as np
+
+        from soxspipe.commonutils.object_wing_model import FAR_SLIT_ARCSEC
 
         # AN ORDER WITH NO CLIP COLUMN HAD NO PIXEL CLIPPED, AS IN ``fit_bspline_curve_to_sky``
         isHigh = np.zeros(len(imageMapOrderDF.index), dtype=bool)
@@ -3574,6 +3580,13 @@ class subtract_sky:
             isHigh |= imageMapOrderDF["flagged_prefit_clipped_high"].to_numpy(dtype=bool)
         if not isHigh.any():
             return
+        ratio = imageMapOrderDF["slit_normalisation_ratio"].to_numpy(dtype=float)
+        objectCentre = self._order_object_centre(
+            imageMapOrderDF, imageMapOrderDF["sky_model"].to_numpy(dtype=float) / ratio, ratio
+        )
+        # A NAN CENTRE COMPARES FALSE, SO IT PROTECTS NOTHING
+        isNearObject = np.abs(imageMapOrderDF["slit_position"].to_numpy(dtype=float) - objectCentre) <= FAR_SLIT_ARCSEC
+        isHigh &= ~isNearObject
         columns = imageMapOrderDF[self.axisA].to_numpy(dtype=int)[isHigh]
         rows = imageMapOrderDF[self.axisB].to_numpy(dtype=int)[isHigh]
         if self.detectorParams["dispersion-axis"] != "x":
