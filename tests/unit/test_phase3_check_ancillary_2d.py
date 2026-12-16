@@ -1,12 +1,11 @@
 """The rules for a linked 2D spectrum file, checked through the ``ASSON`` link of the Phase 3 product (DY-2374).
 
 The 2D files are written by the real 2D writer, then one fault is put in. The product has the links ``soxs-join``
-writes: ``ASSON2`` names the file, ``ASSOC2`` is ``ANCILLARY.2DSPECTRUM`` and ``ASSOM2`` is its md5 sum.
+writes: an ``ASSON`` card names the file, and its own ``PRODCATG`` gives its category (DY-2769).
 """
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -37,13 +36,12 @@ def _findings(
     change: Callable[[fits.HDUList], fits.HDUList | None] | None = None,
     *,
     fileName: str = TWO_D_NAME,
-    category: str = "ANCILLARY.2DSPECTRUM",
     damage: Callable[[Path], None] | None = None,
     **factoryArguments: object,
 ) -> list:
     """Write a product that links a 2D file, put a fault in the file with ``change``, and return the findings.
 
-    ``damage`` changes the bytes of the file after ``change``, and ``category`` is the ``ASSOC1`` of the link.
+    ``damage`` changes the bytes of the file after ``change``.
     """
     twoD = product_2d_file(tmp_path / TWO_D_NAME, **factoryArguments)
     if change is not None:
@@ -51,13 +49,8 @@ def _findings(
     if damage is not None:
         damage(twoD)
     if fileName != TWO_D_NAME:
-        twoD = twoD.rename(tmp_path / fileName)
-    links = {
-        "ASSON1": fileName,
-        "ASSOC1": category,
-        "ASSOM1": hashlib.md5(twoD.read_bytes(), usedforsecurity=False).hexdigest(),
-    }
-    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
+        twoD.rename(tmp_path / fileName)
+    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary={"ASSON1": fileName})
     return check_phase3(product)
 
 
@@ -294,31 +287,10 @@ def test_a_2d_file_with_another_wavelength_frame_than_the_product_is_a_warning(t
 
 def test_a_linked_fits_file_that_is_not_a_2d_spectrum_gets_no_2d_rules(tmp_path: Path, log: object) -> None:
     # ACT
-    findings = _findings(
-        tmp_path,
-        log,
-        lambda hdus: hdus[0].header.update({"PRODCATG": "ANCILLARY.OTHER"}),
-        category="ANCILLARY.OTHER",
-    )
+    findings = _findings(tmp_path, log, lambda hdus: hdus[0].header.update({"PRODCATG": "ANCILLARY.OTHER"}))
 
     # ASSERT
     assert finding_messages(findings, FAILURE) == []
-
-
-def test_a_file_linked_as_a_2d_spectrum_with_another_prodcatg_fails_and_still_gets_the_2d_rules(
-    tmp_path: Path, log: object
-) -> None:
-    # ARRANGE
-    def break_file(hdus: fits.HDUList) -> None:
-        hdus[0].header["PRODCATG"] = "ANCILLARY.OTHER"
-        hdus["ERR"].data[2, 3] = -1.0
-
-    # ACT
-    failures = _failures(tmp_path, log, break_file)
-
-    # ASSERT
-    assert _mentions(failures, "PRODCATG", "ANCILLARY.2DSPECTRUM")
-    assert _mentions(failures, "ERR", "negative")
 
 
 def test_a_2d_file_with_a_good_header_and_corrupt_data_is_a_failure(tmp_path: Path, log: object) -> None:
@@ -345,10 +317,8 @@ def test_a_joined_product_links_four_2d_files_in_the_order_of_the_join(tmp_path:
     ]
     links = {}
     for number, name in enumerate(names, start=2):
-        written = product_2d_file(tmp_path / name)
+        product_2d_file(tmp_path / name)
         links[f"ASSON{number}"] = name
-        links[f"ASSOC{number}"] = "ANCILLARY.2DSPECTRUM"
-        links[f"ASSOM{number}"] = hashlib.md5(written.read_bytes(), usedforsecurity=False).hexdigest()
     product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
 
     # ACT

@@ -9,10 +9,9 @@ NaN in ``FLUX`` or ``ERR``; an ``ERR`` of 0 or more; ``QUAL`` an integer image w
 (``QUAL_NO_DATA``, ``QUAL_MASKED_PIXEL``, ``QUAL_CLIP_REJECTED`` and ``QUAL_STACK_REJECTED``); a ``BUNIT`` on ``FLUX``
 and ``ERR``; one ``AWAV-LOG`` by ``SLIT`` WCS on every image; and an ``ORIGFILE`` that is the name of the file, or the
 name without the ``_FAILED`` that follows ``_ph3`` for a file that the rename of a failed product hit. A file gets these
-rules when its ``PRODCATG`` or the ``ASSOC`` card that links it is ``ANCILLARY.2DSPECTRUM``, and a ``PRODCATG`` that is
-another one is a failure. The ``FLUXCAL`` and ``SPECSYS`` of the file are compared with those of the product, and a
-difference is a warning. A file that cannot be opened is left to the link check, and a file that opens but whose data
-cannot be read is a failure.
+rules when its ``PRODCATG`` is ``ANCILLARY.2DSPECTRUM``. The ``FLUXCAL`` and ``SPECSYS`` of the file are compared with
+those of the product, and a difference is a warning. A file that cannot be opened is left to the link check, and a file
+that opens but whose data cannot be read is a failure.
 
 Author
 : David Young
@@ -192,25 +191,17 @@ def rectified_2d_findings(index: int, path: Path, product: Phase3Product) -> lis
     from astropy.io import fits
 
     prefix = f"ASSON{index}"
-    isLinkedAs2D = product.primary.get(f"ASSOC{index}") == PRODUCT_CATEGORY
     try:
         hdus = fits.open(path)
     except (OSError, ValueError):
         return []
     with hdus:
-        prodcatg = hdus[0].header.get("PRODCATG")
-        if prodcatg != PRODUCT_CATEGORY and not isLinkedAs2D:
+        if hdus[0].header.get("PRODCATG") != PRODUCT_CATEGORY:
             return []
         readError = _read_error(hdus)
         if readError is not None:
             return [fail(f"{prefix} cannot be read: {readError}")]
-        findings = []
-        if prodcatg != PRODUCT_CATEGORY:
-            findings.append(
-                fail(f"{prefix} is linked as {PRODUCT_CATEGORY} but its PRODCATG is {prodcatg!r}, it must match")
-            )
-        structure, canReadImages = _structure_findings(prefix, hdus)
-        findings += structure
+        findings, canReadImages = _structure_findings(prefix, hdus)
         if canReadImages:
             findings += _value_findings(prefix, hdus) + _wcs_findings(prefix, hdus)
         return findings + _identity_findings(prefix, path, hdus, product)

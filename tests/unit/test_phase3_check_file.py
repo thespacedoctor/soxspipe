@@ -164,15 +164,11 @@ TWO_D_NAME = "SOXS_20260102T030405_STARE_ph3_2D.fits"
 PREVIEW_BYTES = b"not really a png"
 
 
-def _md5(path: Path) -> str:
-    return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
-
-
 def _ancillary_files(folder: Path, *, fitsCards: dict[str, object] | None = None) -> dict[str, object]:
     """Write a preview and a 2D spectrum beside the product, and return the primary cards that link them.
 
-    The links are those of ``soxs-join``: the preview has its category and md5 sum, and the 2D file has its category and
-    md5 sum too, although the standard asks for them for a non-FITS file only.
+    The links are those of ``soxs-join``: the preview has its category and md5 sum, and the 2D file, which is FITS, has
+    neither (DY-2769).
     """
     (folder / PREVIEW_NAME).write_bytes(PREVIEW_BYTES)
     twoD = product_2d_file(folder / TWO_D_NAME)
@@ -183,8 +179,6 @@ def _ancillary_files(folder: Path, *, fitsCards: dict[str, object] | None = None
         "ASSOC1": "ANCILLARY.PREVIEW",
         "ASSOM1": hashlib.md5(PREVIEW_BYTES, usedforsecurity=False).hexdigest(),
         "ASSON2": TWO_D_NAME,
-        "ASSOC2": "ANCILLARY.2DSPECTRUM",
-        "ASSOM2": _md5(twoD),
     }
 
 
@@ -372,43 +366,33 @@ def test_a_failed_phase3_file_name_over_68_characters_is_a_failure(tmp_path: Pat
     assert any("68" in message and "file name" in message for message in failures)
 
 
-def test_an_associated_fits_file_whose_md5_sum_is_wrong_is_a_failure(tmp_path: Path, log: object) -> None:
-    # ARRANGE
-    links = {**_ancillary_files(tmp_path), "ASSOM2": "0" * 32}
+def test_an_assoc_card_on_an_associated_fits_file_is_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE: THE CATEGORY IS THE RIGHT ONE, BUT THE STANDARD GIVES ASSOCi TO NON-FITS FILES ONLY (DY-2769)
+    links = {**_ancillary_files(tmp_path), "ASSOC2": "ANCILLARY.2DSPECTRUM"}
     product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
 
     # ACT
     failures = finding_messages(check_phase3(product), FAILURE)
 
     # ASSERT
-    assert any("ASSOM2" in message and "md5" in message for message in failures)
+    assert len(failures) == 1
+    assert "ASSOC2" in failures[0] and "non-FITS" in failures[0]
 
 
-def test_an_associated_fits_file_that_changed_after_its_md5_sum_was_written_is_a_failure(
+def test_an_assom_card_on_an_associated_fits_file_is_a_failure_even_when_the_sum_is_right(
     tmp_path: Path, log: object
 ) -> None:
     # ARRANGE
     links = _ancillary_files(tmp_path)
-    rewrite_product(tmp_path / TWO_D_NAME, lambda hdus: hdus[0].header.update({"OBJECT": "CHANGED"}))
+    links["ASSOM2"] = hashlib.md5((tmp_path / TWO_D_NAME).read_bytes(), usedforsecurity=False).hexdigest()
     product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
 
     # ACT
     failures = finding_messages(check_phase3(product), FAILURE)
 
     # ASSERT
-    assert any("ASSOM2" in message for message in failures)
-
-
-def test_an_associated_fits_file_with_no_md5_sum_is_not_a_finding(tmp_path: Path, log: object) -> None:
-    # ARRANGE
-    links = {**_ancillary_files(tmp_path), "ASSOM2": None}
-    product = phase3_spectrum_file(tmp_path / PRODUCT_NAME, log, primary=links)
-
-    # ACT
-    findings = check_phase3(product)
-
-    # ASSERT
-    assert findings == []
+    assert len(failures) == 1
+    assert "ASSOM2" in failures[0] and "non-FITS" in failures[0]
 
 
 FAILED_PRODUCT_NAME = PRODUCT_NAME.replace("_ph3.fits", "_ph3_FAILED.fits")

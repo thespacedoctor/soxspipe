@@ -155,7 +155,7 @@ The recipe copies each 2D file beside the product, sets its `ORIGFILE` to the ne
 
 In a joined product, the recipe multiplies the `FLUX` and `ERR` extensions of the NIR files by `NIR SCALE`, so the 1D and 2D fluxes agree.
 
-The product header links the 2D files with `ASSON` and `ASSOC` (`ANCILLARY.2DSPECTRUM`) cards. The numbers start at 2, because the preview is `ASSON1`. The order is the sky-subtracted files (UV-VIS, then NIR) and then the files before sky subtraction. The 2D files have no `ASSOM` card, because the standard asks for an md5 sum only for a file that is not FITS.
+The product header links each 2D file with an `ASSON` card only. The numbers start at 2, because the preview is `ASSON1`. The order is the sky-subtracted files (UV-VIS, then NIR) and then the files before sky subtraction. The links to the 2D files have no `ASSOC` or `ASSOM` card, because the ESO standard defines these cards only for a file that is not FITS. A FITS file gives its category in its own `PRODCATG` card, which is `ANCILLARY.2DSPECTRUM` for the 2D files. The Phase 3 checker (`soxspipe check-phase3`) fails a product that has an `ASSOC` or `ASSOM` card for a FITS file.
 
 ### Failed products
 
