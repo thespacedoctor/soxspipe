@@ -63,10 +63,51 @@ def test_a_single_arm_product_header_holds_the_cards_of_the_arm_the_projection_a
     assert product.header["OBJECT"] == "SYNTHETIC TARGET"
     assert product.header["PRODCATG"] == "SCIENCE.SPECTRUM"
     assert product.header["OBSTECH"] == "ECHELLE,SLIT,NODDING"
-    assert product.header["FLUXERR"] == -2.0
     assert product.header["SPEC_BIN"] > 0
     assert product.table.meta["APERTURE"] > 0
     assert product.table.meta["TITLE"].startswith("SYNTHETIC TARGET SOXS NIR spectrum 2")
+
+
+@pytest.mark.parametrize(("arm", "percent"), [("VIS", 11.0), ("NIR", 8.0)])
+def test_a_single_arm_product_has_the_measured_flux_error_of_its_arm(
+    tmp_path: Path, kw: object, arm: str, percent: float
+) -> None:
+    # ARRANGE: THE MERGED SPECTRUM WAS REDUCED BEFORE THE FLUX ERROR WAS MEASURED, SO IT SAYS -2
+    loaded = _arm(tmp_path, kw, arm, FLUXERR=-2.0)
+
+    # ACT
+    product = build_single_arm_product(loaded, "NOD", kw)
+
+    # ASSERT
+    assert (product.header["FLUXCAL"], product.header["FLUXERR"]) == ("ABSOLUTE", percent)
+
+
+def test_a_joined_product_has_the_measured_flux_error_of_the_join(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    vis, nir = _arm(tmp_path, kw, "VIS"), _arm(tmp_path, kw, "NIR")
+
+    # ACT
+    product = build_joined_product(vis, nir, shipped_join_settings(), "STARE", kw)
+
+    # ASSERT: 20 PERCENT, NOT THE LARGER OF THE TWO ARMS
+    assert (product.header["FLUXCAL"], product.header["FLUXERR"]) == ("ABSOLUTE", 20.0)
+
+
+def test_an_uncalibrated_single_arm_product_has_a_flux_error_of_minus_one_and_looks_up_no_measured_one(
+    tmp_path: Path, kw: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    def refuse(*arguments: object) -> float:
+        raise AssertionError("the measured flux error was looked up for a spectrum in counts")
+
+    monkeypatch.setattr("soxspipe.commonutils.phase3_product.absolute_flux_error", refuse)
+    loaded = _arm(tmp_path, kw, "VIS", FLUXCAL="UNCALIBRATED", FLUXERR=-1.0)
+
+    # ACT
+    product = build_single_arm_product(loaded, "STARE", kw)
+
+    # ASSERT
+    assert (product.header["FLUXCAL"], product.header["FLUXERR"]) == ("UNCALIBRATED", -1.0)
 
 
 def test_a_joined_product_has_no_arm_in_its_name_and_the_joined_writer_mode(tmp_path: Path, kw: object) -> None:

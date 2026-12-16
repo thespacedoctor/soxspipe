@@ -135,7 +135,7 @@ def check_checksums(product: Phase3Product) -> list[Finding]:
 
 
 # ANCILLARY FILES ARE LINKED FROM THE PRIMARY HEADER BY ASSONi (THE FILE NAME), ASSOCi (THE CATEGORY OF A NON-FITS FILE)
-# AND ASSOMi (ITS MD5 SUM)
+# AND ASSOMi (ITS MD5 SUM). A FITS FILE TAKES ASSONi ONLY, AND GIVES ITS CATEGORY IN ITS OWN PRODCATG (DY-2769)
 ASSOCIATION_PATTERN = r"ASSO([NCM])(\d+)"
 ANCILLARY_PREFIX = "ANCILLARY."
 
@@ -203,16 +203,17 @@ def _linked_fits_findings(index: int, path: Path) -> list[Finding]:
     return findings
 
 
-def _fits_md5_findings(product: Phase3Product, index: int, name: object, path: Path) -> list[Finding]:
-    """*return a failure for an md5 sum on a linked FITS file that is not the sum of the file*
+def _fits_link_card_findings(product: Phase3Product, index: int, name: str) -> list[Finding]:
+    """*return a failure for each* ``ASSOC`` *or* ``ASSOM`` *card on a link to a FITS file*
 
-    The standard asks for ``ASSOM`` for a non-FITS file only (DY-2299), so a FITS link with no sum is not a finding. A
-    sum that is there must be right.
+    The standard defines both for non-FITS files only (section 4.2), and ESO's Release Manager rejects them on a FITS
+    file, whatever their value (DY-2769).
     """
-    md5 = product.primary.get(f"ASSOM{index}")
-    if md5 is not None and md5 != md5_of_file(path):
-        return [fail(f"ASSOM{index} is not the md5 sum of {name!r}")]
-    return []
+    return [
+        fail(f"{prefix}{index} is set but ASSON{index} names the FITS file {name!r}, it is for a non-FITS file only")
+        for prefix in ("ASSOC", "ASSOM")
+        if f"{prefix}{index}" in product.primary
+    ]
 
 
 def _linked_file_findings(product: Phase3Product, index: int, name: object) -> list[Finding]:
@@ -226,7 +227,7 @@ def _linked_file_findings(product: Phase3Product, index: int, name: object) -> l
         return (
             findings
             + _linked_fits_findings(index, path)
-            + _fits_md5_findings(product, index, name, path)
+            + _fits_link_card_findings(product, index, name)
             + rectified_2d_findings(index, path, product)
         )
     category = product.primary.get(f"ASSOC{index}")

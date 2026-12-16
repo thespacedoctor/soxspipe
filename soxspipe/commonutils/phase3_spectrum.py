@@ -335,7 +335,9 @@ def _range_cards(table: Table) -> list[tuple[str, Any, str]]:
     ]
 
 
-def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None) -> phase3_spectrum:
+def phase3_spectrum_projection(
+    spectrum: Any, isCalibrated: bool, qc: Any = None, fluxErr: float | None = None
+) -> phase3_spectrum:
     """*project a merged spectrum onto the one-row ``SPECTRUM v2.0`` table that ESO expects*
 
     The columns are ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (a stare spectrum only), ``FLUX_COUNTS``,
@@ -356,6 +358,8 @@ def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None
     - ``isCalibrated`` -- *True* when a response was applied, *False* for a spectrum in counts
     - ``qc`` -- the QC table that holds the ``EXTRACT APERTURE WIDTH`` row. It gives a spectrum in counts its
       ``BGFLUX``. Default *None*
+    - ``fluxErr`` -- the ``FLUXERR`` of a calibrated spectrum in percent (see ``phase3.absolute_flux_error``),
+      which it must have. A spectrum in counts needs none. Default *None*
 
     **Return:**
 
@@ -368,15 +372,17 @@ def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None
       with different ``EXTRACT APERTURE WIDTH`` values, has a ``WAVE`` that is not finite and strictly rising, has no
       bin with data, has fewer than 2 bins, has no bin with ``QUAL`` 0 to measure the SNR from, or has an ``EXPOSURE``
       that is not finite and above 0
+    - ``ValueError`` -- if the spectrum is calibrated and there is no ``fluxErr``
 
     **Usage:**
 
     ```python
     from soxspipe.commonutils.fits_headers import set_header_card
-    from soxspipe.commonutils.phase3 import PER_ARM_MODE, write_fits_table_to_disk
+    from soxspipe.commonutils.phase3 import PER_ARM_MODE, absolute_flux_error, write_fits_table_to_disk
     from soxspipe.commonutils.phase3_spectrum import phase3_spectrum_projection
 
-    projection = phase3_spectrum_projection(mergedSpectrum, isCalibrated=True)
+    fluxErr = absolute_flux_error("NIR", "soxs")
+    projection = phase3_spectrum_projection(mergedSpectrum, isCalibrated=True, fluxErr=fluxErr)
     for keyword, value, comment in projection.cards:
         set_header_card(header, keyword, value, comment)
     write_fits_table_to_disk(
@@ -387,4 +393,4 @@ def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None
     columns = _source_columns(spectrum, isCalibrated, qc)
     _check_axes(columns)
     table = _spectrum_table(_clean_columns(columns, no_data_mask(spectrum)), isCalibrated)
-    return phase3_spectrum(table=table, cards=(*flux_calibration_cards(isCalibrated), *_range_cards(table)))
+    return phase3_spectrum(table=table, cards=(*flux_calibration_cards(isCalibrated, fluxErr), *_range_cards(table)))
