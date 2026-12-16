@@ -4841,20 +4841,16 @@ def compute_extractions(
     crossDispersionSlicesDF["snr"] = crossDispersionSlicesDF["extractedFluxOptimal"] / np.power(
         crossDispersionSlicesDF["varianceSpectrum"], 0.5
     )
-    with np.errstate(invalid="ignore"):
-        isContributor = np.isfinite(orderRectifiedImages["fluxRaw"]) & (orderRectifiedImages["objectProfile"] > 0)
-    # THE INPUT MASK AND THE CLIP REJECTS HAVE THEIR OWN BITS, SO A READER CAN TELL A BAD PIXEL FROM A CLIPPED ONE
     clipRejects = optimalMask & ~np.asarray(orderRectifiedImages["mask"], dtype=bool)
-    crossDispersionSlicesDF[SLICE_QUAL_COLUMN] = _masked_pixel_bits(
-        orderRectifiedImages["mask"], isContributor
-    ) | _masked_pixel_bits(clipRejects, isContributor, QUAL_CLIP_REJECTED)
-    # HOW MUCH OF THE SLICE EACH OF THE TWO BITS STANDS FOR. THE MERGE TESTS THESE SHARES, NOT THE BITS (DY-2741)
-    flaggedPixels = {QUAL_MASKED_PIXEL: orderRectifiedImages["mask"], QUAL_CLIP_REJECTED: clipRejects}
-    horneWeight = _contributor_horne_weights(
-        orderRectifiedImages["objectProfile"], orderRectifiedImages["variance"], isContributor
+    sliceQuality = _slice_quality(
+        mask=orderRectifiedImages["mask"],
+        clipRejects=clipRejects,
+        fluxRaw=orderRectifiedImages["fluxRaw"],
+        objectProfile=orderRectifiedImages["objectProfile"],
+        variance=orderRectifiedImages["variance"],
     )
-    for bit, isFlagged in flaggedPixels.items():
-        crossDispersionSlicesDF[SLICE_SHARE_COLUMNS[bit]] = _weight_share(isFlagged, horneWeight)
+    for column, values in sliceQuality.items():
+        crossDispersionSlicesDF[column] = values
 
     return OrderExtraction(_sort_and_clean_extractions(crossDispersionSlicesDF), clipRejects)
 
@@ -4984,6 +4980,43 @@ def compute_boxcar_extractions(crossDispersionSlicesDF, orderRectifiedImages):
     return _sort_and_clean_extractions(crossDispersionSlicesDF)
 
 
+def _slice_quality(
+    mask: "np.ndarray",
+    clipRejects: "np.ndarray",
+    fluxRaw: "np.ndarray",
+    objectProfile: "np.ndarray",
+    variance: "np.ndarray",
+) -> "dict[str, np.ndarray]":
+    """*the quality bits of each optimally extracted slice, and the share of its weight that each bit stands for*
+
+    The input mask and the residual clip have separate bits, so a reader can tell a bad pixel from a clipped one. The
+    merge tests the shares, not the bits (DY-2741). A pixel contributes to its slice when its flux is finite and its
+    profile is finite and above 0.
+
+    **Key Arguments:**
+
+    - ``mask`` -- the boolean input mask (rows are slit positions, columns are slices), *True* for a masked pixel
+    - ``clipRejects`` -- boolean array of the same shape, *True* for a pixel that only the residual clip rejected
+    - ``fluxRaw`` -- the rectified sky-subtracted flux, same shape
+    - ``objectProfile`` -- the normalised object profile, same shape
+    - ``variance`` -- the rectified variance, same shape
+
+    **Return:**
+
+    - ``sliceQuality`` -- the values of each slice, keyed by the name of the column they go in
+    """
+    import numpy as np
+
+    isContributor = np.isfinite(fluxRaw) & np.isfinite(objectProfile) & (objectProfile > 0)
+    horneWeight = _contributor_horne_weights(objectProfile, variance, isContributor)
+    return {
+        SLICE_QUAL_COLUMN: _masked_pixel_bits(mask, isContributor)
+        | _masked_pixel_bits(clipRejects, isContributor, QUAL_CLIP_REJECTED),
+        SLICE_SHARE_COLUMNS[QUAL_MASKED_PIXEL]: _weight_share(mask, horneWeight),
+        SLICE_SHARE_COLUMNS[QUAL_CLIP_REJECTED]: _weight_share(clipRejects, horneWeight),
+    }
+
+
 def _masked_pixel_bits(
     isFlagged: "np.ndarray", isContributor: "np.ndarray", bit: int = QUAL_MASKED_PIXEL
 ) -> "np.ndarray":
@@ -5010,9 +5043,9 @@ def _contributor_horne_weights(
 ) -> "np.ndarray":
     """*the optimal-extraction weight, profile squared over variance, of every contributing pixel, masked or not*
 
-    A masked pixel can have a variance that is zero, negative or not finite. It takes the median of the usable variances
-    of the contributing pixels of its slice, so it keeps a weight like that of its neighbours. A slice with no usable
-    variance weights its pixels by the profile squared alone.
+    A masked pixel can have a variance that is zero, negative, not finite or too small to divide by. It takes the median
+    of the usable variances of the contributing pixels of its slice, so it keeps a weight like that of its neighbours. A
+    slice with no usable variance weights its pixels by the profile squared alone.
 
     **Key Arguments:**
 
@@ -5026,11 +5059,14 @@ def _contributor_horne_weights(
     """
     import numpy as np
 
-    isUsable = isContributor & np.isfinite(variance) & (variance > 0)
+    profileSquared = np.where(isContributor, objectProfile, 0.0) ** 2
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        hasFiniteWeight = np.isfinite(profileSquared / variance)
+    isUsable = isContributor & np.isfinite(variance) & (variance > 0) & hasFiniteWeight
     usableVariance = np.ma.masked_array(variance, mask=~isUsable)
     sliceVariance = np.ma.median(usableVariance, axis=0).filled(1.0)
     filledVariance = np.where(isUsable, variance, sliceVariance[np.newaxis, :])
-    return np.where(isContributor, objectProfile, 0.0) ** 2 / filledVariance
+    return profileSquared / filledVariance
 
 
 def _weight_share(isFlagged: "np.ndarray", horneWeight: "np.ndarray") -> "np.ndarray":

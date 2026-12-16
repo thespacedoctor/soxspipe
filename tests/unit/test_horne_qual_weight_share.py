@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 
 from soxspipe.commonutils.horne_extraction import (
+    _slice_quality,
     compute_boxcar_extractions,
     compute_extractions,
     extract_single_order,
@@ -127,6 +128,41 @@ def test_a_masked_pixel_outside_the_profile_or_off_the_order_has_no_share() -> N
 
     # ASSERT
     np.testing.assert_array_equal(shares, 0.0)
+
+
+def test_a_slice_with_no_pixel_on_the_order_has_a_finite_share_of_zero() -> None:
+    # ARRANGE: THE FIRST SLICE IS OFF THE ORDER, SO ITS PROFILE IS NAN. IT HAS NO FLUX, AND THE CLEAN-UP DROPS IT
+    slices, images = _three_slices()
+    images["fluxRaw"][:, 0] = images["objectProfile"][:, 0] = np.nan
+    images["mask"][:, 0] = True
+
+    # ACT
+    qual = _slice_quality(
+        images["mask"], np.zeros_like(images["mask"]), images["fluxRaw"], images["objectProfile"], images["variance"]
+    )
+    result = compute_extractions(slices, images, order=24).extractions
+
+    # ASSERT
+    assert all(np.isfinite(values).all() for values in qual.values())
+    assert qual[MASKED_SHARE_COLUMN][0] == 0.0
+    assert result["wavelengthMean"].tolist() == [501.0, 502.0]
+
+
+@pytest.mark.parametrize(("layer", "value"), [("objectProfile", np.inf), ("variance", 1e-320)])
+def test_a_pixel_whose_weight_would_be_infinite_gives_a_finite_share(layer: str, value: float) -> None:
+    # ARRANGE
+    _, images = _three_slices()
+    images["mask"][1, 1] = True
+    images[layer][3, 1] = value
+
+    # ACT
+    shares = _slice_quality(
+        images["mask"], np.zeros_like(images["mask"]), images["fluxRaw"], images["objectProfile"], images["variance"]
+    )[MASKED_SHARE_COLUMN]
+
+    # ASSERT: A PIXEL WITH NO FINITE PROFILE HAS NO WEIGHT. ONE WITH NO USABLE VARIANCE TAKES THE SLICE MEDIAN
+    expected = WEIGHTS[1] / (1 - WEIGHTS[3]) if layer == "objectProfile" else WEIGHTS[1]
+    np.testing.assert_allclose(shares, [0.0, expected, 0.0])
 
 
 def test_a_boxcar_extraction_has_no_shares_and_keeps_the_any_masked_pixel_bits() -> None:

@@ -243,8 +243,8 @@ The merged spectrum of a SOXS arm has a `QUAL` column of integers. 0 means a goo
 
 | Name | Value | Value before DY-1322 | Meaning |
 |-----|-------|----------------------|---------|
-| `QUAL_MASKED_PIXEL` | 32 | 2 | Masked pixels (bad pixels, or cosmic rays in the detector mask) hold more than 5% of the extraction weight of the bin. |
-| `QUAL_CLIP_REJECTED` | 64 | 16 | Pixels that the residual clip of the optimal extraction (Horne 1986 step 8) rejected hold more than 5% of the extraction weight of the bin. The clip leaves a pixel out of the optimal sum only. |
+| `QUAL_MASKED_PIXEL` | 32 | 2 | Masked pixels (bad pixels, or cosmic rays in the detector mask) hold more than `qual-weight-threshold` (default 0.05, which is 5%) of the extraction weight of the bin. |
+| `QUAL_CLIP_REJECTED` | 64 | 16 | Pixels that the residual clip of the optimal extraction (Horne 1986 step 8) rejected hold more than `qual-weight-threshold` (default 0.05, which is 5%) of the extraction weight of the bin. The clip leaves a pixel out of the optimal sum only. |
 | `QUAL_SLIT_EDGE` | 128 | 4 | The slit edge cuts the object in a slice that contributes to the bin. |
 | `QUAL_NO_DATA` | 256 | 1 | No data: no pixel overlaps the bin (for example the gap between two orders), or the variance clip left out every pixel that overlaps it. Flux and `ERR_COUNTS` are 0 and `SNR` is NaN. |
 | `QUAL_STACK_REJECTED` | 512 | 8 | A stack of spectra has a row for the bin that cannot contribute to it. |
@@ -258,11 +258,11 @@ The optimal extraction corrects the flux for a masked or clip-rejected pixel, be
 3. The merge averages each share in each bin, with the same weights as the flux.
 4. The bin gets `QUAL_MASKED_PIXEL` when its masked share is greater than `qual-weight-threshold`, and `QUAL_CLIP_REJECTED` when its clip-rejected share is greater than `qual-weight-threshold`. The two shares are not added together.
 
-Set `qual-weight-threshold` in the recipe block of the settings file. The default is 0.05, and a settings file without the key uses 0.05. The value must be at least 0 and less than 1. 0 flags a bin for any masked or clip-rejected pixel with weight. In a stack of spectra, such as the cycles of a nod, each spectrum is tested on its own, and a bin of the stack gets each bit that a spectrum in the stack has there.
+Set `qual-weight-threshold` in the recipe block of the settings file. The default is 0.05, and a settings file without the key uses 0.05. The value must be at least 0 and less than 1. 0 flags a bin for any masked or clip-rejected pixel with a weight above 0, so a pixel where the object profile is 0 does not count. In a stack of spectra, such as the cycles of a nod, each spectrum is tested on its own, and a bin of the stack gets each bit that a spectrum in the stack has there.
 
 When the extraction finds no object trace, it uses the boxcar sum. A boxcar does not correct for a masked pixel, so any masked pixel flags the bin, whatever the threshold is.
 
-**`FLUX_BOXCAR` can read low in a bin that is not flagged.** The robust boxcar leaves masked pixels out and does not correct for them, but `QUAL` describes `FLUX`. A bin with a masked share of 5% or less has `QUAL` 0, and its `FLUX_BOXCAR` lacks the flux of the masked pixels.
+**`FLUX_BOXCAR` can read low in a bin that is not flagged.** The robust boxcar leaves masked pixels out and does not correct for them, but `QUAL` describes `FLUX`. A bin with a masked share at or below `qual-weight-threshold` does not get `QUAL_MASKED_PIXEL`, and its `FLUX_BOXCAR` lacks the flux of the masked pixels.
 
 The extracted orders table (`_EXTRACTED_ORDERS`) keeps the detail. Its `qual` column has `QUAL_MASKED_PIXEL` or `QUAL_CLIP_REJECTED` for a slice with any such pixel, with no threshold. Its `maskedWeightShare` and `clipRejectedWeightShare` columns have the two shares of each slice, from 0 to 1. The table of a boxcar extraction does not have the two share columns.
 
