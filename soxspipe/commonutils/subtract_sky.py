@@ -3555,14 +3555,17 @@ class subtract_sky:
         ``_flag_prefit_clipped_outliers``) are masked the same way (DY-2622).
         A pixel within ``FAR_SLIT_ARCSEC`` of the order's own object centre (``_order_object_centre``) is never masked
         here: the object sits at a different slit position in each order, so its wing can lie outside the object ranges
-        found from all orders together, and the clip then flags the wing as too high (DY-2738). In an order with no
-        object centre, every flagged pixel is masked.
+        found from all orders together, and the clip then flags the wing as too high (DY-2738). The centre is the peak
+        bin of the order's median residual profile, with no test that the peak is an object. So an order with no visible
+        object is protected around its noise peak, and a cosmic ray there stays unmasked. The centre is NaN only when no
+        profile bin has enough usable pixels, and then every flagged pixel is masked.
 
         **Key Arguments:**
 
         - ``imageMapOrderDF`` -- single order dataframe. Without the ``flagged_bspline_clipped`` and
           ``flagged_bspline_clipped_high`` columns, or the ``flagged_prefit_clipped_high`` column, those pixels are
-          not masked.
+          not masked. When any pixel is flagged high, the ``flux``, ``sky_model``, ``slit_normalisation_ratio``,
+          ``slit_position``, ``flagged_edge_clipped`` and ``flagged_bad_pixel_clipped`` columns are required too.
         - ``skySubtractedCCDData`` -- the sky-subtracted frame. Its mask is updated in place.
         """
         import numpy as np

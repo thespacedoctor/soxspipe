@@ -365,3 +365,50 @@ def test_a_wing_the_residual_clip_flags_near_the_orders_own_object_stays_unmaske
         assert (rows["flagged_bspline_clipped"] & rows["flagged_bspline_clipped_high"]).all()
     assert not subtracted.mask[wingRows["y"].to_numpy(), wingRows["x"].to_numpy()].any()
     assert subtracted.mask[rayRows["y"].to_numpy(), rayRows["x"].to_numpy()].all()
+
+
+def test_every_high_clipped_pixel_is_masked_when_no_profile_bin_has_enough_pixels(log: Any) -> None:
+    """The centre is then NaN, so no pixel is protected, the wing pixels near the object included (DY-2738)."""
+    # ARRANGE
+    order, wing, rays = _order_with_wing_and_cosmic_rays()
+    released = np.concatenate([wing, rays])
+    fitted, _, _ = _reduce(log, order, objectSlitRanges=OBJECT_RANGE, releasedToFit=released)
+    subtractor = _pipeline_subtractor(log)
+
+    # ACT
+    _, subtracted, _ = subtractor.add_data_to_placeholder_images(
+        fitted.assign(flagged_edge_clipped=True), *subtractor.create_placeholder_images()
+    )
+
+    # ASSERT
+    rows = fitted.loc[released]
+    assert (rows["flagged_bspline_clipped"] & rows["flagged_bspline_clipped_high"]).all()
+    assert subtracted.mask[rows["y"].to_numpy(), rows["x"].to_numpy()].all()
+
+
+def test_an_order_with_no_object_is_protected_around_its_noise_peak(log: Any) -> None:
+    """The centre is the brightest profile bin, with no test that it is an object, as in DY-2651 (DY-2738)."""
+    # ARRANGE
+    order, _ = _order_with_cosmic_rays(objectAmplitude=0.0)
+    isEligible = (order["truth"] < CONTINUUM_LIMIT) & order["x"].between(
+        END_MARGIN_COLUMNS, LINE_COLUMNS - END_MARGIN_COLUMNS
+    )
+    everywhere = np.random.default_rng(11).choice(
+        np.flatnonzero(isEligible.to_numpy()), size=4 * COSMIC_RAY_COUNT, replace=False
+    )
+    order.loc[everywhere, "flux"] += COSMIC_RAY_EXCESS
+
+    # ACT
+    fitted, _, subtracted = _reduce(log, order, objectSlitRanges=(), releasedToFit=everywhere)
+
+    # ASSERT
+    rows = fitted.loc[everywhere]
+    rows = rows[rows["flagged_bspline_clipped"] & rows["flagged_bspline_clipped_high"]]
+    isGood = ~fitted["flagged_edge_clipped"] & ~fitted["flagged_bad_pixel_clipped"]
+    aboveSky = (fitted["flux"] - fitted["sky_model"])[isGood]
+    noisePeak = object_wing_model.profile_peak(fitted.loc[isGood, "slit_position"].to_numpy(), aboveSky.to_numpy())
+    isNear = (rows["slit_position"] - noisePeak).abs() <= FAR_SLIT_ARCSEC
+    isMasked = subtracted.mask[rows["y"].to_numpy(), rows["x"].to_numpy()]
+    assert isNear.sum() >= COSMIC_RAY_COUNT / 2
+    assert (~isNear).sum() >= COSMIC_RAY_COUNT / 2
+    assert np.array_equal(isMasked, ~isNear.to_numpy())
