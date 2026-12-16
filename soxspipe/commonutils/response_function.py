@@ -13,6 +13,7 @@ import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.flux_standards import identify_flux_standard
 from soxspipe.commonutils.instrument_identifier import XSH_INSTRUMENT
 from soxspipe.commonutils.response_basis import (
     RESPONSE_BASIS,
@@ -223,7 +224,7 @@ class response_function:
 
         self.calibrationRootPath = get_calibrations_path(log=self.log, settings=self.settings)
 
-        # GET THE ABSOLUTE STANDARD STAR FLUXES, ASSUMING TO HAVE 1-1 MAPPING BETWEEN OBJECT NAME IN THE FITS HEADER AND DATABASE
+        # GET THE ABSOLUTE STANDARD STAR FLUXES, ONE COLUMN PER STAR
         stdAbsFluxDF = Table.read(
             self.calibrationRootPath + "/" + self.detectorParams["flux-standards"],
             format="fits",
@@ -232,28 +233,16 @@ class response_function:
         # MAKE ALL COLUMNS UPPERCASE
         self.stdAbsFluxDF.columns = [d.upper() for d in self.stdAbsFluxDF.columns]
 
-        # NAME: AKA
-        stdAkas = {
-            "LTT7987": "CD3017706",
-            "EG274": "CD3810980",
-            "LTT3218": "CD325613",
-            "EG21": "CPD69177",
-        }
-
-        self.std_objName = ""
-        for ii in kw("OBS_TARG_NAME"), kw("OBJECT"), kw("OBS_NAME"):
-            if ii in self.header:
-                self.std_objName += self.header[ii].strip().upper().replace(" ", "").replace("-", "").replace("_", "")
-
-        for k, v in stdAkas.items():
-            if v in self.std_objName:
-                self.std_objName = k
-                break
-
-        for ii in self.stdAbsFluxDF.columns:
-            if ii in self.std_objName:
-                self.std_objName = ii
-                break
+        self.std_objName = identify_flux_standard(
+            ra=self.header.get(kw("RA")),
+            dec=self.header.get(kw("DEC")),
+            names={
+                card: str(self.header[card])
+                for card in (kw("OBS_TARG_NAME"), kw("OBJECT"), kw("OBS_NAME"))
+                if card in self.header
+            },
+            available=self.stdAbsFluxDF.columns,
+        )
 
         if stdNotFlatExtractionPath and len(stdNotFlatExtractionPath) > 1:
             # STD STAR GIVEN, READING THE NON FLAT FIELDED SPECTRUM
@@ -304,14 +293,6 @@ class response_function:
         stdExtFlux = counts_per_unbinned_pixel(self.stdExtractionDF, self.dispersionBinning)
         stdExtWaveNotFlat = self.stdExtractionNotFlatDF["WAVE"].values
         stdExtFluxNotFlat = self.stdExtractionNotFlatDF["FLUX_DENSITY_COUNTS"].values
-
-        if self.std_objName not in self.stdAbsFluxDF.columns:
-            message = (
-                f"Standard star {self.std_objName} not found in the static calibration database. "
-                f"The available STDs are {', '.join(self.stdAbsFluxDF.columns[1:])}"
-            )
-            self.log.error(message)
-            raise LookupError(message)
 
         # SELECTING ROWS IN THE INTERESTED WAVELENGTH RANGE ADDING A MARGIN TO THE RANGE
         stdAbsFluxDF = self.stdAbsFluxDF

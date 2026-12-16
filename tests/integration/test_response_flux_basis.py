@@ -59,6 +59,8 @@ def _header(dispersionBinning: int) -> fits.Header:
             _keyword("DATE_OBS"): "2024-01-02T03:04:05",
             "DATE-OBS": "2024-01-02T03:04:05",
             _keyword("EXPTIME"): EXPOSURE_TIME,
+            _keyword("RA"): 302.7339,
+            _keyword("DEC"): -30.2202,
             _keyword("OBJECT"): "LTT7987",
             _keyword("WIN_BINY"): dispersionBinning,
             "HIERARCH ESO TEL AIRM START": 1.0,

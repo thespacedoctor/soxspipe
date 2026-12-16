@@ -364,6 +364,8 @@ def _standard_star_extraction(tmp_path: Path) -> tuple[Path, Path]:
             "WIN_BINY": 1,
             "DATE_OBS": "2024-01-02T03:04:05",
             "EXPTIME": 30.0,
+            "RA": 302.7339,
+            "DEC": -30.2202,
             "OBJECT": "CD-30 17706",
             "HIERARCH ESO TEL AIRM START": 1.1,
             "HIERARCH ESO TEL AIRM END": 1.3,

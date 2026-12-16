@@ -10,7 +10,15 @@ The general algorithm and steps performed by [`response_function`](#soxspipe.com
 The algorithm used to compute the spectrograph's response function.
 :::
 
-In detail, this utility first takes the airmass at which the standard star was observed. The recipe passes it in: it is the same mean airmass that [`flux_calibration`](flux_calibration.md) uses, over every raw frame that contributes to the standard's extraction (all frames of a stare stack, the A and B frames of a nod, and only the ON frames of an offset). A UVB or VIS standard with no known airmass stops with an error. Then, it loads the standard extinction curve, supplied as a FITS table with wavelength and $mag_{airmass}$ for the observing site (La Silla for NTT/SOXS), and corrects the observed flux (in counts) accordingly, applying the formula:
+The utility first identifies the standard star from where the telescope pointed (the `RA` and `DEC` cards of its spectrum). It uses the reference spectrum of the star whose J2000 catalogue position is within 0.1 deg of the pointing. The `ESO OBS TARG NAME`, `OBJECT` and `ESO OBS NAME` cards are only a check. The recipe stops with an error when:
+
+- no star with a reference spectrum is within 0.1 deg of the pointing
+- any of the three names is a different flux standard
+- the spectrum has no usable `RA` and `DEC`
+
+A name that is not a known flux standard, such as `STD,FLUX`, does not stop the recipe. The positions and the accepted names are in `soxspipe/commonutils/flux_standards.py`. If you add a star to `flux_standards.fits`, add its position there too.
+
+Next, the utility takes the airmass at which the standard star was observed. The recipe passes it in: it is the same mean airmass that [`flux_calibration`](flux_calibration.md) uses, over every raw frame that contributes to the standard's extraction (all frames of a stare stack, the A and B frames of a nod, and only the ON frames of an offset). A UVB or VIS standard with no known airmass stops with an error. Then, it loads the standard extinction curve, supplied as a FITS table with wavelength and $mag_{airmass}$ for the observing site (La Silla for NTT/SOXS), and corrects the observed flux (in counts) accordingly, applying the formula:
 
 $$
 fluxCorrected_{\lambda} = fluxObserved_{\lambda} \times 10^{AM \times mag_{airmass}}
