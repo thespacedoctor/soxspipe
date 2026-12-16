@@ -2822,6 +2822,7 @@ class subtract_sky:
 
         **Raises:**
 
+        - ``ValueError`` -- if every pixel of the order is masked, naming the order (DY-2773)
         - ``ValueError`` -- if FITPACK cannot fit the spline (for example, too many knots for the number of data points)
         - ``ValueError`` -- if FITPACK reports a poor fit (``ier`` of 10 or more, which includes 50)
           on the first iteration, as there is no earlier fit to revert to
@@ -2854,6 +2855,12 @@ class subtract_sky:
 
         # CREATE ARRAYS NEEDED FOR BSPLINE FITTING
         mask_all_clipped = imageMapOrder["flagged_all_clipped"].eq(True)
+        if mask_all_clipped.all():
+            raise ValueError(
+                f"order {order} has no usable sky pixels: all {len(imageMapOrder)} are masked, so its sky cannot be "
+                "fitted. The usual cause is a calibration frame that masks the whole order: check the bad pixels "
+                "(`QUAL`) of this order in the master dark and master flat."
+            )
         goodWl = imageMapOrder.loc[~mask_all_clipped, "wavelength"]
 
         # REPLACE NANS IN residual_windowed_std

@@ -4,7 +4,7 @@
 
 | Label             | Description            | Unit | Acceptable Range |
 | :---------------- | :--------------------- | ---- | ----------------- |
-| `HOTPIX FRAC` |                Fraction of hot pixels | -           | - |
+| `HOTPIX FRAC` |                Fraction of hot pixels | -           | NIR: [-1, 0.025] |
 | `MDARK MEDIAN` | Median flux level of master dark | electrons | NIR: [-15, 50] |
 | `HOTPIX NUM` |                  Number of hot pixels | -           | - |
 | `RAW RON` | RON in single DARK | electrons | NIR: [0,30] |

@@ -49,6 +49,9 @@ soxs-mdark:
         qc-acceptable-ranges:
             # THE NIR PIXEL NOISE OF THE MASTER DARK, FROM THE COLUMN DIFFERENCES (DY-2691)
             master-ron: [0,15]
+            # A BAND OF LIGHT IN THE RAW DARKS IS CLIPPED AS HOT PIXELS AND MASKS WHOLE ORDERS. GOOD MASTER DARKS REACH
+            # 0.015, BANDED ONES START AT 0.041. A VALUE EQUAL TO A LIMIT FAILS, SO -1 LETS A FRACTION OF 0 PASS (DY-2773)
+            hotpix-frac: [-1, 0.025]
             mdark-median: [-15, 50]
             raw-ron: [0,30]
             detector-temp: [0,50]
