@@ -36,9 +36,7 @@ def _build_vis_response(
             "WIN_BINY": 1,
             "DATE_OBS": "2024-01-02T03:04:05",
             "EXPTIME": 30.0,
-            "RA": 302.7339,
-            "DEC": -30.2202,
-            "OBJECT": objectName,
+            "OBJECT": "CD-30 17706",
             "HIERARCH ESO TEL AIRM START": 1.1,
             "HIERARCH ESO TEL AIRM END": 1.3,
         }
@@ -80,6 +78,7 @@ def _build_vis_response(
         startNightDate="2024-01-02",
         stdNotFlatExtractionPath=str(unflattenedPath),
         orderJoins=["12"],
+        standardHeaders=[{"RA": 302.7339, "DEC": -30.2202, "OBJECT": objectName}],
         **{"exptime": 30.0, **kwargs},
     )
 
@@ -391,8 +390,6 @@ def _build_real_nir_response(tmp_path: Path, log: object, monkeypatch: pytest.Mo
             "SEQ_ARM": "NIR",
             "DATE_OBS": "2024-01-02T03:04:05",
             "EXPTIME": 10.0,
-            "RA": 302.7339,
-            "DEC": -30.2202,
             "OBJECT": "LTT7987",
             "HIERARCH ESO TEL AIRM START": 1.0,
             "HIERARCH ESO TEL AIRM END": 1.0,
@@ -426,6 +423,7 @@ def _build_real_nir_response(tmp_path: Path, log: object, monkeypatch: pytest.Mo
         stdNotFlatExtractionPath=str(unflattenedPath),
         orderJoins={"1-2": 1500.0},
         exptime=10.0,
+        standardHeaders=[{"RA": 302.7339, "DEC": -30.2202, "OBJECT": "LTT7987"}],
         **tables,
     )
 

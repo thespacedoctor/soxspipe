@@ -13,7 +13,7 @@ import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from soxspipe.commonutils.flux_standards import identify_flux_standard
+from soxspipe.commonutils.flux_standards import identify_standard_frames
 from soxspipe.commonutils.instrument_identifier import XSH_INSTRUMENT
 from soxspipe.commonutils.response_basis import (
     RESPONSE_BASIS,
@@ -116,6 +116,8 @@ class response_function:
         - ``exptime`` -- the exposure time in seconds of one frame of the standard, which the counts are divided by. The
           recipe passes it, because the merged spectrum holds the summed exposure time of all its frames (DY-2356).
           Required.
+        - ``standardHeaders`` -- the headers of the raw frames that contributed to the standard's extraction. Their
+          ``RA`` and ``DEC`` identify the star, and their names are the check (DY-2736). Required.
         - ``orderJoinRatios`` -- the ``join_ratio`` of each order join that the standard's flat-fielded extractions
           measured (DY-2485), in any number per join. They are combined, chained from the reference order of the
           ``order-join-levels`` settings and stored in the ``ORDER_JOINS`` and ``ORDER_LEVELS`` extensions. Default
@@ -150,6 +152,7 @@ class response_function:
         orderJoins=orderJoins,
         airmass=airmass,
         exptime=exptime,
+        standardHeaders=[frame.header for frame in standardFrames],
     )
     qcTable, productsTable = response.get()
     ```
@@ -180,6 +183,7 @@ class response_function:
         airmass=None,
         *,
         exptime: float,
+        standardHeaders: Sequence[Any],
         orderJoinRatios: Sequence[Any] = (),
         orderCurveSamples: "Sequence[curve_samples]" = (),
     ):
@@ -233,16 +237,7 @@ class response_function:
         # MAKE ALL COLUMNS UPPERCASE
         self.stdAbsFluxDF.columns = [d.upper() for d in self.stdAbsFluxDF.columns]
 
-        self.std_objName = identify_flux_standard(
-            ra=self.header.get(kw("RA")),
-            dec=self.header.get(kw("DEC")),
-            names={
-                card: str(self.header[card])
-                for card in (kw("OBS_TARG_NAME"), kw("OBJECT"), kw("OBS_NAME"))
-                if card in self.header
-            },
-            available=self.stdAbsFluxDF.columns,
-        )
+        self.std_objName = identify_standard_frames(standardHeaders, kw, self.stdAbsFluxDF.columns)
 
         if stdNotFlatExtractionPath and len(stdNotFlatExtractionPath) > 1:
             # STD STAR GIVEN, READING THE NON FLAT FIELDED SPECTRUM

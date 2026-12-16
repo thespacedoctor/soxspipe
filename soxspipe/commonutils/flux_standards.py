@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,13 +53,58 @@ FLUX_STANDARDS = {
 }
 
 
+def identify_standard_frames(
+    headers: Sequence[Mapping[str, Any]], kw: Callable[[str], str], available: Iterable[str]
+) -> str:
+    """*return the one flux standard that every raw frame of a standard-star observation pointed at*
+
+    The merged spectrum cannot be used: its ``RA`` and ``DEC`` are the target position of the observation, not where
+    the telescope pointed.
+
+    **Key Arguments:**
+
+    - ``headers`` -- the headers of the raw frames that contribute to the standard's extraction
+    - ``kw`` -- the keyword lookup, mapping an alias such as ``OBS_TARG_NAME`` to the header keyword
+    - ``available`` -- the uppercase column names of the reference-spectrum table
+
+    **Return:**
+
+    - ``star`` -- the column name of the star's reference spectrum
+
+    Raises what ``identify_flux_standard`` raises for any frame, and a ``ValueError`` when there is no frame or the
+    frames pointed at different stars.
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.flux_standards import identify_standard_frames
+    star = identify_standard_frames([frame.header for frame in standardFrames], kw, ["WAVE", "EG21", "GD71"])
+    ```
+    """
+    nameCards = (kw("OBS_TARG_NAME"), kw("OBJECT"), kw("OBS_NAME"))
+    available = tuple(available)
+    stars = {
+        identify_flux_standard(
+            ra=header.get(kw("RA")),
+            dec=header.get(kw("DEC")),
+            names={card: str(header[card]) for card in nameCards if card in header},
+            available=available,
+        )
+        for header in headers
+    }
+    if len(stars) != 1:
+        found = ", ".join(sorted(stars)) or "no frame"
+        raise ValueError(f"The raw frames of the standard must all point at one flux standard, but they give: {found}")
+    return stars.pop()
+
+
 def identify_flux_standard(*, ra: Any, dec: Any, names: Mapping[str, str], available: Iterable[str]) -> str:
     """*return the flux standard at the telescope pointing*
 
     **Key Arguments:**
 
-    - ``ra`` -- the ``RA`` card of the standard's spectrum (deg)
-    - ``dec`` -- the ``DEC`` card of the standard's spectrum (deg)
+    - ``ra`` -- the ``RA`` card of a raw frame of the standard, where the telescope pointed (deg)
+    - ``dec`` -- the ``DEC`` card of the same frame (deg)
     - ``names`` -- the value of each header card that can name the star, keyed by card
     - ``available`` -- the uppercase column names of the reference-spectrum table
 

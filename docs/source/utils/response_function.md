@@ -10,11 +10,11 @@ The general algorithm and steps performed by [`response_function`](#soxspipe.com
 The algorithm used to compute the spectrograph's response function.
 :::
 
-The utility first identifies the standard star from where the telescope pointed (the `RA` and `DEC` cards of its spectrum). It uses the reference spectrum of the star whose J2000 catalogue position is within 0.1 deg of the pointing. The `ESO OBS TARG NAME`, `OBJECT` and `ESO OBS NAME` cards are only a check. The recipe stops with an error when:
+The utility first identifies the standard star from where the telescope pointed (the `RA` and `DEC` cards of each raw frame in its extraction). It uses the reference spectrum of the star whose J2000 catalogue position is within 0.1 deg of the pointing. The `ESO OBS TARG NAME`, `OBJECT` and `ESO OBS NAME` cards are only a check. The recipe stops with an error when:
 
 - no star with a reference spectrum is within 0.1 deg of the pointing
 - any of the three names is a different flux standard
-- the spectrum has no usable `RA` and `DEC`
+- a raw frame has no usable `RA` and `DEC`, or the raw frames point at different stars
 
 A name that is not a known flux standard, such as `STD,FLUX`, does not stop the recipe. The positions and the accepted names are in `soxspipe/commonutils/flux_standards.py`. If you add a star to `flux_standards.fits`, add its position there too.
 

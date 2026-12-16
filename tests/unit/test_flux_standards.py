@@ -9,7 +9,7 @@ from astropy.io import fits
 from astropy.table import Table
 
 import soxspipe
-from soxspipe.commonutils.flux_standards import FLUX_STANDARDS, identify_flux_standard
+from soxspipe.commonutils.flux_standards import FLUX_STANDARDS, identify_flux_standard, identify_standard_frames
 
 pytestmark = pytest.mark.unit
 
@@ -94,6 +94,30 @@ def test_a_name_that_is_no_known_standard_does_not_contradict_the_position(name:
 def test_fails_when_the_header_has_no_usable_pointing(ra: object) -> None:
     with pytest.raises(ValueError, match="no usable RA and DEC"):
         _identify((ra, -68.6), {TARGET_CARD: "EG21"})
+
+
+def _raw_header(position: tuple[float, float], name: str) -> dict[str, object]:
+    return {"RA": position[0], "DEC": position[1], "OBS_TARG_NAME": name}
+
+
+def test_every_raw_frame_is_checked() -> None:
+    good = _raw_header(EG21_POINTING, "EG 21")
+
+    assert identify_standard_frames([good, good], str, CATALOGUE) == "EG21"
+    with pytest.raises(ValueError, match="disagree"):
+        identify_standard_frames([good, _raw_header(EG21_POINTING, "GD 71")], str, CATALOGUE)
+
+
+def test_fails_when_the_raw_frames_point_at_different_standards() -> None:
+    headers = [_raw_header(EG21_POINTING, "EG 21"), _raw_header((88.117, 15.884), "GD 71")]
+
+    with pytest.raises(ValueError, match="must all point at one flux standard, but they give: EG21, GD71"):
+        identify_standard_frames(headers, str, CATALOGUE)
+
+
+def test_fails_when_there_is_no_raw_frame() -> None:
+    with pytest.raises(ValueError, match="no frame"):
+        identify_standard_frames([], str, CATALOGUE)
 
 
 @pytest.mark.parametrize("instrument", ["soxs", "xsh"])
