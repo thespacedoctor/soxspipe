@@ -93,6 +93,21 @@ The product has one table row. Each column holds one array. The columns are in t
 
 The flux of an `UNCALIBRATED` product is in counts. In that product, `FLUX_BOXCAR` is in counts too, and its `TUCD` is `phot.count`. The Phase 3 checker checks the unit, the `TUCD`, the empty `TUTYP`, the `TCOMM` and the format of `FLUX_BOXCAR`. It fails the product when `FLUX_BOXCAR` is not 0 in a bin with the no-data bit.
 
+### The flux-scale uncertainty
+
+The `FLUXERR` card gives the uncertainty of the flux scale in percent:
+
+| Product | `FLUXCAL` | `FLUXERR` |
+|:--------|:----------|:----------|
+| Joined | `ABSOLUTE` | 20 |
+| Single-arm, UV-VIS | `ABSOLUTE` | 11 |
+| Single-arm, NIR | `ABSOLUTE` | 8 |
+| Single-arm, in counts | `UNCALIBRATED` | -1 |
+
+The values were measured with flux standards that were calibrated with the responses of other standards and other nights. They are the `flux-scale-uncertainty-percent` values of `soxs_detector_parameters.yaml`. The joined value is larger than the two arm values because the error of `NIR SCALE` adds about 12% to the NIR part.
+
+`FLUXERR` is the same for every slit and does not include slit losses. The product has `TOT_FLUX` set to `F`, because no slit-loss correction is applied. The Phase 3 checker fails an `ABSOLUTE` product when its `FLUXERR` is not from 0 to 100.
+
 ### When the join fails
 
 Two good `ABSOLUTE` arms can fail to join. The recipe then falls back to the single-arm products and does not fail the SOF for the join error alone. Any error of the join step causes the fallback: an error of the join itself, of the keywords of the joined product, or of the one-row table of the joined spectrum. For example:

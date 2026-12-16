@@ -17,6 +17,31 @@ from soxspipe.commonutils.instrument_identifier import settings_instrument
 os.environ["TERM"] = "vt100"
 
 
+def detector_parameters(instrument):
+    """
+    *read the packaged detector parameters of an instrument*
+
+    **Key Arguments:**
+
+    - ``instrument`` -- the instrument identifier, ``soxs`` or ``xsh``
+
+    **Return:**
+
+    - ``dectDict`` -- the dictionary of detector parameters, keyed by arm
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.detector_lookup import detector_parameters
+    gain = detector_parameters("soxs")["NIR"]["gain"]
+    ```
+    """
+    from soxspipe.commonutils.yaml_loader import load_packaged_yaml
+
+    resources = os.path.dirname(os.path.dirname(__file__)) + "/resources/"
+    return load_packaged_yaml(resources + instrument + "_detector_parameters.yaml")
+
+
 class detector_lookup:
     """
     *return a dictionary of detector characteristics and parameters*
@@ -99,15 +124,7 @@ class detector_lookup:
         """
         self.log.debug("starting the ``_select_dictionary`` method")
 
-        # GENERATE PATH TO YAML DICTIONARY
-        yamlFilePath = (
-            os.path.dirname(os.path.dirname(__file__)) + "/resources/" + self.instrument + "_detector_parameters.yaml"
-        )
-
-        # YAML CONTENT TO DICTIONARY
-        from soxspipe.commonutils.yaml_loader import load_packaged_yaml
-
-        dectDict = load_packaged_yaml(yamlFilePath)
+        dectDict = detector_parameters(self.instrument)
 
         self.log.debug("completed the ``_select_dictionary`` method")
         return dectDict

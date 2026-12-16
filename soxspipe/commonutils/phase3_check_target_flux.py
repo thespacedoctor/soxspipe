@@ -4,8 +4,8 @@
 
 The standard already makes these keywords mandatory, and ``phase3_check_headers`` checks their types, ``RADESYS``,
 ``EQUINOX``, and ``FLUXERR`` of an uncalibrated spectrum. These checks add the house rules of the spec (DY-2393): an
-absolute spectrum has a ``FLUXERR`` of -2, ``TOT_FLUX`` is always false because no slit-loss correction is applied, and
-the target position is on the sky.
+absolute spectrum has a measured ``FLUXERR``, a percentage from 0 to 100 (DY-2735), ``TOT_FLUX`` is always false because
+no slit-loss correction is applied, and the target position is on the sky.
 
 Author
 : David Young
@@ -16,7 +16,7 @@ Date Created
 
 from __future__ import annotations
 
-from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE, FLUXERR_ABSOLUTE
+from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE
 from soxspipe.commonutils.phase3_check_framework import (
     EXTENSION,
     PRIMARY,
@@ -30,11 +30,15 @@ from soxspipe.commonutils.phase3_check_headers import HOUSE_RULE
 
 RA_RANGE = (0.0, 360.0)
 DEC_RANGE = (-90.0, 90.0)
+# THE RANGE THE STANDARD (VERSION 8) GIVES A MEASURED FLUXERR, IN PERCENT. THE STANDARD ALSO ALLOWS -2 (NOT
+# DETERMINED), BUT SOXS HAS A MEASURED VALUE FOR EVERY PRODUCT
+FLUXERR_RANGE = (0.0, 100.0)
+FLUXERR_RULE = "house rule, DY-2735"
 
 
 @register_check
-def check_absolute_spectrum_has_the_absolute_flux_error(product: Phase3Product) -> list[Finding]:
-    """*report an absolute spectrum whose FLUXERR is not -2*
+def check_absolute_spectrum_has_a_measured_flux_error(product: Phase3Product) -> list[Finding]:
+    """*report an absolute spectrum whose FLUXERR is not a percentage from 0 to 100*
 
     **Key Arguments:**
 
@@ -47,18 +51,20 @@ def check_absolute_spectrum_has_the_absolute_flux_error(product: Phase3Product) 
     **Usage:**
 
     ```python
-    findings = check_absolute_spectrum_has_the_absolute_flux_error(product)
+    findings = check_absolute_spectrum_has_a_measured_flux_error(product)
     ```
     """
     primary = product.primary
     if primary.get("FLUXCAL") != FLUXCAL_ABSOLUTE or "FLUXERR" not in primary:
         return []
     fluxerr = primary["FLUXERR"]
-    if is_number(fluxerr) and fluxerr == FLUXERR_ABSOLUTE:
+    low, high = FLUXERR_RANGE
+    if is_number(fluxerr) and low <= fluxerr <= high:
         return []
     return [
         fail(
-            f"FLUXERR is {fluxerr}, it must be {FLUXERR_ABSOLUTE:g} when FLUXCAL is '{FLUXCAL_ABSOLUTE}' ({HOUSE_RULE})"
+            f"FLUXERR is {fluxerr}, it must be a percentage from {low:g} to {high:g} when FLUXCAL is "
+            f"'{FLUXCAL_ABSOLUTE}' ({FLUXERR_RULE})"
         )
     ]
 

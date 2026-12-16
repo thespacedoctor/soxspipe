@@ -523,10 +523,10 @@ def _cards(projection: phase3_spectrum) -> dict[str, object]:
 
 def test_calibrated_projection_gives_the_absolute_flux_calibration_cards() -> None:
     # ARRANGE, ACT
-    cards = _cards(phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True))
+    cards = _cards(phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True, fluxErr=8.0))
 
     # ASSERT
-    assert (cards["FLUXCAL"], cards["TOT_FLUX"], cards["FLUXERR"]) == (FLUXCAL_ABSOLUTE, False, -2.0)
+    assert (cards["FLUXCAL"], cards["TOT_FLUX"], cards["FLUXERR"]) == (FLUXCAL_ABSOLUTE, False, 8.0)
 
 
 def test_uncalibrated_projection_gives_the_uncalibrated_flux_calibration_cards() -> None:
@@ -765,7 +765,7 @@ def test_the_projection_round_trips_through_the_real_writer_and_passes_the_check
     # ARRANGE
     spectrum = _with_bins(_calibrated_spectrum(), [4], FLUX=np.nan, ERR=np.nan)
     spectrum.loc[[0, 9], "FLUX"] = np.nan
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ACT
     path = phase3_file_from_projection(tmp_path / PRODUCT_NAME, log, projection)
@@ -797,7 +797,7 @@ def test_a_projection_with_a_boxcar_flux_passes_the_checker_and_keeps_the_boxcar
         if isCalibrated
         else _uncalibrated_spectrum(hasSky=False).assign(FLUX_BOXCAR_COUNTS=BOXCAR_COUNTS)
     )
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=isCalibrated)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=isCalibrated, fluxErr=11.0)
 
     # ACT
     path = phase3_file_from_projection(tmp_path / PRODUCT_NAME, log, projection)

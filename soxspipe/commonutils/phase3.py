@@ -15,6 +15,8 @@ import copy
 from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, instrument_identifier
+
 if TYPE_CHECKING:
     import pandas as pd
     from astropy.io import fits
@@ -77,11 +79,16 @@ PIPE_ID_PREFIX = "soxspipe/v"
 SPECTRUM_EXTNAME = "SPECTRUM"
 
 # THE FLUX-CALIBRATION CARDS. NO SLIT-LOSS CORRECTION IS APPLIED, SO TOT_FLUX IS ALWAYS FALSE. FLUXERR IS -1 FOR A
-# SPECTRUM IN COUNTS (THE STANDARD) AND -2 FOR AN ABSOLUTE ONE, WHOSE ERROR IS NOT A SINGLE NUMBER (DY-2393)
+# SPECTRUM IN COUNTS (THE STANDARD), AND FOR AN ABSOLUTE ONE THE MEASURED FLUX-SCALE UNCERTAINTY IN PERCENT (DY-2735),
+# OR -2 WHERE IT IS NOT MEASURED (X-SHOOTER)
 FLUXCAL_ABSOLUTE = "ABSOLUTE"
 FLUXCAL_UNCALIBRATED = "UNCALIBRATED"
-FLUXERR_ABSOLUTE = -2.0
+FLUXERR_NOT_MEASURED = -2.0
 FLUXERR_UNCALIBRATED = -1.0
+
+# THE DETECTOR PARAMETER THAT HOLDS THE MEASURED UNCERTAINTY, AND THE BLOCK OF A JOINED UV-VIS + NIR SPECTRUM
+FLUX_SCALE_UNCERTAINTY_KEY = "flux-scale-uncertainty-percent"
+JOINED_PARAMETERS = "JOINED"
 
 
 def fluxcal_value(isCalibrated: bool) -> str:
@@ -89,12 +96,47 @@ def fluxcal_value(isCalibrated: bool) -> str:
     return FLUXCAL_ABSOLUTE if isCalibrated else FLUXCAL_UNCALIBRATED
 
 
-def flux_calibration_cards(isCalibrated: bool) -> list[tuple[str, Any, str]]:
+def absolute_flux_error(product: str, instrument: str = SOXS_INSTRUMENT) -> float:
+    """*the* ``FLUXERR`` *of a flux-calibrated spectrum, in percent, from the detector parameters*
+
+    The value is the uncertainty of the flux scale. It does not include slit losses, and it is the same for every slit.
+
+    **Key Arguments:**
+
+    - ``product`` -- the arm of the spectrum, for example ``NIR``, or ``JOINED_PARAMETERS`` for a joined spectrum
+    - ``instrument`` -- the instrument of the spectrum. Default *soxs*
+
+    **Return:**
+
+    - ``fluxErr`` -- the measured uncertainty in percent, or -2 when the arm has none (X-Shooter)
+
+    **Raises:**
+
+    - ``LookupError`` -- if the detector parameters of the instrument have no such arm
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.phase3 import absolute_flux_error
+    fluxErr = absolute_flux_error("NIR")
+    ```
+    """
+    from soxspipe.commonutils.detector_lookup import detector_parameters
+
+    parameters = detector_parameters(instrument_identifier(instrument))
+    if product.upper() not in parameters:
+        raise LookupError(f"the detector parameters of {instrument!r} have no {product!r} block")
+    return float(parameters[product.upper()].get(FLUX_SCALE_UNCERTAINTY_KEY, FLUXERR_NOT_MEASURED))
+
+
+def flux_calibration_cards(isCalibrated: bool, fluxErr: float = FLUXERR_NOT_MEASURED) -> list[tuple[str, Any, str]]:
     """*the* ``FLUXCAL``, ``TOT_FLUX`` *and* ``FLUXERR`` *cards of a merged spectrum*
 
     **Key Arguments:**
 
     - ``isCalibrated`` -- True when a response was applied to the spectrum, False for a spectrum in counts
+    - ``fluxErr`` -- the ``FLUXERR`` of a calibrated spectrum (see ``absolute_flux_error``). A spectrum in counts
+      always gets -1. Default *-2*, for not measured
 
     **Return:**
 
@@ -103,27 +145,33 @@ def flux_calibration_cards(isCalibrated: bool) -> list[tuple[str, Any, str]]:
     **Usage:**
 
     ```python
-    from soxspipe.commonutils.phase3 import flux_calibration_cards
-    for keyword, value, comment in flux_calibration_cards(isCalibrated=True):
+    from soxspipe.commonutils.phase3 import absolute_flux_error, flux_calibration_cards
+    for keyword, value, comment in flux_calibration_cards(isCalibrated=True, fluxErr=absolute_flux_error("NIR")):
         set_header_card(header, keyword, value, comment)
     ```
     """
-    fluxCal = fluxcal_value(isCalibrated)
-    fluxErr = FLUXERR_ABSOLUTE if isCalibrated else FLUXERR_UNCALIBRATED
+    if not isCalibrated:
+        fluxErrCard = ("FLUXERR", FLUXERR_UNCALIBRATED, "Spectrum is not calibrated")
+    elif fluxErr == FLUXERR_NOT_MEASURED:
+        fluxErrCard = ("FLUXERR", FLUXERR_NOT_MEASURED, "Flux scale uncertainty is not measured")
+    else:
+        fluxErrCard = ("FLUXERR", fluxErr, "[%] Flux scale uncertainty")
     return [
-        ("FLUXCAL", fluxCal, "Flux calibration status"),
+        ("FLUXCAL", fluxcal_value(isCalibrated), "Flux calibration status"),
         ("TOT_FLUX", False, "No slit-loss correction applied"),
-        ("FLUXERR", fluxErr, "Flux error is not a single value" if isCalibrated else "Spectrum is not calibrated"),
+        fluxErrCard,
     ]
 
 
-def with_flux_calibration_cards(header: Header, isCalibrated: bool) -> Header:
+def with_flux_calibration_cards(header: Header, isCalibrated: bool, fluxErr: float = FLUXERR_NOT_MEASURED) -> Header:
     """*give a header the flux-calibration cards, on a copy*
 
     **Key Arguments:**
 
     - ``header`` -- the header to stamp. It is not changed
     - ``isCalibrated`` -- True when a response was applied to the spectrum, False for a spectrum in counts
+    - ``fluxErr`` -- the ``FLUXERR`` of a calibrated spectrum (see ``absolute_flux_error``). Default *-2*, for not
+      measured
 
     **Return:**
 
@@ -139,7 +187,7 @@ def with_flux_calibration_cards(header: Header, isCalibrated: bool) -> Header:
     from soxspipe.commonutils.fits_headers import set_header_card
 
     stamped = copy.deepcopy(header)
-    for keyword, value, comment in flux_calibration_cards(isCalibrated):
+    for keyword, value, comment in flux_calibration_cards(isCalibrated, fluxErr):
         set_header_card(stamped, keyword, value, comment)
     return stamped
 

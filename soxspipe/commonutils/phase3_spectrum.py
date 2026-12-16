@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from soxspipe.commonutils.phase3 import flux_calibration_cards
+from soxspipe.commonutils.phase3 import FLUXERR_NOT_MEASURED, flux_calibration_cards
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, no_data_mask
 from soxspipe.commonutils.spectrum_columns import (
     BACKGROUND_COLUMN,
@@ -335,7 +335,9 @@ def _range_cards(table: Table) -> list[tuple[str, Any, str]]:
     ]
 
 
-def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None) -> phase3_spectrum:
+def phase3_spectrum_projection(
+    spectrum: Any, isCalibrated: bool, qc: Any = None, fluxErr: float = FLUXERR_NOT_MEASURED
+) -> phase3_spectrum:
     """*project a merged spectrum onto the one-row ``SPECTRUM v2.0`` table that ESO expects*
 
     The columns are ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (a stare spectrum only), ``FLUX_COUNTS``,
@@ -356,6 +358,8 @@ def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None
     - ``isCalibrated`` -- *True* when a response was applied, *False* for a spectrum in counts
     - ``qc`` -- the QC table that holds the ``EXTRACT APERTURE WIDTH`` row. It gives a spectrum in counts its
       ``BGFLUX``. Default *None*
+    - ``fluxErr`` -- the ``FLUXERR`` of a calibrated spectrum in percent (see ``phase3.absolute_flux_error``). Default
+      *-2*, for not measured, which the Phase 3 checker fails
 
     **Return:**
 
@@ -387,4 +391,4 @@ def phase3_spectrum_projection(spectrum: Any, isCalibrated: bool, qc: Any = None
     columns = _source_columns(spectrum, isCalibrated, qc)
     _check_axes(columns)
     table = _spectrum_table(_clean_columns(columns, no_data_mask(spectrum)), isCalibrated)
-    return phase3_spectrum(table=table, cards=(*flux_calibration_cards(isCalibrated), *_range_cards(table)))
+    return phase3_spectrum(table=table, cards=(*flux_calibration_cards(isCalibrated, fluxErr), *_range_cards(table)))

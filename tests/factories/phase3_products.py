@@ -60,7 +60,7 @@ PRIMARY_CARDS: dict[str, object] = {
     "HIERARCH ESO QC VRAD HELICOR": -23.96,
     "CONTNORM": False,
     "TOT_FLUX": False,
-    "FLUXERR": -2.0,
+    "FLUXERR": 11.0,
     "WAVELMIN": WAVE_START_NM,
     "WAVELMAX": WAVE_START_NM + WAVE_STEP_NM * (SPECTRUM_LENGTH - 1),
     "SPEC_BIN": WAVE_STEP_NM,

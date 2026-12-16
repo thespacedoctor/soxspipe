@@ -22,7 +22,13 @@ from typing import TYPE_CHECKING, Any
 from soxspipe.commonutils.fits_headers import set_header_card
 from soxspipe.commonutils.join_spectra import NIR_ARM, VIS_ARM, join_spectra
 from soxspipe.commonutils.joined_keywords import build_joined_keywords
-from soxspipe.commonutils.phase3 import FLUXCAL_ABSOLUTE, JOINED_MODE, PER_ARM_MODE
+from soxspipe.commonutils.phase3 import (
+    FLUXCAL_ABSOLUTE,
+    JOINED_MODE,
+    JOINED_PARAMETERS,
+    PER_ARM_MODE,
+    absolute_flux_error,
+)
 from soxspipe.commonutils.phase3_product_cards import extension_cards, primary_cards, product_title, single_arm_cards
 from soxspipe.commonutils.phase3_spectrum import phase3_spectrum_projection
 from soxspipe.commonutils.spectrum_names import phase3_product_file_name, template_start_stamp
@@ -114,7 +120,7 @@ def build_single_arm_product(
     ```
     """
     isCalibrated = arm.spectrum.fluxCal == FLUXCAL_ABSOLUTE
-    projection = phase3_spectrum_projection(arm.spectrum.spectrum, isCalibrated, qc)
+    projection = phase3_spectrum_projection(arm.spectrum.spectrum, isCalibrated, qc, absolute_flux_error(arm.arm))
     extension = single_arm_cards(arm.header, kw, arm.arm)
     header, table, stamp = _complete(arm.header.copy(), projection, mode, (arm.arm,), extension)
     return phase3_product(
@@ -160,7 +166,7 @@ def build_joined_product(
     """
     joined = join_spectra(visArm.spectrum, nirArm.spectrum, settings)
     keywords = build_joined_keywords(visArm.header, nirArm.header, joined, kw)
-    projection = phase3_spectrum_projection(joined.table, True)
+    projection = phase3_spectrum_projection(joined.table, True, fluxErr=absolute_flux_error(JOINED_PARAMETERS))
     header, table, stamp = _complete(keywords.header, projection, mode, (VIS_ARM, NIR_ARM), list(keywords.extension))
     return phase3_product(
         name=phase3_product_file_name(stamp, mode),
