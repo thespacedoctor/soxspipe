@@ -27,6 +27,7 @@ from soxspipe.commonutils.on_target_frames import (
     without_untraced_positions,
 )
 from soxspipe.commonutils.rectified_frame import combine_shifted_counts
+from soxspipe.commonutils.slit_end_margin import describe_near_slit_ends, object_position
 from soxspipe.commonutils.spectrum_names import SPECTRUM_SUFFIX
 from soxspipe.commonutils.stack_counts import pool_stack_counts
 from soxspipe.commonutils.terminal_lines import erase_previous_line
@@ -150,6 +151,8 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
     # TRUE ONCE A FLAT-FIELDED EXTRACTION OF A FLUX STANDARD REPORTS AN ORDER WHERE THE OBJECT IS WITHIN THE SLIT-END
     # MARGIN OF A USABLE SLIT END (DY-2509). IT FAILS THE RECIPE LIKE A SPILL
     nearSlitEdge = False
+    # WHERE THAT STANDARD STAR AND THE USABLE SLIT END ARE, ONE DESCRIPTION FOR EACH EXTRACTION IT IS TOO CLOSE IN
+    nearSlitEdgeDetails = ()
 
     # THE UVB/VIS MASTER BIAS THAT TAKES THE BIAS PEDESTAL OUT OF THE A AND B ERRORS, OR False (DY-1390)
     masterBias = False
@@ -409,6 +412,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         # A SPILL FROM AN EARLIER RUN OF THIS INSTANCE MUST NOT FAIL THIS ONE
         self.slitEdgeSpill = False
         self.nearSlitEdge = False
+        self.nearSlitEdgeDetails = ()
 
         arm = self.arm
         kw = self.kw
@@ -1433,7 +1437,9 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
                 orderCurveSamples=curveSamples,
             )
             self.qc, self.products, forceFailure = response.get()
-            forceFailure = slit_edge_failure(self.log, forceFailure, self.slitEdgeSpill, self.nearSlitEdge)
+            forceFailure = slit_edge_failure(
+                self.log, forceFailure, self.slitEdgeSpill, self.nearSlitEdge, "; ".join(self.nearSlitEdgeDetails)
+            )
 
         return StackedAbPair(stackedSpectrum, orderJoins, forceFailure, rectified)
 
@@ -1651,6 +1657,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
             locationSetIndex=locationSetIndex,
             notFlattened=notFlattened,
             combinedFrames=combinedFrames,
+            orderShifts=None if shiftAndAdd is None else shiftAndAdd.orderShifts,
         )
 
         # THE `== True` COMPARISON IS THE OTHER HALF OF THE ASYMMETRY PINNED IN _single_frame_products_table, SO IT IS
@@ -2035,6 +2042,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         locationSetIndex,
         notFlattened,
         combinedFrames=None,
+        orderShifts=None,
     ):
         """*optimally extract the cycle's difference frames*
 
@@ -2055,6 +2063,8 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         - ``notFlattened`` -- if True, the extraction is performed on non-flattened data
         - ``combinedFrames`` -- the combined frame, its unflattened counterpart and the sky frame, or *None* to
           extract the differences on their own. Default *None*
+        - ``orderShifts`` -- ``{order: slit position (arcsec) of the object at B minus that at A}`` of the combined
+          frame, or *None* without one. Default *None*
 
         **Return:**
 
@@ -2067,15 +2077,32 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         """
         # EXTRACT THE A MINUS B FRAME, OR THE COMBINED FRAME WHICH CARRIES THE A HEADER TOO
         skySubtractedFrame, unflattenedFrame, skyFrame = combinedFrames or (A_minus_B, A_minus_B_notflattened, bFrame)
+        # THE COMBINED FRAME HOLDS THE OBJECT OF BOTH POSITIONS AT A. B IS CHECKED AGAINST THE SLIT ENDS WHERE IT WAS
+        # OBSERVED, WHICH THE B-A DIFFERENCE STILL SHOWS (DY-2739)
+        positions = [object_position("A", A_minus_B.mask)]
+        if combinedFrames is not None and orderShifts is not None:
+            positions.append(object_position("B", B_minus_A.mask, orderShifts))
         theseProducts, mergedSpectrumDF_A, orderJoins = self._extract_difference(
-            skySubtractedFrame, unflattenedFrame, skyFrame, theseProducts, (locationSetIndex, "A"), notFlattened
+            skySubtractedFrame,
+            unflattenedFrame,
+            skyFrame,
+            theseProducts,
+            (locationSetIndex, "A"),
+            notFlattened,
+            objectPositions=positions if "nod" in self.recipeName else None,
         )
         if combinedFrames is not None or "nod" not in self.recipeName:
             return mergedSpectrumDF_A, False, orderJoins, theseProducts
 
         # EXTRACT THE B MINUS A FRAME
         theseProducts, mergedSpectrumDF_B, orderJoinsB = self._extract_difference(
-            B_minus_A, B_minus_A_notflattened, aFrame, theseProducts, (locationSetIndex, "B"), notFlattened
+            B_minus_A,
+            B_minus_A_notflattened,
+            aFrame,
+            theseProducts,
+            (locationSetIndex, "B"),
+            notFlattened,
+            objectPositions=[object_position("B", B_minus_A.mask)],
         )
         # AN EXTRACTION WITH NO OBJECT TRACE REPORTS NO ORDER JOINS, SO IT MUST NOT ERASE THOSE OF THE OTHER
         # POSITION
@@ -2085,7 +2112,14 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         return mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins, theseProducts
 
     def _extract_difference(
-        self, skySubtractedFrame, unflattenedFrame, subtractedFrame, theseProducts, extractionKey, notFlattened
+        self,
+        skySubtractedFrame,
+        unflattenedFrame,
+        subtractedFrame,
+        theseProducts,
+        extractionKey,
+        notFlattened,
+        objectPositions=None,
     ):
         """*optimally extract one difference frame*
 
@@ -2105,6 +2139,8 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         - ``extractionKey`` -- ``(locationSetIndex, slot)``: the cycle index (int) or the ``STACKED_LOCATION_SET``
           label (str), and ``"A"`` for the A-B difference (or the combined frame) or ``"B"`` for the B-A difference
         - ``notFlattened`` -- if True, the extraction is performed on non-flattened data
+        - ``objectPositions`` -- the ``object_position`` of each nod position in the frame, which the slit-end margin
+          check tests and names, or *None* for the object trace alone. Default *None*
 
         **Return:**
 
@@ -2148,6 +2184,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
             orderLevelFactors=self.orderLevelFactors,
             orderCurves=self.orderCurves,
             slitEndMarginArcsec=self._slit_end_margin_arcsec(bool(self.generateReponseCurve and not notFlattened)),
+            objectPositions=objectPositions,
             # THE DIFFERENCE MIXES THE A AND B FRAMES, SO THE SATURATED PIXELS OF EVERY RAW FRAME ARE COUNTED (DY-2721)
             saturatedMask=None if notFlattened else self._saturated_mask(),
             # THE PER-ORDER TABLE IS WRITTEN EVEN WITH NO SINGLE-FRAME PRODUCTS, AS STARE WRITES IT (DY-2718)
@@ -2172,6 +2209,10 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
             self.slitEdgeSpill = True
         if not notFlattened and optimalExtractor.nearSlitEdgeOrders:
             self.nearSlitEdge = True
+            self.nearSlitEdgeDetails = (
+                *self.nearSlitEdgeDetails,
+                describe_near_slit_ends(optimalExtractor.nearSlitEdgeOrders),
+            )
         return theseProducts, mergedSpectrumDF, orderJoins
 
     def _collect_extraction_notes(self, extractor, notFlattened):

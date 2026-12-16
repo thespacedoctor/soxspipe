@@ -90,3 +90,15 @@ def test_a_failure_is_copied_onto_the_qc_table_and_the_original_is_left_alone() 
     # ASSERT
     assert result.attrs[reducerModule.FORCED_FAILURE_ATTR] == "failed"
     assert qcTable.attrs == {}
+
+
+def test_the_margin_failure_holds_the_nod_position_and_the_real_slit_end(log: Any) -> None:
+    # ARRANGE
+    detail = "order 3: the object at nod position B is at +4.30 arcsec, 0.70 arcsec from the usable slit end"
+
+    # ACT
+    failure = slit_edge_failure(log, False, False, True, nearSlitEdgeDetail=detail)
+
+    # ASSERT
+    assert "N ORDERS NEAR SLIT EDGE" in failure
+    assert detail in failure

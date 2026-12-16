@@ -48,10 +48,10 @@ SLIT_EDGE_STANDARD_MESSAGE = (
 # MARGIN ALLOWS FOR THE SLIT IMAGE MOVING ALONG THE SLIT WITH THE ROTATOR, WHICH THE ROTATOR-0 FLAT AND 2D MAP DO NOT
 # SHOW
 NEAR_SLIT_EDGE_STANDARD_MESSAGE = (
-    "The standard star is within the slit-end margin of a usable slit end. The slit image moves with the rotator, "
-    "so the slit end of the rotator-0 flat can lie under the star. The margin is the `slit-end-margin-arcsec` "
-    "setting. This recipe and its response curve are flagged as failed and will not be used to flux-calibrate "
-    "other frames."
+    "The centre of the standard star is within the slit-end margin of a usable slit end. The slit image moves with "
+    "the rotator, so the slit end of the rotator-0 flat can lie under the star. The margin is the "
+    "`slit-end-margin-arcsec` setting. This recipe and its response curve are flagged as failed and will not be used "
+    "to flux-calibrate other frames."
 )
 # THE QC NAMES THAT THE SLIT-EDGE FAILURES ARE STORED UNDER, SO `error_message` NAMES THE CHECK THAT FAILED THE RECIPE
 SLIT_EDGE_QC_MESSAGE = f"N ORDERS SLIT EDGE: {SLIT_EDGE_STANDARD_MESSAGE}"
@@ -585,7 +585,9 @@ def combine_failures(current: bool | str, new: bool | str) -> bool | str:
     return current or new
 
 
-def slit_edge_failure(log: Any, failure: bool | str, slitEdgeSpill: bool, nearSlitEdge: bool) -> bool | str:
+def slit_edge_failure(
+    log: Any, failure: bool | str, slitEdgeSpill: bool, nearSlitEdge: bool, nearSlitEdgeDetail: str = ""
+) -> bool | str:
     """*combine the failure of a response curve with the slit-edge failures of a flux standard, and log each one*
 
     The result goes to ``clean_up(forceFail=...)``, which stores a message in ``error_message``. A slit-edge failure
@@ -599,6 +601,8 @@ def slit_edge_failure(log: Any, failure: bool | str, slitEdgeSpill: bool, nearSl
     - ``failure`` -- the failure the response function reports: False, True or a message
     - ``slitEdgeSpill`` -- True when the object spills over the slit edge
     - ``nearSlitEdge`` -- True when the object is within the slit-end margin
+    - ``nearSlitEdgeDetail`` -- where the object and the usable slit end are, added to the stored message of the margin
+      check (see ``slit_end_margin.describe_near_slit_ends``). Default is an empty string, which adds nothing
 
     **Return:**
 
@@ -616,7 +620,7 @@ def slit_edge_failure(log: Any, failure: bool | str, slitEdgeSpill: bool, nearSl
         messages.append(SLIT_EDGE_QC_MESSAGE)
     if nearSlitEdge:
         log.error(NEAR_SLIT_EDGE_STANDARD_MESSAGE)
-        messages.append(NEAR_SLIT_EDGE_QC_MESSAGE)
+        messages.append(NEAR_SLIT_EDGE_QC_MESSAGE + (f" ({nearSlitEdgeDetail})" if nearSlitEdgeDetail else ""))
     slitEdgeFailure = "; ".join(messages) or False
     if isinstance(failure, str) and slitEdgeFailure:
         return f"{failure}; {slitEdgeFailure}"

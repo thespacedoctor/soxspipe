@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from soxspipe.commonutils.slit_end_margin import near_slit_end
 from tests.integration.test_soxs_nod_shift_and_add import (
     SINGLE_PAIR,
     _install_alignment,
@@ -27,6 +28,8 @@ pytestmark = pytest.mark.integration
 
 # ORDER, FIRST WAVELENGTH, LAST WAVELENGTH AND SPILLED FRACTION OF SLICES, AS horne_extraction.slitEdgeOrders HOLDS THEM
 SPILLED_ORDERS = [(11, 560.0, 600.0, 0.59)]
+# THE SAME ORDER WITH THE OBJECT AT NOD B TOO CLOSE TO A SLIT END, AS horne_extraction.nearSlitEdgeOrders HOLDS IT
+NEAR_ORDERS = [near_slit_end(11, 560.0, 600.0, 0.59, "B", 4.3, 5.0)]
 
 
 def _nod_run(
@@ -38,8 +41,8 @@ def _nod_run(
     slitEdgeOrders: list[tuple[int, float, float, float]],
     notFlattenedOrders: list[tuple[int, float, float, float]] | None = None,
     isReused: bool = False,
-    nearSlitEdgeOrders: list[tuple[int, float, float, float]] | None = None,
-    notFlattenedNearOrders: list[tuple[int, float, float, float]] | None = None,
+    nearSlitEdgeOrders: list[near_slit_end] | None = None,
+    notFlattenedNearOrders: list[near_slit_end] | None = None,
     isNearReused: bool = False,
     margin: float | None = None,
 ) -> dict[str, Any]:
@@ -69,6 +72,7 @@ def _nod_run(
             super().__init__(**kwargs)
             isNotFlattened = bool(kwargs.get("notFlattened", False))
             captured.setdefault("margins", []).append(kwargs.get("slitEndMarginArcsec", "missing"))
+            captured.setdefault("positions", []).append(kwargs.get("objectPositions"))
             if isNotFlattened and notFlattenedOrders is not None:
                 self.slitEdgeOrders = notFlattenedOrders
             else:
@@ -142,16 +146,32 @@ def test_a_nod_standard_within_the_slit_end_margin_fails_the_recipe(
 ) -> None:
     # ARRANGE AND ACT: NO SPILL, BUT THE OBJECT IS WITHIN THE MARGIN (DY-2509)
     captured = _nod_run(
-        log, tmp_path, monkeypatch, isStandard=True, slitEdgeOrders=[], nearSlitEdgeOrders=SPILLED_ORDERS, margin=1.2
+        log, tmp_path, monkeypatch, isStandard=True, slitEdgeOrders=[], nearSlitEdgeOrders=NEAR_ORDERS, margin=1.2
     )
 
     # ASSERT
     [cleanUp] = captured["clean_up"]
     assert "N ORDERS NEAR SLIT EDGE" in cleanUp["forceFail"]
+    assert "nod position B is at +4.30 arcsec" in cleanUp["forceFail"]
+    assert "the usable slit end at +5.00 arcsec" in cleanUp["forceFail"]
     errors = [message for level, message in log.messages if level == "error"]
     assert any(
         "slit image moves with the rotator" in message and "slit-end-margin-arcsec" in message for message in errors
     )
+
+
+def test_the_combined_nod_frame_is_checked_at_a_and_at_b_one_throw_away(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE AND ACT: THE OBJECT SITS AT +1.5 ARCSEC IN A AND AT -1.5 ARCSEC IN B
+    captured = _nod_run(log, tmp_path, monkeypatch, isStandard=True, slitEdgeOrders=[], margin=1.2)
+
+    # ASSERT
+    positionA, positionB = captured["positions"][0]
+    assert (positionA.name, dict(positionA.slitOffsets)) == ("A", {})
+    assert positionB.name == "B"
+    assert positionB.slitOffsets
+    assert set(positionB.slitOffsets.values()) == {-3.0}
 
 
 def test_a_nod_standard_with_no_margin_extracts_with_none_and_stays_a_pass(
@@ -180,7 +200,7 @@ def test_a_nod_science_target_within_the_slit_end_margin_is_not_failed_and_gets_
 ) -> None:
     # ARRANGE AND ACT
     captured = _nod_run(
-        log, tmp_path, monkeypatch, isStandard=False, slitEdgeOrders=[], nearSlitEdgeOrders=SPILLED_ORDERS, margin=1.2
+        log, tmp_path, monkeypatch, isStandard=False, slitEdgeOrders=[], nearSlitEdgeOrders=NEAR_ORDERS, margin=1.2
     )
 
     # ASSERT
@@ -198,7 +218,7 @@ def test_a_margin_reported_only_by_the_not_flattened_pass_does_not_fail_the_reci
         monkeypatch,
         isStandard=True,
         slitEdgeOrders=[],
-        notFlattenedNearOrders=SPILLED_ORDERS,
+        notFlattenedNearOrders=NEAR_ORDERS,
         margin=1.2,
     )
 
