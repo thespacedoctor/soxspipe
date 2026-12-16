@@ -88,14 +88,19 @@ def _extractor(log: object, orders: tuple[int, ...], marginArcsec: float | None 
     return extractor
 
 
-def _check(extractor: horne_extraction, centres: dict[int, float], fallback: tuple[int, ...] = ()) -> None:
+def _check(
+    extractor: horne_extraction,
+    centres: dict[int, float],
+    fallback: tuple[int, ...] = (),
+    empty: tuple[int, ...] = (),
+) -> None:
     """Run the margin check on orders whose object trace sits at a constant slit position."""
     transformer = SimpleNamespace(
         uniqueOrders=list(centres),
         orderSlitCentreCoeffs=[np.array([centre]) for centre in centres.values()],
         orderSlitCentreFallback=[order in fallback for order in centres],
     )
-    extractor._check_slit_end_margin([_extraction(order) for order in centres], transformer)
+    extractor._check_slit_end_margin([_extraction(order) for order in centres if order not in empty], transformer)
 
 
 def _messages(log: object, level: str) -> list[str]:
@@ -194,6 +199,8 @@ def test_an_extraction_with_no_object_trace_has_no_object_near_the_end(log: obje
 
     assert extractor.nearSlitEdgeOrders == []
     assert extractor.qc["qc_value"].tolist() == [0]
+    [warning] = _messages(log, "warning")
+    assert "no object trace" in warning
 
 
 def test_an_order_on_the_fallback_slit_centre_and_one_with_no_usable_slit_are_named_in_a_warning(log: object) -> None:
@@ -206,8 +213,48 @@ def test_an_order_on_the_fallback_slit_centre_and_one_with_no_usable_slit_are_na
 
     # ASSERT
     [warning] = _messages(log, "warning")
-    assert "Order(s) 13, 14 use" in warning
+    assert "order 13 (fallback slit centre), order 14 (0% of the slices checked)" in warning
     assert SLIT_END_MARGIN_SETTING in warning
+
+
+def test_a_failure_at_one_nod_position_stands_when_the_other_cannot_be_checked(log: object) -> None:
+    extractor = _extractor(log, (3,))
+    allMasked = np.ones(extractor.twoDMap["SLIT"].data.shape, dtype=bool)
+    extractor.objectPositions = [object_position("A", None), object_position("B", allMasked, {3: 5.5})]
+
+    _check(extractor, {3: -JUST_INSIDE})
+
+    assert [near.position for near in extractor.nearSlitEdgeOrders] == ["A"]
+    [warning] = _messages(log, "warning")
+    assert "order 3 at nod position B (0% of the slices checked)" in warning
+
+
+@pytest.mark.parametrize(
+    ("maskedLines", "warningCount"), [(40, 0), (80, 1)], ids=["most-slices-checked", "under-half-checked"]
+)
+def test_an_order_checked_in_under_half_of_its_slices_warns_and_can_still_fail(
+    log: object, maskedLines: int, warningCount: int
+) -> None:
+    # ARRANGE: LONGER THAN THE SMOOTHING WINDOW, SO THAT MOST OF THE MASKED LINES LIE FAR FROM A MEASURED END
+    extractor = _extractor(log, (3,))
+    extractor.skySubtractedFrame.mask[LINES - maskedLines :] = True
+
+    # ACT
+    _check(extractor, {3: JUST_INSIDE})
+
+    # ASSERT
+    assert [near.order for near in extractor.nearSlitEdgeOrders] == [3]
+    assert len(_messages(log, "error")) == 1
+    assert len(_messages(log, "warning")) == warningCount
+
+
+def test_an_order_with_no_extracted_slice_is_named_in_the_warning(log: object) -> None:
+    extractor = _extractor(log, (12, 13))
+
+    _check(extractor, {12: 0.0, 13: 0.0}, empty=(13,))
+
+    [warning] = _messages(log, "warning")
+    assert "order 13 (no extracted slice)" in warning
 
 
 @pytest.mark.parametrize(("margin", "expected"), [(MARGIN, [1]), (None, [])], ids=["margin", "no-margin"])

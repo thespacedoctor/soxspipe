@@ -63,7 +63,7 @@ if TYPE_CHECKING:
     from .log_grid_merge import OrderPixels
     from .nir_sky_refit import order_sky_correction, sky_refit_result, sky_tuning_settings
     from .rotator_flexure import sky_measurement
-    from .slit_end_margin import object_position
+    from .slit_end_margin import object_position, position_check
     from .telluric_correction import telluric_correction
     from .telluric_shift import telluric_shift_result
 
@@ -155,6 +155,8 @@ PROFILE_MIN_LOCAL_SUPPORT = 0.5
 SLIT_EDGE_PEAK_FRACTION = 0.5
 # AN ORDER SPILLS IF MORE THAN THIS FRACTION OF ITS COLUMNS ARE TRUNCATED AT THE SLIT EDGE
 SLIT_EDGE_ORDER_FRACTION = 0.2
+# WARN WHEN THE SLIT-END MARGIN CHECK COVERS LESS THAN THIS FRACTION OF THE SLICES OF AN ORDER AT ONE NOD POSITION
+MINIMUM_CHECKED_FRACTION = 0.5
 SLIT_END_MARGIN_SETTING = "slit-end-margin-arcsec"
 
 # SLIT POSITION (ARCSEC) ON WHICH THE BOXCAR FALLBACK IS CENTRED WHEN NO OBJECT TRACE WAS FOUND
@@ -1279,68 +1281,79 @@ class horne_extraction(base_util):
         Sets ``self.nearSlitEdgeOrders``. The object centre of a slice is the object trace, moved to each nod position
         of ``self.objectPositions``. The usable slit ends are those of the whole slit. With no margin
         (``slitEndMarginArcsec`` is *None*) nothing is checked. Otherwise, unless this is the unflattened
-        re-extraction, it also logs one error naming the orders and adds the ``N ORDERS NEAR SLIT EDGE`` QC. An
-        extraction with no object trace has no object to check, so it gets a count of 0.
+        re-extraction, it also logs one error naming the orders and adds the ``N ORDERS NEAR SLIT EDGE`` QC. A warning
+        names each order and nod position that was not checked in full. An extraction with no object trace has no object
+        to check, so it gets a count of 0 and a warning.
 
         **Key Arguments:**
 
         - ``extractions`` -- the list of per-order extraction data-frames
         - ``transformer`` -- the image transformer, which holds the object trace of each order
         """
-        import numpy as np
-
-        from soxspipe.commonutils.slit_end_margin import near_slit_ends, object_position, two_d_map
-
         self.nearSlitEdgeOrders = []
         if self.slitEndMarginArcsec is None:
             return
 
-        if not self.traceFallback:
-            images = two_d_map(
-                *(self.twoDMap[name].data for name in ("ORDER", "WAVELENGTH", "SLIT")), self.dispersionAxis
-            )
-            positions = self.objectPositions or [object_position("", self.skySubtractedFrame.mask)]
-            centreCoeffs = dict(zip(transformer.uniqueOrders, transformer.orderSlitCentreCoeffs, strict=True))
-            unchecked = [
-                order
-                for order, isFallback in zip(transformer.uniqueOrders, transformer.orderSlitCentreFallback, strict=True)
-                if isFallback
-            ]
-            for e in extractions:
-                if e.empty:
-                    continue
-                order = int(e["order"].iloc[0])
-                wavelengths = e["wavelengthMean"].to_numpy(dtype=float)
-                nearEnds = near_slit_ends(
-                    order=order,
-                    wavelengths=wavelengths,
-                    centres=np.polyval(centreCoeffs[order], wavelengths),
-                    positions=positions,
-                    images=images,
-                    marginArcsec=self.slitEndMarginArcsec,
-                    minimumFraction=SLIT_EDGE_ORDER_FRACTION,
-                )
-                if nearEnds is None:
-                    unchecked.append(order)
-                else:
-                    self.nearSlitEdgeOrders.extend(nearEnds)
-            self._warn_of_unchecked_slit_ends(unchecked)
+        if self.traceFallback:
+            self._warn_of_unchecked_slit_ends(["every order (no object trace)"])
+        else:
+            checks = self._slit_end_checks(extractions, transformer)
+            self.nearSlitEdgeOrders = [check.nearEnd for check in checks if check.nearEnd]
+            self._warn_of_unchecked_slit_ends(_unchecked_slit_ends(checks, transformer))
 
         if not self.notFlattened:
             self._report_near_slit_edge()
 
-    def _warn_of_unchecked_slit_ends(self, orders: "Sequence[int]") -> None:
-        """*warn about the orders with no object centre or no usable slit end to test against the margin*
+    def _slit_end_checks(
+        self, extractions: "list[pd.DataFrame]", transformer: "image_transformer"
+    ) -> "list[position_check]":
+        """*check the object centre of each extracted order, at each nod position, against the usable slit ends*
 
         **Key Arguments:**
 
-        - ``orders`` -- the orders that use the fallback slit centre, which is not the centre of the object, and those
-          with no usable slit
+        - ``extractions`` -- the list of per-order extraction data-frames
+        - ``transformer`` -- the image transformer, which holds the object trace of each order
+
+        **Return:**
+
+        - ``checks`` -- a ``slit_end_margin.position_check`` for each order with a slice, at each nod position
         """
-        if orders:
+        import numpy as np
+
+        from soxspipe.commonutils.slit_end_margin import check_slit_ends, object_position, two_d_map
+
+        images = two_d_map(*(self.twoDMap[name].data for name in ("ORDER", "WAVELENGTH", "SLIT")), self.dispersionAxis)
+        positions = self.objectPositions or [object_position("", self.skySubtractedFrame.mask)]
+        centreCoeffs = dict(zip(transformer.uniqueOrders, transformer.orderSlitCentreCoeffs, strict=True))
+        checks = []
+        for e in extractions:
+            if e.empty:
+                continue
+            order = int(e["order"].iloc[0])
+            wavelengths = e["wavelengthMean"].to_numpy(dtype=float)
+            checks += check_slit_ends(
+                order=order,
+                wavelengths=wavelengths,
+                centres=np.polyval(centreCoeffs[order], wavelengths),
+                positions=positions,
+                images=images,
+                marginArcsec=self.slitEndMarginArcsec,
+                minimumFraction=SLIT_EDGE_ORDER_FRACTION,
+            )
+        return checks
+
+    def _warn_of_unchecked_slit_ends(self, unchecked: "Sequence[str]") -> None:
+        """*warn about the orders that could not be tested against the slit-end margin in full*
+
+        **Key Arguments:**
+
+        - ``unchecked`` -- one description for each order and nod position, with the reason
+        """
+        if unchecked:
             self.log.warning(
-                f"Order(s) {', '.join(str(order) for order in sorted(set(orders)))} use the fallback slit centre or "
-                f"have no usable slit, so the `{SLIT_END_MARGIN_SETTING}` check cannot be relied on there."
+                f"The `{SLIT_END_MARGIN_SETTING}` check could not be made in full, so it cannot be relied on, for "
+                f"{', '.join(unchecked)}. A slice is checked where the object centre is known and a usable slit end "
+                "is measured close to its wavelength."
             )
 
     def _report_near_slit_edge(self):
@@ -4388,6 +4401,35 @@ class horne_extraction(base_util):
 
         self.log.debug("completed the ``plot_extracted_spectrum_qc`` method")
         return
+
+
+def _unchecked_slit_ends(checks: "Sequence[position_check]", transformer: "image_transformer") -> list[str]:
+    """*describe the orders and nod positions that the slit-end margin check did not cover in full*
+
+    **Key Arguments:**
+
+    - ``checks`` -- the ``position_check`` of each order and nod position that was checked
+    - ``transformer`` -- the image transformer, which holds every order and its fallback flag
+
+    **Return:**
+
+    - ``unchecked`` -- one description with its reason for each order on the fallback slit centre, each order with no
+      extracted slice, and each position with fewer than ``MINIMUM_CHECKED_FRACTION`` of its slices checked
+    """
+    unchecked = []
+    for order, isFallback in zip(transformer.uniqueOrders, transformer.orderSlitCentreFallback, strict=True):
+        ofOrder = [check for check in checks if check.order == order]
+        if isFallback:
+            # THE FALLBACK IS A MEAN SLIT POSITION, NOT THE CENTRE OF THE OBJECT IN THIS ORDER
+            unchecked.append(f"order {order} (fallback slit centre)")
+            continue
+        if not ofOrder:
+            unchecked.append(f"order {order} (no extracted slice)")
+        for check in ofOrder:
+            if check.checkedFraction < MINIMUM_CHECKED_FRACTION:
+                where = f" at nod position {check.position}" if check.position else ""
+                unchecked.append(f"order {order}{where} ({check.checkedFraction:.0%} of the slices checked)")
+    return unchecked
 
 
 def _spilled_orders(extractions):

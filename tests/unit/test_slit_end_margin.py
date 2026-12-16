@@ -13,10 +13,11 @@ import pytest
 
 from soxspipe.commonutils import detector_lookup
 from soxspipe.commonutils.slit_end_margin import (
+    check_slit_ends,
     describe_near_slit_ends,
     near_slit_end,
-    near_slit_ends,
     object_position,
+    position_check,
     two_d_map,
     usable_slit_ends,
 )
@@ -55,9 +56,37 @@ def _masked(images: two_d_map, low: float, high: float) -> np.ndarray:
 WAVELENGTHS = 500.0 + 0.1 * np.arange(LINES)
 
 
-def _near(centre: float, positions: list[object_position] | None = None, mask: np.ndarray | None = None) -> list:
+def _checks(
+    centres: float | np.ndarray,
+    positions: list[object_position] | None = None,
+    mask: np.ndarray | None = None,
+    images: two_d_map | None = None,
+) -> list[position_check]:
+    images = images or _map()
+    wavelengths = 500.0 + 0.1 * np.arange(images.order.shape[0])
     positions = positions or [object_position("", mask)]
-    return near_slit_ends(ORDER, WAVELENGTHS, np.full(LINES, centre), positions, _map(), MARGIN, 0.2)
+    return check_slit_ends(
+        ORDER, wavelengths, np.broadcast_to(centres, wavelengths.shape), positions, images, MARGIN, 0.2
+    )
+
+
+def _near(centre: float, positions: list[object_position] | None = None, mask: np.ndarray | None = None) -> list:
+    return [check.nearEnd for check in _checks(centre, positions, mask) if check.nearEnd]
+
+
+def _binned_map(arcsecPerPixel: float, tiltPixelsPerLine: float, lines: int = 300) -> two_d_map:
+    """An order lit to 5.4 arcsec each side of the slit centre, at the pixel scale of one arm and binning."""
+    halfPixels = LIT_HALF_LENGTH / arcsecPerPixel
+    columnCount = int(2 * halfPixels + tiltPixelsPerLine * lines) + 10
+    rows, columns = np.mgrid[0:lines, 0:columnCount].astype(float)
+    slit = (columns - halfPixels - 4 - tiltPixelsPerLine * rows) * arcsecPerPixel
+    isLit = np.abs(slit) <= LIT_HALF_LENGTH
+    images = (np.where(isLit, image, np.nan) for image in (np.full_like(slit, ORDER), 500.0 + 0.1 * rows, slit))
+    return two_d_map(*images, dispersionAxis="x")
+
+
+def _along_columns(images: two_d_map) -> two_d_map:
+    return two_d_map(images.order.T, images.wavelength.T, images.slit.T, "y")
 
 
 def test_the_usable_ends_of_an_unmasked_order_are_its_lit_edges() -> None:
@@ -114,7 +143,7 @@ def test_the_pixels_of_another_order_are_not_part_of_the_slit() -> None:
 
 def test_an_arm_that_disperses_along_the_columns_gives_the_same_ends() -> None:
     images = _map()
-    transposed = two_d_map(images.order.T, images.wavelength.T, images.slit.T, "y")
+    transposed = _along_columns(images)
     mask = _masked(images, 4.6, 6.0)
 
     ends, transposedEnds = usable_slit_ends(mask, images, ORDER), usable_slit_ends(mask.T, transposed, ORDER)
@@ -144,7 +173,8 @@ def test_an_order_with_no_usable_slit_has_no_ends(order: int) -> None:
 
     ends = usable_slit_ends(np.ones(images.order.shape, dtype=bool), images, order)
 
-    assert ends.wavelength.size == 0
+    assert not np.isfinite(ends.upper).any()
+    assert not np.isfinite(ends.lower).any()
 
 
 @pytest.mark.parametrize("side", [1, -1], ids=["upper-end", "lower-end"])
@@ -178,16 +208,133 @@ def test_an_order_is_near_the_end_only_when_enough_of_its_slices_are() -> None:
     centres = np.full(LINES, 0.0)
     centres[: LINES // 10] = LIT_HALF_LENGTH - 0.5
 
-    few = near_slit_ends(ORDER, WAVELENGTHS, centres, [object_position("", None)], _map(), MARGIN, 0.2)
+    [few] = _checks(centres)
     centres[: LINES // 2] = LIT_HALF_LENGTH - 0.5
-    [many] = near_slit_ends(ORDER, WAVELENGTHS, centres, [object_position("", None)], _map(), MARGIN, 0.2)
+    [many] = _checks(centres)
 
-    assert few == []
-    assert many.fraction == pytest.approx(0.5)
+    assert few.nearEnd is None
+    assert many.nearEnd is not None
+    assert many.nearEnd.fraction == pytest.approx(0.5)
 
 
-def test_an_order_with_no_usable_slit_cannot_be_checked_and_returns_none() -> None:
-    assert _near(0.0, mask=np.ones((LINES, COLUMNS), dtype=bool)) is None
+def test_an_order_with_no_usable_slit_has_no_checked_slice() -> None:
+    assert _checks(0.0, mask=np.ones((LINES, COLUMNS), dtype=bool)) == [position_check(ORDER, "", 0.0, None)]
+
+
+@pytest.mark.parametrize("alongColumns", [False, True], ids=["along-rows", "along-columns"])
+@pytest.mark.parametrize("tilt", [0.0, 0.01, 0.05], ids=["straight", "slight-tilt", "tilt"])
+@pytest.mark.parametrize(
+    "arcsecPerPixel",
+    [0.16, 0.21, 0.272, 0.32, 0.329, 0.544],
+    ids=["xsh-1x1", "xsh-nir", "soxs-vis-1x1", "xsh-1x2-2x2", "soxs-nir", "soxs-vis-2x1-2x2"],
+)
+def test_the_ends_are_found_at_the_pixel_scale_of_each_supported_binning(
+    arcsecPerPixel: float, tilt: float, alongColumns: bool
+) -> None:
+    # THE PIXELS OF A 2x BINNED SLIT ARE WIDER THAN A FIXED WINDOW OF 0.35 ARCSEC, WHICH LEFT GAPS BETWEEN THEM
+    images = _binned_map(arcsecPerPixel, tilt)
+    images = _along_columns(images) if alongColumns else images
+
+    ends = usable_slit_ends(None, images, ORDER)
+
+    assert ends.upper.size == 300
+    np.testing.assert_allclose(ends.upper, LIT_HALF_LENGTH, atol=arcsecPerPixel)
+    np.testing.assert_allclose(ends.lower, -LIT_HALF_LENGTH, atol=arcsecPerPixel)
+
+
+@pytest.mark.parametrize("arcsecPerPixel", [0.272, 0.544], ids=["1x1", "2x2"])
+def test_the_flagged_roll_off_is_found_at_each_binning(arcsecPerPixel: float) -> None:
+    images = _binned_map(arcsecPerPixel, 0.01)
+
+    ends = usable_slit_ends(_masked(images, 3.5, 6.0), images, ORDER)
+
+    np.testing.assert_allclose(ends.upper, 3.5, atol=arcsecPerPixel)
+
+
+GAP = slice(100, 250)
+
+
+def _gap_mask(images: two_d_map) -> np.ndarray:
+    """Every pixel flagged on lines 100 to 249 of 300, so no slit end is measured there."""
+    mask = np.zeros(images.order.shape, dtype=bool)
+    mask[GAP] = True
+    return mask
+
+
+def test_the_ends_are_not_measured_in_a_gap_along_the_dispersion() -> None:
+    images = _binned_map(0.272, 0.01)
+
+    ends = usable_slit_ends(_gap_mask(images), images, ORDER)
+
+    assert not np.isfinite(ends.upper[101:249]).any()
+    # ON A TILTED ORDER A SLIT POSITION LOSES HALF ITS GOOD PIXELS A FEW LINES BEFORE THE GAP
+    assert np.isfinite(ends.upper[:90]).all()
+    assert np.isfinite(ends.upper[260:]).all()
+
+
+def test_slices_in_a_gap_along_the_dispersion_are_unchecked() -> None:
+    # THE OBJECT IS NEAR THE END ONLY IN THE MIDDLE OF THE GAP, WHERE THE END IS NOT KNOWN
+    images = _binned_map(0.272, 0.01)
+    centres = np.zeros(300)
+    centres[130:220] = LIT_HALF_LENGTH - 0.5
+
+    [check] = _checks(centres, mask=_gap_mask(images), images=images)
+
+    # 150 LINES ARE MASKED. THOSE WITHIN HALF THE 51-PIXEL WINDOW OF A MEASURED END ARE STILL CHECKED
+    assert check.nearEnd is None
+    assert check.checkedFraction == pytest.approx(200 / 300, abs=0.06)
+
+
+def test_the_fraction_is_taken_over_the_checked_slices_only() -> None:
+    # NEAR THE END ON LINES 0 TO 39: 13% OF ALL SLICES, BUT 33% OF THE 120 SLICES THAT CAN BE CHECKED
+    images = _binned_map(0.272, 0.01)
+    mask = np.zeros(images.order.shape, dtype=bool)
+    mask[95:] = True
+    centres = np.zeros(300)
+    centres[:40] = LIT_HALF_LENGTH - 0.5
+
+    [check] = _checks(centres, mask=mask, images=images)
+
+    assert check.checkedFraction == pytest.approx(0.4, abs=0.03)
+    assert check.nearEnd is not None
+    assert check.nearEnd.fraction == pytest.approx(1 / 3, abs=0.03)
+
+
+def test_slices_with_no_finite_object_centre_are_unchecked() -> None:
+    centres = np.full(LINES, np.nan)
+    centres[:20] = LIT_HALF_LENGTH - 0.5
+
+    [check] = _checks(centres)
+
+    assert check.checkedFraction == pytest.approx(20 / LINES)
+    assert check.nearEnd is not None
+    assert (check.nearEnd.fraction, check.nearEnd.checkedFraction) == (1.0, check.checkedFraction)
+
+
+def test_slices_far_outside_the_wavelengths_of_the_map_are_unchecked() -> None:
+    wavelengths = np.array([499.9, 505.0, 530.0, np.nan])
+
+    [check] = check_slit_ends(ORDER, wavelengths, np.zeros(4), [object_position("", None)], _map(), MARGIN, 0.2)
+
+    assert check.checkedFraction == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("nearPosition", ["A", "B"])
+def test_a_position_that_cannot_be_checked_does_not_hide_a_failure_at_the_other(nearPosition: str) -> None:
+    allMasked = np.ones((LINES, COLUMNS), dtype=bool)
+    positions = [object_position(name, None if name == nearPosition else allMasked) for name in ("A", "B")]
+
+    checks = {check.position: check for check in _checks(LIT_HALF_LENGTH - 0.5, positions)}
+
+    assert [name for name, check in checks.items() if check.nearEnd] == [nearPosition]
+    assert sorted(check.checkedFraction for check in checks.values()) == [0.0, 1.0]
+
+
+def test_a_position_with_no_offset_for_the_order_is_unchecked() -> None:
+    # WITHOUT ITS OFFSET THE POSITION IS UNKNOWN. IT MUST NOT BE JUDGED AT THE OBJECT TRACE OF THE OTHER POSITION
+    [check] = _checks(0.0, [object_position("B", None, {ORDER + 1: 5.0})])
+
+    assert check == position_check(ORDER, "B", 0.0, None)
 
 
 def test_the_description_names_the_nod_position_and_the_real_slit_end() -> None:
@@ -209,3 +356,9 @@ def test_the_description_says_when_the_object_is_beyond_the_usable_end() -> None
         "order 3: the object at nod position B is at +5.30 arcsec, 0.30 arcsec beyond the usable slit end at +5.00 "
         "arcsec"
     )
+
+
+def test_the_description_says_when_only_part_of_the_order_was_checked() -> None:
+    description = describe_near_slit_ends([near_slit_end(3, 431.6, 541.0, 1.0, "A", 4.3, 5.0, 0.4)])
+
+    assert description.endswith("at +5.00 arcsec (40% of the slices checked)")
