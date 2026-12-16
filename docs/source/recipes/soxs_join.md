@@ -71,7 +71,7 @@ Each arm keeps its own fixed log-wavelength grid, so the join resamples nothing.
 
 `NIR SCALE ERR` is the standard error of the factor. Each median has a standard error equal to the median-absolute-deviation standard deviation of its bins divided by the square root of the number of bins, and the two combine in quadrature in the ratio. It is a QC value only and does not enter `ERR`.
 
-The joined table has an `EXPOSURE` column. It holds the exposure time of the arm that each bin comes from. If `NIR SCALE` is outside `scale-acceptable-range`, the recipe logs a warning and applies the factor.
+The joined table has an `EXPOSURE` column. It holds the exposure time of the arm that each bin comes from. If `NIR SCALE` is outside `scale-acceptable-range`, the recipe logs a warning and applies the factor. See [NIR scale factors far from 1](#nir-scale-factors-far-from-1).
 
 ### The table columns
 
@@ -94,6 +94,42 @@ The product has one table row. Each column holds one array. The columns are in t
 `FLUX_BOXCAR` is the robust boxcar extraction (see [The robust boxcar columns](../utils/horne_extraction.md#the-robust-boxcar-columns)). It is in the same units as `FLUX`. Its `TUCD` has no `meta.main`, because only `FLUX` and `ERR` are the main flux and error. It has no error column and no counts column in the product. The comment of the column (`TCOMM`) is `robust boxcar extraction`.
 
 The flux of an `UNCALIBRATED` product is in counts. In that product, `FLUX_BOXCAR` is in counts too, and its `TUCD` is `phot.count`. The Phase 3 checker checks the unit, the `TUCD`, the empty `TUTYP`, the `TCOMM` and the format of `FLUX_BOXCAR`. It fails the product when `FLUX_BOXCAR` is not 0 in a bin with the no-data bit.
+
+### NIR scale factors far from 1
+
+A `NIR SCALE` far from 1 is expected when the slit is narrow. It can be below 1 or above 1. A factor below 1 means that the NIR flux is above the UV-VIS flux in the scale windows, and a factor above 1 means that it is below.
+
+The likely cause is slit loss: at a narrow slit, the two arms lose different shares of the light of the target. This cause is not proven.
+
+The table gives the factors of the flux standard CD-32 5613 in January 2026. The range is much wider at 0.5 and 1.0 arcsec than at 5.0 arcsec:
+
+| Slit width (arcsec) | Range of `NIR SCALE` |
+|:--------------------|:---------------------|
+| 0.5 | 0.28 to 2.19 |
+| 1.0 | 0.41 to 2.70 |
+| 1.5 | 0.69 to 1.49 |
+| 5.0 | 0.95 to 1.13 (4 joins) |
+
+Of 28 joins of all targets at 1.0 arcsec, 14 factors were above 1, 14 were below 1, and only 10 were inside the default `scale-acceptable-range` of 0.7 to 1.3.
+
+The primary header of the joined product records the factor in `ESO QC NIR SCALE` and its standard error in `ESO QC NIR SCALE ERR`. To get the NIR flux before the join, divide the NIR `FLUX` by `ESO QC NIR SCALE`.
+
+**The absolute flux of a narrow-slit spectrum can be wrong by several times.** The scale factor makes the two arms agree with each other. It does not correct the flux of either arm for slit loss, and the joined spectrum takes the flux level of the UV-VIS arm. `FLUXERR` does not include this error (see [The flux-scale uncertainty](#the-flux-scale-uncertainty)).
+
+### The flux-scale uncertainty
+
+The `FLUXERR` card gives the uncertainty of the flux scale in percent:
+
+| Product | `FLUXCAL` | `FLUXERR` |
+|:--------|:----------|:----------|
+| Joined | `ABSOLUTE` | 20 |
+| Single-arm, UV-VIS | `ABSOLUTE` | 11 |
+| Single-arm, NIR | `ABSOLUTE` | 8 |
+| Single-arm, in counts | `UNCALIBRATED` | -1 |
+
+The values were measured with flux standards that were calibrated with the responses of other standards and other nights. They are the `flux-scale-uncertainty-percent` values of `soxs_detector_parameters.yaml`. The joined value is larger than the two arm values because the error of `NIR SCALE` adds about 12% to the NIR part.
+
+`FLUXERR` is the same for every slit and does not include slit losses. The product has `TOT_FLUX` set to `F`, because no slit-loss correction is applied. The Phase 3 checker fails an `ABSOLUTE` product when its `FLUXERR` is not from 0 to 100.
 
 ### When the join fails
 
@@ -157,7 +193,7 @@ The recipe copies each 2D file beside the product, sets its `ORIGFILE` to the ne
 
 In a joined product, the recipe multiplies the `FLUX` and `ERR` extensions of the NIR files by `NIR SCALE`, so the 1D and 2D fluxes agree.
 
-The product header links the 2D files with `ASSON` and `ASSOC` (`ANCILLARY.2DSPECTRUM`) cards. The numbers start at 2, because the preview is `ASSON1`. The order is the sky-subtracted files (UV-VIS, then NIR) and then the files before sky subtraction. The 2D files have no `ASSOM` card, because the standard asks for an md5 sum only for a file that is not FITS.
+The product header links each 2D file with an `ASSON` card only. The numbers start at 2, because the preview is `ASSON1`. The order is the sky-subtracted files (UV-VIS, then NIR) and then the files before sky subtraction. The links to the 2D files have no `ASSOC` or `ASSOM` card, because the ESO standard defines these cards only for a file that is not FITS. A FITS file gives its category in its own `PRODCATG` card, which is `ANCILLARY.2DSPECTRUM` for the 2D files. The Phase 3 checker (`soxspipe check-phase3`) fails a product that has an `ASSOC` or `ASSOM` card for a FITS file.
 
 ### Failed products
 

@@ -17,22 +17,6 @@ toolkitModule = importlib.import_module("soxspipe.commonutils.toolkit")
 phase3Module = importlib.import_module("soxspipe.commonutils.phase3")
 
 
-def test_response_get_rejects_an_unknown_standard_star(log: object) -> None:
-    response = object.__new__(response_function)
-    response.log = log
-    response.dispersionBinning = 1
-    response.stdExtractionDF = pd.DataFrame({"WAVE": [500.0], "FLUX_COUNTS": [10.0]})
-    response.stdExtractionNotFlatDF = pd.DataFrame({"WAVE": [500.0], "FLUX_DENSITY_COUNTS": [10.0]})
-    response.stdAbsFluxDF = pd.DataFrame({"WAVE": [500.0], "KNOWN_STAR": [1.0]})
-    response.std_objName = "UNKNOWN_STAR"
-
-    with pytest.raises(
-        LookupError,
-        match="Standard star UNKNOWN_STAR not found.*KNOWN_STAR",
-    ):
-        response.get()
-
-
 def test_the_convergence_error_is_shared_with_the_fit_module() -> None:
     assert _ResponseFitConvergenceError is response_fit._ResponseFitConvergenceError
 

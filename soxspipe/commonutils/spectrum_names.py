@@ -310,6 +310,42 @@ def original_file_name(fileName: str) -> str:
     return f"{fileName[: match.end()]}{fileName[match.end() + len(FAILED_SUFFIX) :]}"
 
 
+def _rectified_2d_file_names(ph3Stem: str) -> set[str]:
+    """*every file name that a 2D spectrum of a Phase 3 product can have: either kind, with or without the arm*"""
+    return {
+        rectified_2d_file_name(ph3Stem, isSkySubtracted=isSkySubtracted, arm=arm)
+        for arm in (None, *ARM_FIELDS)
+        for isSkySubtracted in (True, False)
+    }
+
+
+def is_rectified_2d_file_name(fileName: str) -> bool:
+    """*True when a file is named as a rectified 2D spectrum of a Phase 3 product*
+
+    **Key Arguments:**
+
+    - ``fileName`` -- the bare file name, which may have the ``_FAILED`` of a failed product
+
+    **Return:**
+
+    - ``isRectified2d`` -- *True* when ``rectified_2d_file_name`` gives this name for the ``_ph3`` stem in it
+
+    **Raises:**
+
+    - ``ValueError`` -- if the name is not a bare file name (it has a folder or a path separator)
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.spectrum_names import is_rectified_2d_file_name
+    is_rectified_2d_file_name("SOXS_20260102T030405_STARE_ph3_UVVIS_2D.fits")  # True
+    ```
+    """
+    originalName = original_file_name(fileName)
+    match = _PHASE3_STEM_PATTERN.search(originalName)
+    return match is not None and originalName in _rectified_2d_file_names(originalName[: match.end()])
+
+
 def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
     """*pick the ancillary files of a Phase 3 product from a list of file names*
 
@@ -333,8 +369,5 @@ def ancillary_file_names(ph3Stem: str, names: list[str]) -> list[str]:
     found = ancillary_file_names("SOXS_20260102T030405_STARE_ph3", os.listdir(productDir))
     ```
     """
-    known = {preview_file_name(ph3Stem)}
-    for arm in (None, *ARM_FIELDS):
-        known.add(rectified_2d_file_name(ph3Stem, isSkySubtracted=True, arm=arm))
-        known.add(rectified_2d_file_name(ph3Stem, isSkySubtracted=False, arm=arm))
+    known = {preview_file_name(ph3Stem), *_rectified_2d_file_names(ph3Stem)}
     return sorted(name for name in names if name in known)

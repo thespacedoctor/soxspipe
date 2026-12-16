@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 from soxspipe.commonutils.join_arm_status import arm_sof
 from soxspipe.commonutils.join_product_rows import owned_product_path
 from soxspipe.commonutils.join_sofs import JOIN_RECIPE, MODE_BY_RECIPE, NIR_ARM
-from soxspipe.commonutils.rectified_spectrum_file import ERR_EXTNAME, FLUX_EXTNAME, PRODUCT_CATEGORY
+from soxspipe.commonutils.rectified_spectrum_file import ERR_EXTNAME, FLUX_EXTNAME
 from soxspipe.commonutils.spectrum_names import ARM_FIELDS, rectified_2d_file_name, rectified_2d_pro_catg
 from soxspipe.commonutils.workspace_paths import path_under_root, session_reduced_path
 
@@ -70,20 +70,18 @@ class rectified_source:
 
 @dataclass(frozen=True)
 class staged_file:
-    """*a copy of a 2D file that is written under a temporary name, and the values of its association cards*
+    """*a copy of a 2D file that is written under a temporary name, and its name for the association card*
 
     **Key Arguments:**
 
     - ``path`` -- where the copy goes when it is committed
     - ``stagedPath`` -- the temporary file that holds the copy until then
     - ``name`` -- the file name of the copy, for ``ASSON<i>``
-    - ``category`` -- ``ANCILLARY.2DSPECTRUM``, for ``ASSOC<i>``
     """
 
     path: Path
     stagedPath: Path
     name: str
-    category: str
 
 
 def _source_path(file: str, filepath: str | None, rootDir: str, session: str | None) -> tuple[Path | None, str]:
@@ -257,7 +255,7 @@ def stage_rectified_files(
             _check_target(path, mayReplace)
             stagedPath = path.with_name(f".{name}.{uuid.uuid4().hex}{STAGED_SUFFIX}")
             _write_copy(source, stagedPath, name, nirScale if isJoined and source.arm == NIR_ARM else None)
-            staged.append(staged_file(path, stagedPath, name, PRODUCT_CATEGORY))
+            staged.append(staged_file(path, stagedPath, name))
     except BaseException:
         discard_rectified_files(staged)
         raise

@@ -1,4 +1,4 @@
-"""Testing the pixels the pre-fit clip removed against the final sky model (DY-2622)."""
+"""Testing the pixels the sky-fit clips flag, and which of them the sky-subtracted frame masks (DY-2622, DY-2738)."""
 
 from __future__ import annotations
 
@@ -39,6 +39,10 @@ BRIGHT_OBJECT_AMPLITUDE = 5000.0
 WING_LOW_SIGMA, WING_HIGH_SIGMA = 1.5, 3.0
 # A BROAD FAINT HALO AROUND THE OBJECT THAT LEAKS PAST THE OBJECT MASK, SO THE REAL OBJECT-WING REFIT CORRECTS THE ORDER
 HALO_AMPLITUDE, HALO_WIDTH_ARCSEC = 40.0, 2.0
+# THE WING OF THE RESIDUAL-CLIP TESTS: BELOW THE OBJECT, OUTSIDE ITS RANGE BUT WITHIN FAR_SLIT_ARCSEC OF ITS CENTRE
+WING_COUNT = 30
+WING_OFFSETS_ARCSEC = (1.5, FAR_SLIT_ARCSEC - 0.5)
+OBJECT_RANGE = ((OBJECT_CENTRE - 1.0, OBJECT_CENTRE + 1.0),)
 
 
 def _pipeline_subtractor(log: Any, wingCorrection: bool = False) -> subtract_sky:
@@ -103,16 +107,20 @@ def _reduce(
     order: pd.DataFrame,
     wingCorrection: bool = False,
     objectSlitRanges: tuple[tuple[float, float], ...] | None = None,
+    releasedToFit: np.ndarray | None = None,
 ) -> tuple[pd.DataFrame, Any, Any]:
     """Clip, mask the object, fit the sky and write the order to the sky model and sky-subtracted frames.
 
     ``objectSlitRanges`` replaces the ranges the object search found, as if another order had set them.
+    The pre-fit clip's flags are removed from the ``releasedToFit`` rows, so the residual clip judges them.
     """
     subtractor = _pipeline_subtractor(log, wingCorrection)
     clipped = subtractor.get_over_sampled_sky_from_order(order.copy())
     masked = subtractor.clip_object_slit_positions([clipped], aggressive=True)
     if objectSlitRanges is not None:
         subtractor.objectSlitRanges = objectSlitRanges
+    if releasedToFit is not None:
+        masked[0].loc[releasedToFit, ["flagged_object_clipped", "flagged_all_clipped"]] = False
     fitted, _, _ = subtractor._fit_sky_to_orders(masked)
     model, subtracted, residuals = subtractor.create_placeholder_images()
     model, subtracted, residuals = subtractor.add_data_to_placeholder_images(fitted[0], model, subtracted, residuals)
@@ -320,3 +328,87 @@ def test_nothing_is_tested_when_the_order_has_no_object_centre(log: Any, monkeyp
     # ASSERT
     assert fitted.loc[rays, "flagged_object_clipped"].all()
     assert not fitted["flagged_prefit_clipped_high"].any()
+
+
+def _order_with_wing_and_cosmic_rays() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+    """The bright-object order with wing pixels outside ``OBJECT_RANGE``, and cosmic rays far from the object."""
+    order, rays = _order_with_cosmic_rays(objectAmplitude=BRIGHT_OBJECT_AMPLITUDE)
+    isWingPosition = (
+        (OBJECT_CENTRE - order["slit_position"]).between(*WING_OFFSETS_ARCSEC)
+        & (order["truth"] < CONTINUUM_LIMIT)
+        & order["x"].between(END_MARGIN_COLUMNS, LINE_COLUMNS - END_MARGIN_COLUMNS)
+    )
+    wing = np.random.default_rng(7).choice(np.flatnonzero(isWingPosition.to_numpy()), size=WING_COUNT, replace=False)
+    order.loc[wing, "flux"] += COSMIC_RAY_EXCESS
+    return order, wing, rays
+
+
+@pytest.mark.parametrize("wingCorrection", [False, True])
+def test_a_wing_the_residual_clip_flags_near_the_orders_own_object_stays_unmasked(
+    log: Any, wingCorrection: bool
+) -> None:
+    """The star's wing lies outside the object range of all orders, as in VIS order 3 of a SLIT1.5 standard (DY-2738).
+
+    The residual clip flags the wing and the far rays alike as too high. Only the rays are masked.
+    """
+    # ARRANGE
+    order, wing, rays = _order_with_wing_and_cosmic_rays()
+
+    # ACT
+    fitted, _, subtracted = _reduce(
+        log, order, wingCorrection, objectSlitRanges=OBJECT_RANGE, releasedToFit=np.concatenate([wing, rays])
+    )
+
+    # ASSERT
+    wingRows, rayRows = fitted.loc[wing], fitted.loc[rays]
+    for rows in (wingRows, rayRows):
+        assert (rows["flagged_bspline_clipped"] & rows["flagged_bspline_clipped_high"]).all()
+    assert not subtracted.mask[wingRows["y"].to_numpy(), wingRows["x"].to_numpy()].any()
+    assert subtracted.mask[rayRows["y"].to_numpy(), rayRows["x"].to_numpy()].all()
+
+
+def test_every_high_clipped_pixel_is_masked_when_no_profile_bin_has_enough_pixels(log: Any) -> None:
+    """The centre is then NaN, so no pixel is protected, the wing pixels near the object included (DY-2738)."""
+    # ARRANGE
+    order, wing, rays = _order_with_wing_and_cosmic_rays()
+    released = np.concatenate([wing, rays])
+    fitted, _, _ = _reduce(log, order, objectSlitRanges=OBJECT_RANGE, releasedToFit=released)
+    subtractor = _pipeline_subtractor(log)
+
+    # ACT
+    _, subtracted, _ = subtractor.add_data_to_placeholder_images(
+        fitted.assign(flagged_edge_clipped=True), *subtractor.create_placeholder_images()
+    )
+
+    # ASSERT
+    rows = fitted.loc[released]
+    assert (rows["flagged_bspline_clipped"] & rows["flagged_bspline_clipped_high"]).all()
+    assert subtracted.mask[rows["y"].to_numpy(), rows["x"].to_numpy()].all()
+
+
+def test_an_order_with_no_object_is_protected_around_its_noise_peak(log: Any) -> None:
+    """The centre is the brightest profile bin, with no test that it is an object, as in DY-2651 (DY-2738)."""
+    # ARRANGE
+    order, _ = _order_with_cosmic_rays(objectAmplitude=0.0)
+    isEligible = (order["truth"] < CONTINUUM_LIMIT) & order["x"].between(
+        END_MARGIN_COLUMNS, LINE_COLUMNS - END_MARGIN_COLUMNS
+    )
+    everywhere = np.random.default_rng(11).choice(
+        np.flatnonzero(isEligible.to_numpy()), size=4 * COSMIC_RAY_COUNT, replace=False
+    )
+    order.loc[everywhere, "flux"] += COSMIC_RAY_EXCESS
+
+    # ACT
+    fitted, _, subtracted = _reduce(log, order, objectSlitRanges=(), releasedToFit=everywhere)
+
+    # ASSERT
+    rows = fitted.loc[everywhere]
+    rows = rows[rows["flagged_bspline_clipped"] & rows["flagged_bspline_clipped_high"]]
+    isGood = ~fitted["flagged_edge_clipped"] & ~fitted["flagged_bad_pixel_clipped"]
+    aboveSky = (fitted["flux"] - fitted["sky_model"])[isGood]
+    noisePeak = object_wing_model.profile_peak(fitted.loc[isGood, "slit_position"].to_numpy(), aboveSky.to_numpy())
+    isNear = (rows["slit_position"] - noisePeak).abs() <= FAR_SLIT_ARCSEC
+    isMasked = subtracted.mask[rows["y"].to_numpy(), rows["x"].to_numpy()]
+    assert isNear.sum() >= COSMIC_RAY_COUNT / 2
+    assert (~isNear).sum() >= COSMIC_RAY_COUNT / 2
+    assert np.array_equal(isMasked, ~isNear.to_numpy())

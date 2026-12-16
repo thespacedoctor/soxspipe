@@ -162,6 +162,12 @@ def test_only_pixels_the_sky_fit_clipped_high_are_masked_in_the_sky_subtracted_f
             "error": [3.0, 3.0, 3.0, 3.0],
             "flagged_bspline_clipped": [True, True, False, True],
             "flagged_bspline_clipped_high": [True, False, False, False],
+            # FOUR PIXELS ARE TOO FEW FOR AN OBJECT CENTRE, SO NO PIXEL IS PROTECTED AS THE OBJECT'S (DY-2738)
+            "flux": [90.0, -50.0, 80.0, 15.0],
+            "slit_normalisation_ratio": [1.0, 1.0, 1.0, 1.0],
+            "slit_position": [0.0, 0.0, 0.0, 0.0],
+            "flagged_edge_clipped": [False, False, False, False],
+            "flagged_bad_pixel_clipped": [False, False, False, False],
         }
     )
     model, subtracted, residuals = subtractor.create_placeholder_images()

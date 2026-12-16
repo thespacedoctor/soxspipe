@@ -126,15 +126,15 @@ def _nir_scale(product: phase3_product) -> float | None:
 
 
 def _set_association_cards(header: Header, preview: preview_file, staged: Sequence[staged_file]) -> None:
-    """*link the preview (``ASSON1``, ``ASSOC1``, ``ASSOM1``) and the 2D files (``ASSON`` and ``ASSOC`` from 2) on*
+    """*link the preview (``ASSON1``, ``ASSOC1``, ``ASSOM1``) and the 2D files (``ASSON`` only, from 2 on)*
 
-    A FITS file takes no ``ASSOM`` card: the standard asks for the md5 sum of a non-FITS file only.
+    A FITS file takes no ``ASSOC`` or ``ASSOM`` card: the standard gives both to non-FITS files only (section 4.2), and
+    the category of a FITS file is its own ``PRODCATG`` (DY-2769).
     """
     for keyword, value in (("ASSON1", preview.name), ("ASSOC1", preview.category), ("ASSOM1", preview.md5)):
         set_header_card(header, keyword, value, None)
     for index, file in enumerate(staged, start=FIRST_RECTIFIED_INDEX):
         set_header_card(header, f"ASSON{index}", file.name, None)
-        set_header_card(header, f"ASSOC{index}", file.category, None)
 
 
 def _restore_preview(path: Path, previous: bytes | None) -> None:
@@ -163,7 +163,7 @@ def write_phase3_product(
     - ``log`` -- the logger
     - ``settings`` -- the settings dictionary
     - ``rectified`` -- the per-arm 2D files to copy beside the product (see ``phase3_rectified_files``). Each copy is
-      named from the stem of the product, and the header gets its ``ASSON`` and ``ASSOC`` cards from ``ASSON2`` on. A
+      named from the stem of the product, and the header gets its ``ASSON`` card, from ``ASSON2`` on. A
       joined product multiplies the NIR ``FLUX`` and ``ERR`` of the copies by its ``NIR SCALE``. The copies are staged
       under temporary names and moved into place after the product is written, so a failed write leaves the 2D files
       of the product it replaces as they were. Default *()*

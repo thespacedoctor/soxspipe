@@ -666,6 +666,7 @@ class soxs_offset(soxs_nod):
                 airmass=mean_airmass([frame.header for frame in allFrameON], self.kw, self.log),
                 # THE MERGED SPECTRUM HOLDS THE SUMMED EXPOSURE TIME OF THE FRAMES, THE COUNTS ARE FOR ONE OF THEM
                 exptime=one_frame_exposure_time([frame.header for frame in allFrameON], self.kw),
+                standardHeaders=[frame.header for frame in allFrameON],
             )
             self.qc, self.products, forceFailure = response.get()
 

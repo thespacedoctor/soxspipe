@@ -1967,6 +1967,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
             airmass=mean_airmass([frame.header for frame in objectFrames], self.kw, self.log),
             # THE MERGED SPECTRUM HOLDS THE SUMMED EXPOSURE TIME OF THE FRAMES, THE COUNTS ARE FOR ONE OF THEM
             exptime=one_frame_exposure_time([frame.header for frame in objectFrames], self.kw),
+            standardHeaders=[frame.header for frame in objectFrames],
             orderJoinRatios=orderJoinRatios,
             orderCurveSamples=orderCurveSamples,
         )

@@ -292,6 +292,25 @@ def test_fluxcal_error_column_is_float64_and_does_not_underflow(tmp_path, log, m
     assert (error > 0).all()
 
 
+@pytest.mark.parametrize(
+    ("settings", "arm", "fluxErr"),
+    [({}, "VIS", 11.0), ({}, "NIR", 8.0), ({"instrument": "xsh"}, "VIS", -2.0)],
+)
+def test_the_calibrated_spectrum_has_the_flux_error_of_its_instrument_and_arm(
+    tmp_path, log, monkeypatch, settings, arm, fluxErr
+):
+    # ARRANGE
+    spectrum = merged_spectrum(WAVES, FLUX, VARIANCE, SKY, hasVarianceColumn=settings == {"instrument": "xsh"})
+
+    # ACT
+    written = calibrate_and_capture_write(
+        tmp_path, log, monkeypatch, spectrum, arm=arm, settings=settings, extinction=np.ones(2)
+    )
+
+    # ASSERT
+    assert (written["header"]["FLUXCAL"], written["header"]["FLUXERR"]) == ("ABSOLUTE", fluxErr)
+
+
 def test_the_calibrated_spectrum_header_says_absolute_and_keeps_the_target_position(tmp_path, log, monkeypatch):
     # ARRANGE: THE HEADER IS THE ONE THE RECIPE STAMPED, WITH AN UNCALIBRATED STATUS FROM THE COUNTS FILE
     spectrum = merged_spectrum(WAVES, FLUX, VARIANCE, SKY)
@@ -305,6 +324,6 @@ def test_the_calibrated_spectrum_header_says_absolute_and_keeps_the_target_posit
 
     # ASSERT
     stamped = written["header"]
-    assert (stamped["FLUXCAL"], stamped["TOT_FLUX"], stamped["FLUXERR"]) == ("ABSOLUTE", False, -2.0)
+    assert (stamped["FLUXCAL"], stamped["TOT_FLUX"], stamped["FLUXERR"]) == ("ABSOLUTE", False, 8.0)
     assert (stamped["RA"], stamped["DEC"]) == (7.5825, -33.2503)
     assert header["FLUXCAL"] == "UNCALIBRATED"

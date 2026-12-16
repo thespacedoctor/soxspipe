@@ -109,6 +109,7 @@ def _build_response_product(tmp_path: Path, log: object, monkeypatch: pytest.Mon
         orderJoins={"1-3": 600.0},
         airmass=1.0,
         exptime=EXPOSURE_TIME,
+        standardHeaders=[{_keyword("RA"): 302.7339, _keyword("DEC"): -30.2202, _keyword("OBJECT"): "LTT7987"}],
     )
     response.get()
     return tmp_path / "products" / "SYNTHETIC_RESP.fits"
