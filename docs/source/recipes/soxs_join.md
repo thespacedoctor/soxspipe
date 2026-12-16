@@ -89,6 +89,8 @@ The product has one table row. Each column holds one array. The columns are in t
 | `EXPOSURE` | `s` | `time.duration;obs.exposure` | Exposure time behind each bin. Joined spectra only |
 | `FLUX_BOXCAR` | `erg.cm**(-2).s**(-1).angstrom**(-1)` | `phot.flux.density;em.wl` | Robust boxcar extraction |
 
+`QUAL` describes `FLUX`. Bit 32 (masked pixel) means that masked pixels hold more than 5% of the extraction weight of the bin, and bit 64 (clip rejected) means the same for the pixels that the residual clip of the extraction rejected. The `qual-weight-threshold` setting of the stare, nod, and offset recipes gives the 5%. See [The `QUAL` column](../utils/horne_extraction.md#the-qual-column) for every bit. `FLUX_BOXCAR` can read low in a bin with `QUAL` 0, because it leaves masked pixels out and does not correct for them.
+
 `FLUX_BOXCAR` is the robust boxcar extraction (see [The robust boxcar columns](../utils/horne_extraction.md#the-robust-boxcar-columns)). It is in the same units as `FLUX`. Its `TUCD` has no `meta.main`, because only `FLUX` and `ERR` are the main flux and error. It has no error column and no counts column in the product. The comment of the column (`TCOMM`) is `robust boxcar extraction`.
 
 The flux of an `UNCALIBRATED` product is in counts. In that product, `FLUX_BOXCAR` is in counts too, and its `TUCD` is `phot.count`. The Phase 3 checker checks the unit, the `TUCD`, the empty `TUTYP`, the `TCOMM` and the format of `FLUX_BOXCAR`. It fails the product when `FLUX_BOXCAR` is not 0 in a bin with the no-data bit.

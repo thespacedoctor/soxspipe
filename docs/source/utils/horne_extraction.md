@@ -243,13 +243,28 @@ The merged spectrum of a SOXS arm has a `QUAL` column of integers. 0 means a goo
 
 | Name | Value | Value before DY-1322 | Meaning |
 |-----|-------|----------------------|---------|
-| `QUAL_MASKED_PIXEL` | 32 | 2 | A pixel that contributes to the bin was masked in its slice: a bad pixel, or a cosmic ray in the detector mask. |
-| `QUAL_CLIP_REJECTED` | 64 | 16 | The residual clip of the optimal extraction (Horne 1986 step 8) rejected a pixel that contributes to the bin. The clip leaves the pixel out of the optimal sum only. |
+| `QUAL_MASKED_PIXEL` | 32 | 2 | Masked pixels (bad pixels, or cosmic rays in the detector mask) hold more than 5% of the extraction weight of the bin. |
+| `QUAL_CLIP_REJECTED` | 64 | 16 | Pixels that the residual clip of the optimal extraction (Horne 1986 step 8) rejected hold more than 5% of the extraction weight of the bin. The clip leaves a pixel out of the optimal sum only. |
 | `QUAL_SLIT_EDGE` | 128 | 4 | The slit edge cuts the object in a slice that contributes to the bin. |
 | `QUAL_NO_DATA` | 256 | 1 | No data: no pixel overlaps the bin (for example the gap between two orders), or the variance clip left out every pixel that overlaps it. Flux and `ERR_COUNTS` are 0 and `SNR` is NaN. |
 | `QUAL_STACK_REJECTED` | 512 | 8 | A stack of spectra has a row for the bin that cannot contribute to it. |
 
 The bit values rise in the order the reduction sets them. Values 1 to 16 are the reasons a master calibration flags a pixel (see `soxspipe/commonutils/qual_bits.py`), and a merged spectrum does not carry them. Products written before DY-1322 use the older values in the third column.
+
+The optimal extraction corrects the flux for a masked or clip-rejected pixel, because it knows the object profile. A pixel with little weight therefore has little effect on the flux, and it does not flag the bin. The test has these steps:
+
+1. Each pixel of a slice has the weight $P^2/V$: the square of the object profile over the variance. A masked pixel can have a variance that is zero, negative, or not finite. Such a pixel takes the median variance of the other pixels of its slice.
+2. Each slice has a masked share, the weight of its masked pixels divided by the weight of all its pixels, and a clip-rejected share in the same way.
+3. The merge averages each share in each bin, with the same weights as the flux.
+4. The bin gets `QUAL_MASKED_PIXEL` when its masked share is greater than `qual-weight-threshold`, and `QUAL_CLIP_REJECTED` when its clip-rejected share is greater than `qual-weight-threshold`. The two shares are not added together.
+
+Set `qual-weight-threshold` in the recipe block of the settings file. The default is 0.05, and a settings file without the key uses 0.05. The value must be at least 0 and less than 1. 0 flags a bin for any masked or clip-rejected pixel with weight. In a stack of spectra, such as the cycles of a nod, each spectrum is tested on its own, and a bin of the stack gets each bit that a spectrum in the stack has there.
+
+When the extraction finds no object trace, it uses the boxcar sum. A boxcar does not correct for a masked pixel, so any masked pixel flags the bin, whatever the threshold is.
+
+**`FLUX_BOXCAR` can read low in a bin that is not flagged.** The robust boxcar leaves masked pixels out and does not correct for them, but `QUAL` describes `FLUX`. A bin with a masked share of 5% or less has `QUAL` 0, and its `FLUX_BOXCAR` lacks the flux of the masked pixels.
+
+The extracted orders table (`_EXTRACTED_ORDERS`) keeps the detail. Its `qual` column has `QUAL_MASKED_PIXEL` or `QUAL_CLIP_REJECTED` for a slice with any such pixel, with no threshold. Its `maskedWeightShare` and `clipRejectedWeightShare` columns have the two shares of each slice, from 0 to 1. The table of a boxcar extraction does not have the two share columns.
 
 A bin that loses only some of its pixels to the variance clip keeps the others and gets no `QUAL_NO_DATA`. `QUAL_MASKED_PIXEL`, `QUAL_SLIT_EDGE` and `QUAL_CLIP_REJECTED` come from the pixels that have a weight above 0 in the bin, so a pixel the variance clip left out does not set them. A masked or clip-rejected pixel counts only when it is on the order and, in the optimal extraction, has weight in the object profile. A pixel that the clip rejects sets `QUAL_CLIP_REJECTED` and not `QUAL_MASKED_PIXEL`, so `QUAL_MASKED_PIXEL` keeps its meaning of a pixel that the detector mask flagged. The merge adds no row and drops no row.
 

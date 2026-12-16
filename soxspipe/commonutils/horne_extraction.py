@@ -30,6 +30,7 @@ from .qual_bits import (
     QUAL_NO_DATA,
     QUAL_SLIT_EDGE,
     SLICE_QUAL_COLUMN,
+    SLICE_SHARE_COLUMNS,
 )
 from .sky_shift_error import (
     ATTACHED_ARC_KEY,
@@ -206,6 +207,12 @@ MINIMUM_PROFILE_FRACTION_DEFAULT = 0.05
 RESIDUAL_CLIPPING_SIGMA_SETTING = "horne-extraction-residual-clipping-sigma"
 RESIDUAL_CLIPPING_SIGMA_DEFAULT = 5.0
 RESIDUAL_CLIP_MAX_PASSES = 5
+
+# THE RECIPE SETTING FOR THE QUAL COLUMN OF THE MERGED SPECTRUM: A BIN GETS QUAL_MASKED_PIXEL OR QUAL_CLIP_REJECTED ONLY
+# WHEN THE MASKED, OR THE CLIP-REJECTED, PIXELS HOLD MORE THAN THIS SHARE OF ITS EXTRACTION WEIGHT (DY-2741). A SETTINGS
+# FILE WITHOUT THE KEY USES THE DEFAULT
+QUAL_WEIGHT_THRESHOLD_SETTING = "qual-weight-threshold"
+QUAL_WEIGHT_THRESHOLD_DEFAULT = 0.05
 
 
 class OrderExtraction(NamedTuple):
@@ -3616,7 +3623,10 @@ class horne_extraction(base_util):
         orders = self._log_grid_order_pixels(sortedOrdersDF, keepMask, orderSequence)
 
         merged = merge_orders_on_log_grid(
-            orders, [unsnappedJoins[order_join_key(r, b)] for r, b in orderPairs], stepKms
+            orders,
+            [unsnappedJoins[order_join_key(r, b)] for r, b in orderPairs],
+            stepKms,
+            flagShareThreshold=read_qual_weight_threshold(self.recipeSettings),
         )
         self.noDataBins = ~merged.hasData
 
@@ -3684,6 +3694,7 @@ class horne_extraction(base_util):
                     values=values,
                     variance=rows["varianceSpectrum"].to_numpy(dtype=float),
                     flags=self._slice_flags(rows),
+                    flagShares=self._slice_flag_shares(rows),
                 )
             )
         return orders
@@ -3705,6 +3716,25 @@ class horne_extraction(base_util):
         if SLICE_QUAL_COLUMN not in rows.columns:
             return None
         return rows[SLICE_QUAL_COLUMN].to_numpy(dtype=np.int64)
+
+    @staticmethod
+    def _slice_flag_shares(rows: "pd.DataFrame") -> "dict[int, np.ndarray]":
+        """*the share of the extraction weight that each thresholded quality bit has in the slices of one order*
+
+        **Key Arguments:**
+
+        - ``rows`` -- the slices of the order, from the extraction table
+
+        **Return:**
+
+        - ``flagShares`` -- the share of each slice, keyed by bit. Empty for a boxcar extraction, whose table has no
+          share columns: its bits then come from any masked pixel
+        """
+        return {
+            bit: rows[column].to_numpy(dtype=float)
+            for bit, column in SLICE_SHARE_COLUMNS.items()
+            if column in rows.columns
+        }
 
     def merge_extracted_orders(self, extractedOrdersDF):
         """*merge the extracted order spectra in one continuous spectrum*
@@ -4532,6 +4562,8 @@ def extract_single_order(
         "slitEdgeTruncated",
         SLICE_QUAL_COLUMN,
     ]
+    # A BOXCAR EXTRACTION HAS NO SHARES, SO THE MERGE KEEPS THE "ANY MASKED PIXEL" RULE FOR IT
+    columns.extend(column for column in SLICE_SHARE_COLUMNS.values() if column in extractions.columns)
     if slitEndMarginRows is not None:
         columns.append("nearSlitEdge")
     return OrderExtraction(extractions[columns], clipRejects)
@@ -4695,6 +4727,34 @@ def read_residual_clipping_sigma(recipeSettings: Mapping) -> float:
     return float(sigma)
 
 
+def read_qual_weight_threshold(recipeSettings: Mapping) -> float:
+    """*read the share of the extraction weight that sets a masked or clip-rejected bit from the recipe settings*
+
+    **Key Arguments:**
+
+    - ``recipeSettings`` -- the recipe settings dictionary
+
+    **Return:**
+
+    - ``threshold`` -- the setting, or ``QUAL_WEIGHT_THRESHOLD_DEFAULT`` when the key is absent
+
+    **Raises:**
+
+    - ``ValueError`` -- if the setting is not a number from 0 up to, but not including, 1
+
+    **Usage:**
+
+        threshold = read_qual_weight_threshold(self.recipeSettings)
+    """
+    threshold = recipeSettings.get(QUAL_WEIGHT_THRESHOLD_SETTING, QUAL_WEIGHT_THRESHOLD_DEFAULT)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold < 1:
+        raise ValueError(
+            f"The `{QUAL_WEIGHT_THRESHOLD_SETTING}` setting must be a number at least 0 and less than 1, "
+            f"not {threshold!r}"
+        )
+    return float(threshold)
+
+
 def compute_extractions(
     crossDispersionSlicesDF: "pd.DataFrame",
     orderRectifiedImages: dict,
@@ -4788,6 +4848,13 @@ def compute_extractions(
     crossDispersionSlicesDF[SLICE_QUAL_COLUMN] = _masked_pixel_bits(
         orderRectifiedImages["mask"], isContributor
     ) | _masked_pixel_bits(clipRejects, isContributor, QUAL_CLIP_REJECTED)
+    # HOW MUCH OF THE SLICE EACH OF THE TWO BITS STANDS FOR. THE MERGE TESTS THESE SHARES, NOT THE BITS (DY-2741)
+    flaggedPixels = {QUAL_MASKED_PIXEL: orderRectifiedImages["mask"], QUAL_CLIP_REJECTED: clipRejects}
+    horneWeight = _contributor_horne_weights(
+        orderRectifiedImages["objectProfile"], orderRectifiedImages["variance"], isContributor
+    )
+    for bit, isFlagged in flaggedPixels.items():
+        crossDispersionSlicesDF[SLICE_SHARE_COLUMNS[bit]] = _weight_share(isFlagged, horneWeight)
 
     return OrderExtraction(_sort_and_clean_extractions(crossDispersionSlicesDF), clipRejects)
 
@@ -4936,6 +5003,53 @@ def _masked_pixel_bits(
     import numpy as np
 
     return np.where((np.asarray(isFlagged, dtype=bool) & isContributor).any(axis=0), bit, 0).astype(np.int64)
+
+
+def _contributor_horne_weights(
+    objectProfile: "np.ndarray", variance: "np.ndarray", isContributor: "np.ndarray"
+) -> "np.ndarray":
+    """*the optimal-extraction weight, profile squared over variance, of every contributing pixel, masked or not*
+
+    A masked pixel can have a variance that is zero, negative or not finite. It takes the median of the usable variances
+    of the contributing pixels of its slice, so it keeps a weight like that of its neighbours. A slice with no usable
+    variance weights its pixels by the profile squared alone.
+
+    **Key Arguments:**
+
+    - ``objectProfile`` -- the normalised object profile (rows are slit positions, columns are slices)
+    - ``variance`` -- the rectified variance, same shape
+    - ``isContributor`` -- boolean array of the same shape, *True* for a pixel that contributes to its slice
+
+    **Return:**
+
+    - ``weights`` -- the weight of each pixel, finite everywhere, and 0 for a pixel that does not contribute
+    """
+    import numpy as np
+
+    isUsable = isContributor & np.isfinite(variance) & (variance > 0)
+    usableVariance = np.ma.masked_array(variance, mask=~isUsable)
+    sliceVariance = np.ma.median(usableVariance, axis=0).filled(1.0)
+    filledVariance = np.where(isUsable, variance, sliceVariance[np.newaxis, :])
+    return np.where(isContributor, objectProfile, 0.0) ** 2 / filledVariance
+
+
+def _weight_share(isFlagged: "np.ndarray", horneWeight: "np.ndarray") -> "np.ndarray":
+    """*the share of the extraction weight of each slice that its flagged pixels hold*
+
+    **Key Arguments:**
+
+    - ``isFlagged`` -- boolean array (rows are slit positions, columns are slices), *True* for an affected pixel
+    - ``horneWeight`` -- the weight of each pixel, from ``_contributor_horne_weights``
+
+    **Return:**
+
+    - ``share`` -- the share of each slice, from 0 to 1. It is 0 for a slice that no pixel contributes to
+    """
+    import numpy as np
+
+    total = horneWeight.sum(axis=0)
+    flagged = np.where(np.asarray(isFlagged, dtype=bool), horneWeight, 0.0).sum(axis=0)
+    return np.divide(flagged, total, out=np.zeros_like(total), where=total > 0)
 
 
 def _sort_and_clean_extractions(crossDispersionSlicesDF):

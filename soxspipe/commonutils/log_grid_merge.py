@@ -18,12 +18,13 @@ The module holds no recipe state: every function takes and returns numbers and a
 """
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
 
 import numpy as np
 
 from soxspipe.commonutils.log_wavelength_grid import (
+    OverlapWeights,
     bin_edges,
     covered_bin_range,
     grid_wavelength,
@@ -38,6 +39,9 @@ SKY_KEY = "sky"
 BOXCAR_KEY = "boxcar"
 DENSITY_KEY = "density"
 
+# A BIN SHARE WITHIN THIS OF THE THRESHOLD COUNTS AS AT THE THRESHOLD, SO THE ROUNDING OF THE MEAN CANNOT SET A BIT
+SHARE_TOLERANCE = 1e-9
+
 
 @dataclass(frozen=True)
 class OrderPixels:
@@ -51,6 +55,8 @@ class OrderPixels:
     - ``values`` -- the density columns to resample, by name, one value per pixel
     - ``variance`` -- the variance of the flux of each pixel
     - ``flags`` -- the quality bits of each pixel (see ``qual_bits``), or *None* when no pixel carries one
+    - ``flagShares`` -- for each bit that needs a share of the weight, the share (0 to 1) of each pixel. The share then
+      decides the bit, and the bit in ``flags`` is not read. Default empty: ``flags`` gives every bit
     """
 
     wavelength: np.ndarray
@@ -59,6 +65,7 @@ class OrderPixels:
     values: Mapping[str, np.ndarray]
     variance: np.ndarray
     flags: np.ndarray | None = None
+    flagShares: Mapping[int, np.ndarray] = field(default_factory=dict)
 
     def pixel_edges(self) -> tuple[np.ndarray, np.ndarray]:
         """*the lower and upper edge of each pixel*
@@ -83,7 +90,8 @@ class MergedOnGrid:
     - ``hasData`` -- *True* for each bin that at least one pixel overlaps
     - ``values`` -- the resampled density columns by name, 0 in a bin with no data
     - ``variance`` -- the resampled variance, 0 in a bin with no data
-    - ``flags`` -- the quality bits that any pixel overlapping a bin carries, 0 in a bin with no data
+    - ``flags`` -- the quality bits of each bin, 0 in a bin with no data: a bit that any pixel overlapping the bin
+      carries, or, for a bit with ``flagShares``, a bit whose mean share in the bin is above the threshold
     - ``joinWavelengths`` -- the wavelength (nm) of each join after it was snapped to a bin edge, from red to blue
     """
 
@@ -173,7 +181,29 @@ class _Filled(NamedTuple):
     flags: np.ndarray
 
 
-def _fill_segments(segments: Sequence[_Segment], stepKms: float) -> _Filled:
+def _bin_flags(order: OrderPixels, weights: OverlapWeights, flagShareThreshold: float) -> np.ndarray:
+    """*the quality bits that the pixels of an order give each bin*
+
+    **Key Arguments:**
+
+    - ``order`` -- the pixels of the order
+    - ``weights`` -- the overlap of the pixels with the bins, which also weights the flux
+    - ``flagShareThreshold`` -- the share that a bit with ``flagShares`` must pass
+
+    **Return:**
+
+    - ``flags`` -- the integer bits of each bin, 0 where the bin has no data
+    """
+    flags = np.zeros(weights.binCount, dtype=np.int64)
+    if order.flags is not None:
+        sharedBits = sum(order.flagShares)
+        flags |= weights.combine_flags(np.asarray(order.flags, dtype=np.int64) & ~sharedBits)
+    for bit, share in order.flagShares.items():
+        flags[weights.mean(share) > flagShareThreshold + SHARE_TOLERANCE] |= bit
+    return flags
+
+
+def _fill_segments(segments: Sequence[_Segment], stepKms: float, flagShareThreshold: float) -> _Filled:
     """*resample each segment onto its bins and place them on one unbroken grid*
 
     A bin that two segments both claim keeps the first one's value. Bins no segment claims keep 0 and no data.
@@ -182,6 +212,7 @@ def _fill_segments(segments: Sequence[_Segment], stepKms: float) -> _Filled:
 
     - ``segments`` -- the segments from the reddest order to the bluest
     - ``stepKms`` -- the step of the grid in km/s
+    - ``flagShareThreshold`` -- the share that a bit with ``flagShares`` must pass
 
     **Return:**
 
@@ -203,14 +234,16 @@ def _fill_segments(segments: Sequence[_Segment], stepKms: float) -> _Filled:
         for name, column in order.values.items():
             values[name][window][fill] = weights.mean(column)[fill]
         variance[window][fill] = weights.propagate_variance(order.variance)[fill]
-        if order.flags is not None:
-            flags[window][fill] = weights.combine_flags(order.flags)[fill]
+        flags[window][fill] = _bin_flags(order, weights, flagShareThreshold)[fill]
         hasData[window] |= fill
     return _Filled(firstIndex, hasData, values, variance, flags)
 
 
 def merge_orders_on_log_grid(
-    orders: Sequence[OrderPixels], joinWavelengths: Sequence[float], stepKms: float
+    orders: Sequence[OrderPixels],
+    joinWavelengths: Sequence[float],
+    stepKms: float,
+    flagShareThreshold: float = 0.0,
 ) -> MergedOnGrid:
     """*resample the orders onto the log-wavelength grid, each order cut at its joins*
 
@@ -219,6 +252,8 @@ def merge_orders_on_log_grid(
     - ``orders`` -- the orders from the reddest to the bluest
     - ``joinWavelengths`` -- the wavelength of the join of each pair of neighbouring orders (nm), red pair first
     - ``stepKms`` -- the step of the grid in km/s
+    - ``flagShareThreshold`` -- a bit with ``flagShares`` is set on a bin when the mean share of the bin, weighted as
+      the flux is, is greater than this. Default 0: any share sets the bit
 
     **Return:**
 
@@ -235,7 +270,7 @@ def merge_orders_on_log_grid(
             f"got {len(joinWavelengths)}."
         )
     joinEdges = [snap_to_edge_index(wavelength, stepKms) for wavelength in joinWavelengths]
-    filled = _fill_segments(_order_segments(orders, joinEdges, stepKms), stepKms)
+    filled = _fill_segments(_order_segments(orders, joinEdges, stepKms), stepKms, flagShareThreshold)
     return MergedOnGrid(
         firstIndex=filled.firstIndex,
         wavelength=grid_wavelength(filled.firstIndex + np.arange(len(filled.hasData)), stepKms),
