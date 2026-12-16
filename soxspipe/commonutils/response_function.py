@@ -13,6 +13,7 @@ import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.flux_standards import identify_standard_frames
 from soxspipe.commonutils.instrument_identifier import XSH_INSTRUMENT
 from soxspipe.commonutils.response_basis import (
     RESPONSE_BASIS,
@@ -115,6 +116,8 @@ class response_function:
         - ``exptime`` -- the exposure time in seconds of one frame of the standard, which the counts are divided by. The
           recipe passes it, because the merged spectrum holds the summed exposure time of all its frames (DY-2356).
           Required.
+        - ``standardHeaders`` -- the headers of the raw frames that contributed to the standard's extraction. Their
+          ``RA`` and ``DEC`` identify the star, and their names are the check (DY-2736). Required.
         - ``orderJoinRatios`` -- the ``join_ratio`` of each order join that the standard's flat-fielded extractions
           measured (DY-2485), in any number per join. They are combined, chained from the reference order of the
           ``order-join-levels`` settings and stored in the ``ORDER_JOINS`` and ``ORDER_LEVELS`` extensions. Default
@@ -149,6 +152,7 @@ class response_function:
         orderJoins=orderJoins,
         airmass=airmass,
         exptime=exptime,
+        standardHeaders=[frame.header for frame in standardFrames],
     )
     qcTable, productsTable = response.get()
     ```
@@ -179,6 +183,7 @@ class response_function:
         airmass=None,
         *,
         exptime: float,
+        standardHeaders: Sequence[Any],
         orderJoinRatios: Sequence[Any] = (),
         orderCurveSamples: "Sequence[curve_samples]" = (),
     ):
@@ -223,7 +228,7 @@ class response_function:
 
         self.calibrationRootPath = get_calibrations_path(log=self.log, settings=self.settings)
 
-        # GET THE ABSOLUTE STANDARD STAR FLUXES, ASSUMING TO HAVE 1-1 MAPPING BETWEEN OBJECT NAME IN THE FITS HEADER AND DATABASE
+        # GET THE ABSOLUTE STANDARD STAR FLUXES, ONE COLUMN PER STAR
         stdAbsFluxDF = Table.read(
             self.calibrationRootPath + "/" + self.detectorParams["flux-standards"],
             format="fits",
@@ -232,28 +237,7 @@ class response_function:
         # MAKE ALL COLUMNS UPPERCASE
         self.stdAbsFluxDF.columns = [d.upper() for d in self.stdAbsFluxDF.columns]
 
-        # NAME: AKA
-        stdAkas = {
-            "LTT7987": "CD3017706",
-            "EG274": "CD3810980",
-            "LTT3218": "CD325613",
-            "EG21": "CPD69177",
-        }
-
-        self.std_objName = ""
-        for ii in kw("OBS_TARG_NAME"), kw("OBJECT"), kw("OBS_NAME"):
-            if ii in self.header:
-                self.std_objName += self.header[ii].strip().upper().replace(" ", "").replace("-", "").replace("_", "")
-
-        for k, v in stdAkas.items():
-            if v in self.std_objName:
-                self.std_objName = k
-                break
-
-        for ii in self.stdAbsFluxDF.columns:
-            if ii in self.std_objName:
-                self.std_objName = ii
-                break
+        self.std_objName = identify_standard_frames(standardHeaders, kw, self.stdAbsFluxDF.columns)
 
         if stdNotFlatExtractionPath and len(stdNotFlatExtractionPath) > 1:
             # STD STAR GIVEN, READING THE NON FLAT FIELDED SPECTRUM
@@ -304,14 +288,6 @@ class response_function:
         stdExtFlux = counts_per_unbinned_pixel(self.stdExtractionDF, self.dispersionBinning)
         stdExtWaveNotFlat = self.stdExtractionNotFlatDF["WAVE"].values
         stdExtFluxNotFlat = self.stdExtractionNotFlatDF["FLUX_DENSITY_COUNTS"].values
-
-        if self.std_objName not in self.stdAbsFluxDF.columns:
-            message = (
-                f"Standard star {self.std_objName} not found in the static calibration database. "
-                f"The available STDs are {', '.join(self.stdAbsFluxDF.columns[1:])}"
-            )
-            self.log.error(message)
-            raise LookupError(message)
 
         # SELECTING ROWS IN THE INTERESTED WAVELENGTH RANGE ADDING A MARGIN TO THE RANGE
         stdAbsFluxDF = self.stdAbsFluxDF

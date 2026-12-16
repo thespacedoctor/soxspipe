@@ -9,6 +9,7 @@ from soxspipe.commonutils.spectrum_names import (
     PHASE3_STEM_SUFFIX,
     SPECTRUM_SUFFIX,
     failed_file_name,
+    is_rectified_2d_file_name,
     original_file_name,
     preview_file_name,
     rectified_2d_file_name,
@@ -196,3 +197,20 @@ def test_the_2d_file_name_refuses_an_arm_that_has_no_arm_field() -> None:
     # ACT / ASSERT
     with pytest.raises(ValueError, match="UVIS"):
         rectified_2d_file_name("SOXS_20260112T012345_STARE_ph3", arm="UVIS")
+
+
+@pytest.mark.parametrize(
+    ("fileName", "expected"),
+    [
+        ("SOXS_20260102T030405_STARE_ph3_2D.fits", True),
+        ("SOXS_20260102T030405_STARE_ph3_NIR_2D_NOSKYSUB.fits", True),
+        ("SOXS_20260102T030405_STARE_ph3_FAILED_UVVIS_2D.fits", True),
+        ("SOXS_20260102T030405_STARE_ph3.fits", False),
+        ("SOXS_20260102T030405_STARE_ph3_preview.png", False),
+        ("SOXS_20260102T030405_STARE_ph3_OTHER.fits", False),
+        ("another_file_2D.fits", False),
+    ],
+)
+def test_only_the_name_of_a_2d_file_of_a_phase_3_product_is_a_2d_file_name(fileName: str, expected: bool) -> None:
+    # ACT / ASSERT
+    assert is_rectified_2d_file_name(fileName) is expected

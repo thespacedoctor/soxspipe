@@ -344,6 +344,9 @@ def test_the_response_of_a_standard_uses_the_mean_airmass_of_the_on_frames_only(
 
     # ASSERT: THE ON FRAME'S START AND END MIDPOINT; WITH THE OFF FRAME IT WOULD BE (300 x 1.2 + 60 x 1.8) / 360
     assert responseArguments[0]["airmass"] == pytest.approx(1.2)
+    # ONLY THE ON FRAME IDENTIFIES THE STAR (DY-2736)
+    starts = [header["HIERARCH ESO TEL AIRM START"] for header in responseArguments[0]["standardHeaders"]]
+    assert starts == [1.1]
 
 
 # TWO ON FRAMES OF 300 S AND 60 S, THEN TWO OFF FRAMES: THE ON FRAMES ARE THE ONES THE COUNTS ARE DIVIDED BY.

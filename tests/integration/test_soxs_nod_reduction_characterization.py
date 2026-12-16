@@ -652,6 +652,9 @@ def test_the_response_of_a_standard_uses_the_mean_airmass_of_every_a_and_b_frame
 
     # ASSERT: THE MEAN OF THE MIDPOINTS 1.2 AND 2.2, NOT THE FIRST FRAME'S MIDPOINT OF 1.2 (THE EXPOSURES ARE EQUAL)
     assert responseArguments[0]["airmass"] == pytest.approx(1.7)
+    # EVERY A AND B FRAME IDENTIFIES THE STAR (DY-2736)
+    starts = [header["HIERARCH ESO TEL AIRM START"] for header in responseArguments[0]["standardHeaders"]]
+    assert starts == [1.1, 2.1]
 
 
 def test_a_standard_with_unequal_exposure_times_cannot_make_a_response(
