@@ -3,15 +3,16 @@
 *the checks of a rectified 2D spectrum that a Phase 3 product links as an ancillary file*
 
 ``check_ancillary_links`` in ``phase3_check_file`` finds the file that each ``ASSONi`` card names, and calls
-``rectified_2d_findings`` for each FITS file. The rules are those of ``rectified_spectrum_file``, which writes the file
-(DY-2366): an empty primary HDU, then the ``FLUX``, ``ERR`` and ``QUAL`` images in that order, all of one 2D shape; no
-NaN in ``FLUX`` or ``ERR``; an ``ERR`` of 0 or more; ``QUAL`` an integer image with only the bits a 2D spectrum uses
-(``QUAL_NO_DATA``, ``QUAL_MASKED_PIXEL``, ``QUAL_CLIP_REJECTED`` and ``QUAL_STACK_REJECTED``); a ``BUNIT`` on ``FLUX``
-and ``ERR``; one ``AWAV-LOG`` by ``SLIT`` WCS on every image; and an ``ORIGFILE`` that is the name of the file, or the
-name without the ``_FAILED`` that follows ``_ph3`` for a file that the rename of a failed product hit. A file gets these
-rules when its ``PRODCATG`` is ``ANCILLARY.2DSPECTRUM``. The ``FLUXCAL`` and ``SPECSYS`` of the file are compared with
-those of the product, and a difference is a warning. A file that cannot be opened is left to the link check, and a file
-that opens but whose data cannot be read is a failure.
+``rectified_2d_findings`` for each FITS file. The rules are those of ``rectified_spectrum_file``, which writes the
+file (DY-2366): an empty primary HDU, then the ``FLUX``, ``ERR`` and ``QUAL`` images in that order, all of one 2D
+shape; no NaN in ``FLUX`` or ``ERR``; an ``ERR`` of 0 or more; ``QUAL`` an integer image with only the bits a 2D
+spectrum uses (``QUAL_NO_DATA``, ``QUAL_MASKED_PIXEL``, ``QUAL_CLIP_REJECTED`` and ``QUAL_STACK_REJECTED``); a
+``BUNIT`` on ``FLUX`` and ``ERR``; one ``AWAV-LOG`` by ``SLIT`` WCS on every image; and an ``ORIGFILE`` that is the
+name of the file, or the name without the ``_FAILED`` that follows ``_ph3`` for a file that the rename of a failed
+product hit. A file gets these rules when its ``PRODCATG`` is ``ANCILLARY.2DSPECTRUM`` or ``rectified_2d_file_name``
+gives its name, and a file with such a name and another ``PRODCATG`` is a failure. The ``FLUXCAL`` and ``SPECSYS`` of
+the file are compared with those of the product, and a difference is a warning. A file that cannot be opened is left
+to the link check, and a file that opens but whose data cannot be read is a failure.
 
 Author
 : David Young
@@ -41,7 +42,7 @@ from soxspipe.commonutils.rectified_spectrum_file import (
     WAVELENGTH_CTYPE,
     WAVELENGTH_UNIT,
 )
-from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, original_file_name
+from soxspipe.commonutils.spectrum_names import FAILED_SUFFIX, is_rectified_2d_file_name, original_file_name
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -179,8 +180,8 @@ def rectified_2d_findings(index: int, path: Path, product: Phase3Product) -> lis
 
     **Return:**
 
-    - ``findings`` -- a list of ``Finding`` records, empty for a good 2D file, a file that has another ``PRODCATG``
-      and a file that cannot be opened (the link check reports that)
+    - ``findings`` -- a list of ``Finding`` records, empty for a good 2D file, a file that has neither the
+      ``PRODCATG`` nor the name of a 2D file, and a file that cannot be opened (the link check reports that)
 
     **Usage:**
 
@@ -196,12 +197,19 @@ def rectified_2d_findings(index: int, path: Path, product: Phase3Product) -> lis
     except (OSError, ValueError):
         return []
     with hdus:
-        if hdus[0].header.get("PRODCATG") != PRODUCT_CATEGORY:
+        prodcatg = hdus[0].header.get("PRODCATG")
+        if prodcatg != PRODUCT_CATEGORY and not is_rectified_2d_file_name(path.name):
             return []
         readError = _read_error(hdus)
         if readError is not None:
             return [fail(f"{prefix} cannot be read: {readError}")]
-        findings, canReadImages = _structure_findings(prefix, hdus)
+        findings = []
+        if prodcatg != PRODUCT_CATEGORY:
+            findings.append(
+                fail(f"{prefix} is named as a 2D spectrum but its PRODCATG is {prodcatg!r}, not {PRODUCT_CATEGORY}")
+            )
+        structure, canReadImages = _structure_findings(prefix, hdus)
+        findings += structure
         if canReadImages:
             findings += _value_findings(prefix, hdus) + _wcs_findings(prefix, hdus)
         return findings + _identity_findings(prefix, path, hdus, product)

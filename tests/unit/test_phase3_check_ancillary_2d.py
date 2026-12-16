@@ -285,12 +285,37 @@ def test_a_2d_file_with_another_wavelength_frame_than_the_product_is_a_warning(t
     assert any("ASSON1" in message and "SPECSYS" in message for message in finding_messages(findings, WARNING))
 
 
+def _as_another_category_with_a_negative_error(hdus: fits.HDUList) -> None:
+    hdus[0].header["PRODCATG"] = "ANCILLARY.OTHER"
+    hdus["ERR"].data[2, 3] = -1.0
+
+
 def test_a_linked_fits_file_that_is_not_a_2d_spectrum_gets_no_2d_rules(tmp_path: Path, log: object) -> None:
     # ACT
-    findings = _findings(tmp_path, log, lambda hdus: hdus[0].header.update({"PRODCATG": "ANCILLARY.OTHER"}))
+    findings = _findings(
+        tmp_path,
+        log,
+        _as_another_category_with_a_negative_error,
+        fileName=PRODUCT_NAME.replace("_ph3.fits", "_ph3_OTHER.fits"),
+    )
 
     # ASSERT
     assert finding_messages(findings, FAILURE) == []
+
+
+@pytest.mark.parametrize("ending", ["_2D", "_2D_NOSKYSUB", "_UVVIS_2D", "_NIR_2D_NOSKYSUB"])
+def test_a_file_named_as_a_2d_spectrum_with_another_prodcatg_fails_and_still_gets_the_2d_rules(
+    tmp_path: Path, log: object, ending: str
+) -> None:
+    # ARRANGE
+    fileName = PRODUCT_NAME.replace("_ph3.fits", f"_ph3{ending}.fits")
+
+    # ACT
+    failures = _failures(tmp_path, log, _as_another_category_with_a_negative_error, fileName=fileName)
+
+    # ASSERT
+    assert _mentions(failures, "PRODCATG", "ANCILLARY.2DSPECTRUM", "ANCILLARY.OTHER")
+    assert _mentions(failures, "ERR", "negative")
 
 
 def test_a_2d_file_with_a_good_header_and_corrupt_data_is_a_failure(tmp_path: Path, log: object) -> None:
