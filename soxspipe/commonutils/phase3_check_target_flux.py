@@ -40,6 +40,9 @@ FLUXERR_RULE = "house rule, DY-2735"
 def check_absolute_spectrum_has_a_measured_flux_error(product: Phase3Product) -> list[Finding]:
     """*report an absolute spectrum whose FLUXERR is not a percentage from 0 to 100*
 
+    The Phase 3 build covers SOXS only. An X-Shooter absolute spectrum has a ``FLUXERR`` of -2 (not measured), so it
+    fails this check until its flux-scale uncertainty is measured.
+
     **Key Arguments:**
 
     - ``product`` -- the ``Phase3Product`` to check

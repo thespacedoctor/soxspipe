@@ -22,7 +22,7 @@ def _values(cards: list[tuple[str, Any, str]]) -> dict[str, Any]:
 @pytest.mark.parametrize(("product", "percent"), [("VIS", 11.0), ("NIR", 8.0), ("JOINED", 20.0)])
 def test_the_flux_error_of_a_soxs_product_is_the_value_ruled_from_dy_2606(product: str, percent: float) -> None:
     # ACT
-    fluxErr = absolute_flux_error(product)
+    fluxErr = absolute_flux_error(product, "soxs")
 
     # ASSERT
     assert fluxErr == percent
@@ -32,13 +32,13 @@ def test_the_flux_error_of_a_soxs_product_is_the_value_ruled_from_dy_2606(produc
 @pytest.mark.parametrize("arm", ["UVB", "VIS", "NIR"])
 def test_the_flux_error_of_an_xshooter_arm_is_minus_two_because_it_is_not_measured(arm: str) -> None:
     # ACT / ASSERT
-    assert absolute_flux_error(arm, instrument="xsh") == -2.0
+    assert absolute_flux_error(arm, "xsh") == -2.0
 
 
 def test_the_flux_error_of_an_arm_the_instrument_does_not_have_is_an_error() -> None:
     # ACT / ASSERT
     with pytest.raises(LookupError, match="UVB"):
-        absolute_flux_error("UVB")
+        absolute_flux_error("UVB", "soxs")
 
 
 def test_a_calibrated_spectrum_is_absolute_with_the_flux_error_it_is_given() -> None:
@@ -49,9 +49,21 @@ def test_a_calibrated_spectrum_is_absolute_with_the_flux_error_it_is_given() -> 
     assert values == {"FLUXCAL": "ABSOLUTE", "TOT_FLUX": False, "FLUXERR": 11.0}
 
 
-def test_a_calibrated_spectrum_with_no_measured_flux_error_has_minus_two() -> None:
+def test_a_calibrated_spectrum_with_no_flux_error_is_refused() -> None:
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="fluxErr"):
+        flux_calibration_cards(isCalibrated=True)
+
+
+def test_the_instrument_of_a_flux_error_must_be_given() -> None:
+    # ACT / ASSERT
+    with pytest.raises(TypeError, match="instrument"):
+        absolute_flux_error("NIR")
+
+
+def test_a_calibrated_spectrum_whose_flux_error_is_not_measured_has_minus_two() -> None:
     # ACT
-    values = _values(flux_calibration_cards(isCalibrated=True))
+    values = _values(flux_calibration_cards(isCalibrated=True, fluxErr=-2.0))
 
     # ASSERT
     assert values == {"FLUXCAL": "ABSOLUTE", "TOT_FLUX": False, "FLUXERR": -2.0}
@@ -59,7 +71,7 @@ def test_a_calibrated_spectrum_with_no_measured_flux_error_has_minus_two() -> No
 
 def test_a_spectrum_in_counts_is_uncalibrated_with_a_flux_error_of_minus_one() -> None:
     # ACT
-    values = _values(flux_calibration_cards(isCalibrated=False, fluxErr=11.0))
+    values = _values(flux_calibration_cards(isCalibrated=False))
 
     # ASSERT
     assert values == {"FLUXCAL": "UNCALIBRATED", "TOT_FLUX": False, "FLUXERR": -1.0}
@@ -69,7 +81,7 @@ def test_a_spectrum_in_counts_is_uncalibrated_with_a_flux_error_of_minus_one() -
 @pytest.mark.parametrize("isCalibrated", [True, False])
 def test_no_flux_calibration_card_lacks_a_comment(isCalibrated: bool) -> None:
     # ACT / ASSERT
-    assert all(comment for _, _, comment in flux_calibration_cards(isCalibrated))
+    assert all(comment for _, _, comment in flux_calibration_cards(isCalibrated, fluxErr=11.0))
 
 
 def test_the_scrub_keeps_an_equinox_card_that_is_already_there(log: Any) -> None:

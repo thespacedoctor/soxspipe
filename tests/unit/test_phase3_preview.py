@@ -96,7 +96,7 @@ def _spectrum(hasExposure: bool = False, qual: dict[int, int] | None = None, has
 def _projection(
     isCalibrated: bool = True, hasExposure: bool = False, qual: dict[int, int] | None = None, hasSky: bool = True
 ) -> phase3_spectrum:
-    return phase3_spectrum_projection(_spectrum(hasExposure, qual, hasSky), isCalibrated=isCalibrated)
+    return phase3_spectrum_projection(_spectrum(hasExposure, qual, hasSky), isCalibrated=isCalibrated, fluxErr=11.0)
 
 
 def _header(arm: str | None = None) -> fits.Header:

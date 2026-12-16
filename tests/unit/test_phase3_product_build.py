@@ -93,8 +93,14 @@ def test_a_joined_product_has_the_measured_flux_error_of_the_join(tmp_path: Path
     assert (product.header["FLUXCAL"], product.header["FLUXERR"]) == ("ABSOLUTE", 20.0)
 
 
-def test_an_uncalibrated_single_arm_product_has_a_flux_error_of_minus_one(tmp_path: Path, kw: object) -> None:
+def test_an_uncalibrated_single_arm_product_has_a_flux_error_of_minus_one_and_looks_up_no_measured_one(
+    tmp_path: Path, kw: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # ARRANGE
+    def refuse(*arguments: object) -> float:
+        raise AssertionError("the measured flux error was looked up for a spectrum in counts")
+
+    monkeypatch.setattr("soxspipe.commonutils.phase3_product.absolute_flux_error", refuse)
     loaded = _arm(tmp_path, kw, "VIS", FLUXCAL="UNCALIBRATED", FLUXERR=-1.0)
 
     # ACT
