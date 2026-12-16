@@ -1328,6 +1328,8 @@ def test_stare_generates_a_response_from_a_flux_standard(
     assert extractionArguments[1]["notFlattened"] is True
     assert responseArguments[0]["stdExtractionPath"] == str(tmp_path / "extracted-1.fits")
     assert responseArguments[0]["stdNotFlatExtractionPath"] == str(tmp_path / "extracted-2.fits")
+    # THE RAW FRAME IDENTIFIES THE STAR, NOT THE MERGED SPECTRUM (DY-2736)
+    assert [header["EXPTIME"] for header in responseArguments[0]["standardHeaders"]] == [300.0]
     assert responseArguments[0]["orderJoins"] == {"10-11": 11}
 
 
