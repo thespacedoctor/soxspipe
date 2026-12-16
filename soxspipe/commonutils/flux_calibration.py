@@ -429,7 +429,12 @@ class flux_calibration:
         import pandas as pd
 
         from soxspipe.commonutils.fits_headers import set_header_card
-        from soxspipe.commonutils.phase3 import PER_ARM_MODE, with_flux_calibration_cards, write_fits_table_to_disk
+        from soxspipe.commonutils.phase3 import (
+            PER_ARM_MODE,
+            absolute_flux_error,
+            with_flux_calibration_cards,
+            write_fits_table_to_disk,
+        )
         from soxspipe.commonutils.response_basis import counts_per_unbinned_pixel, dispersion_binning
 
         flux_calibration = None
@@ -514,7 +519,9 @@ class flux_calibration:
                 "mean airmass of the frames in the product",
             )
         # A RESPONSE WAS APPLIED, SO THE SPECTRUM IS ABSOLUTE (DY-2357)
-        header = with_flux_calibration_cards(header, isCalibrated=True)
+        header = with_flux_calibration_cards(
+            header, isCalibrated=True, fluxErr=absolute_flux_error(self.arm, instrument)
+        )
 
         filename = f"{self.sofName}{SPECTRUM_SUFFIX}.fits"
         filePath = f"{self.productDir}/{filename}"

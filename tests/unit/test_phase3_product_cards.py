@@ -26,7 +26,7 @@ def _kw(log: object):
 
 @pytest.fixture(name="projection")
 def _projection():
-    return phase3_spectrum_projection(calibrated_arm_spectrum(700.0, 720.0, VIS_STEP_KMS), True)
+    return phase3_spectrum_projection(calibrated_arm_spectrum(700.0, 720.0, VIS_STEP_KMS), True, fluxErr=11.0)
 
 
 def _values(cards: list[tuple[str, object, str | None]]) -> dict[str, object]:
