@@ -184,6 +184,6 @@ def _named_standards(headerName: str) -> list[str]:
 
 
 def _name_pattern(name: str) -> re.Pattern[str]:
-    """*a pattern for a star name with any separators; a digit straight after it makes it another star (EG 210)*"""
+    """*a pattern for a star name with any separators, with no letter or digit next to it (not EG 210 or NOTGD71)*"""
     characters = re.sub(r"[\s_-]", "", name)
-    return re.compile(r"[\s_-]*".join(characters) + r"(?!\d)", re.IGNORECASE)
+    return re.compile(r"(?<![^\W_])" + r"[\s_-]*".join(characters) + r"(?![^\W_])", re.IGNORECASE)

@@ -9,6 +9,7 @@ from astropy.io import fits
 from astropy.table import Table
 
 import soxspipe
+from soxspipe.commonutils import keyword_lookup
 from soxspipe.commonutils.flux_standards import FLUX_STANDARDS, identify_flux_standard, identify_standard_frames
 
 pytestmark = pytest.mark.unit
@@ -85,9 +86,35 @@ def test_a_star_without_a_reference_spectrum_is_not_matched() -> None:
         _identify(EG21_POINTING, {TARGET_CARD: "EG21"}, tuple(star for star in CATALOGUE if star != "EG21"))
 
 
-@pytest.mark.parametrize("name", ["STD,FLUX", "", "EG 210"])
+@pytest.mark.parametrize("name", ["STD,FLUX", "", "EG 210", "NOTGD71", "7GD71", "GD71abc", "EG274b"])
 def test_a_name_that_is_no_known_standard_does_not_contradict_the_position(name: str) -> None:
     assert _identify(EG21_POINTING, {TARGET_CARD: name}) == "EG21"
+
+
+@pytest.mark.parametrize(
+    ("star", "name"),
+    [
+        ("EG21", "SOXS_EG21-STD_stare"),
+        ("EG21", "EG21_7409"),
+        ("FEIGE110", "Feige_110_6731"),
+        ("EG274", "EG274_stare_nod"),
+        ("GD71", "GD71_backup"),
+        ("LTT7987", "CD-30 17706"),
+    ],
+)
+def test_a_star_name_may_stand_between_separators(star: str, name: str) -> None:
+    """The name is recognised: it agrees at its own star and disagrees at another."""
+    other = FLUX_STANDARDS["GD153"]
+
+    assert _identify((FLUX_STANDARDS[star].ra, FLUX_STANDARDS[star].dec), {TARGET_CARD: name}) == star
+    with pytest.raises(ValueError, match=rf"= '{name}' \({star}\)"):
+        _identify((other.ra, other.dec), {TARGET_CARD: name})
+
+
+def test_a_name_that_mentions_a_second_standard_fails() -> None:
+    """One card can name the right star and another one; only the other one is reported."""
+    with pytest.raises(ValueError, match=r"ESO OBS NAME = 'EG21_GD71_backup' \(GD71\)"):
+        _identify(EG21_POINTING, {BLOCK_CARD: "EG21_GD71_backup"})
 
 
 @pytest.mark.parametrize("ra", [None, float("nan"), "unknown"])
@@ -98,6 +125,36 @@ def test_fails_when_the_header_has_no_usable_pointing(ra: object) -> None:
 
 def _raw_header(position: tuple[float, float], name: str) -> dict[str, object]:
     return {"RA": position[0], "DEC": position[1], "OBS_TARG_NAME": name}
+
+
+# THE CARDS AS THEY STAND IN TWO REAL X-SHOOTER FRAMES OF EG274: XSHOO.2019-08-30T23:08:09.921 (VIS) AND
+# XSHOO.2019-08-30T23:12:34.328 (NIR)
+XSH_EG274_CARDS = [
+    """RA      =           245.891664          / 16:23:33.9 RA (J2000) pointing
+DEC     =            -39.22876          / -39:13:43.5 DEC (J2000) pointing
+OBJECT  = 'STD,FLUX'           / Original target.
+HIERARCH ESO OBS TARG NAME   = 'EG274 V11.03' / OB target name
+HIERARCH ESO OBS NAME        = 'EG274_nodding' / OB name""",
+    """RA      =           245.890851          / 16:23:33.8 RA (J2000) pointing
+DEC     =            -39.23000          / -39:13:47.9 DEC (J2000) pointing
+OBJECT  = 'STD,FLUX'           / Original target.
+HIERARCH ESO OBS TARG NAME   = 'EG274 V11.03' / OB target name
+HIERARCH ESO OBS NAME        = 'EG274_nodding' / OB name""",
+]
+
+
+@pytest.mark.parametrize("cards", XSH_EG274_CARDS, ids=["vis", "nir"])
+def test_identifies_a_real_xshooter_standard_through_the_xsh_keywords(cards: str, log: object) -> None:
+    kw = keyword_lookup(log=log, settings={"instrument": "xsh"}).get
+    header = fits.Header.fromstring(cards, sep="\n")
+    xshCatalogue = tuple(star for star in CATALOGUE if star != "EG21")
+
+    assert identify_standard_frames([header], kw, xshCatalogue) == "EG274"
+
+    # THE SAME FRAME WITH ANOTHER STAR'S NAME IN ITS OB TARGET CARD
+    header["ESO OBS TARG NAME"] = "GD71 V11.03"
+    with pytest.raises(ValueError, match=r"pointed at EG274 .* ESO OBS TARG NAME = 'GD71 V11.03' \(GD71\)"):
+        identify_standard_frames([header], kw, xshCatalogue)
 
 
 def test_every_raw_frame_is_checked() -> None:
