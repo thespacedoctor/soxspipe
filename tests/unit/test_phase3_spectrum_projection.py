@@ -198,6 +198,17 @@ def test_a_spectrum_from_before_bgflux_counts_still_projects_without_the_column(
     assert "BGFLUX_COUNTS" not in projection.table.colnames
 
 
+def test_background_counts_without_a_background_are_left_out() -> None:
+    # ARRANGE
+    spectrum = _calibrated_spectrum(hasBackground=False, hasBackgroundCounts=True)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
+
+    # ASSERT
+    assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL", "FLUX_COUNTS", "ERR_COUNTS"]
+
+
 def test_an_uncalibrated_spectrum_leaves_out_bgflux_counts_because_bgflux_already_holds_counts() -> None:
     # ARRANGE
     spectrum = _uncalibrated_spectrum().assign(BGFLUX_COUNTS=BACKGROUND_COUNTS)

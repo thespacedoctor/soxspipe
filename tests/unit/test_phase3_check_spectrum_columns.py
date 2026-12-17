@@ -441,9 +441,17 @@ def test_a_good_product_with_a_boxcar_flux_has_no_failure_and_no_warning(tmp_pat
 
 
 def _with_background_counts(tmp_path: Path, log: object, **factoryArguments: object) -> list[str]:
-    """The failures of a product that holds ``BGFLUX_COUNTS`` with the cards of the layout, unless a change is given."""
-    cards = {"BGFLUX_COUNTS": BACKGROUND_COUNT_CARDS, **factoryArguments.pop("columnCards", {})}
-    columns = {"BGFLUX_COUNTS": _single(36.0), **factoryArguments.pop("columns", {})}
+    """The failures of a product that holds ``BGFLUX`` and ``BGFLUX_COUNTS`` as the layout has them, unless changed."""
+    cards = {
+        "BGFLUX": BACKGROUND_CARDS,
+        "BGFLUX_COUNTS": BACKGROUND_COUNT_CARDS,
+        **factoryArguments.pop("columnCards", {}),
+    }
+    columns = {
+        "BGFLUX": _single(1.0e-17),
+        "BGFLUX_COUNTS": _single(36.0),
+        **factoryArguments.pop("columns", {}),
+    }
     return failure_messages(tmp_path, log, columns=columns, columnCards=cards, **factoryArguments)
 
 
@@ -452,8 +460,8 @@ def test_a_good_product_with_background_counts_has_no_failure_and_no_warning(tmp
     product = phase3_spectrum_file(
         tmp_path / PRODUCT_NAME,
         log,
-        columns={"BGFLUX_COUNTS": _single(36.0)},
-        columnCards={"BGFLUX_COUNTS": BACKGROUND_COUNT_CARDS},
+        columns={"BGFLUX": _single(1.0e-17), "BGFLUX_COUNTS": _single(36.0)},
+        columnCards={"BGFLUX": BACKGROUND_CARDS, "BGFLUX_COUNTS": BACKGROUND_COUNT_CARDS},
     )
 
     # ACT
@@ -477,9 +485,9 @@ def test_an_absolute_product_from_before_background_counts_is_not_a_failure(tmp_
 @pytest.mark.parametrize(
     ("cards", "expected"),
     [
-        (("adu", "phot.count;src.net", "eso:Data.BackgroundModel.Value"), "TUNIT7"),
-        ((COUNT_UNIT, "phot.count", "eso:Data.BackgroundModel.Value"), "TUCD7"),
-        ((COUNT_UNIT, "phot.count;src.net", "spec:Data.BackgroundModel.Value"), "TUTYP7"),
+        (("adu", "phot.count;src.net", "eso:Data.BackgroundModel.Value"), "TUNIT8"),
+        ((COUNT_UNIT, "phot.count", "eso:Data.BackgroundModel.Value"), "TUCD8"),
+        ((COUNT_UNIT, "phot.count;src.net", "spec:Data.BackgroundModel.Value"), "TUTYP8"),
     ],
 )
 def test_background_counts_with_a_unit_ucd_or_utype_other_than_the_layout_gives_is_a_failure(
@@ -517,6 +525,19 @@ def test_background_counts_that_are_not_zero_in_a_no_data_bin_are_a_failure(tmp_
 
     # ASSERT
     assert any("BGFLUX_COUNTS" in message and "QUAL" in message for message in failures)
+
+
+def test_background_counts_without_a_background_are_a_failure(tmp_path: Path, log: object) -> None:
+    # ARRANGE, ACT
+    failures = failure_messages(
+        tmp_path,
+        log,
+        columns={"BGFLUX_COUNTS": _single(36.0)},
+        columnCards={"BGFLUX_COUNTS": BACKGROUND_COUNT_CARDS},
+    )
+
+    # ASSERT
+    assert any("BGFLUX_COUNTS" in message and "no BGFLUX column" in message for message in failures)
 
 
 def test_an_uncalibrated_product_with_background_counts_is_a_failure(tmp_path: Path, log: object) -> None:

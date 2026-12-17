@@ -192,8 +192,8 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
     A spectrum in counts has its counts copied into ``FLUX`` and ``ERR``, and no count columns of its own. A stare
     spectrum in counts has ``BGFLUX`` in counts too, so the columns share a unit (see ``_background_array``). The robust
     boxcar ``FLUX_BOXCAR`` comes after every older column, ``EXPOSURE`` included, so they keep their places (DY-1339).
-    ``BGFLUX_COUNTS`` comes last of all, and only for a calibrated spectrum that has it (DY-2787): an earlier spectrum
-    lacks it, and a spectrum in counts has its sky counts in ``BGFLUX`` already.
+    ``BGFLUX_COUNTS`` comes last of all, and only for a calibrated spectrum that has it and ``BGFLUX`` (DY-2787): an
+    earlier spectrum lacks it, and a spectrum in counts has its sky counts in ``BGFLUX`` already.
     """
     import numpy as np
 
@@ -223,7 +223,7 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
     boxcarName = FLUX_BOXCAR_COLUMN if isCalibrated else FLUX_BOXCAR_COUNTS_COLUMN
     if boxcarName in spectrum.columns:
         columns[FLUX_BOXCAR_COLUMN] = values(boxcarName)
-    if isCalibrated and BACKGROUND_COUNTS_COLUMN in spectrum.columns:
+    if isCalibrated and background is not None and BACKGROUND_COUNTS_COLUMN in spectrum.columns:
         columns[BACKGROUND_COUNTS_COLUMN] = values(BACKGROUND_COUNTS_COLUMN)
     return columns
 

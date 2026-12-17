@@ -255,8 +255,8 @@ def check_spectrum_column_set(product: Phase3Product) -> list[Finding]:
     ``QUAL`` is always there. An ``ABSOLUTE`` spectrum has both ``FLUX_COUNTS`` and ``ERR_COUNTS``. An ``UNCALIBRATED``
     spectrum has neither, because its ``FLUX`` and ``ERR`` already hold the counts. An ``UNCALIBRATED`` spectrum has no
     ``BGFLUX_COUNTS`` either, because its ``BGFLUX`` already holds counts. An ``ABSOLUTE`` spectrum is not required to
-    have it, because a product from before DY-2787 lacks it. A column outside the layout is a warning. A file that is
-    not named as a ``_ph3`` product is skipped.
+    have it, because a product from before DY-2787 lacks it, but one that has it also has ``BGFLUX``. A column outside
+    the layout is a warning. A file that is not named as a ``_ph3`` product is skipped.
 
     **Key Arguments:**
 
@@ -298,6 +298,8 @@ def check_spectrum_column_set(product: Phase3Product) -> list[Finding]:
                 f"({LAYOUT_RULE})"
             )
         )
+    if "BGFLUX_COUNTS" in names and "BGFLUX" not in names:
+        findings.append(fail(f"BGFLUX_COUNTS is present, but the table has no BGFLUX column ({LAYOUT_RULE})"))
     findings.extend(
         warn(f"the column {name} is not one of the SOXS spectrum columns ({LAYOUT_RULE})")
         for name in sorted(names - set(COLUMN_FORMATS))
