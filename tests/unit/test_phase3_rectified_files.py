@@ -24,7 +24,6 @@ from soxspipe.commonutils.phase3_rectified_files import (
     rectified_source,
     stage_rectified_files,
 )
-from soxspipe.commonutils.rectified_spectrum_file import PRODUCT_CATEGORY
 from soxspipe.commonutils.spectrum_names import rectified_2d_pro_catg
 from tests.factories.rectified_2d_files import NIR_FLUX, VIS_FLUX, rectified_2d_file
 
@@ -206,7 +205,7 @@ def test_staged_single_arm_files_take_the_stem_of_the_product_and_are_not_in_pla
         "SOXS_VIS_20260102T030405_STARE_ph3_2D.fits",
         "SOXS_VIS_20260102T030405_STARE_ph3_2D_NOSKYSUB.fits",
     ]
-    assert all(file.category == PRODUCT_CATEGORY == "ANCILLARY.2DSPECTRUM" for file in staged)
+    assert all(fits.getheader(file.stagedPath, 0)["PRODCATG"] == "ANCILLARY.2DSPECTRUM" for file in staged)
     assert not any(file.path.exists() for file in staged)
     assert all(fits.getheader(file.stagedPath, 0)["ORIGFILE"] == file.name for file in staged)
 

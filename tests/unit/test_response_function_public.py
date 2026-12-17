@@ -19,7 +19,12 @@ pytestmark = pytest.mark.unit
 
 
 def _build_vis_response(
-    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch, **kwargs: object
+    tmp_path: Path,
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    objectName: str = "CD-30 17706",
+    instrument: str = "soxs",
+    **kwargs: object,
 ) -> response_function:
     """Construct a VIS response_function from synthetic files whose header airmass midpoint is 1.2."""
     extractedPath = tmp_path / "standard.fits"
@@ -66,13 +71,14 @@ def _build_vis_response(
         log=log,
         stdExtractionPath=str(extractedPath),
         recipeName="soxs-response",
-        settings={"instrument": "soxs", "soxs-response": {"vis": {}}},
+        settings={"instrument": instrument, "soxs-response": {"vis": {}}},
         qcTable=qc_table().iloc[0:0],
         productsTable=product_table().iloc[0:0],
         sofName="SYNTHETIC",
         startNightDate="2024-01-02",
         stdNotFlatExtractionPath=str(unflattenedPath),
         orderJoins=["12"],
+        standardHeaders=[{"RA": 302.7339, "DEC": -30.2202, "OBJECT": objectName}],
         **{"exptime": 30.0, **kwargs},
     )
 
@@ -91,6 +97,15 @@ def test_response_constructor_reads_and_normalizes_synthetic_standard(
     assert response.stdExtractionNotFlatDF["WAVE"].to_list() == [500.0, 600.0]
     assert response.qcDir == str(tmp_path / "qc")
     assert response.productDir == str(tmp_path / "products")
+
+
+@pytest.mark.parametrize("instrument", ["soxs", "xsh"])
+def test_response_refuses_a_standard_whose_name_is_another_star(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch, instrument: str
+) -> None:
+    """The header points at LTT7987 but names GD 71, so no response is made from either spectrum (DY-2736)."""
+    with pytest.raises(ValueError, match=r"pointed at LTT7987 .* OBJECT = 'GD 71' \(GD71\)"):
+        _build_vis_response(tmp_path, log, monkeypatch, objectName="GD 71", instrument=instrument, airmass=1.2)
 
 
 def test_response_divides_by_the_exposure_time_it_is_given_not_the_spectrum_header(
@@ -408,6 +423,7 @@ def _build_real_nir_response(tmp_path: Path, log: object, monkeypatch: pytest.Mo
         stdNotFlatExtractionPath=str(unflattenedPath),
         orderJoins={"1-2": 1500.0},
         exptime=10.0,
+        standardHeaders=[{"RA": 302.7339, "DEC": -30.2202, "OBJECT": "LTT7987"}],
         **tables,
     )
 

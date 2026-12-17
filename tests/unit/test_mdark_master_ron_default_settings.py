@@ -41,7 +41,7 @@ def test_nir_master_dark_has_a_master_ron_range_beside_the_shared_ranges():
     ranges = _mdark_block()["nir"]["qc-acceptable-ranges"]
 
     # ASSERT
-    assert ranges == {"master-ron": [0, 15], **SHARED_RANGES}
+    assert ranges == {"master-ron": [0, 15], "hotpix-frac": [-1, 0.025], **SHARED_RANGES}
 
 
 def test_vis_master_dark_keeps_the_shared_ranges_and_has_no_master_ron_range():

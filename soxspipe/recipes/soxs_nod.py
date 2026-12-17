@@ -1433,6 +1433,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
                 airmass=mean_airmass([frame.header for frame in allFrameA + allFrameB], self.kw, self.log),
                 # THE MERGED SPECTRUM HOLDS THE SUMMED EXPOSURE TIME OF THE FRAMES, THE COUNTS ARE FOR ONE OF THEM
                 exptime=one_frame_exposure_time([frame.header for frame in (*allFrameA, *allFrameB)], self.kw),
+                standardHeaders=[frame.header for frame in (*allFrameA, *allFrameB)],
                 orderJoinRatios=joinRatios,
                 orderCurveSamples=curveSamples,
             )

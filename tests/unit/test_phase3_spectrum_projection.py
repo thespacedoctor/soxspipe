@@ -81,7 +81,7 @@ def test_calibrated_stare_spectrum_gives_one_row_with_the_columns_in_order() -> 
     spectrum = _calibrated_spectrum()
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL", "BGFLUX", "FLUX_COUNTS", "ERR_COUNTS"]
@@ -94,7 +94,7 @@ def test_a_spectrum_with_no_background_has_no_bgflux_column() -> None:
     spectrum = _calibrated_spectrum(hasBackground=False)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL", "FLUX_COUNTS", "ERR_COUNTS"]
@@ -105,7 +105,7 @@ def test_a_spectrum_with_boxcar_flux_has_flux_boxcar_last_and_no_boxcar_counts()
     spectrum = _calibrated_spectrum(hasBoxcar=True)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT: THE EXISTING COLUMNS KEEP THEIR ORDER, AND THE BOXCAR ERROR AND COUNTS ARE NOT IN THE PRODUCT (DY-1339)
     assert projection.table.colnames == [
@@ -126,7 +126,7 @@ def test_flux_boxcar_has_the_flux_unit_and_a_ucd_without_the_main_tag() -> None:
     spectrum = _calibrated_spectrum(hasBoxcar=True)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT: TUCD IS phot.flux.density;em.wl, NOT meta.main, WHICH STAYS ON FLUX. THE UTYPE IS EMPTY, AS FOR EXPOSURE
     assert _column_cards(projection)["FLUX_BOXCAR"] == ("E", FLUX_UNIT, "phot.flux.density;em.wl", "")
@@ -138,7 +138,7 @@ def test_a_nan_boxcar_flux_alone_is_zeroed_without_flagging_the_flux() -> None:
     spectrum = _with_bins(_calibrated_spectrum(hasBoxcar=True), [5], FLUX_BOXCAR=np.nan)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _row(projection, "FLUX_BOXCAR")[5] == 0.0
@@ -151,7 +151,7 @@ def test_a_no_data_bin_has_zero_boxcar_flux() -> None:
     spectrum = _with_bins(_calibrated_spectrum(hasBoxcar=True), [4], FLUX=7.0e-16, QUAL=QUAL_NO_DATA)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _row(projection, "FLUX_BOXCAR")[4] == 0.0
@@ -162,7 +162,7 @@ def test_a_joined_spectrum_keeps_its_exposure_column_last() -> None:
     spectrum = _calibrated_spectrum(hasExposure=True).drop(columns="SNR")
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert projection.table.colnames[-1] == "EXPOSURE"
@@ -210,7 +210,7 @@ def test_calibrated_columns_carry_their_format_unit_ucd_and_utype(name: str) -> 
     spectrum = _calibrated_spectrum()
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _column_cards(projection)[name] == CALIBRATED_DESCRIPTORS[name]
@@ -221,7 +221,7 @@ def test_exposure_column_has_the_standard_ucd_the_unit_seconds_and_an_empty_utyp
     spectrum = _calibrated_spectrum(hasExposure=True)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _column_cards(projection)["EXPOSURE"] == ("E", "s", "time.duration;obs.exposure", "")
@@ -232,7 +232,7 @@ def test_the_table_header_names_the_data_model_and_the_array_length() -> None:
     spectrum = _calibrated_spectrum()
 
     # ACT
-    header = _header(phase3_spectrum_projection(spectrum, isCalibrated=True))
+    header = _header(phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0))
 
     # ASSERT
     assert header["VOCLASS"] == "SPECTRUM v2.0"
@@ -245,7 +245,7 @@ def test_wave_keeps_the_exact_double_precision_grid_values() -> None:
     spectrum["WAVE"] = 700.0 * np.exp(np.arange(BIN_COUNT) * 17.83 / 299792.458)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _row(projection, "WAVE").dtype == np.float64
@@ -258,7 +258,7 @@ def test_the_calibrated_flux_is_not_rounded() -> None:
     spectrum["FLUX"] = 1.2345678e-17
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert np.allclose(_row(projection, "FLUX"), 1.2345678e-17, rtol=1e-6, atol=0)
@@ -270,7 +270,7 @@ def test_qual_is_a_32_bit_integer_column() -> None:
     spectrum["QUAL"] = np.array([QUAL_MASKED_PIXEL | QUAL_SLIT_EDGE] * 5 + [0] * 5, dtype=np.int64)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _row(projection, "QUAL").dtype == np.int32
@@ -292,7 +292,7 @@ def test_bins_outside_the_response_range_are_trimmed_from_both_ends() -> None:
         spectrum.loc[[0, 1, 9], name] = np.nan
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert np.array_equal(_row(projection, "WAVE"), _wave()[2:9])
@@ -306,7 +306,7 @@ def test_a_nan_inside_the_range_becomes_zero_with_the_no_data_bit() -> None:
     spectrum.loc[4, "QUAL"] = QUAL_SLIT_EDGE
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _row(projection, "FLUX")[4] == 0.0
@@ -320,7 +320,7 @@ def test_an_infinite_value_is_treated_like_a_nan() -> None:
     spectrum = _with_bins(_calibrated_spectrum(), [3], ERR=np.inf)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _row(projection, "FLUX")[3] == 0.0
@@ -332,7 +332,7 @@ def test_a_nan_count_zeroes_the_whole_bin_so_the_columns_agree() -> None:
     spectrum = _with_bins(_calibrated_spectrum(), [5], FLUX_COUNTS=np.nan)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     for name in ("FLUX", "ERR", "BGFLUX", "FLUX_COUNTS", "ERR_COUNTS"):
@@ -345,7 +345,7 @@ def test_a_nan_background_alone_is_zeroed_without_flagging_the_flux() -> None:
     spectrum = _with_bins(_calibrated_spectrum(), [5], BGFLUX=np.nan)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _row(projection, "BGFLUX")[5] == 0.0
@@ -358,7 +358,7 @@ def test_a_no_data_bin_keeps_zero_flux_error_and_background_and_its_other_bits()
     spectrum = _with_bins(_calibrated_spectrum(), [4], FLUX=7.0e-16, QUAL=QUAL_NO_DATA | QUAL_MASKED_PIXEL)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _row(projection, "FLUX")[4] == 0.0
@@ -372,7 +372,7 @@ def test_no_value_of_the_table_is_not_finite() -> None:
     spectrum = _with_bins(_calibrated_spectrum(), [0, 4, 9], FLUX=np.nan, ERR=np.inf, BGFLUX=-np.inf)
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     for name in projection.table.colnames:
@@ -385,7 +385,7 @@ def test_the_input_spectrum_is_not_changed() -> None:
     before = spectrum.copy()
 
     # ACT
-    phase3_spectrum_projection(spectrum, isCalibrated=True)
+    phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     pd.testing.assert_frame_equal(spectrum, before)
@@ -523,10 +523,19 @@ def _cards(projection: phase3_spectrum) -> dict[str, object]:
 
 def test_calibrated_projection_gives_the_absolute_flux_calibration_cards() -> None:
     # ARRANGE, ACT
-    cards = _cards(phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True))
+    cards = _cards(phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True, fluxErr=8.0))
 
     # ASSERT
-    assert (cards["FLUXCAL"], cards["TOT_FLUX"], cards["FLUXERR"]) == (FLUXCAL_ABSOLUTE, False, -2.0)
+    assert (cards["FLUXCAL"], cards["TOT_FLUX"], cards["FLUXERR"]) == (FLUXCAL_ABSOLUTE, False, 8.0)
+
+
+def test_a_calibrated_projection_with_no_flux_error_is_refused() -> None:
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="fluxErr") as raised:
+        phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True)
+
+    # ASSERT: A CALLER'S MISTAKE, NOT A FAULT OF THE SPECTRUM THAT THE JOIN WOULD TURN INTO A FAILED ARM
+    assert not isinstance(raised.value, Phase3SpectrumError)
 
 
 def test_uncalibrated_projection_gives_the_uncalibrated_flux_calibration_cards() -> None:
@@ -543,7 +552,7 @@ def test_spec_bin_is_the_median_of_the_wavelength_steps() -> None:
     spectrum["WAVE"] = np.cumsum([700.0, 0.5, 0.5, 0.5, 0.5, 0.5, 2.0, 2.0, 2.0, 2.0])
 
     # ACT
-    cards = _cards(phase3_spectrum_projection(spectrum, isCalibrated=True))
+    cards = _cards(phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0))
 
     # ASSERT
     assert cards["SPEC_BIN"] == 0.5
@@ -555,7 +564,7 @@ def test_the_wavelength_range_cards_and_tdmin_tdmax_are_the_ends_of_the_trimmed_
     spectrum.loc[[0, 9], "FLUX"] = np.nan
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     cards = _cards(projection)
@@ -572,7 +581,7 @@ def test_snr_is_the_median_flux_over_error_of_the_bins_with_no_flag() -> None:
     spectrum.loc[[4, 5], "FLUX"] = [2.0e-16, 6.0e-16]
 
     # ACT
-    cards = _cards(phase3_spectrum_projection(spectrum, isCalibrated=True))
+    cards = _cards(phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0))
 
     # ASSERT: THE UNFLAGGED RATIOS ARE 10, 30 AND 20 FOUR TIMES, SO THE MEDIAN IS 20
     assert cards["SNR"] == pytest.approx(20.0, rel=1e-6)
@@ -584,7 +593,7 @@ def test_a_negative_median_snr_is_written_as_zero() -> None:
     spectrum["FLUX"] = -4.0e-16
 
     # ACT
-    cards = _cards(phase3_spectrum_projection(spectrum, isCalibrated=True))
+    cards = _cards(phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0))
 
     # ASSERT
     assert cards["SNR"] == 0.0
@@ -618,7 +627,7 @@ def test_snr_is_computed_from_flux_and_err_not_from_a_snr_column() -> None:
     spectrum["SNR"] = 999.0
 
     # ACT
-    cards = _cards(phase3_spectrum_projection(spectrum, isCalibrated=True))
+    cards = _cards(phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0))
 
     # ASSERT
     assert cards["SNR"] == pytest.approx(20.0, rel=1e-6)
@@ -626,7 +635,7 @@ def test_snr_is_computed_from_flux_and_err_not_from_a_snr_column() -> None:
 
 def test_the_cards_have_a_comment_each() -> None:
     # ARRANGE, ACT
-    projection = phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True)
+    projection = phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert [keyword for keyword, _, _ in projection.cards] == [
@@ -647,7 +656,7 @@ def test_a_spectrum_missing_a_column_is_refused_with_its_name() -> None:
 
     # ACT, ASSERT
     with pytest.raises(ValueError, match="ERR"):
-        phase3_spectrum_projection(spectrum, isCalibrated=True)
+        phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
 
 def test_a_spectrum_with_the_old_variance_column_is_refused() -> None:
@@ -656,7 +665,7 @@ def test_a_spectrum_with_the_old_variance_column_is_refused() -> None:
 
     # ACT, ASSERT
     with pytest.raises(Phase3SpectrumError, match="VARIANCE"):
-        phase3_spectrum_projection(spectrum, isCalibrated=True)
+        phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
 
 def test_a_spectrum_with_no_bin_with_data_is_refused() -> None:
@@ -666,7 +675,7 @@ def test_a_spectrum_with_no_bin_with_data_is_refused() -> None:
 
     # ACT, ASSERT
     with pytest.raises(ValueError, match="no bin with data"):
-        phase3_spectrum_projection(spectrum, isCalibrated=True)
+        phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
 
 @pytest.mark.parametrize("wave", [np.array([700.0, 701.0, 701.0] + [702.0 + i for i in range(7)]), _wave()[::-1]])
@@ -677,7 +686,7 @@ def test_a_wavelength_that_does_not_rise_is_refused(wave: np.ndarray) -> None:
 
     # ACT, ASSERT
     with pytest.raises(ValueError, match="strictly rising"):
-        phase3_spectrum_projection(spectrum, isCalibrated=True)
+        phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
 
 def test_a_spectrum_with_a_flag_on_every_bin_is_refused_because_its_snr_cannot_be_measured() -> None:
@@ -687,7 +696,7 @@ def test_a_spectrum_with_a_flag_on_every_bin_is_refused_because_its_snr_cannot_b
 
     # ACT, ASSERT
     with pytest.raises(ValueError, match="SNR"):
-        phase3_spectrum_projection(spectrum, isCalibrated=True)
+        phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
 
 def test_a_spectrum_of_one_bin_is_refused() -> None:
@@ -696,7 +705,7 @@ def test_a_spectrum_of_one_bin_is_refused() -> None:
 
     # ACT, ASSERT
     with pytest.raises(ValueError, match="at least 2 bins"):
-        phase3_spectrum_projection(spectrum, isCalibrated=True)
+        phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
 
 @pytest.mark.parametrize("exposure", [0.0, -5.0, np.nan])
@@ -707,7 +716,7 @@ def test_an_exposure_that_is_not_finite_and_positive_is_refused(exposure: float)
 
     # ACT, ASSERT
     with pytest.raises(ValueError, match="exposure"):
-        phase3_spectrum_projection(spectrum, isCalibrated=True)
+        phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
 
 def test_an_astropy_table_is_accepted_like_a_data_frame() -> None:
@@ -717,7 +726,7 @@ def test_an_astropy_table_is_accepted_like_a_data_frame() -> None:
     spectrum = Table.from_pandas(_calibrated_spectrum())
 
     # ACT
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL", "BGFLUX", "FLUX_COUNTS", "ERR_COUNTS"]
@@ -742,7 +751,7 @@ def test_a_joined_spectrum_from_join_spectra_projects_with_its_exposure_and_no_s
     )
 
     # ACT
-    projection = phase3_spectrum_projection(joined.table, isCalibrated=True)
+    projection = phase3_spectrum_projection(joined.table, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert projection.table.colnames == [
@@ -765,7 +774,7 @@ def test_the_projection_round_trips_through_the_real_writer_and_passes_the_check
     # ARRANGE
     spectrum = _with_bins(_calibrated_spectrum(), [4], FLUX=np.nan, ERR=np.nan)
     spectrum.loc[[0, 9], "FLUX"] = np.nan
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=True)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ACT
     path = phase3_file_from_projection(tmp_path / PRODUCT_NAME, log, projection)
@@ -797,7 +806,7 @@ def test_a_projection_with_a_boxcar_flux_passes_the_checker_and_keeps_the_boxcar
         if isCalibrated
         else _uncalibrated_spectrum(hasSky=False).assign(FLUX_BOXCAR_COUNTS=BOXCAR_COUNTS)
     )
-    projection = phase3_spectrum_projection(spectrum, isCalibrated=isCalibrated)
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=isCalibrated, fluxErr=11.0)
 
     # ACT
     path = phase3_file_from_projection(tmp_path / PRODUCT_NAME, log, projection)
@@ -822,7 +831,7 @@ def test_the_unit_strings_are_public_constants_with_the_values_of_dy_2293() -> N
 
 def test_a_card_value_is_read_by_keyword_from_the_cards_of_the_projection() -> None:
     # ARRANGE
-    projection = phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True)
+    projection = phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True, fluxErr=11.0)
 
     # ACT
     fluxcal = projection.card_value("FLUXCAL")
@@ -833,7 +842,7 @@ def test_a_card_value_is_read_by_keyword_from_the_cards_of_the_projection() -> N
 
 def test_a_card_value_that_the_projection_lacks_raises() -> None:
     # ARRANGE
-    projection = phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True)
+    projection = phase3_spectrum_projection(_calibrated_spectrum(), isCalibrated=True, fluxErr=11.0)
 
     # ACT AND ASSERT
     with pytest.raises(KeyError, match="OBJECT"):

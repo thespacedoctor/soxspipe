@@ -2807,6 +2807,33 @@ class subtract_sky:
         )
         return tck, allKnots
 
+    @staticmethod
+    def _check_order_has_usable_sky(imageMapOrder, isClipped):
+        """*stop the fit of an order with no usable sky pixels, with an error that names the order (DY-2773)*
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- single order dataframe, as given to ``fit_bspline_curve_to_sky``
+        - ``isClipped`` -- boolean series, True for each pixel left out of the fit
+
+        **Raises:**
+
+        - ``ValueError`` -- if no unmasked pixel has a flux, or too few are left for the rolling windows to have
+          measured the noise of the order anywhere
+        """
+        import numpy as np
+
+        isUsable = ~isClipped & np.isfinite(imageMapOrder["flux"])
+        hasNoise = np.isfinite(imageMapOrder["residual_windowed_std"]).any()
+        if isUsable.any() and hasNoise:
+            return
+        order = int(imageMapOrder["order"].iloc[0])
+        raise ValueError(
+            f"order {order} has no usable sky pixels, or too few to fit its sky: {int(isUsable.sum())} of "
+            f"{len(imageMapOrder)} are left after masking. The usual cause is a calibration frame that masks the "
+            "whole order: check the bad pixels (`QUAL`) of this order in the master dark and master flat."
+        )
+
     def fit_bspline_curve_to_sky(self, imageMapOrder):
         """*fit a single-order univariate bspline to the unclipped sky pixels (wavelength vs flux)*
 
@@ -2822,6 +2849,7 @@ class subtract_sky:
 
         **Raises:**
 
+        - ``ValueError`` -- if the order has no usable sky pixels, naming the order (DY-2773)
         - ``ValueError`` -- if FITPACK cannot fit the spline (for example, too many knots for the number of data points)
         - ``ValueError`` -- if FITPACK reports a poor fit (``ier`` of 10 or more, which includes 50)
           on the first iteration, as there is no earlier fit to revert to
@@ -2854,6 +2882,7 @@ class subtract_sky:
 
         # CREATE ARRAYS NEEDED FOR BSPLINE FITTING
         mask_all_clipped = imageMapOrder["flagged_all_clipped"].eq(True)
+        self._check_order_has_usable_sky(imageMapOrder, mask_all_clipped)
         goodWl = imageMapOrder.loc[~mask_all_clipped, "wavelength"]
 
         # REPLACE NANS IN residual_windowed_std
@@ -3553,15 +3582,24 @@ class subtract_sky:
         without the wings. The sky model is good at these pixels, so its mask is not changed.
         The pixels the pre-fit clip removed that lie far above the final model (``flagged_prefit_clipped_high``, see
         ``_flag_prefit_clipped_outliers``) are masked the same way (DY-2622).
+        A pixel within ``FAR_SLIT_ARCSEC`` of the order's own object centre (``_order_object_centre``) is never masked
+        here: the object sits at a different slit position in each order, so its wing can lie outside the object ranges
+        found from all orders together, and the clip then flags the wing as too high (DY-2738). The centre is the peak
+        bin of the order's median residual profile, with no test that the peak is an object. So an order with no visible
+        object is protected around its noise peak, and a cosmic ray there stays unmasked. The centre is NaN only when no
+        profile bin has enough usable pixels, and then every flagged pixel is masked.
 
         **Key Arguments:**
 
         - ``imageMapOrderDF`` -- single order dataframe. Without the ``flagged_bspline_clipped`` and
           ``flagged_bspline_clipped_high`` columns, or the ``flagged_prefit_clipped_high`` column, those pixels are
-          not masked.
+          not masked. When any pixel is flagged high, the ``flux``, ``sky_model``, ``slit_normalisation_ratio``,
+          ``slit_position``, ``flagged_edge_clipped`` and ``flagged_bad_pixel_clipped`` columns are required too.
         - ``skySubtractedCCDData`` -- the sky-subtracted frame. Its mask is updated in place.
         """
         import numpy as np
+
+        from soxspipe.commonutils.object_wing_model import FAR_SLIT_ARCSEC
 
         # AN ORDER WITH NO CLIP COLUMN HAD NO PIXEL CLIPPED, AS IN ``fit_bspline_curve_to_sky``
         isHigh = np.zeros(len(imageMapOrderDF.index), dtype=bool)
@@ -3574,6 +3612,13 @@ class subtract_sky:
             isHigh |= imageMapOrderDF["flagged_prefit_clipped_high"].to_numpy(dtype=bool)
         if not isHigh.any():
             return
+        ratio = imageMapOrderDF["slit_normalisation_ratio"].to_numpy(dtype=float)
+        objectCentre = self._order_object_centre(
+            imageMapOrderDF, imageMapOrderDF["sky_model"].to_numpy(dtype=float) / ratio, ratio
+        )
+        # A NAN CENTRE COMPARES FALSE, SO IT PROTECTS NOTHING
+        isNearObject = np.abs(imageMapOrderDF["slit_position"].to_numpy(dtype=float) - objectCentre) <= FAR_SLIT_ARCSEC
+        isHigh &= ~isNearObject
         columns = imageMapOrderDF[self.axisA].to_numpy(dtype=int)[isHigh]
         rows = imageMapOrderDF[self.axisB].to_numpy(dtype=int)[isHigh]
         if self.detectorParams["dispersion-axis"] != "x":

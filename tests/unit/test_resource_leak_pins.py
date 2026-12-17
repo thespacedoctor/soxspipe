@@ -409,6 +409,7 @@ def test_response_function_closes_the_standard_extraction_file(
             orderJoins=["12"],
             airmass=1.2,
             exptime=30.0,
+            standardHeaders=[{"RA": 302.7339, "DEC": -30.2202, "OBJECT": "CD-30 17706"}],
         )
         gc.collect()
 

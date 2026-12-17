@@ -214,7 +214,7 @@ def test_the_calibrated_spectrum_file_has_the_target_position_and_absolute_flux_
     assert written["RA"] == pytest.approx(7.5825, abs=1e-9)
     assert written["DEC"] == pytest.approx(-33.2503, abs=1e-9)
     assert (written["RADESYS"], written["EQUINOX"], written["OBJECT"]) == ("FK5", 2000.0, "SN2026ob")
-    assert (written["FLUXCAL"], written["TOT_FLUX"], written["FLUXERR"]) == ("ABSOLUTE", False, -2.0)
+    assert (written["FLUXCAL"], written["TOT_FLUX"], written["FLUXERR"]) == ("ABSOLUTE", False, 8.0)
     keywords = ("FLUXCAL", "FLUXERR", "TOT_FLUX", "RADESYS", "EQUINOX", "RA ", "DEC ", "RA is", "DEC is")
     # THE EXTENSION HEADER CARDS ARE THE BUSINESS OF ANOTHER ISSUE
     failures = [f.message for f in findings if f.severity == "failure" and "extension" not in f.message]

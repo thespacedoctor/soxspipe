@@ -681,11 +681,16 @@ def _write_with_2d(product: phase3_product, tmp_path: Path, log: object, sources
     return write_phase3_product(product, tmp_path / "out", log, pipeline_settings(tmp_path), rectified=sources)
 
 
+def _cards_of_fits_links(header: fits.Header) -> list[str]:
+    """The category and md5 cards of every link but the preview (``ASSON1``), which a FITS file may not have."""
+    return [key for key in header if key.startswith(("ASSOC", "ASSOM")) and key not in ("ASSOC1", "ASSOM1")]
+
+
 def _folder_bytes(folder: Path) -> dict[str, bytes]:
     return {item.name: item.read_bytes() for item in folder.iterdir()}
 
 
-def test_the_2d_files_of_a_single_arm_stare_product_are_linked_from_asson2_with_a_category_and_no_md5(
+def test_the_2d_files_of_a_single_arm_stare_product_are_linked_from_asson2_with_no_category_and_no_md5(
     tmp_path: Path, log: object, kw: object, arms: dict[str, loaded_arm]
 ) -> None:
     # ARRANGE
@@ -703,10 +708,9 @@ def test_the_2d_files_of_a_single_arm_stare_product_are_linked_from_asson2_with_
         f"{stem}_2D.fits",
         f"{stem}_2D_NOSKYSUB.fits",
     ]
-    assert header["ASSOC2"] == header["ASSOC3"] == "ANCILLARY.2DSPECTRUM"
+    assert header["ASSOC1"] == "ANCILLARY.PREVIEW"
     assert len(header["ASSOM1"]) == 32
-    assert "ASSOM2" not in header
-    assert "ASSOM3" not in header
+    assert _cards_of_fits_links(header) == []
     assert "ASSON4" not in header
     assert failures_of(path, [arms["VIS"].path]) == []
 
@@ -730,8 +734,9 @@ def test_a_joined_stare_product_links_the_uvvis_and_nir_files_in_the_order_of_dy
         f"{stem}_UVVIS_2D_NOSKYSUB.fits",
         f"{stem}_NIR_2D_NOSKYSUB.fits",
     ]
-    assert {header[f"ASSOC{index}"] for index in (2, 3, 4, 5)} == {"ANCILLARY.2DSPECTRUM"}
-    assert not [key for key in ("ASSOM2", "ASSOM3", "ASSOM4", "ASSOM5") if key in header]
+    assert header["ASSOC1"] == "ANCILLARY.PREVIEW"
+    assert len(header["ASSOM1"]) == 32
+    assert _cards_of_fits_links(header) == []
     scale = header["ESO QC NIR SCALE"]
     assert fits.getdata(path.parent / header["ASSON2"], "FLUX")[1, 1] == pytest.approx(VIS_FLUX)
     assert fits.getdata(path.parent / header["ASSON3"], "FLUX")[1, 1] == pytest.approx(NIR_FLUX * scale)
