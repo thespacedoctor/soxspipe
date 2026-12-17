@@ -412,7 +412,7 @@ def test_the_soxs_registry_chains_the_nir_detlines_frac_range_from_dy2207_to_dy2
     chain = _registry_chain("soxs-disp-solution/nir/qc-acceptable-ranges/detlines-frac")
 
     # ASSERT
-    assert chain == [([0.9, 1.01], [0.85, 1.01], "DY-2207"), ([0.85, 1.01], [0.80, 1.01], "DY-2722")]
+    assert chain == [([0.9, 1.01], [0.85, 1.01], "DY-2207"), ([0.85, 1.01], [0.78, 1.01], "DY-2722")]
 
 
 def test_the_soxs_registry_chains_the_ramp_slopes_of_orders_13_and_14_from_dy2473_to_dy2507() -> None:

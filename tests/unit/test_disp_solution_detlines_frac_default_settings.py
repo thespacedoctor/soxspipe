@@ -14,12 +14,12 @@ def _disp_solution_ranges(arm: str) -> dict[str, list[float]]:
     return settings["soxs-disp-solution"][arm]["qc-acceptable-ranges"]
 
 
-def test_nir_dispersion_solution_accepts_detlines_frac_down_to_0_80() -> None:
+def test_nir_dispersion_solution_accepts_detlines_frac_down_to_0_78() -> None:
     # ACT
     ranges = _disp_solution_ranges("nir")
 
     # ASSERT
-    assert ranges["detlines-frac"] == [0.80, 1.01]
+    assert ranges["detlines-frac"] == [0.78, 1.01]
 
 
 def test_vis_dispersion_solution_detlines_frac_range_is_unchanged() -> None:
