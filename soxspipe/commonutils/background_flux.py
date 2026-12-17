@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """
-*The subtracted sky summed over the extraction aperture, in counts, which flux calibration turns into BGFLUX*
+*The subtracted sky summed over the extraction aperture, in counts: BGFLUX and BGFLUX_COUNTS come from it*
 
 ``SKY_COUNTS`` of a merged spectrum is the sky model averaged across the extraction aperture, in electrons per pixel.
 The sky under the object is that mean times the width of the aperture in pixels, which is the sky summed over the same
