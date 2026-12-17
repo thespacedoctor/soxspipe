@@ -67,6 +67,23 @@ def test_soxs_nir_is_tuned_by_one_global_fit(log, tmp_path, monkeypatch):
         assert applied_shift(scene, tuned, order) == pytest.approx(true_shift_nm(order), abs=SHIFT_TOLERANCE_NM)
 
 
+def test_slices_with_no_sky_value_do_not_change_the_global_tuning(log, tmp_path):
+    # ARRANGE: EVERY 50TH SLICE HAD ITS WHOLE SKY FLAGGED (DY-1337), AND ONE ORDER HAS NO SKY AT ALL
+    extractor = build_extractor(log, tmp_path)
+    scene = build_orders()
+    scene.loc[scene.index[::50], "skyFlux"] = np.nan
+    emptyOrder = ORDERS[len(ORDERS) // 2]
+    scene.loc[scene["order"] == emptyOrder, "skyFlux"] = np.nan
+
+    # ACT
+    tuned = _tune(extractor, scene)
+
+    # ASSERT: THE EMPTY ORDER TAKES ITS SHIFT FROM THE FIT OF THE OTHERS
+    assert qc_by_name(extractor, "SKY TUNING")["qc_value"] == "skylines-global"
+    for order in ORDERS:
+        assert applied_shift(scene, tuned, order) == pytest.approx(true_shift_nm(order), abs=SHIFT_TOLERANCE_NM)
+
+
 def test_global_tuning_records_the_fit_statistics_and_keeps_the_per_order_shift_qcs(log, tmp_path):
     # ARRANGE
     extractor = build_extractor(log, tmp_path)
