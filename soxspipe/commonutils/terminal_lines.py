@@ -56,7 +56,7 @@ def erase_previous_line() -> None:
     ```python
     from soxspipe.commonutils.terminal_lines import erase_previous_line
 
-    log.print("# VERIFYING INPUT FRAMES")
+    log.print("\\n# VERIFYING INPUT FRAMES")
     erase_previous_line()
     log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
     ```

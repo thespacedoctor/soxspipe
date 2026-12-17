@@ -23,6 +23,7 @@ Here is an example log file from one of the simpler recipes (`mdark`):
 
 ```text
 Recipe Command: soxspipe mdark sof/20260111T083044_NIR_3_MDARK_10_0S_SOXS.sof -s ./soxspipe.yaml
+
 # VERIFYING INPUT FRAMES
 
 	Gain is being read from the detector parameter file (not the FITS header)
