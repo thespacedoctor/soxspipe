@@ -37,8 +37,10 @@ def _kw(log: object):
     return keyword_lookup(log=log, settings={"instrument": "soxs"}).get
 
 
-def _good(tmp_path: Path, kw: object, arm: str, **overrides: object) -> loaded_arm:
-    path = merged_spectrum_file(tmp_path / f"{arm}_SPECTRUM.fits", arm, **overrides)
+def _good(tmp_path: Path, kw: object, arm: str, hasBackgroundCounts: bool = False, **overrides: object) -> loaded_arm:
+    path = merged_spectrum_file(
+        tmp_path / f"{arm}_SPECTRUM.fits", arm, hasBackgroundCounts=hasBackgroundCounts, **overrides
+    )
     loaded = load_arm(sof_entry(str(path), arm), DETECTORS, kw)
     assert loaded.reason is None
     return loaded
@@ -405,6 +407,53 @@ def test_an_uncalibrated_stare_arm_gets_its_background_in_counts_from_the_qc_tab
 
     # ASSERT
     assert result.products[0].table["BGFLUX"][0] == pytest.approx(10.0)
+
+
+def test_the_joined_product_carries_the_background_counts_of_both_arms_unscaled(tmp_path: Path, kw: object) -> None:
+    # ARRANGE: THE FACTORY ARMS HAVE THE SKY COUNTS 36 AND A NIR SCALE OF 2
+    arms = [_good(tmp_path, kw, "VIS", hasBackgroundCounts=True), _good(tmp_path, kw, "NIR", hasBackgroundCounts=True)]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    table = result.products[0].table
+    assert table.colnames[-1] == "BGFLUX_COUNTS"
+    assert np.all(np.asarray(table["BGFLUX_COUNTS"][0]) == 36.0)
+    assert np.asarray(table["BGFLUX"][0]).max() == pytest.approx(6.0)
+
+
+def test_the_joined_product_has_no_background_counts_unless_both_arms_have_them(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS", hasBackgroundCounts=True), _good(tmp_path, kw, "NIR")]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    assert "BGFLUX_COUNTS" not in result.products[0].table.colnames
+
+
+def test_a_single_arm_product_carries_the_background_counts_of_its_arm(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arms = [_good(tmp_path, kw, "VIS", hasBackgroundCounts=True), _failed("NIR")]
+
+    # ACT
+    result = _build(arms, kw)
+
+    # ASSERT
+    assert np.all(np.asarray(result.products[0].table["BGFLUX_COUNTS"][0]) == 36.0)
+
+
+def test_an_uncalibrated_single_arm_product_has_no_background_counts(tmp_path: Path, kw: object) -> None:
+    # ARRANGE
+    arm = _good(tmp_path, kw, "VIS", hasBackgroundCounts=True, FLUXCAL="UNCALIBRATED")
+
+    # ACT
+    result = build_products([arm], shipped_join_settings(), "STARE", kw)
+
+    # ASSERT
+    assert "BGFLUX_COUNTS" not in result.products[0].table.colnames
 
 
 def test_conflicting_aperture_widths_fail_that_arm_in_the_single_arm_build_and_the_other_arm_ships(

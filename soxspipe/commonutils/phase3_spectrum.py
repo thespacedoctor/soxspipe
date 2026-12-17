@@ -22,6 +22,7 @@ from soxspipe.commonutils.phase3 import flux_calibration_cards
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN, QUAL_NO_DATA, no_data_mask
 from soxspipe.commonutils.spectrum_columns import (
     BACKGROUND_COLUMN,
+    BACKGROUND_COUNTS_COLUMN,
     ERR_COLUMN,
     ERR_COUNTS_COLUMN,
     EXPOSURE_COLUMN,
@@ -54,7 +55,7 @@ SINGLE_PRECISION = "float32"
 MAIN_VALUE_COLUMNS = (FLUX_COLUMN, ERR_COLUMN, FLUX_COUNTS_COLUMN, ERR_COUNTS_COLUMN)
 # THE COLUMNS THAT HOLD A FLUX THAT DEPENDS ON THE MAIN ONE BUT DOES NOT SET IT. A NON-FINITE VALUE IN ONE OF THEM IS 0
 # AND RAISES NO FLAG, BECAUSE QUAL DESCRIBES THE MAIN FLUX
-SIDE_VALUE_COLUMNS = (BACKGROUND_COLUMN, FLUX_BOXCAR_COLUMN)
+SIDE_VALUE_COLUMNS = (BACKGROUND_COLUMN, FLUX_BOXCAR_COLUMN, BACKGROUND_COUNTS_COLUMN)
 
 
 class Phase3SpectrumError(ValueError):
@@ -108,7 +109,8 @@ def _column_descriptors(isCalibrated: bool) -> dict[str, tuple[str, str, str, st
 
     The main flux and error carry ``meta.main``. ``BGFLUX`` has the unit and the UCD of ``FLUX`` without it (Req-7 of
     the standard). ``FLUX_BOXCAR`` has the unit of ``FLUX`` and its UCD without ``src.net`` and ``meta.main``.
-    ``EXPOSURE`` has an empty UType (Req-10).
+    ``EXPOSURE`` has an empty UType (Req-10). ``BGFLUX_COUNTS`` has the unit and the UCD of ``FLUX_COUNTS``, and an
+    ``eso:`` UType, because ``BGFLUX`` holds the ``spec:`` one (section 5 of the standard, DY-2787).
     """
     quantity = CALIBRATED_QUANTITY if isCalibrated else UNCALIBRATED_QUANTITY
     fluxUnit = CALIBRATED_FLUX_UNIT if isCalibrated else COUNTS_UNIT
@@ -143,6 +145,12 @@ def _column_descriptors(isCalibrated: bool) -> dict[str, tuple[str, str, str, st
         EXPOSURE_COLUMN: (EXPOSURE_UNIT, "time.duration;obs.exposure", "", "Exposure time behind each bin"),
         # NO meta.main (IT STAYS ON FLUX), NO src.net AND AN EMPTY UTYPE, AS NO UTYPE OF THE STANDARD FITS (DY-1339)
         FLUX_BOXCAR_COLUMN: (fluxUnit, quantity, "", "robust boxcar extraction"),
+        BACKGROUND_COUNTS_COLUMN: (
+            COUNTS_UNIT,
+            "phot.count;src.net",
+            "eso:Data.BackgroundModel.Value",
+            "Sky counts summed over the extraction aperture",
+        ),
     }
 
 
@@ -184,6 +192,8 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
     A spectrum in counts has its counts copied into ``FLUX`` and ``ERR``, and no count columns of its own. A stare
     spectrum in counts has ``BGFLUX`` in counts too, so the columns share a unit (see ``_background_array``). The robust
     boxcar ``FLUX_BOXCAR`` comes after every older column, ``EXPOSURE`` included, so they keep their places (DY-1339).
+    ``BGFLUX_COUNTS`` comes last of all, and only for a calibrated spectrum that has it and ``BGFLUX`` (DY-2787): an
+    earlier spectrum lacks it, and a spectrum in counts has its sky counts in ``BGFLUX`` already.
     """
     import numpy as np
 
@@ -213,6 +223,8 @@ def _source_columns(spectrum: Any, isCalibrated: bool, qc: Any) -> dict[str, Any
     boxcarName = FLUX_BOXCAR_COLUMN if isCalibrated else FLUX_BOXCAR_COUNTS_COLUMN
     if boxcarName in spectrum.columns:
         columns[FLUX_BOXCAR_COLUMN] = values(boxcarName)
+    if isCalibrated and background is not None and BACKGROUND_COUNTS_COLUMN in spectrum.columns:
+        columns[BACKGROUND_COUNTS_COLUMN] = values(BACKGROUND_COUNTS_COLUMN)
     return columns
 
 
@@ -222,8 +234,8 @@ def _clean_columns(columns: dict[str, Any], isNoData: Any) -> dict[str, Any]:
     A bin is usable when its flux, error and counts are finite and ``isNoData`` (from ``QUAL``) is false. The arrays
     start at the first usable bin and end at the last: a response covers a range, and ``FLUX`` is NaN outside it. Every
     other bin is kept and gets all its values set to 0 and ``QUAL_NO_DATA`` added, so the table holds no NaN and no
-    infinity. A non-finite ``BGFLUX`` or ``FLUX_BOXCAR`` alone is set to 0, with no flag, because ``QUAL`` describes the
-    main flux.
+    infinity. A non-finite ``BGFLUX``, ``FLUX_BOXCAR`` or ``BGFLUX_COUNTS`` alone is set to 0, with no flag, because
+    ``QUAL`` describes the main flux.
     """
     import numpy as np
 
@@ -341,20 +353,20 @@ def phase3_spectrum_projection(
     """*project a merged spectrum onto the one-row ``SPECTRUM v2.0`` table that ESO expects*
 
     The columns are ``WAVE``, ``FLUX``, ``ERR``, ``QUAL``, ``BGFLUX`` (a stare spectrum only), ``FLUX_COUNTS``,
-    ``ERR_COUNTS``, ``EXPOSURE`` (a joined spectrum only) and, last, ``FLUX_BOXCAR`` (when the spectrum has the robust
-    boxcar extraction, DY-1339), each with its unit, UCD and UType (DY-2293). The arrays
-    are trimmed to the range the response covers, the leading and trailing bins that have no usable value, and hold
-    no NaN or infinity: a bin with a non-finite value gets 0 and ``QUAL_NO_DATA``. A spectrum in counts has the counts
-    copied into ``FLUX`` and ``ERR`` (and ``FLUX_BOXCAR_COUNTS`` into ``FLUX_BOXCAR``) and no count columns. ``WAVE``
-    is in air and keeps full precision, and the other columns are written in single precision, with no rounding. The
-    spectrum is not changed.
+    ``ERR_COUNTS``, ``EXPOSURE`` (a joined spectrum only), ``FLUX_BOXCAR`` (when the spectrum has the robust boxcar
+    extraction, DY-1339) and, last, ``BGFLUX_COUNTS`` (a calibrated stare spectrum only, DY-2787), each with its unit,
+    UCD and UType (DY-2293). The arrays are trimmed to the range the response covers, the leading and trailing bins that
+    have no usable value, and hold no NaN or infinity: a bin with a non-finite value gets 0 and ``QUAL_NO_DATA``. A
+    spectrum in counts has the counts copied into ``FLUX`` and ``ERR`` (and ``FLUX_BOXCAR_COUNTS`` into
+    ``FLUX_BOXCAR``) and no count columns. ``WAVE`` is in air and keeps full precision, and the other columns are
+    written in single precision, with no rounding. The spectrum is not changed.
 
     **Key Arguments:**
 
     - ``spectrum`` -- the merged spectrum (data frame or table) of a SOXS arm, or the ``table`` of a joined spectrum.
       It needs ``WAVE``, ``FLUX_COUNTS`` and ``ERR_COUNTS``, and, when calibrated, ``FLUX`` and ``ERR``. It may have
-      ``QUAL``, ``BGFLUX``, ``FLUX_BOXCAR`` (``FLUX_BOXCAR_COUNTS`` when in counts), ``SKY_COUNTS`` and ``EXPOSURE``.
-      Any other column, ``SNR`` included, is left out
+      ``QUAL``, ``BGFLUX``, ``BGFLUX_COUNTS`` (calibrated only), ``FLUX_BOXCAR`` (``FLUX_BOXCAR_COUNTS`` when in
+      counts), ``SKY_COUNTS`` and ``EXPOSURE``. Any other column, ``SNR`` included, is left out
     - ``isCalibrated`` -- *True* when a response was applied, *False* for a spectrum in counts
     - ``qc`` -- the QC table that holds the ``EXTRACT APERTURE WIDTH`` row. It gives a spectrum in counts its
       ``BGFLUX``. Default *None*

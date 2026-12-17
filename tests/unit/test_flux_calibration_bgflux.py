@@ -40,7 +40,59 @@ def test_bgflux_of_a_flat_sky_is_the_sky_times_the_aperture_width_calibrated_lik
     np.testing.assert_allclose(table["BGFLUX"], 30.0 * UNIT_RESPONSE_FACTORS, rtol=1e-14, atol=0)
 
 
-def test_bgflux_sits_between_err_and_the_count_columns(tmp_path, log, monkeypatch) -> None:
+def test_bgflux_counts_is_the_sky_times_the_aperture_width_with_no_binning_or_calibration(
+    tmp_path, log, monkeypatch
+) -> None:
+    # ARRANGE: A BINNED VIS SPECTRUM WITH EXTINCTION, SO ANY DIVISION BY THE BINNING OR ANY FACTOR WOULD SHOW
+    spectrum = merged_spectrum([500.0, 600.0], FLUX, VARIANCE, [2.5, 4.0])
+
+    # ACT
+    table = calibrate_spectrum(
+        tmp_path, log, monkeypatch, spectrum, arm="VIS", binning=2, extinction=np.array([1.5, 2.0]), qc=_aperture_qc()
+    )
+
+    # ASSERT: 2.5 AND 4.0 e- PER PIXEL OVER 12 PIXELS, ON THE BASIS OF FLUX_COUNTS
+    np.testing.assert_allclose(table["BGFLUX_COUNTS"], [30.0, 48.0], rtol=1e-14, atol=0)
+
+
+def test_bgflux_counts_of_a_bin_with_no_data_is_zero(tmp_path, log, monkeypatch) -> None:
+    # ARRANGE
+    spectrum = merged_spectrum(
+        [500.0, 600.0, 700.0], [20.0, 40.0, 0.0], [16.0, 64.0, 0.0], [2.5, 2.5, 2.5], qual=[0, 0, QUAL_NO_DATA]
+    )
+
+    # ACT
+    table = calibrate_spectrum(tmp_path, log, monkeypatch, spectrum, responseWave=[500.0, 600.0], qc=_aperture_qc())
+
+    # ASSERT
+    assert list(table["BGFLUX_COUNTS"]) == [30.0, 30.0, 0.0]
+
+
+def test_bgflux_counts_is_finite_where_the_response_does_not_reach(tmp_path, log, monkeypatch) -> None:
+    # ARRANGE: THE RESPONSE CURVE COVERS 500 AND 600 NM ONLY, SO BGFLUX IS NAN AT 700 NM
+    spectrum = merged_spectrum([500.0, 700.0], FLUX, VARIANCE, FLAT_SKY)
+
+    # ACT
+    table = calibrate_spectrum(tmp_path, log, monkeypatch, spectrum, qc=_aperture_qc())
+
+    # ASSERT
+    assert np.isnan(table["BGFLUX"][1])
+    assert table["BGFLUX_COUNTS"][1] == 30.0
+
+
+@pytest.mark.parametrize("hasSkyModel", [False, True], ids=["no-aperture-width", "aperture-width"])
+def test_bgflux_counts_exists_exactly_when_bgflux_does(tmp_path, log, monkeypatch, hasSkyModel) -> None:
+    # ARRANGE
+    spectrum = merged_spectrum([500.0, 600.0], FLUX, VARIANCE, FLAT_SKY)
+
+    # ACT
+    table = calibrate_spectrum(tmp_path, log, monkeypatch, spectrum, qc=_aperture_qc() if hasSkyModel else None)
+
+    # ASSERT
+    assert ("BGFLUX_COUNTS" in table.columns) == ("BGFLUX" in table.columns) == hasSkyModel
+
+
+def test_bgflux_sits_between_err_and_the_count_columns_and_its_counts_come_last(tmp_path, log, monkeypatch) -> None:
     # ARRANGE
     spectrum = merged_spectrum([500.0, 600.0], FLUX, VARIANCE, FLAT_SKY)
 
@@ -57,7 +109,19 @@ def test_bgflux_sits_between_err_and_the_count_columns(tmp_path, log, monkeypatc
         "ERR_COUNTS",
         "SKY_COUNTS",
         "SNR",
+        "BGFLUX_COUNTS",
     ]
+
+
+def test_bgflux_counts_comes_after_the_boxcar_columns(tmp_path, log, monkeypatch) -> None:
+    # ARRANGE
+    spectrum = merged_spectrum([500.0, 600.0], FLUX, VARIANCE, FLAT_SKY, boxcar=[19.0, 41.0])
+
+    # ACT
+    table = calibrate_spectrum(tmp_path, log, monkeypatch, spectrum, qc=_aperture_qc())
+
+    # ASSERT
+    assert list(table.columns)[-3:] == ["FLUX_BOXCAR", "FLUX_BOXCAR_COUNTS", "BGFLUX_COUNTS"]
 
 
 @pytest.mark.parametrize(
@@ -105,6 +169,7 @@ def test_no_bgflux_when_the_spectrum_has_no_sky_model(tmp_path, log, monkeypatch
 
     # ASSERT
     assert "BGFLUX" not in table.columns
+    assert "BGFLUX_COUNTS" not in table.columns
 
 
 def test_no_bgflux_when_the_extraction_subtracted_no_sky_model(tmp_path, log, monkeypatch) -> None:
@@ -116,6 +181,7 @@ def test_no_bgflux_when_the_extraction_subtracted_no_sky_model(tmp_path, log, mo
 
     # ASSERT
     assert "BGFLUX" not in table.columns
+    assert "BGFLUX_COUNTS" not in table.columns
 
 
 def test_an_xshooter_spectrum_keeps_its_columns_and_gets_no_bgflux(tmp_path, log, monkeypatch) -> None:
@@ -127,6 +193,7 @@ def test_an_xshooter_spectrum_keeps_its_columns_and_gets_no_bgflux(tmp_path, log
 
     # ASSERT
     assert "BGFLUX" not in table.columns
+    assert "BGFLUX_COUNTS" not in table.columns
 
 
 def test_bgflux_of_a_bin_with_no_data_outside_the_response_range_is_zero_not_nan(tmp_path, log, monkeypatch) -> None:
