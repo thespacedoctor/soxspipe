@@ -203,7 +203,7 @@ $$
 F(\theta) = c + a\cos\theta + b\sin\theta
 $$
 
-$F$ is in detector pixels along the dispersion axis. A positive value means the features moved to larger pixel numbers. This is the same sign as `SKY SHIFT O<N> PX`. The shift of a science frame against its arc is $F(\theta_{sci}) - F(\theta_{arc})$. A daytime arc has no usable `ESO ADA ABSROT`, and its reference is 0, not $F(0^\circ)$, because the curve is measured against the daytime arcs. Both angles are halfway through the exposure: the mean of `ESO ADA ABSROT START` and `ESO ADA ABSROT END`, or `ESO ADA ABSROT END` when there is no start angle.
+$F$ is in detector pixels along the dispersion axis. A positive value means the features moved to larger pixel numbers. This is the same sign as `SKY SHIFT O<N> PX`. The shift of a science frame against its arc is $F(\theta_{sci}) - F(\theta_{arc})$. A daytime arc has no usable `ESO ADA ABSROT`, and its reference is 0, not $F(0^\circ)$, because the curve is measured against the daytime arcs. Both angles are halfway through the exposure: the mean of `ESO ADA ABSROT START` and `ESO ADA ABSROT END`, or `ESO ADA ABSROT END` when there is no start angle. The check for an attached arc uses the same angle. The transfers that predict the shift of VIS r from i, and of VIS u and g from r and i, are separate models. They use `ESO ADA ABSROT END`, and the flexure model does not change that.
 
 The coefficients $c$, $a$ (`cos`) and $b$ (`sin`) are in the `rotator-flexure-model` block of `soxs_detector_parameters.yaml`, with the rms of the prediction (`rms_px`) and where they came from:
 
@@ -221,7 +221,7 @@ The utility applies the model in these cases. `SKY SHIFT O<N> SRC` is then `mode
 - **Tuning switched off.** With `tune-wavelength-to-skylines: False`, every order with a curve takes the model shift, with the same uncertainty. `SKY TUNING` stays `skipped: switched off`.
 - **Attached arc.** Every order with a curve takes the shift between the rotator angles of the science frame and the arc. `SKY SHIFT O<N> ERR` stays the attached-arc value (VIS) or the `untuned` value (NIR), and `SKY TUNING` stays `skipped: attached arc`.
 
-For SOXS NIR, the model also gives the first shift of the global sky-line fit when no order measured one. The not-flat-fielded extraction gets the same shifts as the flat-fielded one. A frame with no usable `ESO ADA ABSROT` gets no model shift.
+For SOXS NIR, the model also gives the first shift of the global sky-line fit when no order measured one. The not-flat-fielded extraction gets the same shifts as the flat-fielded one. A frame with no usable `ESO ADA ABSROT` gets no model shift. When the header of the dispersion map cannot be read, the rotator angle of the arc is unknown: the utility logs a warning and applies no model shift.
 
 For each frame, the utility writes two QCs:
 

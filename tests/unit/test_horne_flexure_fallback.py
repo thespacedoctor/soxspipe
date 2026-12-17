@@ -319,6 +319,86 @@ def test_an_unreadable_dispersion_map_leaves_a_skipped_frame_unshifted(log, tmp_
     assert extractor.skyShiftsNm is None
 
 
+@pytest.mark.parametrize("attached", [True, False], ids=["attached arc", "switched off"])
+def test_a_skipped_frame_leaves_the_input_table_unchanged(log, tmp_path, attached) -> None:
+    # ARRANGE
+    extractor = _vis(log, tmp_path, settings=None if attached else {TUNING_SETTING: False}, arc=_header(ARC_DEG))
+    extractor = _attach(extractor) if attached else extractor
+    scene = build_sky_scene()
+    before = scene.copy()
+
+    # ACT
+    tuned = extractor._tune_or_skip(scene, "VIS")
+
+    # ASSERT
+    pd.testing.assert_frame_equal(scene, before)
+    assert np.all(_moved_nm(scene, tuned, 4) != 0)
+
+
+@pytest.mark.parametrize("attached", [True, False], ids=["attached arc", "switched off"])
+def test_the_log_line_of_a_skipped_frame_holds_for_both_reasons(log, tmp_path, attached) -> None:
+    # ARRANGE
+    extractor = _vis(log, tmp_path, settings=None if attached else {TUNING_SETTING: False}, arc=_header(ARC_DEG))
+    extractor = _attach(extractor) if attached else extractor
+
+    # ACT
+    extractor._tune_or_skip(build_sky_scene(), "VIS")
+
+    # ASSERT
+    messages = [message for _, message in log.messages]
+    assert "Skyline tuning skipped: the rotator-flexure model shifts the orders that have a curve" in messages
+
+
+def _warned_about_the_arc_header(log) -> bool:
+    return any("arc header could not be read" in message for level, message in log.messages if level == "warning")
+
+
+@pytest.mark.parametrize("attached", [True, False], ids=["attached arc", "switched off"])
+def test_an_unreadable_arc_header_gives_a_skipped_frame_no_shift(log, tmp_path, attached) -> None:
+    # ARRANGE: THE MAP'S TABLE CAN BE READ, ITS HEADER CANNOT, SO THE ARC'S ANGLE IS UNKNOWN AND NOT A DAYTIME ONE
+    extractor = _vis(log, tmp_path, settings=None if attached else {TUNING_SETTING: False})
+    extractor = _attach(extractor) if attached else extractor
+    extractor._dispersion_map_header = lambda: None
+    scene = build_sky_scene()
+
+    # ACT
+    tuned = extractor._tune_or_skip(scene.copy(), "VIS")
+
+    # ASSERT
+    pd.testing.assert_frame_equal(tuned, scene)
+    assert extractor.skyShiftsNm is None
+    assert "SKY FLEX PRED PX" not in _names(extractor)
+    assert _warned_about_the_arc_header(log)
+
+
+def test_an_unreadable_arc_header_gives_a_refused_order_no_shift(log, tmp_path) -> None:
+    # ARRANGE
+    extractor = _vis(log, tmp_path)
+    extractor._dispersion_map_header = lambda: None
+    scene = build_sky_scene(iHeight=0.0)
+
+    # ACT
+    tuned = extractor._tune_or_skip(scene.copy(), "VIS")
+
+    # ASSERT
+    _assert_unshifted(extractor, scene, tuned, 4)
+    assert _warned_about_the_arc_header(log)
+
+
+def test_an_unreadable_arc_header_gives_the_nir_fit_no_seed(log, tmp_path, monkeypatch) -> None:
+    # ARRANGE
+    seeds = _seed_spy(monkeypatch)
+    extractor = _nir(log, tmp_path)
+    extractor._dispersion_map_header = lambda: None
+
+    # ACT
+    extractor._tune_or_skip(build_nir_orders(linesOnly=[]), "NIR")
+
+    # ASSERT
+    assert seeds == [None]
+    assert _warned_about_the_arc_header(log)
+
+
 def test_nir_frame_with_no_sky_lines_takes_the_model_in_every_order(log, tmp_path) -> None:
     # ARRANGE: NO ORDER HAS A LINE, SO THE GLOBAL FIT FALLS BACK AND EVERY ORDER IS REFUSED
     extractor = _nir(log, tmp_path)

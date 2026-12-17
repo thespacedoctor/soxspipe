@@ -1818,18 +1818,24 @@ class horne_extraction(base_util):
         return extractedOrdersDF
 
     def _predicted_flexure_shifts(
-        self, arm: str, orders: Sequence[Any], dispersions: Mapping[Any, float]
+        self,
+        arm: str,
+        orders: Sequence[Any],
+        dispersions: Mapping[Any, float],
+        models: "dict[int | str, flexure_coeffs] | None" = None,
     ) -> dict[Any, "order_shift"]:
         """*the shift the rotator-flexure model predicts for each order that has a curve (DY-2486)*
 
         An arm with no model (X-Shooter), a recipe with ``apply-flexure-model`` set to ``False`` and a frame with no
-        usable ``ABSROT`` give no shifts. VIS u and g have no curve.
+        usable ``ABSROT`` give no shifts. Neither does an arc whose header cannot be read, which logs a warning. VIS u
+        and g have no curve.
 
         **Key Arguments:**
 
         - ``arm`` -- the arm of the instrument
         - ``orders`` -- the orders to predict
         - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
+        - ``models`` -- the curves, if the caller has loaded them (``_flexure_models``). Default *None* loads them
 
         **Return:**
 
@@ -1841,20 +1847,27 @@ class horne_extraction(base_util):
         """
         from soxspipe.commonutils import rotator_flexure
 
-        models = self._flexure_models()
-        if models is None:
+        models = models or self._flexure_models()
+        if models is None or not orders:
             return {}
         shifts, reason = rotator_flexure.predict_order_shifts(
             models,
             orders,
             dispersions,
             self.skySubtractedFrame.header,
-            self._dispersion_map_header() or {},
+            self._flexure_arc_header(),
             self.kw,
         )
         if reason is not None:
             self.log.debug(f"{arm.upper()} orders with no rotator-flexure shift: {reason}")
         return shifts
+
+    def _flexure_arc_header(self) -> "Header | None":
+        """Return the arc's header for a flexure shift, or None, with a warning, if it cannot be read (DY-2486)."""
+        header = self._dispersion_map_header()
+        if header is None:
+            self.log.warning("No rotator-flexure shift: the arc header could not be read from the dispersion map")
+        return header
 
     def _flexure_models(self) -> "dict[int | str, flexure_coeffs] | None":
         """Return the arm's rotator-flexure curves, or None if it has none or ``apply-flexure-model`` is ``False``."""
@@ -1877,31 +1890,32 @@ class horne_extraction(base_util):
         The shift is the flexure of the science frame minus that of the arc, so next to an attached arc it is the small
         differential between the two rotator angles. When the model shifts an order, every order gets its
         ``SKY SHIFT O<n>``, ``PX`` and ``SRC`` QCs (``model``, or 0 and ``none`` without a curve), and the shifts are
-        kept for the not-flattened extraction. When it shifts none, nothing is changed or recorded.
+        kept for the not-flattened extraction. When it shifts none, nothing is recorded.
 
         **Key Arguments:**
 
-        - ``extractedOrdersDF`` -- a data-frame containing the extracted orders (shifted in place and returned)
+        - ``extractedOrdersDF`` -- a data-frame containing the extracted orders (not changed)
         - ``arm`` -- the arm of the instrument
 
         **Return:**
 
-        - ``extractedOrdersDF`` -- the shifted data-frame
+        - ``extractedOrdersDF`` -- a shifted copy of the data-frame, or the input itself if the model shifts no order
         - ``modelled`` -- ``{order: order_shift}`` of the shifted orders
         """
         import numpy as np
 
         from soxspipe.commonutils.rotator_flexure import FLEXURE_SHIFT_COMMENT
 
-        if not self.dispersionMap or self._flexure_models() is None:
+        models = self._flexure_models()
+        if not self.dispersionMap or models is None:
             return extractedOrdersDF, {}
         orders = [int(o) for o in np.sort(extractedOrdersDF["order"].unique())]
         dispersions = self._order_dispersions(extractedOrdersDF, orders, True)
-        modelled = self._predicted_flexure_shifts(arm, orders, dispersions)
+        modelled = self._predicted_flexure_shifts(arm, orders, dispersions, models)
         if not modelled:
             return extractedOrdersDF, {}
 
-        self._print_and_note("Rotator-flexure model shifts applied in place of the skyline tuning")
+        self._print_and_note("Skyline tuning skipped: the rotator-flexure model shifts the orders that have a curve")
         noCurve = shift_source(SHIFT_SOURCE_NONE, NO_FLEXURE_CURVE_COMMENT)
         sources = {
             o: shift_source(SHIFT_SOURCE_MODEL, FLEXURE_SHIFT_COMMENT) if o in modelled else noCurve for o in orders
@@ -1916,7 +1930,7 @@ class horne_extraction(base_util):
                 )
                 self._record_order_source_qc(o, sources[o])
         appliedNm = [(o, shift.shiftNm) for o, shift in modelled.items()]
-        return self._shift_orders(extractedOrdersDF, appliedNm, arm, source=FLEXURE_LOG_SOURCE), modelled
+        return self._shift_orders(extractedOrdersDF.copy(), appliedNm, arm, source=FLEXURE_LOG_SOURCE), modelled
 
     def _read_nir_sky_tuning(self) -> "sky_tuning_settings | None":
         """*the ``sky-tuning`` settings of a NIR extraction, or None for any other arm*
@@ -2029,7 +2043,7 @@ class horne_extraction(base_util):
             models,
             flexure_reference_order(arm),
             self.skySubtractedFrame.header,
-            self._dispersion_map_header() or {},
+            self._flexure_arc_header(),
             self.kw,
         )
         if seedPx is None:
@@ -2156,12 +2170,12 @@ class horne_extraction(base_util):
         if not orders:
             return {}, {}
         modelled = {int(o): shift for o, shift in self._predicted_flexure_shifts(arm, orders, dispersions).items()}
-        corrections = {
-            o: rigid_flexure_correction(
-                o, shift.shiftPx, self._order_slice(extractedOrdersDF, o)["wavelengthMean"], dispersions[o]
+        corrections = {}
+        for o, shift in modelled.items():
+            rows = self._order_slice(extractedOrdersDF, o)
+            corrections[o] = rigid_flexure_correction(
+                o, shift.shiftPx, rows["wavelengthMean"], dispersions[o], rows["pixelScaleNm"]
             )
-            for o, shift in modelled.items()
-        }
         return corrections, self._flexure_errors(modelled)
 
     def _apply_global_fit(self, extractedOrdersDF, orders, result, dispersions):
@@ -2307,7 +2321,7 @@ class horne_extraction(base_util):
             rotator_flexure.flexure_reference_order(arm),
             samples,
             self.skySubtractedFrame.header,
-            self._dispersion_map_header() or {},
+            self._dispersion_map_header(),
             self.kw,
         )
         if check is None:

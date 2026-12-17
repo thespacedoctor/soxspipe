@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 import yaml
@@ -25,9 +26,11 @@ from soxspipe.commonutils.rotator_flexure import (
     flexure_warning,
     load_flexure_models,
     model_for_order,
+    predict_frame_px,
     predict_order_shifts,
     predict_px,
     record_flexure_qcs,
+    rigid_flexure_correction,
     rotator_angle,
     shift_against_calibration_px,
     sky_measurement,
@@ -504,3 +507,47 @@ def test_frame_without_a_usable_absrot_gets_no_order_shifts_and_a_reason() -> No
     # ASSERT
     assert shifts == {}
     assert "ABSROT" in reason
+
+
+@pytest.mark.parametrize(
+    "scalesNm",
+    [[0.052] * 5, [0.050, 0.051, 0.052, 0.053, 0.054], [np.nan, 0.052, 0.0, 0.052, -1.0], [np.nan] * 5],
+    ids=["4% above the dispersion", "varying along the order", "some unusable", "none usable"],
+)
+def test_the_shift_applied_at_the_order_centre_is_the_recorded_shift(scalesNm: list[float]) -> None:
+    # ARRANGE
+    wavelengths = [1000.0, 1005.0, 1010.0, 1015.0, 1020.0]
+    correction = rigid_flexure_correction(14, -1.08, wavelengths, -0.05, scalesNm)
+
+    # ACT
+    applied = correction.correction_nm(wavelengths, scalesNm)
+
+    # ASSERT: -(-0.05 nm/px) * -1.08 px = -0.054 nm
+    assert correction.shift_nm == pytest.approx(-0.054)
+    assert applied[2] == pytest.approx(correction.shift_nm)
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("wavelengths", [[np.nan, np.nan], [np.inf, np.nan], [np.nan, 1000.0], []])
+def test_an_order_with_too_few_finite_wavelengths_gets_a_finite_geometry(wavelengths: list[float]) -> None:
+    # ACT
+    correction = rigid_flexure_correction(14, -1.08, wavelengths, -0.05, [0.05] * len(wavelengths))
+
+    # ASSERT
+    assert np.isfinite([correction.geometry.centreNm, correction.geometry.halfRangeNm]).all()
+    finite = np.isfinite(wavelengths)
+    applied = correction.correction_nm(np.array(wavelengths)[finite], None)
+    assert applied == pytest.approx(-0.054)
+
+
+def test_a_calibration_header_that_cannot_be_read_gives_no_prediction() -> None:
+    # ARRANGE: AN EMPTY HEADER IS A DAYTIME ARC, A MISSING ONE IS UNKNOWN
+    models = _models("NIR")
+    science = {"ESO ADA ABSROT END": 90.0}
+
+    # ACT
+    shiftPx, reason = predict_frame_px(models, 14, science, None, _kw)
+
+    # ASSERT
+    assert shiftPx is None
+    assert "arc header could not be read" in reason

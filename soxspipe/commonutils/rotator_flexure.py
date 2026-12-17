@@ -311,19 +311,21 @@ def predict_frame_px(
     models: Mapping[int | str, flexure_coeffs],
     order: Any,
     scienceHeader: Mapping[str, Any],
-    calibrationHeader: Mapping[str, Any],
+    calibrationHeader: Mapping[str, Any] | None,
     kw: Any,
 ) -> tuple[float | None, str | None]:
     """*the shift (px) that the model predicts for an order of a science frame against its calibration frame*
 
-    A daytime arc has no usable ``ABSROT`` and then the reference is 0 (``shift_against_calibration_px``).
+    A daytime arc has no usable ``ABSROT`` and then the reference is 0 (``shift_against_calibration_px``). An arc whose
+    header could not be read has an unknown angle, not a daytime one, so it gives no prediction.
 
     **Key Arguments:**
 
     - ``models`` -- the result of ``load_flexure_models``
     - ``order`` -- the order whose curve predicts the shift (NIR: any, the curve is arm-wide)
     - ``scienceHeader`` -- the header of the science frame
-    - ``calibrationHeader`` -- the header of the arc the wavelength solution comes from
+    - ``calibrationHeader`` -- the header of the arc the wavelength solution comes from, or *None* if it could not be
+      read
     - ``kw`` -- the keyword lookup, mapping an alias such as ``ABSROT`` to the header keyword
 
     **Return:**
@@ -341,6 +343,8 @@ def predict_frame_px(
     coeffs = model_for_order(models, order)
     if coeffs is None:
         return None, f"the flexure model has no curve for order {order}"
+    if calibrationHeader is None:
+        return None, "the arc header could not be read, so the rotator angle of the arc is unknown"
     scienceDeg = rotator_angle(scienceHeader, kw)
     if scienceDeg is None:
         return None, "the science frame has no usable ABSROT"
@@ -353,7 +357,7 @@ def predict_order_shifts(
     orders: Iterable[Any],
     dispersions: Mapping[Any, float],
     scienceHeader: Mapping[str, Any],
-    calibrationHeader: Mapping[str, Any],
+    calibrationHeader: Mapping[str, Any] | None,
     kw: Any,
 ) -> tuple[dict[Any, order_shift], str | None]:
     """*the shift to apply to each order that has a curve and a dispersion*
@@ -364,7 +368,8 @@ def predict_order_shifts(
     - ``orders`` -- the orders to predict
     - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
     - ``scienceHeader`` -- the header of the science frame
-    - ``calibrationHeader`` -- the header of the arc the wavelength solution comes from
+    - ``calibrationHeader`` -- the header of the arc the wavelength solution comes from, or *None* if it could not be
+      read
     - ``kw`` -- the keyword lookup, mapping an alias such as ``ABSROT`` to the header keyword
 
     **Return:**
@@ -399,13 +404,24 @@ def predict_order_shifts(
     return shifts, reason
 
 
+def _finite_values(values: Iterable[float]) -> np.ndarray:
+    """Return the finite numbers of a column, as floats."""
+    numbers = pd.to_numeric(pd.Series(values), errors="coerce").to_numpy(dtype=float)
+    return numbers[np.isfinite(numbers)]
+
+
 def rigid_flexure_correction(
-    order: int, shiftPx: float, wavelengthsNm: Iterable[float], dispersionNmPerPx: float
+    order: int,
+    shiftPx: float,
+    wavelengthsNm: Iterable[float],
+    dispersionNmPerPx: float,
+    pixelScalesNm: Iterable[float],
 ) -> order_sky_correction:
     """*the predicted shift of a NIR order as a correction that the global sky fit's other users can apply*
 
-    Every row of the order moves by the same detector shift. The order reached no fit because its pixel scales are not
-    usable, so the geometry takes the size of the dispersion as the pixel scale.
+    Every row of the order moves by the same detector shift. The median pixel scale is that of the order's usable rows
+    (finite and above 0), so a row at the median moves by exactly the shift recorded as ``SKY SHIFT O<n>``. An order
+    with no usable row takes the size of the dispersion.
 
     **Key Arguments:**
 
@@ -413,6 +429,7 @@ def rigid_flexure_correction(
     - ``shiftPx`` -- the predicted detector shift (px)
     - ``wavelengthsNm`` -- the wavelengths (nm) of the order's rows
     - ``dispersionNmPerPx`` -- the order's signed dispersion (nm/px)
+    - ``pixelScalesNm`` -- the ``pixelScaleNm`` of the same rows
 
     **Return:**
 
@@ -422,17 +439,19 @@ def rigid_flexure_correction(
 
     ```python
     from soxspipe.commonutils.rotator_flexure import rigid_flexure_correction
-    correction = rigid_flexure_correction(14, -1.08, orderDF["wavelengthMean"], -0.05)
+    correction = rigid_flexure_correction(14, -1.08, orderDF["wavelengthMean"], -0.05, orderDF["pixelScaleNm"])
     ```
     """
-    wavelengths = pd.to_numeric(pd.Series(wavelengthsNm), errors="coerce").to_numpy(dtype=float)
-    low, high = np.nanmin(wavelengths), np.nanmax(wavelengths)
+    wavelengths = _finite_values(wavelengthsNm)
+    scales = _finite_values(pixelScalesNm)
+    scales = scales[scales > 0]
+    # A RIGID SHIFT DOES NOT DEPEND ON THE CENTRE OR THE RANGE, BUT THE GEOMETRY NEEDS FINITE ONES
+    low, high = (wavelengths.min(), wavelengths.max()) if wavelengths.size else (0.0, 0.0)
     geometry = order_geometry(
         centreNm=float((high + low) / 2),
-        # AN ORDER WITH ONE WAVELENGTH STILL NEEDS A RANGE TO DIVIDE BY. A RIGID SHIFT DOES NOT DEPEND ON IT
         halfRangeNm=float((high - low) / 2) or 1.0,
         dispersionNmPerPx=float(dispersionNmPerPx),
-        medianPixelScaleNm=abs(float(dispersionNmPerPx)),
+        medianPixelScaleNm=float(np.median(scales)) if scales.size else abs(float(dispersionNmPerPx)),
     )
     return order_sky_correction(order, float(shiftPx), (0.0,), 0.0, 0, geometry, source=SOURCE_FLEXURE)
 
@@ -442,7 +461,7 @@ def evaluate_flexure(
     referenceOrder: Any,
     samples: Sequence[sky_measurement],
     scienceHeader: Mapping[str, Any],
-    calibrationHeader: Mapping[str, Any],
+    calibrationHeader: Mapping[str, Any] | None,
     kw: Any,
 ) -> tuple[flexure_check | None, str | None]:
     """*compare the sky-measured shift of a frame with the shift the flexure model predicts for its rotator angle*
@@ -456,7 +475,8 @@ def evaluate_flexure(
     - ``referenceOrder`` -- the order whose curve predicts the shift (VIS: order i; NIR: any, the curve is arm-wide)
     - ``samples`` -- the sky-measured shift of each order
     - ``scienceHeader`` -- the header of the science frame
-    - ``calibrationHeader`` -- the header of the arc the wavelength solution comes from
+    - ``calibrationHeader`` -- the header of the arc the wavelength solution comes from, or *None* if it could not be
+      read
     - ``kw`` -- the keyword lookup, mapping an alias such as ``ABSROT`` to the header keyword
 
     **Return:**
