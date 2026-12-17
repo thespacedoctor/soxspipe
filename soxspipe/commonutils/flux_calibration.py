@@ -20,6 +20,7 @@ from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.qual_bits import QUAL_COLUMN, no_data_mask
 from soxspipe.commonutils.spectrum_columns import (
     BACKGROUND_COLUMN,
+    BACKGROUND_COUNTS_COLUMN,
     ERR_COLUMN,
     FLUX_BOXCAR_COLUMN,
     FLUX_BOXCAR_COUNTS_COLUMN,
@@ -104,7 +105,8 @@ def _flux_calibrated_columns(
     error (``FLUX_COUNTS`` and ``ERR_COUNTS``), the sky and the SNR of the extracted spectrum unchanged, so the sky
     stays in electrons per pixel. Any other column of ``sideColumns`` (``FLUX_BOXCAR``, DY-1339) comes after every
     older column, followed by the ``FLUX_BOXCAR_COUNTS`` of the spectrum when it has them, so the older columns keep
-    their places. An X-Shooter spectrum, which has ``VARIANCE`` in place of ``ERR_COUNTS``, keeps its older
+    their places. ``BGFLUX_COUNTS`` (DY-2787), the sky in electrons that ``BGFLUX`` was made from, is the last column of
+    all. An X-Shooter spectrum, which has ``VARIANCE`` in place of ``ERR_COUNTS``, keeps its older
     ``FLUX_CALIBRATED`` and ``ERR_CALIBRATED`` names and its ``VARIANCE``, and has no ``BGFLUX``. The instrument sets
     the names. ``SKY_COUNTS`` is carried only when the spectrum has it: the nod and offset recipes extract no sky
     model.
@@ -112,6 +114,7 @@ def _flux_calibrated_columns(
     import numpy as np
 
     sideColumns = dict(sideColumns or {})
+    backgroundCounts = sideColumns.pop(BACKGROUND_COUNTS_COLUMN, None)
 
     columns = {
         "WAVE": _column_values(spectrum, "WAVE", float),
@@ -132,6 +135,8 @@ def _flux_calibrated_columns(
         columns[name] = np.asarray(values, dtype=float)
     if FLUX_BOXCAR_COUNTS_COLUMN in spectrum.columns:
         columns[FLUX_BOXCAR_COUNTS_COLUMN] = _column_values(spectrum, FLUX_BOXCAR_COUNTS_COLUMN)
+    if backgroundCounts is not None:
+        columns[BACKGROUND_COUNTS_COLUMN] = np.asarray(backgroundCounts, dtype=float)
     return columns
 
 
@@ -141,25 +146,26 @@ def _calibrated_side_columns(
     """Return the optional columns of the calibrated table, each passed through the factors of the flux.
 
     ``BGFLUX`` is the sky summed over the extraction aperture, which only a SOXS stare spectrum has (see
-    ``background_counts``). ``FLUX_BOXCAR`` is the robust boxcar counts (DY-1339), which a spectrum from before DY-1339
-    and an X-Shooter spectrum lack. A column the spectrum cannot give is left out. A bin with no data keeps 0 whatever
-    the factors are.
+    ``background_counts``). ``BGFLUX_COUNTS`` (DY-2787) is the same sum in electrons, kept as it is: it is not divided
+    by the binning and not calibrated, so it is on the basis of ``FLUX_COUNTS``. It exists exactly when ``BGFLUX`` does.
+    ``FLUX_BOXCAR`` is the robust boxcar counts (DY-1339), which a spectrum from before DY-1339 and an X-Shooter
+    spectrum lack. A column the spectrum cannot give is left out. A bin with no data keeps 0 whatever the factors are.
     """
     import numpy as np
 
-    counts = {
-        BACKGROUND_COLUMN: background_counts(spectrum, qc) if isSoxs else None,
+    background = background_counts(spectrum, qc) if isSoxs else None
+    calibrated = {
+        BACKGROUND_COLUMN: None if background is None else calibrateCounts(background / binning),
         FLUX_BOXCAR_COLUMN: (
-            _column_values(spectrum, FLUX_BOXCAR_COUNTS_COLUMN, float)
+            calibrateCounts(_column_values(spectrum, FLUX_BOXCAR_COUNTS_COLUMN, float) / binning)
             if FLUX_BOXCAR_COUNTS_COLUMN in spectrum.columns
             else None
         ),
     }
-    return {
-        name: np.where(isNoData, 0.0, calibrateCounts(values / binning))
-        for name, values in counts.items()
-        if values is not None
-    }
+    columns = {name: np.where(isNoData, 0.0, values) for name, values in calibrated.items() if values is not None}
+    if background is not None:
+        columns[BACKGROUND_COUNTS_COLUMN] = np.where(isNoData, 0.0, background)
+    return columns
 
 
 def _response_factors_from_table(wavelengths: Any, tableWave: Any, tableResponse: Any) -> Any:
@@ -398,8 +404,10 @@ class flux_calibration:
         ``FLUX`` and ``ERR``, in front of ``FLUX_COUNTS`` and ``ERR_COUNTS``. ``ERR`` is ``ERR_COUNTS`` through exactly
         the factors of ``FLUX``. A stare spectrum, which carries a sky model and whose extraction recorded the width of
         its aperture in the QC table, also gets ``BGFLUX`` after ``ERR``: the sky times the aperture width, in
-        electrons, through the same factors as ``FLUX`` (see ``background_counts``). The width is read from the QC table
-        that ``horne_extraction`` wrote, so the recipe must pass the same ``qc`` object on to the calibration. An
+        electrons, through the same factors as ``FLUX`` (see ``background_counts``). It also gets ``BGFLUX_COUNTS``,
+        the last column: the same sum in electrons, not divided by the binning and not calibrated, so it is on the
+        basis of ``FLUX_COUNTS`` (DY-2787). The width is read from the QC table that ``horne_extraction`` wrote, so the
+        recipe must pass the same ``qc`` object on to the calibration. An
         X-Shooter spectrum, which has ``VARIANCE``, keeps ``FLUX_CALIBRATED``, ``ERR_CALIBRATED`` and ``VARIANCE``.
 
         **Return:**
