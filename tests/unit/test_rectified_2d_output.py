@@ -784,3 +784,56 @@ def test_xshooter_and_a_run_with_no_slit_illumination_measurement_rectify_with_n
     unshifted = _direct_rectification(log, None)
     for order in (10, 11):
         np.testing.assert_allclose(kept.skySubtracted[order].flux, unshifted[order].flux)
+
+
+@pytest.mark.parametrize(
+    ("kinds", "suffixes"),
+    [((True,), ("_2D.fits",)), ((True, False), ("_2D.fits", "_2D_NOSKYSUB.fits"))],
+    ids=["nod-or-offset", "stare"],
+)
+def test_a_science_stack_that_wrote_no_2d_spectrum_warns_with_the_name_of_each_missing_file(
+    tmp_path, log, kinds: tuple[bool, ...], suffixes: tuple[str, ...]
+) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+    recipe.rectified2dKinds = kinds
+    recipe._write_rectified_2d_products(None)
+
+    # ACT
+    recipe._report_unwritten_2d()
+
+    # ASSERT
+    names = tuple(f"{STEM}{suffix}" for suffix in suffixes)
+    assert recipe.unwrittenProducts == names
+    (warning,) = [message for level, message in log.messages if level == "warning"]
+    assert all(name in warning for name in names)
+
+
+@pytest.mark.parametrize("options", [{"isScience": False}, {"isNoStack": True}], ids=["standard-star", "no-stack"])
+def test_a_run_that_makes_no_2d_spectrum_by_design_reports_none_missing(
+    tmp_path, log, options: dict[str, bool]
+) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log, **options)
+    recipe._write_rectified_2d_products(None)
+
+    # ACT
+    recipe._report_unwritten_2d()
+
+    # ASSERT
+    assert recipe.unwrittenProducts == ()
+    assert not [message for level, message in log.messages if level == "warning"]
+
+
+def test_a_written_2d_spectrum_clears_the_missing_files_of_an_earlier_pass(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe, merged = _merged(tmp_path, log)
+    recipe.unwrittenProducts = ("old_2D.fits",)
+    _write_spectrum_header(tmp_path)
+    recipe._write_rectified_2d_products(merged)
+
+    # ACT
+    recipe._report_unwritten_2d()
+
+    # ASSERT
+    assert recipe.unwrittenProducts == ()

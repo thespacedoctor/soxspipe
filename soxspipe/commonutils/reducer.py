@@ -33,6 +33,7 @@ from soxspipe.commonutils.interrupted_run import (
 )
 from soxspipe.commonutils.recovered_pending import write_recovered_pending
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
+from soxspipe.commonutils.unwritten_products import clear_unwritten_statuses
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -727,6 +728,35 @@ def _with_forced_failure(qcTable: "pd.DataFrame | None", forcedFailure: bool | s
     return qcTable
 
 
+def _with_unwritten_products(qcTable: "pd.DataFrame | None", fileNames: tuple[str, ...]) -> "pd.DataFrame | None":
+    """*give the QC table a recipe returns the names of the product files the recipe did not write*
+
+    A ``-m`` worker has no database connection, so the names travel back on the QC table, as a forced failure does
+    (see ``_with_forced_failure``).
+
+    **Key Arguments:**
+
+    - ``qcTable`` -- the QC table the recipe returned
+    - ``fileNames`` -- the ``unwrittenProducts`` of the recipe
+
+    **Return:**
+
+    - ``qcTable`` -- the same table when every file was written, or when there is no table. Otherwise a copy with the
+      names in its ``attrs``
+
+    **Usage:**
+
+    ```python
+    qcTable = _with_unwritten_products(qcTable, soxs_recipe.unwrittenProducts)
+    ```
+    """
+    if not fileNames or qcTable is None:
+        return qcTable
+    qcTable = qcTable.copy()
+    qcTable.attrs[UNWRITTEN_PRODUCTS_ATTR] = fileNames
+    return qcTable
+
+
 def run_recipe(log, recipe, sof, settings, overwrite, command=False, verbose=False, turnOffMP=False):
     """*execute a pipeline recipe*
 
@@ -892,6 +922,7 @@ def _run_recipe(log, recipe, sof, settings, overwrite, command, verbose, turnOff
 
     productPath, qcTable = soxs_recipe.produce_product()
     qcTable = _with_forced_failure(qcTable, getattr(soxs_recipe, "forcedFailure", False))
+    qcTable = _with_unwritten_products(qcTable, getattr(soxs_recipe, "unwrittenProducts", ()))
     del soxs_recipe
 
     log.debug("completed the ``run_recipe`` method")
@@ -1086,6 +1117,7 @@ WORKER_TIMEOUT_MESSAGE = (
 )
 # THE KEY OF THE FAILURE A RECIPE GAVE `clean_up`, IN THE `attrs` OF THE QC TABLE `run_recipe` RETURNS (DY-2642)
 FORCED_FAILURE_ATTR = "forced_failure"
+UNWRITTEN_PRODUCTS_ATTR = "unwritten_products"
 # THE ERROR MESSAGE OF A RECIPE THAT FAILED THROUGH `clean_up(forceFail=True)`, WHICH GAVE NO MESSAGE OF ITS OWN
 FORCED_FAILURE_MESSAGE = "The recipe marked itself as failed."
 
@@ -1121,7 +1153,8 @@ def _bulk_worker(
 
     **Return:**
 
-    - ``returnDict`` -- the ``status``, ``sof``, ``productPath``, ``qcTable`` and ``error_message`` of the run.
+    - ``returnDict`` -- the ``status``, ``sof``, ``productPath``, ``qcTable``, ``error_message`` and
+      ``unwrittenProducts`` (the product files a passing recipe did not write) of the run.
       The ``error_message`` is a string, so the result always pickles back to the parent process
     """
     import traceback
@@ -1137,6 +1170,7 @@ def _bulk_worker(
         "productPath": None,
         "qcTable": None,
         "error_message": None,
+        "unwrittenProducts": (),
     }
 
     try:
@@ -1152,6 +1186,7 @@ def _bulk_worker(
         returnDict["status"] = "pass"
         returnDict["productPath"] = productPath
         returnDict["qcTable"] = qcTable
+        returnDict["unwrittenProducts"] = qcTable.attrs.get(UNWRITTEN_PRODUCTS_ATTR, ())
         mask = qcTable["qc_flag"] == "fail"
         failedQcs = qcTable[mask]
         if len(failedQcs):
@@ -1725,7 +1760,7 @@ class _batch_outcome:
     ``refused`` SOFs did not run, as their product or error log was already in place, and get their earlier status
     back. ``recorded`` SOFs are the ones whose interrupted marker ends: every SOF that is not ``crashed``.
     ``skipMessages`` says why a refused SOF was skipped, and ``errorMessages`` holds the failure message of a failing
-    SOF.
+    SOF. ``unwritten`` maps a passing SOF to the product files it did not write.
     """
 
     passing: list[str]
@@ -1736,6 +1771,7 @@ class _batch_outcome:
     errorMessages: dict[str, str]
     skipMessages: dict[str, str]
     qcTables: list
+    unwritten: dict[str, tuple[str, ...]]
 
 
 def _sort_results(results, priorRows):
@@ -1751,12 +1787,13 @@ def _sort_results(results, priorRows):
     - ``priorRows`` -- the dictionary ``_mark_batch_dispatched`` returned
     """
     passing, failing, crashed, refused, recorded = [], [], [], [], []
-    errorMessages, skipMessages, qcTables = {}, {}, []
+    errorMessages, skipMessages, qcTables, unwritten = {}, {}, [], {}
     for result in results:
         sof = os.path.basename(result["sof"])
         status = result["status"]
         if status == "pass":
             passing.append(sof)
+            unwritten[sof] = result.get("unwrittenProducts", ())
         elif status in ("previous-pass", "previous-fail"):
             refused.append(sof)
             storedStatuses = [stored for _, stored in priorRows.get(sof, [])]
@@ -1774,7 +1811,9 @@ def _sort_results(results, priorRows):
             recorded.append(sof)
         if result["qcTable"] is not None:
             qcTables.append(result["qcTable"])
-    return _batch_outcome(passing, failing, crashed, refused, recorded, errorMessages, skipMessages, qcTables)
+    return _batch_outcome(
+        passing, failing, crashed, refused, recorded, errorMessages, skipMessages, qcTables, unwritten
+    )
 
 
 def run_recipe_bulk(
@@ -1937,6 +1976,8 @@ def _run_recipe_bulk(  # noqa: PLR0915
             if recovered:
                 write_recovered_pending(c, sessionId, recovered)
             _write_sof_statuses(c, statusColumn, outcome.passing, outcome.failing, outcome.errorMessages)
+            for sofName, fileNames in outcome.unwritten.items():
+                clear_unwritten_statuses(c, statusColumn, sofName, fileNames)
     finally:
         conn.close()
 

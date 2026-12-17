@@ -104,6 +104,7 @@ def _finishing_recipe(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 
     monkeypatch.setattr(recipe, "_flux_calibrate_spectrum", calibrate)
     monkeypatch.setattr(recipe, "_write_rectified_2d_products", lambda *_: None)
+    monkeypatch.setattr(recipe, "_report_unwritten_2d", lambda: None)
     monkeypatch.setattr(recipe, "_plot_merged_spectrum_qcs", lambda *_, **__: None)
     recipe.responsePath = responsePath
     return recipe
@@ -185,6 +186,7 @@ def test_the_barycentre_and_the_ascii_file_follow_the_calibrated_spectrum_when_i
     monkeypatch.setattr(recipe, "_barycentre_science_spectrum", lambda path, **_: calls.append(("barycentre", path)))
     monkeypatch.setattr(recipe, "_write_ascii_spectrum", lambda *args: calls.append(("ascii", args)))
     monkeypatch.setattr(recipe, "_write_rectified_2d_products", lambda *_: None)
+    monkeypatch.setattr(recipe, "_report_unwritten_2d", lambda: None)
     monkeypatch.setattr(recipe, "_plot_merged_spectrum_qcs", lambda *_, **__: None)
 
     # ACT
@@ -203,6 +205,7 @@ def test_a_stare_extraction_with_no_response_keeps_the_extracted_spectrum_for_th
     monkeypatch.setattr(recipe, "_barycentre_science_spectrum", lambda path, **_: calls.append(("barycentre", path)))
     monkeypatch.setattr(recipe, "_write_ascii_spectrum", lambda *args: calls.append(("ascii", args)))
     monkeypatch.setattr(recipe, "_write_rectified_2d_products", lambda *_: None)
+    monkeypatch.setattr(recipe, "_report_unwritten_2d", lambda: None)
     monkeypatch.setattr(recipe, "_plot_merged_spectrum_qcs", lambda *_, **__: None)
 
     # ACT

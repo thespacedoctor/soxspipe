@@ -44,6 +44,7 @@ class _Run:
         self.events: list[tuple[str, Any]] = []
         self.calibrationQc = "fail"
         self.calibrationForceFail: bool | str = False
+        self.unwrittenProducts: tuple[str, ...] = ()
 
     def failure_refreshes(self) -> int:
         return sum(1 for event, value in self.events if event == "refresh" and value is True)
@@ -124,6 +125,7 @@ def _install_recipe_body(monkeypatch: pytest.MonkeyPatch, workspace: Path, run: 
             _write_product(recipeRun, sofName)
             recipeRun.qc = pd.DataFrame({"qc_flag": [qcFlag], "qc_name": ["RON"]})
             qc = recipeRun.qc
+            recipeRun.unwrittenProducts = run.unwrittenProducts
             recipeRun.clean_up(forceFail=False if sofName == DEPENDENT_SOF else run.calibrationForceFail)
             return recipeRun.productPath, qc
 
@@ -263,3 +265,32 @@ def test_a_stored_status_that_cannot_be_read_is_logged_and_the_run_goes_on(
     assert any(CALIBRATION_SOF in message and "database is locked" in message for message in errorMessages)
     assert run.failure_refreshes() == 0
     assert run.dependent_sofs() == [FAILED_CALIBRATION]
+
+
+@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
+def test_a_product_file_a_passing_recipe_did_not_write_is_not_stored_as_pass(
+    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, run: _Run, multiprocess: bool
+) -> None:
+    """The SOF keeps its pass on the files it wrote, in both ways of running the recipe (DY-2778)."""
+    # ARRANGE: THE NOD SOF PREDICTS A 2D FILE BESIDE ITS SPECTRUM, AND THE RECIPE SAYS IT DID NOT WRITE IT
+    run.calibrationQc = "pass"
+    run.unwrittenProducts = ("nod_2D.fits",)
+    with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection, connection:
+        connection.execute(
+            "INSERT INTO product_frames (sof, file, complete) VALUES (?, 'nod_2D.fits', 1)", (DEPENDENT_SOF,)
+        )
+    _install_recipe_body(monkeypatch, workspace, run)
+
+    # ACT
+    _two_recipe_reducer(log, workspace).reduce(multiprocess=multiprocess)
+
+    # ASSERT
+    with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection:
+        stored = dict(
+            connection.execute(
+                f"SELECT file, {STATUS_COLUMN} FROM product_frames WHERE sof = ?",  # noqa: S608
+                (DEPENDENT_SOF,),
+            )
+        )
+    assert stored == {"nod.fits": "pass", "nod_2D.fits": None}
+    assert run.failure_refreshes() == 0

@@ -73,7 +73,11 @@ Note a boxcar extraction is also preformed alongside the Horne extraction. Use t
 
 ### No object trace
 
-Each pass records whether its extractions found an object trace. `OBJECT DETECTED` is 1 when at least one nod position found a trace, and `N FRAMES NO OBJECT` counts the frames of the positions that found none. A position with no trace is left out of the stack, with a warning.
+Each pass records whether its extractions found an object trace. `OBJECT DETECTED` is 1 when at least one nod position found a trace, and `N FRAMES NO OBJECT` counts the frames of the positions that found none. A position with no trace is left out, with a warning.
+
+The 1D spectrum and the rectified 2D spectrum of a SOF always hold the same frames when one position has no trace. If only A has a trace, both spectra come from the $A - B$ difference and list the A frames. If only B has a trace, both come from the $B - A$ difference and list the B frames, and the object is at its B position on the slit in the 2D spectrum. A standard star has no 2D spectrum.
+
+If the recipe writes the 1D spectrum but cannot write the 2D spectrum, it logs a warning that names the missing file. The SOF keeps its result, because the 1D spectrum is good, but the workspace database does not record the missing file as `pass`. The `soxs-join` recipe needs the 2D spectrum, so it cannot use this SOF.
 
 If no position of a pass finds a trace, there is no spectrum to write. The recipe logs a warning, reports its QC table with `OBJECT DETECTED` = 0 and ends without a product. A standard star must always be detected, so `soxs_nod_std` fails through the `object-detected` range in the `qc-acceptable-ranges` of each arm. A science SOF has no range for it, so the recipe marks it failed with a message that says no trace was found.
 

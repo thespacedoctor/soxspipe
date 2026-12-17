@@ -1103,6 +1103,7 @@ def _produce_product_recipe(
     recipe.update_fits_keywords = lambda **_: None
     recipe._subtract_sky = lambda *_: (frame, frame, "product.fits")
     recipe._unflatten_sky_subtracted_frame = lambda *_: frame
+    recipe._report_unwritten_2d = lambda: None
     recipe._plot_merged_spectrum_qcs = lambda *_: None
     recipe.report_output = lambda: "qcTable"
     recipe.clean_up = lambda forceFail=False: calls["clean_up"].append(forceFail)
