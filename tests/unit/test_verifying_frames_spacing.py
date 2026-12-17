@@ -139,3 +139,24 @@ def test_one_blank_line_comes_before_the_error_line_of_the_checks_common_to_ever
 
     # ASSERT
     assert screen_lines(terminal.getvalue()) == [BEFORE, "", ERROR, "", ""]
+
+
+def test_the_mbias_error_line_goes_to_the_recipe_log_and_not_to_the_error_log(
+    monkeypatch: pytest.MonkeyPatch, outputs: tuple[logging.Logger, TerminalStream, Path]
+) -> None:
+    # ARRANGE
+    log, terminal, recipeLog = outputs
+    errorLog = recipeLog.with_name("A_ERROR.log")
+    monkeypatch.setattr(
+        base_recipe, "_verify_input_frames_basics", lambda self: (["BIAS", "NONSENSE"], ["IMAGE"], ["NONSENSE"])
+    )
+
+    # ACT
+    with pytest.raises(TypeError):
+        _construct(monkeypatch, "soxs_mbias", log, terminal)
+    log.error("the reason")
+
+    # ASSERT
+    assert ERROR in recipeLog.read_text()
+    assert "the reason" in errorLog.read_text()
+    assert ERROR not in errorLog.read_text()
