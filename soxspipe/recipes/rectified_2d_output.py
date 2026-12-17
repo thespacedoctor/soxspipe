@@ -460,10 +460,10 @@ class rectified_2d_output:
         """*delete the old copy of each 2D file this run did not write, and warn when the file was due*
 
         Call it after ``_write_rectified_2d_products``, for a final spectrum whose 1D file was written. Each file of
-        ``rectified2dKinds`` counts on its own. An old copy is deleted whether or not the file was due, so a join never
-        takes a 2D spectrum of an earlier run with the new 1D spectrum. Sets ``self.unwrittenProducts`` to the names of
-        the missing files that were due. No file is due from a standard star, X-Shooter or a run that stacks nothing.
-        The 1D spectrum is good, so the recipe does not fail (DY-2778).
+        ``rectified2dKinds`` counts on its own. An old copy of a science SOF is deleted whether or not the file was
+        due, so a join never takes a 2D spectrum of an earlier run with the new 1D spectrum. Sets
+        ``self.unwrittenProducts`` to the names of the missing files that were due. No file is due from a standard
+        star, X-Shooter or a run that stacks nothing. The 1D spectrum is good, so the recipe does not fail (DY-2778).
 
         **Key Arguments:**
 
@@ -476,6 +476,9 @@ class rectified_2d_output:
         self._report_unwritten_2d(isStacked=shouldStack)
         ```
         """
+        self.unwrittenProducts = ()
+        if not self._is_science_spectrum():
+            return
         stem = self.filenameTemplate.removesuffix(".fits")
         missing = tuple(
             rectified_2d_file_name(stem, kind) for kind in self.rectified2dKinds if kind not in self.written2dKinds

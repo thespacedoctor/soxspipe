@@ -34,6 +34,11 @@ def _init_state(recipe: Any) -> dict[str, Any]:
         "dateObs": None,
         "conn": None,
         "status": None,
+        # NO SESSION, AND FOLDERS THAT DO NOT EXIST, SO A LOOK FOR AN OLD PRODUCT FINDS NOTHING. A TEST THAT READS OR
+        # WRITES FILES SETS ITS OWN
+        "currentSession": None,
+        "workspaceRootPath": "no-workspace",
+        "productDir": "no-workspace/reduced",
         "qc": qc,
         "products": products,
         "cosmicRayMasks": [],
