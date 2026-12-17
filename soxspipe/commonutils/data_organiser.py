@@ -124,6 +124,9 @@ MAP_SNAPSHOT_TABLE = "late_frame_map_snapshot"
 ROOT_SCAN_WINDOW = 10000
 # FRAME TYPES THAT DO NOT NEED THE SLIT, SO THE SLIT WHEEL CANNOT MAKE THEM SIMULATED OR UNUSABLE (DY-2394)
 SLIT_FREE_DPR_TYPES = ("BIAS", "DARK")
+# THE SHORTEST NIR DIT (S; NIR `EXPTIME` IS ONE DIT) AT WHICH A DARK WITH `ESO INS NISE SWSIM = T` IS KEPT OUT OF THE
+# MASTER DARKS, BECAUSE IT CARRIES A STEADY BAND OF LIGHT ALONG ORDER 10 (DY-2714)
+NIR_LIGHT_BAND_MIN_DIT_SECONDS = 60.0
 # SETTING THAT HOLDS THE WARMEST NIR DETECTOR TEMPERATURE (K) AT WHICH A NIR FRAME IS USED, AND ITS DEFAULT (DY-2394)
 NIR_MAX_DETECTOR_TEMP_SETTING = "nir-max-detector-temp-k"
 NIR_MAX_DETECTOR_TEMP_DEFAULT_K = 80.0
@@ -1889,7 +1892,8 @@ class data_organiser:
         VIS and UVB frames are simulated when the slit-wheel software simulation keyword of their arm reads `T`. A NIR
         frame is simulated when the detector software mode (`ESO DET SOFW MODE`) is not `NORMAL`, or when the NIR
         slit-wheel software simulation (`ESO INS NISE SWSIM`) reads `T` and the frame needs the slit. A bias or dark
-        never needs the slit, so the slit wheel cannot make one simulated (DY-2394).
+        never needs the slit, so the slit wheel cannot make one simulated (DY-2394). The exception is a NIR dark with a
+        DIT of `NIR_LIGHT_BAND_MIN_DIT_SECONDS` or longer: it is flagged and named in a warning (DY-2714).
 
         **Key Arguments:**
 
@@ -1912,8 +1916,38 @@ class data_organiser:
         needsSlit = ~frames["eso dpr type"].isin(SLIT_FREE_DPR_TYPES)
         detectorMode = frames[self.kw("DET_SOFW_MODE").lower()].astype(str).str.strip().str.upper()
         isDetectorSimulated = ~detectorMode.isin(NORMAL_DETECTOR_MODES)
-        frames.loc[isNir, "simulation"] = ((isSlitWheelSimulated & needsSlit) | isDetectorSimulated)[isNir].astype(int)
+        hasLightBand = self._has_light_band(frames, isNir & isSlitWheelSimulated)
+        isSimulated = (isSlitWheelSimulated & needsSlit) | isDetectorSimulated | hasLightBand
+        frames.loc[isNir, "simulation"] = isSimulated[isNir].astype(int)
         return frames
+
+    def _has_light_band(self, frames: "pd.DataFrame", isSlitWheelSimulated: "pd.Series") -> "pd.Series":
+        """*find the long NIR darks that carry a band of light along order 10, and name them in a warning*
+
+        Every SOXS NIR dark taken with `ESO INS NISE SWSIM = T` and a DIT of 60 s or longer has the band, and a master
+        dark made from them subtracts it from the science frames. The source of the light is not known (DY-2714).
+
+        **Key Arguments:**
+
+        - ``frames`` -- the frames, with the `file`, `eso dpr type` and `exptime` columns
+        - ``isSlitWheelSimulated`` -- true for each NIR frame whose slit wheel is software-simulated
+
+        **Return:**
+
+        - ``hasLightBand`` -- true for each dark to keep out of the master darks
+        """
+        import pandas as pd
+
+        isLong = pd.to_numeric(frames["exptime"], errors="coerce") >= NIR_LIGHT_BAND_MIN_DIT_SECONDS
+        hasLightBand = isSlitWheelSimulated & (frames["eso dpr type"] == "DARK") & isLong
+        if hasLightBand.any():
+            names = ", ".join(sorted(frames.loc[hasLightBand, "file"].astype(str)))
+            self.log.warning(
+                f"NIR dark frames kept out of the master darks: {int(hasLightBand.sum())}. They have "
+                f"`{self.kw('SWSIM_NIR')} = T` and a DIT of {NIR_LIGHT_BAND_MIN_DIT_SECONDS:g} s or longer, and such "
+                f"darks carry a band of light along order 10: {names}"
+            )
+        return hasLightBand
 
     def _populate_raw_frames_extra_columns(self, filteredFrames, verbose=False):
         """*populate extra columns for raw frames to later filter on*
