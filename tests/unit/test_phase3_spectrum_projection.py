@@ -41,15 +41,20 @@ def _wave() -> np.ndarray:
 
 BOXCAR_FLUX = 3.5e-16
 BOXCAR_COUNTS = 90.0
+BACKGROUND_COUNTS = 36.0
 
 
 def _calibrated_spectrum(
-    hasBackground: bool = True, hasExposure: bool = False, hasBoxcar: bool = False
+    hasBackground: bool = True,
+    hasExposure: bool = False,
+    hasBoxcar: bool = False,
+    hasBackgroundCounts: bool = False,
 ) -> pd.DataFrame:
     """A flux-calibrated merged spectrum: FLUX 4e-16 with ERR 2e-17 (a SNR of 20) and counts 100 with error 5.
 
     With ``hasBoxcar`` it also holds ``FLUX_BOXCAR`` (3.5e-16) and ``FLUX_BOXCAR_COUNTS`` (90), as the flux calibration
-    writes them (DY-1339).
+    writes them (DY-1339). With ``hasBackgroundCounts`` it also holds ``BGFLUX_COUNTS`` (36), last, as the flux
+    calibration writes it (DY-2787).
     """
     columns = {
         "WAVE": _wave(),
@@ -68,6 +73,8 @@ def _calibrated_spectrum(
     columns["QUAL"] = np.zeros(BIN_COUNT, dtype=np.int32)
     if hasExposure:
         columns["EXPOSURE"] = np.full(BIN_COUNT, 1800.0)
+    if hasBackgroundCounts:
+        columns["BGFLUX_COUNTS"] = np.full(BIN_COUNT, BACKGROUND_COUNTS)
     return pd.DataFrame(columns)
 
 
@@ -157,6 +164,98 @@ def test_a_no_data_bin_has_zero_boxcar_flux() -> None:
     assert _row(projection, "FLUX_BOXCAR")[4] == 0.0
 
 
+def test_a_spectrum_with_background_counts_has_bgflux_counts_last_in_counts() -> None:
+    # ARRANGE
+    spectrum = _calibrated_spectrum(hasBoxcar=True, hasExposure=True, hasBackgroundCounts=True)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
+
+    # ASSERT: THE OLDER COLUMNS KEEP THEIR PLACES (DY-2787)
+    assert projection.table.colnames == [
+        "WAVE",
+        "FLUX",
+        "ERR",
+        "QUAL",
+        "BGFLUX",
+        "FLUX_COUNTS",
+        "ERR_COUNTS",
+        "EXPOSURE",
+        "FLUX_BOXCAR",
+        "BGFLUX_COUNTS",
+    ]
+    assert np.all(_row(projection, "BGFLUX_COUNTS") == BACKGROUND_COUNTS)
+
+
+def test_a_spectrum_from_before_bgflux_counts_still_projects_without_the_column() -> None:
+    # ARRANGE: A SPECTRUM WRITTEN BEFORE DY-2787 HAS BGFLUX BUT NOT ITS COUNTS
+    spectrum = _calibrated_spectrum()
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
+
+    # ASSERT
+    assert "BGFLUX_COUNTS" not in projection.table.colnames
+
+
+def test_background_counts_without_a_background_are_left_out() -> None:
+    # ARRANGE
+    spectrum = _calibrated_spectrum(hasBackground=False, hasBackgroundCounts=True)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
+
+    # ASSERT
+    assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL", "FLUX_COUNTS", "ERR_COUNTS"]
+
+
+def test_an_uncalibrated_spectrum_leaves_out_bgflux_counts_because_bgflux_already_holds_counts() -> None:
+    # ARRANGE
+    spectrum = _uncalibrated_spectrum().assign(BGFLUX_COUNTS=BACKGROUND_COUNTS)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=False, qc=_aperture_qc())
+
+    # ASSERT
+    assert projection.table.colnames == ["WAVE", "FLUX", "ERR", "QUAL", "BGFLUX"]
+
+
+def test_a_nan_background_counts_value_alone_is_zeroed_without_flagging_the_flux() -> None:
+    # ARRANGE
+    spectrum = _with_bins(_calibrated_spectrum(hasBackgroundCounts=True), [5], BGFLUX_COUNTS=np.nan)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
+
+    # ASSERT
+    assert _row(projection, "BGFLUX_COUNTS")[5] == 0.0
+    assert _row(projection, "FLUX")[5] == pytest.approx(4.0e-16, rel=1e-6)
+    assert _row(projection, "QUAL")[5] == 0
+
+
+def test_a_no_data_bin_has_zero_background_counts() -> None:
+    # ARRANGE
+    spectrum = _with_bins(_calibrated_spectrum(hasBackgroundCounts=True), [4], FLUX=7.0e-16, QUAL=QUAL_NO_DATA)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
+
+    # ASSERT
+    assert _row(projection, "BGFLUX_COUNTS")[4] == 0.0
+
+
+def test_background_counts_are_trimmed_with_the_other_columns() -> None:
+    # ARRANGE
+    spectrum = _calibrated_spectrum(hasBackgroundCounts=True)
+    spectrum.loc[[0, 1, 9], "FLUX"] = np.nan
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
+
+    # ASSERT
+    assert _row(projection, "BGFLUX_COUNTS").size == _row(projection, "WAVE").size == 7
+
+
 def test_a_joined_spectrum_keeps_its_exposure_column_last() -> None:
     # ARRANGE
     spectrum = _calibrated_spectrum(hasExposure=True).drop(columns="SNR")
@@ -201,19 +300,32 @@ CALIBRATED_DESCRIPTORS = {
     "BGFLUX": ("E", FLUX_UNIT, "phot.flux.density;em.wl;src.net", "spec:Data.BackgroundModel.Value"),
     "FLUX_COUNTS": ("E", "count", "phot.count;src.net", "eso:Data.FluxAxis.Value"),
     "ERR_COUNTS": ("E", "count", "stat.error;phot.count;src.net", "eso:Data.FluxAxis.Accuracy.StatError"),
+    "BGFLUX_COUNTS": ("E", "count", "phot.count;src.net", "eso:Data.BackgroundModel.Value"),
 }
 
 
 @pytest.mark.parametrize("name", list(CALIBRATED_DESCRIPTORS))
 def test_calibrated_columns_carry_their_format_unit_ucd_and_utype(name: str) -> None:
     # ARRANGE
-    spectrum = _calibrated_spectrum()
+    spectrum = _calibrated_spectrum(hasBackgroundCounts=True)
 
     # ACT
     projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
 
     # ASSERT
     assert _column_cards(projection)[name] == CALIBRATED_DESCRIPTORS[name]
+
+
+def test_background_counts_have_the_aperture_comment() -> None:
+    # ARRANGE
+    spectrum = _calibrated_spectrum(hasBackgroundCounts=True)
+
+    # ACT
+    projection = phase3_spectrum_projection(spectrum, isCalibrated=True, fluxErr=11.0)
+
+    # ASSERT
+    index = projection.table.colnames.index("BGFLUX_COUNTS") + 1
+    assert projection.table.meta[f"TCOMM{index}"] == "Sky counts summed over the extraction aperture"
 
 
 def test_exposure_column_has_the_standard_ucd_the_unit_seconds_and_an_empty_utype() -> None:
@@ -742,8 +854,8 @@ def test_a_joined_spectrum_from_join_spectra_projects_with_its_exposure_and_no_s
         shipped_join_settings,
     )
 
-    vis = calibrated_arm_spectrum(700.0, 900.0, VIS_STEP_KMS, hasBackground=True)
-    nir = calibrated_arm_spectrum(800.0, 1800.0, NIR_STEP_KMS, hasBackground=True)
+    vis = calibrated_arm_spectrum(700.0, 900.0, VIS_STEP_KMS, hasBackground=True, hasBackgroundCounts=True)
+    nir = calibrated_arm_spectrum(800.0, 1800.0, NIR_STEP_KMS, hasBackground=True, hasBackgroundCounts=True)
     joined = join_spectra(
         arm_spectrum(vis, "VIS", VIS_STEP_KMS, 1800.0),
         arm_spectrum(nir, "NIR", NIR_STEP_KMS, 900.0),
@@ -763,6 +875,7 @@ def test_a_joined_spectrum_from_join_spectra_projects_with_its_exposure_and_no_s
         "FLUX_COUNTS",
         "ERR_COUNTS",
         "EXPOSURE",
+        "BGFLUX_COUNTS",
     ]
     assert _row(projection, "WAVE").size == len(joined.table)
     assert set(_row(projection, "EXPOSURE")) == {1800.0, 900.0}
@@ -820,6 +933,31 @@ def test_a_projection_with_a_boxcar_flux_passes_the_checker_and_keeps_the_boxcar
         header = hdus[1].header
         assert header[f"TUCD{index}"] == ("phot.flux.density;em.wl" if isCalibrated else "phot.count")
         assert header[f"TCOMM{index}"] == "robust boxcar extraction"
+        assert header[f"TFORM{index}"] == f"{header['NELEM']}E"
+
+
+def test_a_projection_with_background_counts_passes_the_checker_and_keeps_its_cards(
+    tmp_path: Path, log: object
+) -> None:
+    # ARRANGE
+    projection = phase3_spectrum_projection(
+        _calibrated_spectrum(hasBackgroundCounts=True), isCalibrated=True, fluxErr=11.0
+    )
+
+    # ACT
+    path = phase3_file_from_projection(tmp_path / PRODUCT_NAME, log, projection)
+    findings = check_phase3(path)
+
+    # ASSERT
+    assert [finding.message for finding in findings if finding.severity == FAILURE] == []
+    with fits.open(path) as hdus:
+        names = [column.name for column in hdus[1].columns]
+        index = names.index("BGFLUX_COUNTS") + 1
+        header = hdus[1].header
+        assert names[-1] == "BGFLUX_COUNTS"
+        assert header[f"TUCD{index}"] == "phot.count;src.net"
+        assert header[f"TUTYP{index}"] == "eso:Data.BackgroundModel.Value"
+        assert header[f"TUNIT{index}"] == "count"
         assert header[f"TFORM{index}"] == f"{header['NELEM']}E"
 
 

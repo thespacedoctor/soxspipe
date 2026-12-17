@@ -16,6 +16,7 @@ from soxspipe.commonutils.log_wavelength_grid import SPEED_OF_LIGHT_KMS, grid_wa
 from soxspipe.commonutils.phase3 import FLUXCAL_UNCALIBRATED
 from soxspipe.commonutils.qual_bits import QUAL_MASKED_PIXEL, QUAL_NO_DATA
 from tests.factories.join_spectra import (
+    BACKGROUND_COUNTS,
     BOXCAR_FRACTION,
     NIR_STEP_KMS,
     VIS_STEP_KMS,
@@ -39,10 +40,17 @@ def _vis_arm(
     hasBackground: bool = False,
     exposure: float = VIS_EXPOSURE_S,
     hasBoxcar: bool = False,
+    hasBackgroundCounts: bool = False,
     **kwargs: str,
 ) -> arm_spectrum:
     spectrum = calibrated_arm_spectrum(
-        700.0, 900.0, VIS_STEP_KMS, visFlux, hasBackground=hasBackground, hasBoxcar=hasBoxcar
+        700.0,
+        900.0,
+        VIS_STEP_KMS,
+        visFlux,
+        hasBackground=hasBackground,
+        hasBoxcar=hasBoxcar,
+        hasBackgroundCounts=hasBackgroundCounts,
     )
     return arm_spectrum(spectrum, "VIS", VIS_STEP_KMS, exposure, **kwargs)
 
@@ -52,10 +60,17 @@ def _nir_arm(
     hasBackground: bool = False,
     exposure: float = NIR_EXPOSURE_S,
     hasBoxcar: bool = False,
+    hasBackgroundCounts: bool = False,
     **kwargs: str,
 ) -> arm_spectrum:
     spectrum = calibrated_arm_spectrum(
-        780.0, 1000.0, NIR_STEP_KMS, nirFlux, hasBackground=hasBackground, hasBoxcar=hasBoxcar
+        780.0,
+        1000.0,
+        NIR_STEP_KMS,
+        nirFlux,
+        hasBackground=hasBackground,
+        hasBoxcar=hasBoxcar,
+        hasBackgroundCounts=hasBackgroundCounts,
     )
     return arm_spectrum(spectrum, "NIR", NIR_STEP_KMS, exposure, **kwargs)
 
@@ -329,6 +344,53 @@ def test_the_boxcar_flux_is_the_last_column_of_the_joined_table(joinSettings) ->
         "ERR_COUNTS",
         "EXPOSURE",
         "FLUX_BOXCAR",
+    ]
+
+
+def test_the_background_counts_are_carried_from_both_arms_and_the_nir_scale_is_not_applied(joinSettings) -> None:
+    # ARRANGE
+    vis, nir = _vis_arm(hasBackgroundCounts=True), _nir_arm(hasBackgroundCounts=True)
+
+    # ACT
+    joined = join_spectra(vis, nir, joinSettings)
+
+    # ASSERT: THE NIR SCALE IS 2, AND THE SKY COUNTS ARE ON THE BASIS OF FLUX_COUNTS, WHICH IT DOES NOT SCALE
+    assert joined.scale.value == pytest.approx(2.0)
+    assert np.all(joined.table["BGFLUX_COUNTS"].to_numpy() == BACKGROUND_COUNTS)
+
+
+@pytest.mark.parametrize(("visHas", "nirHas"), [(True, False), (False, True), (False, False)])
+def test_the_background_counts_are_left_out_unless_both_arms_have_them(joinSettings, visHas, nirHas) -> None:
+    # ARRANGE
+    vis, nir = _vis_arm(hasBackgroundCounts=visHas), _nir_arm(hasBackgroundCounts=nirHas)
+
+    # ACT
+    joined = join_spectra(vis, nir, joinSettings)
+
+    # ASSERT
+    assert "BGFLUX_COUNTS" not in joined.table.columns
+
+
+def test_the_background_counts_are_the_last_column_of_the_joined_table(joinSettings) -> None:
+    # ARRANGE
+    vis = _vis_arm(hasBackground=True, hasBoxcar=True, hasBackgroundCounts=True)
+    nir = _nir_arm(hasBackground=True, hasBoxcar=True, hasBackgroundCounts=True)
+
+    # ACT
+    joined = join_spectra(vis, nir, joinSettings)
+
+    # ASSERT
+    assert list(joined.table.columns) == [
+        "WAVE",
+        "FLUX",
+        "ERR",
+        "QUAL",
+        "BGFLUX",
+        "FLUX_COUNTS",
+        "ERR_COUNTS",
+        "EXPOSURE",
+        "FLUX_BOXCAR",
+        "BGFLUX_COUNTS",
     ]
 
 
