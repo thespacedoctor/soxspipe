@@ -31,6 +31,7 @@ import sqlite3
 from collections.abc import Iterable
 
 from soxspipe.commonutils.sql_identifiers import validate_sql_identifier
+from soxspipe.commonutils.unwritten_products import UNWRITTEN_STATUS
 
 # THE TABLE THAT HOLDS ONE ROW FOR EACH RUN THAT STARTED AND HAS NOT YET RECORDED A VERDICT
 INTERRUPTED_RUNS_TABLE = "interrupted_runs"
@@ -136,9 +137,10 @@ def prune_interrupted_runs(cursor: sqlite3.Cursor) -> None:
 
 
 def passed_sofs(connection: sqlite3.Connection, sessionId: str) -> frozenset[str]:
-    """*list the SOFs of a session whose product rows all have the status* ``pass``
+    """*list the SOFs of a session that have passed*
 
-    A SOF with a row that is not ``pass`` (``fail`` or no status) is left out.
+    A SOF has passed when it has a ``pass`` row and every other row is ``pass`` or ``unwritten``, a file its passing run
+    did not write (see ``unwritten_products``). A SOF with a ``fail`` row or a row with no status is left out.
 
     **Key Arguments:**
 
@@ -156,6 +158,7 @@ def passed_sofs(connection: sqlite3.Connection, sessionId: str) -> frozenset[str
         return frozenset()
     sqlQuery = (
         "select sof from product_frames where sof is not null "  # noqa: S608
-        f"group by sof having min({statusColumn} is 'pass') = 1"
+        f"group by sof having max({statusColumn} is 'pass') = 1 "
+        f"and min({statusColumn} is 'pass' or {statusColumn} is '{UNWRITTEN_STATUS}') = 1"
     )
     return frozenset(row[0] for row in connection.execute(sqlQuery))

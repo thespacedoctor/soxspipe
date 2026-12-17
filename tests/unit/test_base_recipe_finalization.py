@@ -692,3 +692,59 @@ def test_a_sof_stored_as_failed_is_refreshed_once_by_the_real_open_then_clean_up
     with contextlib.closing(sqlite3.connect(databasePath)) as verify:
         storedStatus = verify.execute("select status_20240102 from product_frames").fetchone()[0]
     assert storedStatus == "pass"
+
+
+def test_clean_up_passes_the_sof_but_not_a_product_the_recipe_did_not_write(log: Any, tmp_path: Path) -> None:
+    """The missing file is stored as `unwritten`, which is neither a pass nor a failure of the SOF (DY-2778)."""
+    # ARRANGE
+    databasePath = tmp_path / "soxspipe.db"
+    with contextlib.closing(sqlite3.connect(databasePath)) as setup, setup:
+        setup.execute("create table product_frames (sof text, file text, status_20240102 text)")
+        setup.executemany(
+            "insert into product_frames values (?, ?, 'fail')",
+            [
+                ("synthetic.sof", "synthetic_SPECTRUM.fits"),
+                ("synthetic.sof", "synthetic_2D.fits"),
+                ("other.sof", "synthetic_2D.fits"),
+            ],
+        )
+    recipe = _recipe(
+        log=log, tmp_path=tmp_path, qc=pd.DataFrame({"qc_flag": ["pass"], "qc_name": ["RON"]}), status=None
+    )
+    recipe.unwrittenProducts = ("synthetic_2D.fits",)
+    recipe.conn = sqlite3.connect(databasePath, isolation_level=None)
+
+    # ACT
+    recipe.clean_up()
+
+    # ASSERT
+    with contextlib.closing(sqlite3.connect(databasePath)) as connection:
+        rows = connection.execute("select sof, file, status_20240102 from product_frames").fetchall()
+    assert rows == [
+        ("synthetic.sof", "synthetic_SPECTRUM.fits", "pass"),
+        ("synthetic.sof", "synthetic_2D.fits", "unwritten"),
+        ("other.sof", "synthetic_2D.fits", "fail"),
+    ]
+
+
+def test_a_sof_whose_first_row_is_an_unwritten_file_opens_as_passed(log: Any, tmp_path: Path) -> None:
+    """The stored status is read from one row, and a SOF with an unwritten file has passed (DY-2778)."""
+    # ARRANGE
+    databasePath = tmp_path / "soxspipe.db"
+    with contextlib.closing(sqlite3.connect(databasePath)) as setup, setup:
+        setup.execute("create table product_frames (sof text, file text, status_20240102 text)")
+        setup.executemany(
+            "insert into product_frames values ('synthetic.sof', ?, ?)",
+            [("synthetic_2D.fits", "unwritten"), ("synthetic_SPECTRUM.fits", "pass")],
+        )
+    recipe = _recipe(
+        log=log, tmp_path=tmp_path, qc=pd.DataFrame({"qc_flag": ["pass"], "qc_name": ["RON"]}), status=None
+    )
+    recipe.settings = {**recipe.settings, "workspace-root-dir": str(tmp_path)}
+
+    # ACT
+    recipe._open_session_database()
+
+    # ASSERT
+    assert recipe.status == "pass"
+    recipe.conn.close()

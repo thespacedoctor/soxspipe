@@ -573,6 +573,9 @@ def test_bulk_worker_classifies_a_refused_run_by_the_type_of_the_refusal_and_not
     [
         (["pass"], True),
         (["pass", "pass"], True),
+        (["pass", "unwritten"], True),
+        (["unwritten"], False),
+        (["pass", None], False),
         (["fail"], False),
         ([None], False),
         (["pass", "fail"], False),

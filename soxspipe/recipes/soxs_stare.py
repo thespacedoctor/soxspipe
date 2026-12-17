@@ -100,6 +100,9 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
     # TRUE WHEN THE FRAMES OF A NODDING SOF ARE REDUCED IN STARE MODE (DY-2194)
     reduceNodAsStare = False
 
+    # A STARE MUST ALSO WRITE THE 2D SPECTRUM BEFORE SKY SUBTRACTION
+    rectified2dKinds = (True, False)
+
     # THE SLIT RANGE OF EACH ORDER TO FIT THE MASTER FLAT'S SLIT PROFILE OVER, FROM THE SLIT-ILLUMINATION MEASUREMENT OF
     # THE LAST FRAME (DY-2147)
     slitIlluminationFitRanges = None
@@ -988,6 +991,8 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
             self._barycentre_science_spectrum(spectrumPath, isFinal=isFinal)
         self._write_ascii_spectrum(spectrumPath, bool(filePathFluxcal))
         self._write_rectified_2d_products(self._merge_rectified(extraction.rectified, extraction.orderJoins))
+        if isFinal and spectrumPath:
+            self._report_unwritten_2d()
         self._plot_merged_spectrum_qcs(
             extraction.mergedSpectrum,
             extraction.orderJoins,

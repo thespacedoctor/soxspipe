@@ -275,6 +275,7 @@ class soxs_offset(soxs_nod):
         self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
         self._write_rectified_2d_products(rectified)
+        self._report_unwritten_2d(isStacked=shouldStack)
         self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
         if filePathFluxcal:
             productPath = filePathFluxcal

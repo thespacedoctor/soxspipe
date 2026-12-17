@@ -497,6 +497,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
         self._write_rectified_2d_products(rectified)
+        self._report_unwritten_2d(isStacked=shouldStack)
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
 
         qcTable = self.report_output()
@@ -1335,7 +1336,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         - ``stacked`` -- the ``StackedAbPair``: the stacked extraction, the order joins of the B-A extraction (or of
           the A-B extraction when the B-A extraction found no object trace, or those of the one extraction with a
           ``shiftAndAdd`` plan), the response curve's failure flag, and the merged 2D counts of the A-B (or combined)
-          frame at the joins of the stacked spectrum
+          frame, or of the B-A frame when only B has an object trace, at the joins of the stacked spectrum
         """
         forceFailure = False
 
@@ -1368,7 +1369,8 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         # THE RESPONSE TAKES THE ORDER-LEVEL RATIOS OF THIS FLAT-FIELDED PASS ONLY (DY-2485)
         self.orderJoinRatios = ()
         self.orderCurveSamples = ()
-        # THE 2D SPECTRUM IS THE A-B FRAME (OR THE COMBINED FRAME) OF THIS FIRST, FLAT-FIELDED PASS
+        # THE 2D SPECTRUM IS THE A-B FRAME (OR THE COMBINED FRAME) OF THIS FIRST, FLAT-FIELDED PASS, OR THE B-A FRAME
+        # WHEN ONLY B HAS A TRACE. A-B AND B-A HOLD THE SAME RAW FRAMES, SO THE POOLED COUNTS FIT BOTH
         with self._rectifying_extractions(stackCounts) as keptExtractions:
             mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
                 aFrame=aFrame,
@@ -2198,8 +2200,9 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
             self._record_saturated_pixels_qc()
             self.orderJoinRatios = (*self.orderJoinRatios, *optimalExtractor.joinRatios)
             self.orderCurveSamples = (*self.orderCurveSamples, *optimalExtractor.curveSamples)
-        # ONLY THE FLAT-FIELDED A-B (OR COMBINED) FRAME OF A STACKED PAIR GIVES THE 2D SPECTRUM, NOT THE B-A FRAME
-        if not notFlattened and extractionKey[1] == "A":
+        # THE FLAT-FIELDED A-B (OR COMBINED) FRAME OF A STACKED PAIR GIVES THE 2D SPECTRUM. A POSITION WITH NO TRACE IS
+        # NOT IN THE 1D SPECTRUM, SO THE B-A FRAME GIVES IT WHEN ONLY B HAS A TRACE (DY-2778)
+        if not notFlattened and mergedSpectrumDF is not None and not self._has_kept_extraction():
             self._keep_requested_extraction(optimalExtractor, skySubtractedFrame)
         if not notFlattened:
             self.flatPassHandoffs = MappingProxyType(

@@ -57,6 +57,7 @@ from soxspipe.commonutils.unusable_flat_pixels import (
     neutralise_unusable_flat,
     unusable_flat_pixel_mask,
 )
+from soxspipe.commonutils.unwritten_products import UNWRITTEN_STATUS, record_unwritten_products
 from soxspipe.commonutils.workspace_paths import expand_workspace_root
 
 if TYPE_CHECKING:
@@ -204,6 +205,8 @@ class base_recipe:
     # DATABASE CONNECTION, SO THIS IS HOW ITS FAILURE REACHES THE REDUCER (DY-2642). A CLASS ATTRIBUTE, SO A RECIPE
     # OBJECT BUILT WITHOUT `__init__` READS AS NO FAILURE
     forcedFailure = False
+    # THE NAMES OF THE PREDICTED PRODUCT FILES THIS RUN SHOULD HAVE WRITTEN AND DID NOT, WHICH GET NO ``pass`` (DY-2778)
+    unwrittenProducts: tuple[str, ...] = ()
     # WHETHER A NIR RECIPE SUBTRACTS THE MASTER DARK IN THE SOF. A SOXS RECIPE THEN ADDS THE DARK'S NOISE TO ITS SKY
     # FIT (THE READ NOISE ITSELF COMES FROM THE FRAME'S NDSAMPLES, DY-2341); AN X-SHOOTER RECIPE TAKES ITS READ NOISE
     # FROM THE DARK, OR FROM THE FRAME'S NDSAMPLES WHEN THE SOF NAMES NO DARK (DY-2692). A NODDING RECIPE SETS IT FALSE,
@@ -471,7 +474,8 @@ class base_recipe:
                 )
                 self.status = None
             else:
-                self.status = row["status"]
+                # THE FIRST ROW MAY BE A FILE THE LAST RUN DID NOT WRITE, AND ONLY A PASSING RUN RECORDS ONE (DY-2778)
+                self.status = "pass" if row["status"] == UNWRITTEN_STATUS else row["status"]
                 self._write_start_of_run_fail_status(c, statusColumn)
 
             c.close()
@@ -1867,7 +1871,8 @@ class base_recipe:
         A recipe whose stored status was not ``pass`` before this run (it failed or was interrupted) and which has
         now passed refreshes the session's SOF files once, so its dependents can run in the same ``reduce``. A
         recipe that passed before, or never ran, does not refresh. A recipe that passed before and now fails
-        refreshes as a failure.
+        refreshes as a failure. A file named in ``unwrittenProducts`` is stored as
+        ``unwritten`` when the recipe passes.
 
         **Key Arguments:**
         - ``forceFail`` -- force the recipe to be marked as failed in the DB
@@ -1915,6 +1920,7 @@ class base_recipe:
                 statusColumn = validate_sql_identifier(f"status_{self.currentSession}", "session status column")
                 sqlQuery = f"update product_frames set {statusColumn} = 'pass' where sof = ?"  # noqa: S608
                 c.execute(sqlQuery, (f"{self.sofName}.sof",))
+                record_unwritten_products(c, statusColumn, f"{self.sofName}.sof", self.unwrittenProducts)
                 c.close()
 
             # THE VERDICT IS RECORDED BEFORE THE SESSION REFRESH, SO A REFRESH THAT RAISES CANNOT LEAVE THE RUN

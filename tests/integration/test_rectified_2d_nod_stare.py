@@ -142,6 +142,7 @@ def test_the_combined_spectrum_is_finished_with_a_2d_spectrum_merged_at_its_join
         recipe, "_merge_rectified", lambda extractions, joins: merged.append((extractions, joins)) or "SET"
     )
     monkeypatch.setattr(recipe, "_write_rectified_2d_products", written.append)
+    monkeypatch.setattr(recipe, "_report_unwritten_2d", lambda **_: None)
     monkeypatch.setattr(recipe, "_barycentre_science_spectrum", lambda *args, **kwargs: None)
     extraction = position_extraction("B", ("A ORDERS", "B ORDERS"))
 

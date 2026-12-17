@@ -7,6 +7,7 @@ The recipe is a test double that holds what the mixin reads from its host. The t
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -70,6 +71,8 @@ class _Recipe(rectified_2d_output):
         self.qc = pd.DataFrame()
         self.recipeName = "soxs-stare"
         self.dateObs = "2026-01-12T01:23:45"
+        self.workspaceRootPath = str(tmpPath)
+        self.currentSession = "base"
 
     def _is_science_spectrum(self) -> bool:
         return self._isScience
@@ -784,3 +787,143 @@ def test_xshooter_and_a_run_with_no_slit_illumination_measurement_rectify_with_n
     unshifted = _direct_rectification(log, None)
     for order in (10, 11):
         np.testing.assert_allclose(kept.skySubtracted[order].flux, unshifted[order].flux)
+
+
+@pytest.mark.parametrize(
+    ("kinds", "suffixes"),
+    [((True,), ("_2D.fits",)), ((True, False), ("_2D.fits", "_2D_NOSKYSUB.fits"))],
+    ids=["nod-or-offset", "stare"],
+)
+def test_a_science_stack_that_wrote_no_2d_spectrum_warns_with_the_name_of_each_missing_file(
+    tmp_path, log, kinds: tuple[bool, ...], suffixes: tuple[str, ...]
+) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log)
+    recipe.rectified2dKinds = kinds
+    recipe._write_rectified_2d_products(None)
+
+    # ACT
+    recipe._report_unwritten_2d()
+
+    # ASSERT
+    names = tuple(f"{STEM}{suffix}" for suffix in suffixes)
+    assert recipe.unwrittenProducts == names
+    (warning,) = [message for level, message in log.messages if level == "warning"]
+    assert all(name in warning for name in names)
+
+
+@pytest.mark.parametrize("options", [{"isScience": False}, {"isNoStack": True}], ids=["standard-star", "no-stack"])
+def test_a_run_that_makes_no_2d_spectrum_by_design_reports_none_missing(
+    tmp_path, log, options: dict[str, bool]
+) -> None:
+    # ARRANGE
+    recipe = _Recipe(tmp_path, log, **options)
+    recipe._write_rectified_2d_products(None)
+
+    # ACT
+    recipe._report_unwritten_2d()
+
+    # ASSERT
+    assert recipe.unwrittenProducts == ()
+    assert not [message for level, message in log.messages if level == "warning"]
+
+
+def test_a_written_2d_spectrum_clears_the_missing_files_of_an_earlier_pass(tmp_path, log, synthetic_map) -> None:
+    # ARRANGE
+    recipe, merged = _merged(tmp_path, log)
+    recipe.unwrittenProducts = ("old_2D.fits",)
+    _write_spectrum_header(tmp_path)
+    recipe._write_rectified_2d_products(merged)
+
+    # ACT
+    recipe._report_unwritten_2d()
+
+    # ASSERT
+    assert recipe.unwrittenProducts == ()
+
+
+def test_a_stare_that_wrote_only_the_sky_subtracted_2d_file_reports_the_other(tmp_path, log, synthetic_map) -> None:
+    """The join of a stare needs both 2D files, so each one counts on its own (DY-2778)."""
+    # ARRANGE
+    recipe, merged = _merged(tmp_path, log)
+    recipe.rectified2dKinds = (True, False)
+    merged = replace(merged, noSkySub=None)
+    _write_spectrum_header(tmp_path)
+    recipe._write_rectified_2d_products(merged)
+
+    # ACT
+    recipe._report_unwritten_2d()
+
+    # ASSERT
+    assert recipe.unwrittenProducts == (f"{STEM}_2D_NOSKYSUB.fits",)
+    (warning,) = [message for level, message in log.messages if level == "warning"]
+    assert f"{STEM}_2D_NOSKYSUB.fits" in warning
+    assert f"{STEM}_2D.fits" not in warning
+
+
+def _session_recipe(tmp_path: Path, log: Any, **options: bool) -> _Recipe:
+    """Return a recipe that writes below the ``reduced`` folder of its session, with the 2D files of an earlier run."""
+    recipe = _Recipe(tmp_path, log, **options)
+    recipe.rectified2dKinds = (True, False)
+    productPath = tmp_path / "sessions" / "base" / "reduced" / "2026-01-11" / "soxs-stare"
+    productPath.mkdir(parents=True)
+    (tmp_path / "reduced").symlink_to(tmp_path / "sessions" / "base" / "reduced")
+    recipe.productDir = str(tmp_path / "reduced" / "2026-01-11" / "soxs-stare")
+    for name in (f"{STEM}_SPECTRUM.fits", f"{STEM}_2D.fits", f"{STEM}_2D_NOSKYSUB.fits", "other_2D.fits"):
+        (productPath / name).write_text("earlier run")
+    return recipe
+
+
+@pytest.mark.parametrize("isStacked", [True, False], ids=["stacked", "stacks-nothing"])
+def test_the_2d_files_of_an_earlier_run_are_deleted_when_this_run_writes_none(tmp_path, log, isStacked: bool) -> None:
+    """A join takes the 2D file it finds, so an old one must not stay beside the new 1D spectrum (DY-2778)."""
+    # ARRANGE
+    recipe = _session_recipe(tmp_path, log)
+    recipe._write_rectified_2d_products(None)
+
+    # ACT
+    recipe._report_unwritten_2d(isStacked=isStacked)
+
+    # ASSERT: ONLY THE 2D FILES OF THIS SOF ARE GONE
+    assert sorted(path.name for path in Path(recipe.productDir).iterdir()) == [f"{STEM}_SPECTRUM.fits", "other_2D.fits"]
+    assert bool(recipe.unwrittenProducts) is isStacked
+
+
+def test_a_link_in_the_place_of_an_old_2d_file_is_not_followed(tmp_path, log) -> None:
+    # ARRANGE
+    recipe = _session_recipe(tmp_path, log)
+    target = tmp_path / "sessions" / "base" / "reduced" / "precious.fits"
+    target.write_text("keep")
+    link = Path(recipe.productDir) / f"{STEM}_2D.fits"
+    link.unlink()
+    link.symlink_to(target)
+    recipe._write_rectified_2d_products(None)
+
+    # ACT
+    recipe._report_unwritten_2d()
+
+    # ASSERT
+    assert target.read_text() == "keep"
+    assert link.is_symlink()
+    assert any("was not deleted" in message and link.name in message for _, message in log.messages)
+
+
+def test_an_old_2d_file_outside_the_reduced_folder_of_the_session_is_kept(tmp_path, log) -> None:
+    # ARRANGE: THE PRODUCT FOLDER IS A LINK THAT LEAVES THE WORKSPACE
+    workspace, outside = tmp_path / "workspace", tmp_path / "outside"
+    recipe = _Recipe(workspace, log)
+    outside.mkdir()
+    (workspace / "sessions" / "base" / "reduced").mkdir(parents=True)
+    linked = workspace / "sessions" / "base" / "reduced" / "soxs-nod"
+    linked.symlink_to(outside)
+    recipe.productDir = str(linked)
+    old = outside / f"{STEM}_2D.fits"
+    old.write_text("keep")
+    recipe._write_rectified_2d_products(None)
+
+    # ACT
+    recipe._report_unwritten_2d()
+
+    # ASSERT
+    assert old.read_text() == "keep"
+    assert any("was not deleted" in message for _, message in log.messages)

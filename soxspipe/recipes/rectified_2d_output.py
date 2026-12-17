@@ -10,12 +10,15 @@ A science recipe makes the 2D spectrum in three steps, because the 1D spectrum c
 2. When the 1D spectrum is stacked, ``_merge_rectified`` merges the orders at exactly the joins the stack used.
 3. After flux calibration and the barycentric correction, ``_write_rectified_2d_products`` calibrates the merged
    counts with the factors the 1D calibration used, scales the wavelength axis by the velocity the 1D spectrum took,
-   and writes the files beside the merged spectrum.
+   and writes the files beside the merged spectrum. ``_report_unwritten_2d`` then warns about each missing file, and
+   deletes the one an earlier run left in its place.
 
 Every recipe hands the rectified orders and then the merged counts from step to step as values. The stare recipe puts
 the orders on the ``stack_extraction`` it already passes along. The nod and offset recipes extract inside several calls
 that return the 1D spectra only, so a request (``_rectifying_extractions``) collects the rectified orders of the A-B or
-ON-OFF extraction, and the recipe merges them where it knows the joins and passes the merged counts to step 3.
+ON-OFF extraction, and the recipe merges them where it knows the joins and passes the merged counts to step 3. A nod
+with an object trace in the B position only keeps the B-A extraction, so its 1D and 2D spectra hold the same frames
+(DY-2778).
 
 Only the final science spectrum gets a 2D file: a standard star, X-Shooter, a ``--no-stack`` run and the frame of a
 stare ``_F<n>`` product have none.
@@ -34,6 +37,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from soxspipe.commonutils.spectrum_names import rectified_2d_file_name, rectified_2d_label, rectified_2d_pro_catg
+from soxspipe.commonutils.unwritten_products import delete_earlier_products
 
 if TYPE_CHECKING:
     import logging
@@ -82,14 +86,21 @@ class rectifying_host(Protocol):
     orderLevelFactors: Mapping[int, float] | None
     orderCurves: Mapping[int, order_curve] | None
     rectified2dPath: str | None
+    rectified2dKinds: tuple[bool, ...]
+    written2dKinds: tuple[bool, ...]
+    unwrittenProducts: tuple[str, ...]
     slitIlluminationResolved: Mapping[int, resolved_offset] | None
     qc: pd.DataFrame
     recipeName: str
+    workspaceRootPath: str
+    currentSession: str | None
     dateObs: str
 
     def _is_science_spectrum(self) -> bool: ...
 
     def _stacking_override_requested(self) -> bool: ...
+
+    def _rectified_2d_wanted(self) -> bool: ...
 
     def add_product(self, **product: Any) -> None: ...
 
@@ -130,7 +141,9 @@ def _rectify_frames(
 
 @dataclass(frozen=True)
 class RectifyRequest:
-    """*a request for the 2D spectrum of the flat-fielded A-B (or ON-OFF) extraction made while it is open*
+    """*a request for the 2D spectrum of one flat-fielded extraction made while it is open*
+
+    The extraction is the A-B (or ON-OFF) one, or the B-A one when only the B position of a nod has an object trace.
 
     **Key Arguments:**
 
@@ -164,6 +177,11 @@ class rectified_2d_output:
     # THE PATH OF THE SKY-SUBTRACTED 2D FILE THE LAST WRITE RECORDED, OR None WHEN IT WROTE NONE. THE QC PLOT DRAWS IT.
     # THE PATH IS RECORDED, NEVER FOUND ON DISK, SO A FILE OF AN EARLIER RUN IS NOT PICKED UP
     rectified2dPath = None
+    # THE 2D FILES THE RECIPE MUST WRITE, WHICH ARE THE ONES A JOIN NEEDS: True FOR THE SKY-SUBTRACTED ONE, False FOR
+    # THE ONE BEFORE SKY SUBTRACTION
+    rectified2dKinds: tuple[bool, ...] = (True,)
+    # THE KINDS THE LAST WRITE RECORDED
+    written2dKinds: tuple[bool, ...] = ()
     # {ORDER: resolved_offset} OF THE SLIT-ILLUMINATION MEASUREMENT OF THE FRAME BEING EXTRACTED, OR None WHEN THE
     # RECIPE MEASURED NONE. ONLY THE STARE RECIPE MEASURES IT (DY-2646); THE NOD AND OFFSET RECIPES KEEP None (DY-2649)
     slitIlluminationResolved = None
@@ -336,7 +354,9 @@ class rectified_2d_output:
     def _rectifying_extractions(
         self, stackCounts: StackCounts | None
     ) -> Iterator[Callable[[], tuple[RectifiedExtraction, ...]]]:
-        """*ask for the 2D spectrum of the flat-fielded A-B (or ON-OFF) extraction made inside the block*
+        """*ask for the 2D spectrum of one flat-fielded extraction made inside the block*
+
+        The recipe chooses the extraction: A-B or ON-OFF, or B-A when only the B position of a nod has an object trace.
 
         **Key Arguments:**
 
@@ -377,6 +397,15 @@ class rectified_2d_output:
         finally:
             closed, self._rectify_request = self._rectify_request, None
 
+    def _has_kept_extraction(self) -> bool:
+        """*whether the open request already holds an extraction*
+
+        **Return:**
+
+        - ``hasKept`` -- *True* when a request is open and its extraction has been made
+        """
+        return self._rectify_request is not None and self._rectify_request.extraction is not None
+
     def _keep_requested_extraction(self, extractor: extractor_geometry, frame: CCDData) -> None:
         """*keep the rectified orders of an extraction on the open request, if there is one*
 
@@ -415,6 +444,7 @@ class rectified_2d_output:
         - ``RuntimeError`` -- if a request for the 2D spectrum is still open
         """
         self.rectified2dPath = None
+        self.written2dKinds = ()
         if self._rectify_request is not None:
             raise RuntimeError("The 2D spectrum was written inside an open request: write it after the extractions.")
         calibrator, self.rectifiedCalibrator = self.rectifiedCalibrator, None
@@ -424,6 +454,44 @@ class rectified_2d_output:
         for isSkySubtracted in (True, False):
             if isSkySubtracted or merged.noSkySub is not None:
                 self._write_rectified_2d_file(isSkySubtracted, merged, calibration)
+                self.written2dKinds = (*self.written2dKinds, isSkySubtracted)
+
+    def _report_unwritten_2d(self: rectifying_host, *, isStacked: bool = True) -> None:
+        """*delete the old copy of each 2D file this run did not write, and warn when the file was due*
+
+        Call it after ``_write_rectified_2d_products``, for a final spectrum whose 1D file was written. Each file of
+        ``rectified2dKinds`` counts on its own. An old copy of a science SOF is deleted whether or not the file was
+        due, so a join never takes a 2D spectrum of an earlier run with the new 1D spectrum. Sets
+        ``self.unwrittenProducts`` to the names of the missing files that were due. No file is due from a standard
+        star, X-Shooter or a run that stacks nothing. The 1D spectrum is good, so the recipe does not fail (DY-2778).
+
+        **Key Arguments:**
+
+        - ``isStacked`` -- *False* for a run that stacks nothing, which makes no 2D spectrum. Default *True*
+
+        **Usage:**
+
+        ```python
+        self._write_rectified_2d_products(rectified)
+        self._report_unwritten_2d(isStacked=shouldStack)
+        ```
+        """
+        self.unwrittenProducts = ()
+        if not self._is_science_spectrum():
+            return
+        stem = self.filenameTemplate.removesuffix(".fits")
+        missing = tuple(
+            rectified_2d_file_name(stem, kind) for kind in self.rectified2dKinds if kind not in self.written2dKinds
+        )
+        delete_earlier_products(
+            [f"{self.productDir}/{name}" for name in missing], self.workspaceRootPath, self.currentSession, self.log
+        )
+        self.unwrittenProducts = missing if isStacked and self._rectified_2d_wanted() else ()
+        if self.unwrittenProducts:
+            self.log.warning(
+                "The 1D spectrum was written, but not every rectified 2D spectrum. Missing: "
+                f"{', '.join(self.unwrittenProducts)}. The `soxs-join` recipe needs it to make a Phase 3 product."
+            )
 
     def _write_rectified_2d_file(
         self: rectifying_host,
