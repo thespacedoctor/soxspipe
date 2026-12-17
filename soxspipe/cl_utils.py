@@ -73,6 +73,23 @@ def soxspipe_tools(arguments: dict | None) -> object:
     )
 
 
+def _format_log_output(log: object) -> None:
+    """*add the blank line before warnings and errors, and the terminal colour, to the handlers of a new logger*
+
+    Call it after each `setup()`, which replaces the handlers.
+
+    **Key Arguments:**
+
+    - ``log`` -- the logger that `soxspipe_tools` set up
+    """
+    from soxspipe.commonutils.cli_colour import install_console_colour
+    from soxspipe.commonutils.log_spacing import install_log_spacing
+
+    # THE COLOUR IS INSTALLED LAST, BECAUSE `log_print_styled` LOOKS FOR IT ON THE OUTSIDE
+    install_log_spacing(log)
+    install_console_colour(log)
+
+
 def _prepared_organiser(log, rootDir, vlt=False, **prepareArguments):
     """*build a `data_organiser` and prepare its workspace, exiting with status 1 if a database rebuild is refused*
 
@@ -261,7 +278,7 @@ def main(arguments=None):
     from fundamentals.logs import emptyLogger
 
     from soxspipe.commonutils import data_organiser, toolkit
-    from soxspipe.commonutils.cli_colour import install_console_colour, log_recipe_command
+    from soxspipe.commonutils.cli_colour import log_recipe_command
     from soxspipe.commonutils.data_organiser import DatabasePreservationError, _UnsafePathError
     from soxspipe.commonutils.scratch import removing_new_scratch
     from soxspipe.commonutils.terminal_lines import print_rule
@@ -329,7 +346,7 @@ def main(arguments=None):
     arguments, settings, log, dbConn = su.setup()
     settings = _settings_with_identifier(settings)
     toolkit.route_warnings_to_console(log)
-    install_console_colour(log)
+    _format_log_output(log)
     toolkit.ignore_expected_library_warnings()
 
     arguments["workspaceDirectory"] = "."
@@ -774,6 +791,7 @@ def main(arguments=None):
                         arguments["--settings"] = settingsFile
                         su = soxspipe_tools(arguments=arguments)
                         argumentsIgnore, settings, log, dbConn = su.setup()
+                        _format_log_output(log)
                         settings = _settings_with_identifier(settings)
 
                 if currentSession:
@@ -804,8 +822,8 @@ def main(arguments=None):
     su = soxspipe_tools(arguments=arguments)
     arguments, settings, log, dbConn = su.setup()
     settings = _settings_with_identifier(settings)
-    # THE SETUP REPLACED THE CONSOLE HANDLER, AND THE RECIPE COMMAND IS STILL TO BE PRINTED
-    install_console_colour(log)
+    # THE SETUP REPLACED THE HANDLERS, AND THE RECIPE COMMAND IS STILL TO BE PRINTED
+    _format_log_output(log)
 
     d = myDaemon(log=log, name="soxspipe", pwd=os.getcwd())
     d.errLog = home + "/.config/soxspipe/daemon.log"
