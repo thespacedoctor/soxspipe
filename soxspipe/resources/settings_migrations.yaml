@@ -27,6 +27,10 @@ soxs:
     old: [0.9, 1.01]
     new: [0.85, 1.01]
     ticket: DY-2207
+  - path: soxs-disp-solution/nir/qc-acceptable-ranges/detlines-frac
+    old: [0.85, 1.01]
+    new: [0.78, 1.01]
+    ticket: DY-2722
   - path: soxs-mflat/nir/qc-acceptable-ranges/ordexp90
     old: [30000, 60000]
     new: [30000, 70000]

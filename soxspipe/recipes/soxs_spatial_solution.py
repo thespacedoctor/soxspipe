@@ -13,6 +13,7 @@ Date Created
 import os
 
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+from soxspipe.commonutils.saturated_arc_lines import AllArcLinesSaturatedError
 from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import append_product, concat_tables, utcnow_string
 
@@ -638,6 +639,7 @@ class soxs_spatial_solution(base_recipe):
             create2DMap=False,
             startNightDate=self.startNightDate,
             debug=self.debug,
+            saturatedMask=self._saturated_mask([self.multiPinholeFrame]),
         ).get()
 
         print("\n\nTUNING SOXSPIPE\n")
@@ -685,29 +687,34 @@ class soxs_spatial_solution(base_recipe):
         from soxspipe.commonutils.toolkit import quicklook_image
 
         # GENERATE AN UPDATED DISPERSION MAP
-        (
-            mapPath,
-            mapImagePath,
-            res_plots,
-            qcTable,
-            productsTable,
-            lineDetectionTable,
-        ) = create_dispersion_map(
-            log=self.log,
-            settings=self.settings,
-            recipeSettings=self.recipeSettings,
-            pinholeFrame=self.multiPinholeFrame,
-            firstGuessMap=disp_map_table,
-            orderTable=order_table,
-            qcTable=self.qc,
-            productsTable=self.products,
-            sofName=self.sofName,
-            create2DMap=self.create2DMap,
-            startNightDate=self.startNightDate,
-            arcFrame=self.slit_arc,
-            debug=self.debug,
-            turnOffMP=self.turnOffMP,
-        ).get()
+        try:
+            (
+                mapPath,
+                mapImagePath,
+                res_plots,
+                qcTable,
+                productsTable,
+                lineDetectionTable,
+            ) = create_dispersion_map(
+                log=self.log,
+                settings=self.settings,
+                recipeSettings=self.recipeSettings,
+                pinholeFrame=self.multiPinholeFrame,
+                firstGuessMap=disp_map_table,
+                orderTable=order_table,
+                qcTable=self.qc,
+                productsTable=self.products,
+                sofName=self.sofName,
+                create2DMap=self.create2DMap,
+                startNightDate=self.startNightDate,
+                arcFrame=self.slit_arc,
+                debug=self.debug,
+                turnOffMP=self.turnOffMP,
+                saturatedMask=self._saturated_mask([self.multiPinholeFrame]),
+            ).get()
+        except AllArcLinesSaturatedError as error:
+            self._report_saturated_arc(error, self.multiPinholeFrame.header[self.kw("DATE_OBS")])
+            raise
 
         filename = os.path.basename(mapPath)
 

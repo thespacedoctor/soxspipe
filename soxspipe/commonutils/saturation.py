@@ -4,13 +4,14 @@
 A raw pixel is saturated when its value is at or above the ``saturation`` level of its arm in the detector parameters
 (SOXS VIS 65535 ADU, SOXS NIR 45000 ADU). The SOXS NIR up-the-ramp fit also returns a wrong value near 0 in the core
 of a strongly saturated pixel, so an arm whose detector parameters set ``saturation-holes`` also flags these "holes":
-low pixels joined to a saturated pixel. The NIR arc recipes are to reuse `saturation_level` and `saturated_pixel_mask`
-(DY-2722).
+low pixels joined to a saturated pixel.
 
 The science and standard recipes add the saturated pixels to the bad-pixel mask, record the most saturated raw frame
 in the ``N SATURATED PIXELS`` QC (information only) and the hits on the object trace in ``N SATURATED TRACE``, which
 ``qc-acceptable-ranges`` fails at 10. The lamp-flat recipe records ``N SATURATED PIXELS`` and does not mask the pixels.
 On VIS it keeps each frame's mask, to leave saturated flats out of the master flat (`saturated_flats`, DY-2749).
+On SOXS NIR the arc recipes keep each frame's mask, to drop the arc lines with a saturated core (`saturated_arc_lines`,
+DY-2722). They do not mask the pixels.
 
 :Author:
     David Young & Marco Landoni
@@ -43,6 +44,10 @@ HOLE_NEIGHBOURHOOD_SIZE = 3
 SATURATION_MASK_RECIPES = frozenset({"soxs-stare", "soxs-stare-std", "soxs-nod", "soxs-nod-std", "soxs-offset"})
 # THE RECIPES THAT RECORD THE NUMBER OF SATURATED PIXELS
 SATURATION_COUNT_RECIPES = SATURATION_MASK_RECIPES | {"soxs-mflat"}
+# THE ARC RECIPES KEEP THE SATURATED-PIXEL MASK OF EACH RAW FRAME ON THIS ARM, TO DROP THE SATURATED LINES (DY-2722).
+# THE VIS LINE LIST ALREADY AVOIDS THE SATURATED PARTS OF A VIS ARC (DY-1375)
+SATURATED_ARC_RECIPES = frozenset({"soxs-disp-solution", "soxs-spat-solution"})
+SATURATED_ARC_MASK_ARM = "NIR"
 # THE LAMP-FLAT RECIPE KEEPS THE SATURATED-PIXEL MASK OF EACH RAW FRAME ON THIS ARM, TO COUNT ITS SATURATED IN-ORDER
 # PIXELS (DY-2749). IT DOES NOT MASK THEM
 SATURATED_FLAT_MASK_ARM = "VIS"
@@ -105,6 +110,28 @@ def checks_saturated_flats(instrument: str, arm: str) -> bool:
     return instrument == SOXS_INSTRUMENT and str(arm).upper() == SATURATED_FLAT_MASK_ARM
 
 
+def checks_saturated_arcs(recipeName: str, instrument: str, arm: str) -> bool:
+    """*say whether an arc recipe drops the arc lines with a saturated core: SOXS NIR only (DY-2722)*
+
+    **Key Arguments:**
+
+    - ``recipeName`` -- the recipe name as it appears in the settings
+    - ``instrument`` -- the instrument identifier, `soxs` or `xsh`
+    - ``arm`` -- the arm of the frames
+
+    **Return:**
+
+    - ``checks`` -- True for the dispersion and spatial solution recipes on SOXS NIR
+    """
+    from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+
+    return (
+        recipeName in SATURATED_ARC_RECIPES
+        and instrument == SOXS_INSTRUMENT
+        and str(arm).upper() == SATURATED_ARC_MASK_ARM
+    )
+
+
 def keeps_saturated_mask(recipeName: str, instrument: str, arm: str) -> bool:
     """*say whether a recipe keeps the saturated-pixel mask of each raw frame in its saturation record*
 
@@ -116,10 +143,10 @@ def keeps_saturated_mask(recipeName: str, instrument: str, arm: str) -> bool:
 
     **Return:**
 
-    - ``keeps`` -- True for the recipes that mask saturated pixels, and for the lamp-flat recipe where it checks for
-      saturated flats
+    - ``keeps`` -- True for the recipes that mask saturated pixels, for the lamp-flat recipe where it checks for
+      saturated flats, and for the arc recipes where they check for saturated arc lines
     """
-    if recipeName in SATURATION_MASK_RECIPES:
+    if recipeName in SATURATION_MASK_RECIPES or checks_saturated_arcs(recipeName, instrument, arm):
         return True
     return recipeName == "soxs-mflat" and checks_saturated_flats(instrument, arm)
 

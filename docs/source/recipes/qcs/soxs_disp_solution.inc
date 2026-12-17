@@ -7,9 +7,10 @@
 |:----|:-------------------------------------------------------------------|:-----|:-----|
 | `DETLINES CLIP NUM` | Total number of detected lines clipped during solution fitting       | lines | - |
 | `DETLINES NUM` | Number of lines detected in single pinhole frame                     | lines | - |
-| `DETLINES FRAC` | Proportion of input line-list lines detected on single pinhole frame |       | VIS: [0.9,1.0], NIR: [0.85,1.0] |
+| `DETLINES FRAC` | Proportion of input line-list lines detected on single pinhole frame |       | VIS: [0.9,1.0], NIR: [0.78,1.0] |
 | `DETLINES TOT` | Total number of line in single line-list                             | lines | - |
 | `GOODLINES FRAC` | Proportion of good, unclipped lines in single pinhole frame | lines | - |
+| `N LINES SATURATED` | SOXS NIR only: the number of lines dropped before the final detection pass because their core is saturated on the raw frame. Information only. `DETLINES FRAC` and `GOODLINES FRAC` count these lines as not detected. See [`create_dispersion_map`](../utils/create_dispersion_map.md) | lines | - |
 | `X RES MAX`              | Maximum residual in fitting of pinholes along x-axis (global)  | pixels    | - |
 | `X RES MIN`              | Minimum residual in fitting of pinholes along x-axis (global)  | pixels    | - |
 | `X RES MEDIAN` | Median of absolute residuals in fitting of pinholes along x-axis (global) | pixels | VIS: [0.0,0.15], NIR: [0.0,0.35] |
