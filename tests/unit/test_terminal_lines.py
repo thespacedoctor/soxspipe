@@ -108,6 +108,47 @@ def test_the_rule_is_as_wide_as_the_terminal_and_ends_with_a_blank_line(monkeypa
     assert terminal.getvalue() == "─" * 37 + "\n\n"
 
 
+@pytest.mark.usefixtures("colour_allowed")
+def test_the_rule_is_bold_cyan_on_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ARRANGE
+    terminal = TerminalStream(isTerminal=True)
+    monkeypatch.setattr("sys.stdout", terminal)
+    monkeypatch.setenv("COLUMNS", "37")
+
+    # ACT
+    terminal_lines.print_rule()
+
+    # ASSERT
+    assert terminal.getvalue() == "\x1b[1;36m" + "─" * 37 + "\x1b[0m\n\n"
+
+
+@pytest.mark.usefixtures("colour_allowed")
+def test_the_rule_has_no_escape_codes_off_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    # ARRANGE
+    piped = TerminalStream(isTerminal=False)
+    monkeypatch.setattr("sys.stdout", piped)
+    monkeypatch.setenv("COLUMNS", "37")
+
+    # ACT
+    terminal_lines.print_rule()
+
+    # ASSERT
+    assert piped.getvalue() == "─" * 37 + "\n\n"
+
+
+def test_the_rule_never_reaches_a_log_file(monkeypatch: pytest.MonkeyPatch, file_logger) -> None:
+    # ARRANGE
+    logger, logPath = file_logger
+    monkeypatch.setattr("sys.stdout", TerminalStream(isTerminal=True))
+
+    # ACT
+    logger.print("the last line of a recipe")
+    terminal_lines.print_rule()
+
+    # ASSERT
+    assert logPath.read_text(encoding="utf-8") == "the last line of a recipe\n"
+
+
 def test_no_recipe_module_writes_the_raw_erase_escape() -> None:
     # ARRANGE
     recipeSources = {path.name: path.read_text() for path in RECIPES_DIRECTORY.glob("*.py")}

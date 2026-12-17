@@ -10,6 +10,8 @@ from typing import Any, ClassVar
 
 import pytest
 
+from tests.factories import TerminalStream, add_console_handler
+
 pytestmark = pytest.mark.unit
 
 
@@ -1385,7 +1387,10 @@ def test_main_writes_the_run_trailer_to_the_recipe_log_then_detaches_its_handler
     recipesModule = import_module("soxspipe.recipes")
     toolkitModule = import_module("soxspipe.commonutils.toolkit")
     sharedLog = logging.Logger("dy1704-cli", level=logging.DEBUG)
-    sharedLog.print = lambda message, **kwargs: sharedLog.log(logging.INFO + 5, message)
+    sharedLog.print = lambda message, **kwargs: sharedLog.log(logging.INFO + 5, message, **kwargs)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    console = TerminalStream(isTerminal=True)
+    consoleHandler = add_console_handler(sharedLog, console)
     attached: list[logging.Handler] = []
 
     class AttachingRecipe:
@@ -1394,7 +1399,9 @@ def test_main_writes_the_run_trailer_to_the_recipe_log_then_detaches_its_handler
             attached.extend(kwargs["log"].handlers)
 
         def produce_product(self) -> None:
-            return None
+            # `main` SETS UP ITS LOGGER AGAIN AFTER THE RECIPE, WHICH REPLACES THE CONSOLE HANDLER
+            sharedLog.removeHandler(consoleHandler)
+            add_console_handler(sharedLog, console)
 
     monkeypatch.setattr(recipesModule, "soxs_mbias", AttachingRecipe)
 
@@ -1409,6 +1416,8 @@ def test_main_writes_the_run_trailer_to_the_recipe_log_then_detaches_its_handler
     recipeLogText = (tmp_path / "A" / "A.log").read_text()
     assert "Recipe Command: soxspipe mbias frames" in recipeLogText
     assert "Recipe Run Time: 0s" in recipeLogText
+    assert "\x1b" not in recipeLogText
+    assert "\n\x1b[33mRecipe Command:\x1b[0m \x1b[1;36msoxspipe mbias frames\x1b[0m\n" in console.getvalue()
     assert not (tmp_path / "A" / "A_ERROR.log").exists()
     assert attached
 

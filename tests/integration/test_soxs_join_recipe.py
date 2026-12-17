@@ -18,12 +18,14 @@ from astropy.io import fits
 
 import soxspipe.commonutils as commonutils
 import soxspipe.commonutils.toolkit as toolkit
+from soxspipe.commonutils.cli_colour import install_console_colour
 from soxspipe.commonutils.join_inputs import JoinInputError
 from soxspipe.commonutils.joined_keywords import JoinedKeywordError
 from soxspipe.commonutils.phase3_product_writer import Phase3CollisionError, failures_of
 from soxspipe.commonutils.phase3_rectified_files import RectifiedFilesError
 from soxspipe.recipes import base_recipe, soxs_join
 from soxspipe.recipes.soxs_join import JoinFailedError
+from tests.factories import TerminalStream, add_console_handler
 from tests.factories.join_spectra import SHIPPED_SETTINGS_PATH
 from tests.factories.joined_keywords import merged_spectrum_file
 from tests.factories.rectified_2d_files import NIR_FLUX, VIS_FLUX, rectified_2d_file
@@ -167,6 +169,22 @@ def test_the_recipe_is_the_soxs_join_recipe_of_the_base_recipe(log: Any, workspa
     assert recipe.recipeName == "soxs-join"
     assert recipe.sofName == SOF_NAME
     assert ("print", "\nRecipe Command: soxspipe join sof/join.sof") in log.messages
+
+
+@pytest.mark.usefixtures("colour_allowed")
+def test_the_recipe_command_at_the_start_is_coloured_on_the_terminal_only(file_logger: Any, workspace: Path) -> None:
+    # ARRANGE
+    logger, logPath = file_logger
+    console = TerminalStream(isTerminal=True)
+    add_console_handler(logger, console)
+    install_console_colour(logger)
+
+    # ACT
+    _recipe(logger, workspace, _sof(workspace))
+
+    # ASSERT
+    assert "\n\x1b[33mRecipe Command:\x1b[0m \x1b[1;36msoxspipe join sof/join.sof\x1b[0m\n" in console.getvalue()
+    assert "\nRecipe Command: soxspipe join sof/join.sof\n" in logPath.read_text(encoding="utf-8")
 
 
 def test_two_good_arms_give_a_joined_product_with_a_preview_that_passes_the_checker(log: Any, workspace: Path) -> None:

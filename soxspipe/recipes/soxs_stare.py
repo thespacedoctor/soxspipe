@@ -263,7 +263,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         """
         # VERIFY THE FRAMES ARE THE ONES EXPECTED BY SOXS_STARE - NO MORE, NO LESS.
         # PRINT SUMMARY OF FILES.
-        self.log.print("# VERIFYING INPUT FRAMES")
+        self.log.print("\n# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
         erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")

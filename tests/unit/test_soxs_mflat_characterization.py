@@ -306,7 +306,7 @@ def test_the_constructor_collects_verifies_sorts_and_prepares_in_order(
     # ASSERT
     assert calls == [
         "set_of_files",
-        "print:# VERIFYING INPUT FRAMES",
+        "print:\n# VERIFYING INPUT FRAMES",
         "verify",
         "print:# VERIFYING INPUT FRAMES - ALL GOOD",
         "sort",
@@ -383,7 +383,7 @@ def test_a_verbose_construction_prints_the_raw_frame_summary(
     # ASSERT
     printed = [message for level, message in log.messages if level == "print"]
     assert printed[-5:] == [
-        "# VERIFYING INPUT FRAMES",
+        "\n# VERIFYING INPUT FRAMES",
         "# VERIFYING INPUT FRAMES - ALL GOOD",
         "# RAW INPUT FRAMES - SUMMARY",
         "SUMMARY TABLE",
@@ -406,7 +406,7 @@ def test_a_quiet_construction_prints_only_the_verification_announcements(
 
     # ASSERT
     printed = [message for level, message in log.messages if level == "print"]
-    assert printed[-2:] == ["# VERIFYING INPUT FRAMES", "# VERIFYING INPUT FRAMES - ALL GOOD"]
+    assert printed[-2:] == ["\n# VERIFYING INPUT FRAMES", "# VERIFYING INPUT FRAMES - ALL GOOD"]
     assert "SUMMARY TABLE" not in printed
 
 

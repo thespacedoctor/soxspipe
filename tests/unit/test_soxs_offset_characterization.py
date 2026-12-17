@@ -276,7 +276,7 @@ def test_a_verbose_construction_prints_each_pass_summary(
     # ASSERT
     printed = [message for level, message in log.messages if level == "print"]
     onePass = [
-        "# VERIFYING INPUT FRAMES",
+        "\n# VERIFYING INPUT FRAMES",
         "# VERIFYING INPUT FRAMES - ALL GOOD",
         "# RAW INPUT FRAMES - SUMMARY",
     ]
@@ -304,4 +304,4 @@ def test_a_quiet_construction_prints_only_the_verification_announcements(
 
     # ASSERT
     printed = [message for level, message in log.messages if level == "print"]
-    assert printed == ["# VERIFYING INPUT FRAMES", "# VERIFYING INPUT FRAMES - ALL GOOD"] * 2
+    assert printed == ["\n# VERIFYING INPUT FRAMES", "# VERIFYING INPUT FRAMES - ALL GOOD"] * 2
