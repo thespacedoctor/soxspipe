@@ -9,16 +9,18 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from soxspipe.commonutils.fits_headers import read_ccd
 from tests.unit._tools_loader import load_tool
 
 build_tool = load_tool("build_soxs_bad_pixel_maps")
 
 pytestmark = pytest.mark.unit
 
+NIGHT = "2026-01-01"
 NIGHT_PAIRS = {"P1": ("a", "b"), "P2": ("c", "d"), "P3": ("e", "f"), "P4": ("g", "h")}
 
 
-def _header(exptime: float, slitWheelSimulated: bool | None = None) -> fits.Header:
+def _header(exptime: float, slitWheelSimulated: bool | str | None = None) -> fits.Header:
     header = fits.Header()
     header["EXPTIME"] = exptime
     if slitWheelSimulated is not None:
@@ -30,6 +32,10 @@ def _header(exptime: float, slitWheelSimulated: bool | None = None) -> fits.Head
     ("exptime", "slitWheelSimulated", "expected"),
     [
         (600.0, True, True),
+        (600.0, "T", True),
+        (60.0, "T", True),
+        (59.9, "T", False),
+        (600.0, "F", False),
         (60.0, True, True),
         (59.9, True, False),
         (15.0, True, False),
@@ -38,9 +44,18 @@ def _header(exptime: float, slitWheelSimulated: bool | None = None) -> fits.Head
     ],
 )
 def test_only_long_darks_with_a_simulated_slit_wheel_are_excluded(
-    exptime: float, slitWheelSimulated: bool | None, expected: bool
+    exptime: float, slitWheelSimulated: bool | str | None, expected: bool
 ) -> None:
     assert build_tool.is_excluded_dark(_header(exptime, slitWheelSimulated)) is expected
+
+
+@pytest.mark.parametrize("card", [True, "T"])
+def test_the_exclusion_holds_for_the_header_the_pipeline_reads_from_a_file(tmp_path: Path, card: bool | str) -> None:
+    """Real SOXS frames store the card as the string 'T', not as a FITS logical."""
+    path = tmp_path / "dark.fits"
+    fits.PrimaryHDU(np.zeros((4, 4), dtype=np.float32), header=_header(600.0, card)).writeto(path)
+
+    assert build_tool.is_excluded_dark(read_ccd(str(path), hdu=0, unit="adu").header) is True
 
 
 def test_a_pixel_is_flagged_only_when_both_nights_of_most_measured_periods_flag_it() -> None:
@@ -92,6 +107,13 @@ def test_the_fallback_hot_rule_is_used_when_the_stability_gate_fails() -> None:
     assert result.gateFraction == pytest.approx(0.8)
     assert not result.gatePassed
     assert np.flatnonzero(result.mask).tolist() == list(range(8))
+
+
+def test_the_fallback_flags_a_rate_exactly_at_its_threshold() -> None:
+    reference, nights = _rates(stablePixels=8)
+    nights = {name: np.where(rate > 0, build_tool.NIR_FALLBACK_HOT_RATE, 0.0) for name, rate in nights.items()}
+
+    assert int(build_tool.select_hot_pixels(reference, nights, NIGHT_PAIRS).mask.sum()) == 8
 
 
 def test_the_gate_measures_a_night_above_its_own_median() -> None:
@@ -191,23 +213,31 @@ def test_the_written_map_holds_the_mask_the_reasons_and_the_provenance(tmp_path:
         assert "night 2026-05-14" in str(header["HISTORY"])
 
 
-def _archive(tmpPath: Path, rows: list[tuple[str, str, str, float, str, np.ndarray, bool | None]]) -> Path:
+frame_row = tuple[str, str, str, float, str, np.ndarray, bool | str | None]
+
+
+def _archive(tmpPath: Path, rowsByNight: dict[str, list[frame_row]]) -> Path:
     """A small raw archive: a database with one row per frame, and the frames themselves."""
     connection = sqlite3.connect(tmpPath / "soxspipe.db")
     connection.execute(
         'create table raw_frames (filepath text, "eso seq arm" text, "eso dpr type" text, "eso dpr tech" text, '
         '"night start date" text, exptime real, slit text, binning text, "mjd-obs" real, ignore integer)'
     )
-    for index, (arm, dprType, tech, exptime, slit, data, simulated) in enumerate(rows):
+    frames = [(night, row) for night, rows in rowsByNight.items() for row in rows]
+    for index, (night, (arm, dprType, tech, exptime, slit, data, simulated)) in enumerate(frames):
         name = f"frame{index}.fits"
         fits.PrimaryHDU(data.astype(np.float32), header=_header(exptime, simulated)).writeto(tmpPath / name)
         connection.execute(
             "insert into raw_frames values (?,?,?,?,?,?,?,?,?,0)",
-            (f"./{name}", arm, dprType, tech, "2026-01-01", exptime, slit, "1x1", 60000.0 + index),
+            (f"./{name}", arm, dprType, tech, night, exptime, slit, "1x1", 60000.0 + index),
         )
     connection.commit()
     connection.close()
     return tmpPath
+
+
+def _dark(level: float | np.ndarray, exptime: float = 600.0, simulated: bool | str | None = None) -> frame_row:
+    return ("NIR", "DARK", "IMAGE", exptime, "", np.full((44, 44), level), simulated)
 
 
 def _small_detector(slitAxis: int) -> object:
@@ -220,8 +250,8 @@ def test_a_dark_stack_is_trimmed_and_leaves_out_the_excluded_darks(tmp_path: Pat
     good = np.zeros((44, 44))
     good[12, 22] = 300.0
     rows = [("NIR", "DARK", "IMAGE", 600.0, "", good, None)] * 3
-    rows.append(("NIR", "DARK", "IMAGE", 600.0, "", np.full((44, 44), 9999.0), True))
-    archive = build_tool.raw_archive(_archive(tmp_path, rows))
+    rows.append(("NIR", "DARK", "IMAGE", 600.0, "", np.full((44, 44), 9999.0), "T"))
+    archive = build_tool.raw_archive(_archive(tmp_path, {NIGHT: rows}))
 
     # ACT
     stack, paths = archive.stack(_small_detector(0), archive.darks("NIR", "2026-01-01", 600.0))
@@ -230,16 +260,96 @@ def test_a_dark_stack_is_trimmed_and_leaves_out_the_excluded_darks(tmp_path: Pat
     assert len(paths) == 3
     assert stack.shape == (40, 40)
     assert np.argwhere(stack > 0).tolist() == [[10, 20]]
-    assert archive.excludedDarks == ["./frame3.fits"]
+    assert archive.excluded_darks == ["./frame3.fits"]
 
 
 def test_too_few_frames_for_a_stack_are_refused(tmp_path: Path) -> None:
-    archive = build_tool.raw_archive(
-        _archive(tmp_path, [("NIR", "DARK", "IMAGE", 600.0, "", np.zeros((44, 44)), None)])
-    )
+    archive = build_tool.raw_archive(_archive(tmp_path, {NIGHT: [_dark(0.0)]}))
 
     with pytest.raises(ValueError, match="1 frame"):
         archive.stack(_small_detector(0), archive.darks("NIR", "2026-01-01", 600.0))
+
+
+def test_a_night_qualifies_only_on_the_darks_that_survive_the_exclusion(tmp_path: Path) -> None:
+    # ARRANGE: 900 s HAS 5 DARKS BUT ONE IS EXCLUDED, SO THE 5 CLEAN 600 s DARKS ARE THE LONGEST USABLE SET
+    rows = [_dark(0.0, 900.0)] * 4 + [_dark(0.0, 900.0, "T")] + [_dark(0.0, 600.0)] * 5
+    archive = build_tool.raw_archive(_archive(tmp_path, {NIGHT: rows}))
+
+    assert archive.longest_dark_exptime("NIR", NIGHT) == 600.0
+    assert archive.excluded_darks == ["./frame4.fits"]
+
+
+def test_only_nir_darks_are_judged_for_exclusion(tmp_path: Path) -> None:
+    """A lamp flat or a VIS dark that carries the card is kept."""
+    level = np.zeros((44, 44))
+    rows = [("NIR", "LAMP,FLAT", "ECHELLE,SLIT", 90.0, "SLIT1.0", level, "T")] * 3
+    rows += [("VIS", "DARK", "IMAGE", 600.0, "", level, "T")] * 3
+    archive = build_tool.raw_archive(_archive(tmp_path, {NIGHT: rows}))
+    [flats] = archive.flat_groups("NIR", NIGHT).values()
+
+    assert len(archive.stack(_small_detector(0), flats)[1]) == 3
+    assert len(archive.stack(_small_detector(1), archive.darks("VIS", NIGHT, 600.0))[1]) == 3
+    assert archive.excluded_darks == []
+
+
+def test_a_frame_read_for_two_stacks_is_counted_once(tmp_path: Path) -> None:
+    archive = build_tool.raw_archive(_archive(tmp_path, {NIGHT: [_dark(0.0)] * 3}))
+    paths = archive.darks("NIR", NIGHT, 600.0)
+
+    archive.stack(_small_detector(0), paths)
+    archive.stack(_small_detector(0), paths)
+
+    assert archive.framesUsed == paths
+
+
+def test_a_stack_with_a_non_finite_pixel_is_refused_with_its_count(tmp_path: Path) -> None:
+    """A NaN fails every threshold, so it would pass as a good pixel."""
+    broken = np.zeros((44, 44))
+    broken[12, 22] = np.nan
+    broken[13, 22] = np.inf
+    broken[0, 0] = np.nan  # OUTSIDE THE SCIENCE WINDOW, SO NOT COUNTED
+    archive = build_tool.raw_archive(_archive(tmp_path, {NIGHT: [_dark(broken)] * 3}))
+
+    with pytest.raises(ValueError, match="2 non-finite pixel"):
+        archive.stack(_small_detector(0), archive.darks("NIR", NIGHT, 600.0))
+
+
+def test_a_workspace_path_with_uri_characters_is_opened(tmp_path: Path) -> None:
+    folder = tmp_path / "raw ?mode=rw #1 100%41"
+    folder.mkdir()
+    archive = build_tool.raw_archive(_archive(folder, {NIGHT: [_dark(0.0)] * 3}))
+
+    assert len(archive.darks("NIR", NIGHT, 600.0)) == 3
+
+
+def test_the_nir_map_is_built_from_a_workspace_on_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """From the archive query through the stacks to the written map, with one excluded dark on the first night."""
+    # ARRANGE: A HOT PIXEL AT (10, 20) AND A LOW PIXEL AT (20, 20) OF THE TRIMMED FRAME, ON FOUR NIGHTS
+    nights = {"P1": ("2026-01-01", "2026-01-02"), "P2": ("2026-02-01", "2026-02-02")}
+    for name in ("NIR_DARK_NIGHTS", "NIR_FLAT_NIGHTS"):
+        monkeypatch.setattr(build_tool, name, nights)
+    monkeypatch.setattr(build_tool, "NIR_REFERENCE_NIGHT", "2026-01-01")
+    longDark = np.zeros((44, 44))
+    longDark[12, 22] = 600.0
+    flat = np.full((44, 44), 5000.0)
+    flat[22, 22] = 2500.0
+    rows = [_dark(longDark)] * 5 + [_dark(0.0, 5.0)] * 3
+    rows += [("NIR", "LAMP,FLAT", "ECHELLE,SLIT", 5.0, "SLIT1.0", flat, None)] * 3
+    rowsByNight = {night: rows for pair in nights.values() for night in pair}
+    rowsByNight["2026-01-01"] = [_dark(9999.0, simulated="T"), *rows]
+    archive = build_tool.raw_archive(_archive(tmp_path, rowsByNight))
+
+    # ACT
+    build_tool.build_nir_map(archive, _small_detector(0), tmp_path, {"1x1": "map.fits"}, "2026-12-17")
+
+    # ASSERT
+    with fits.open(tmp_path / "map.fits") as hdus:
+        assert np.argwhere(hdus[0].data > 0).tolist() == [[10, 20], [20, 20]]
+        assert hdus["REASON"].data[[10, 20], [20, 20]].tolist() == [1, 4]
+        header = hdus[0].header
+        assert header["BPM DARK CHECKED"] == 21
+        assert header["BPM DARK EXCLUDED"] == 1
+        assert "5 x 600 s of 2026-01-01" in str(header["HISTORY"])
 
 
 def test_the_flat_response_of_a_night_uses_the_dark_nearest_in_exposure_time(tmp_path: Path) -> None:
@@ -249,7 +359,7 @@ def test_the_flat_response_of_a_night_uses_the_dark_nearest_in_exposure_time(tmp
     rows = [("NIR", "DARK", "IMAGE", 5.0, "", np.full((44, 44), 100.0), None)] * 3
     rows += [("NIR", "DARK", "IMAGE", 15.0, "", np.full((44, 44), 2000.0), None)] * 3
     rows += [("NIR", "LAMP,FLAT", "ECHELLE,SLIT", 3.75, "SLIT1.0", flat, None)] * 3
-    archive = build_tool.raw_archive(_archive(tmp_path, rows))
+    archive = build_tool.raw_archive(_archive(tmp_path, {NIGHT: rows}))
 
     # ACT
     response, _ = build_tool.night_response(archive, "NIR", _small_detector(0), "2026-01-01")
@@ -263,7 +373,7 @@ def test_the_flat_response_of_a_vis_night_removes_the_bias(tmp_path: Path) -> No
     flat[22, 22] = 100.0 + 2500.0
     rows = [("VIS", "BIAS", "IMAGE", 0.0, "", np.full((44, 44), 100.0), None)] * 3
     rows += [("VIS", "LAMP,FLAT", "ECHELLE,SLIT", 10.0, "SLIT1.0", flat, None)] * 3
-    archive = build_tool.raw_archive(_archive(tmp_path, rows))
+    archive = build_tool.raw_archive(_archive(tmp_path, {NIGHT: rows}))
 
     response, _ = build_tool.night_response(archive, "VIS", _small_detector(1), "2026-01-01")
 
@@ -272,7 +382,7 @@ def test_the_flat_response_of_a_vis_night_removes_the_bias(tmp_path: Path) -> No
 
 def test_a_night_with_no_flat_group_is_refused(tmp_path: Path) -> None:
     archive = build_tool.raw_archive(
-        _archive(tmp_path, [("VIS", "BIAS", "IMAGE", 0.0, "", np.zeros((44, 44)), None)] * 3)
+        _archive(tmp_path, {NIGHT: [("VIS", "BIAS", "IMAGE", 0.0, "", np.zeros((44, 44)), None)] * 3})
     )
 
     with pytest.raises(ValueError, match="no lamp-flat group"):
@@ -293,7 +403,8 @@ def test_main_builds_every_soxs_map_and_reports_the_counts(
     visDark[2055, 169] = 50.0
 
     class fake_archive:
-        excludedDarks: list[str] = []
+        excluded_darks: list[str] = []
+        checked_darks: list[str] = []
 
         def __init__(self, root: object) -> None:
             self.framesUsed = ["./one.fits"]

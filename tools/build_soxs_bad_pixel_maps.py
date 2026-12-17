@@ -22,14 +22,16 @@ Give `--out-dir` to write the maps to another folder, and `--date` to set the bu
 Every stack is the median of the trimmed raw frames of one night. No soxspipe recipe runs, so the clipping of the
 master calibrations does not change the stacks. The nights are fixed in this file, two for each period between
 detector warm-ups. A NIR dark of 60 s or longer taken with the slit wheel simulated (`ESO INS NISE SWSIM = T`) is left
-out, because it can carry a band of light along order 10 (DY-2714).
+out, because it can carry a band of light along order 10 (DY-2714). The header of the NIR map gives how many were
+checked and how many were left out. A stack with a pixel that is not finite stops the build.
 
 **NIR map**
 
 - Hot candidates are the pixels more than 0.1 e-/s above the median of the 17 x 600 s darks of 2026-05-14.
 - The stability gate is the fraction of those candidates that are also more than 0.1 e-/s above the median on both
   nights of a period, in more than half of the periods. At 0.9 or more the candidates are the hot pixels.
-- Below 0.9 the hot pixels are those with a dark rate above 0.5 e-/s on both nights, in more than half of the periods.
+- Below 0.9 the hot pixels are those with a dark rate of at least 0.5 e-/s on both nights, in more than half of
+  the periods.
 - A low-response pixel reads below 0.7 of its neighborhood in the lamp flats, by more than 5 sigma, on both nights of a
   period, in more than half of the periods that measured it (two at least).
 
@@ -102,6 +104,8 @@ LOW_FRACTION = {"NIR": 0.7, "VIS": 0.8}
 LOW_SIGMA = 5.0
 
 SLIT_WHEEL_SIMULATED_CARD = "ESO INS NISE SWSIM"
+# RAW SOXS FRAMES HOLD THE CARD AS THE STRING 'T', NOT AS A FITS LOGICAL
+SLIT_WHEEL_SIMULATED_VALUES = (True, "T")
 EXCLUDED_DARK_MIN_EXPTIME = 60.0
 MIN_STACK_FRAMES = 3
 MIN_LONG_DARK_FRAMES = 5
@@ -162,7 +166,7 @@ class hot_pixels:
 
 def is_excluded_dark(header: Mapping[str, Any]) -> bool:
     """*is this one of the long NIR darks taken with the slit wheel simulated (DY-2714)?*"""
-    isSimulated = header.get(SLIT_WHEEL_SIMULATED_CARD) is True
+    isSimulated = header.get(SLIT_WHEEL_SIMULATED_CARD) in SLIT_WHEEL_SIMULATED_VALUES
     return isSimulated and float(header["EXPTIME"]) >= EXCLUDED_DARK_MIN_EXPTIME
 
 
@@ -184,43 +188,58 @@ class raw_archive:
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root)
         self.framesUsed: list[str] = []
-        self.excludedDarks: list[str] = []
+        self._isExcludedByPath: dict[str, bool] = {}
+
+    @property
+    def checked_darks(self) -> list[str]:
+        """*the NIR darks of 60 s or longer whose slit-wheel card was read*"""
+        return list(self._isExcludedByPath)
+
+    @property
+    def excluded_darks(self) -> list[str]:
+        """*the checked darks that were left out (DY-2714)*"""
+        return [path for path, isExcluded in self._isExcludedByPath.items() if isExcluded]
+
+    def _is_excluded(self, path: str) -> bool:
+        """*read the header of a long NIR dark once and judge it*"""
+        from soxspipe.commonutils.fits_headers import read_ccd
+
+        if path not in self._isExcludedByPath:
+            header = read_ccd(str(self.root / path), hdu=0, unit="adu").header
+            self._isExcludedByPath = {**self._isExcludedByPath, path: is_excluded_dark(header)}
+        return self._isExcludedByPath[path]
 
     def _query(self, columns: str, where: str, parameters: Sequence[Any]) -> list[tuple[Any, ...]]:
         """*select from the raw frames that are not ignored, oldest first*"""
-        uri = f"file:{self.root / 'soxspipe.db'}?mode=ro"
+        uri = f"{(self.root / 'soxspipe.db').resolve().as_uri()}?mode=ro"
         # THE COLUMNS AND CONDITIONS ARE FIXED STRINGS OF THIS FILE; EVERY VALUE IS BOUND
         sql = f'select {columns} from raw_frames where ignore=0 and {where} order by "mjd-obs"'  # noqa: S608
         with closing(sqlite3.connect(uri, uri=True)) as connection:
             return connection.execute(sql, parameters).fetchall()
 
     def darks(self, arm: str, night: str, exptime: float) -> list[str]:
-        """*the darks of one night and exposure time*"""
+        """*the darks of one night and exposure time, with the excluded NIR darks left out (DY-2714)*"""
         where = '"eso seq arm"=? and "eso dpr type"=\'DARK\' and "night start date"=? and exptime=?'
-        return [row[0] for row in self._query("filepath", where, (arm, night, exptime))]
+        paths = [row[0] for row in self._query("filepath", where, (arm, night, exptime))]
+        if arm != "NIR" or exptime < EXCLUDED_DARK_MIN_EXPTIME:
+            return paths
+        return [path for path in paths if not self._is_excluded(path)]
 
-    def _dark_exptimes(self, arm: str, night: str) -> dict[float, int]:
-        """*the exposure times of the darks of one night, with the number of frames of each*"""
+    def _dark_exptimes(self, arm: str, night: str) -> list[float]:
+        """*the different exposure times of the darks of one night, shortest first*"""
         where = '"eso seq arm"=? and "eso dpr type"=\'DARK\' and "night start date"=?'
-        counts: dict[float, int] = {}
-        for (exptime,) in self._query("exptime", where, (arm, night)):
-            counts[exptime] = counts.get(exptime, 0) + 1
-        return counts
+        return sorted({row[0] for row in self._query("exptime", where, (arm, night))})
 
     def longest_dark_exptime(self, arm: str, night: str) -> float:
-        """*the longest exposure time of 300 s or more with at least 5 darks on the night*"""
-        usable = [
-            exptime
-            for exptime, count in self._dark_exptimes(arm, night).items()
-            if exptime >= MIN_LONG_DARK_EXPTIME and count >= MIN_LONG_DARK_FRAMES
-        ]
-        if not usable:
-            raise ValueError(f"{arm} {night} has no set of {MIN_LONG_DARK_FRAMES} long darks")
-        return max(usable)
+        """*the longest exposure time of 300 s or more with at least 5 darks left on the night*"""
+        for exptime in reversed(self._dark_exptimes(arm, night)):
+            if exptime >= MIN_LONG_DARK_EXPTIME and len(self.darks(arm, night, exptime)) >= MIN_LONG_DARK_FRAMES:
+                return exptime
+        raise ValueError(f"{arm} {night} has no set of {MIN_LONG_DARK_FRAMES} long darks")
 
     def flat_darks(self, night: str, exptime: float) -> list[str]:
         """*the short NIR darks of the night whose exposure time is nearest that of a flat*"""
-        usable = sorted(e for e in self._dark_exptimes("NIR", night) if e <= MAX_FLAT_DARK_EXPTIME)
+        usable = [e for e in self._dark_exptimes("NIR", night) if e <= MAX_FLAT_DARK_EXPTIME]
         if not usable:
             raise ValueError(f"NIR {night} has no short dark for its flats")
         return self.darks("NIR", night, min(usable, key=lambda e: abs(e - exptime)))
@@ -244,7 +263,7 @@ class raw_archive:
         return {key: groups[key] for key in sorted(groups) if len(groups[key]) >= MIN_STACK_FRAMES}
 
     def stack(self, camera: detector, paths: Sequence[str]) -> tuple[np.ndarray, list[str]]:
-        """*the median of the trimmed frames, with the excluded darks left out*
+        """*the median of the trimmed frames*
 
         **Key Arguments:**
 
@@ -254,29 +273,30 @@ class raw_archive:
         **Return:**
 
         - ``stack`` -- the median image in ADU, on the science pixels
-        - ``used`` -- the paths that went into it
+        - ``paths`` -- the paths that went into it
 
         **Raises:**
 
-        - ``ValueError`` -- if fewer than 3 frames are left
+        - ``ValueError`` -- if there are fewer than 3 frames, or if a pixel of the median is not finite. Such a pixel
+          fails every threshold, so it would pass as good
         """
         from soxspipe.commonutils.fits_headers import read_ccd
         from soxspipe.commonutils.prescan_read_noise import binned_window
 
+        if len(paths) < MIN_STACK_FRAMES:
+            raise ValueError(f"{len(paths)} frame(s) left for a stack that needs {MIN_STACK_FRAMES}: {list(paths)}")
         rowStart, rowEnd, colStart, colEnd = binned_window(camera.window, [1, 1])
         images = []
-        used = []
         for path in paths:
             frame = read_ccd(str(self.root / path), hdu=0, unit="adu")
-            if is_excluded_dark(frame.header):
-                self.excludedDarks = [*self.excludedDarks, path]
-                continue
             images.append(np.asarray(frame.data[rowStart:rowEnd, colStart:colEnd], dtype=np.float32))
-            used.append(path)
-        if len(images) < MIN_STACK_FRAMES:
-            raise ValueError(f"{len(images)} frame(s) left for a stack that needs {MIN_STACK_FRAMES}: {list(paths)}")
-        self.framesUsed = [*self.framesUsed, *used]
-        return np.median(np.array(images), axis=0).astype(np.float32), used
+        median = np.median(np.array(images), axis=0).astype(np.float32)
+        nonFiniteCount = int(np.count_nonzero(~np.isfinite(median)))
+        if nonFiniteCount:
+            raise ValueError(f"{nonFiniteCount} non-finite pixel(s) in the stack of {list(paths)}")
+        # A FRAME CAN SERVE TWO STACKS, SO EACH PATH IS KEPT ONCE
+        self.framesUsed = list(dict.fromkeys([*self.framesUsed, *paths]))
+        return median, list(paths)
 
 
 def clipped_median(values: np.ndarray) -> float:
@@ -356,7 +376,7 @@ def select_hot_pixels(
     if gatePassed:
         mask = candidates
     else:
-        fallbackByNight = {night: rate > NIR_FALLBACK_HOT_RATE for night, rate in rateByNight.items()}
+        fallbackByNight = {night: rate >= NIR_FALLBACK_HOT_RATE for night, rate in rateByNight.items()}
         mask = flagged_in_most_periods(both_nights(periods, fallbackByNight))
     return hot_pixels(mask=mask, candidateCount=int(candidates.sum()), gateFraction=gateFraction, gatePassed=gatePassed)
 
@@ -512,7 +532,7 @@ def write_map(
     for line in history:
         header.add_history(line)
     reason = fits.ImageHDU((hot * REASON_HOT + low * REASON_LOW).astype(np.uint8), name="REASON")
-    reason.header["BIT1"] = ("hot", "dark rate above the hot threshold")
+    reason.header["BIT1"] = ("hot", "dark rate passes the hot rule")
     reason.header["BIT4"] = ("low", "flat response below the low threshold")
     fits.HDUList([primary, reason]).writeto(path, overwrite=True, checksum=True)
     print(f"wrote {int(isBad.sum())} bad pixels to {path}")
@@ -533,7 +553,9 @@ def night_lines(label: str, periods: Mapping[str, Sequence[str]]) -> list[str]:
     return [f"{label} {period}: {' '.join(nights)}" for period, nights in periods.items()]
 
 
-def build_nir_map(archive: raw_archive, camera: detector, outDir: Path, names: Mapping[str, str], date: str) -> None:
+def build_nir_map(
+    archive: raw_archive, camera: detector, outDir: Path, names: Mapping[str, str], buildDate: str
+) -> None:
     """*build and write the NIR map*"""
     reference, referencePaths = archive.stack(camera, archive.darks("NIR", NIR_REFERENCE_NIGHT, NIR_REFERENCE_EXPTIME))
     rateByNight = {}
@@ -550,22 +572,32 @@ def build_nir_map(archive: raw_archive, camera: detector, outDir: Path, names: M
         f"most periods, {GATE_FRACTION} needed: {'passed' if hot.gatePassed else 'failed'}"
     )
     low = select_low_pixels(archive, "NIR", camera, NIR_FLAT_NIGHTS)
-    hotRate = NIR_HOT_RATE if hot.gatePassed else NIR_FALLBACK_HOT_RATE
+    if hot.gatePassed:
+        hotCard = (NIR_HOT_RATE, "[e-/s] hot: dark rate this far above the median")
+    else:
+        hotCard = (NIR_FALLBACK_HOT_RATE, "[e-/s] hot: dark rate of at least this")
+    checkedCount, excludedCount = len(archive.checked_darks), len(archive.excluded_darks)
     cards: HeaderCards = {
-        "HOT RATE": (hotRate, "[e-/s] hot: dark rate above this"),
+        "HOT RATE": hotCard,
         "GATE RATE": (NIR_HOT_RATE, "[e-/s] above the median: the gated hot rule"),
         "GATE N": (hot.candidateCount, "pixels above the gated rate"),
         "GATE FRAC": (round(hot.gateFraction, 4), "fraction of them hot in most periods"),
         "GATE MIN": (GATE_FRACTION, "fraction the gated rule needs"),
         "GATE PASS": (hot.gatePassed, "if F, the fallback rate is HOT RATE"),
+        "DARK CHECKED": (checkedCount, "NIR darks >= 60 s checked for SWSIM = T"),
+        "DARK EXCLUDED": (excludedCount, "of them left out (DY-2714)"),
         **low_cards("NIR"),
     }
     history += night_lines("flats and their darks", NIR_FLAT_NIGHTS)
-    history.append("no NIR dark of 60 s or longer with ESO INS NISE SWSIM = T is used")
-    write_map(outDir / names["1x1"], hot.mask, low, cards, history, date)
+    history.append(
+        f"{excludedCount} of {checkedCount} NIR darks of 60 s or longer left out for ESO INS NISE SWSIM = T (DY-2714)"
+    )
+    write_map(outDir / names["1x1"], hot.mask, low, cards, history, buildDate)
 
 
-def build_vis_maps(archive: raw_archive, camera: detector, outDir: Path, names: Mapping[str, str], date: str) -> None:
+def build_vis_maps(
+    archive: raw_archive, camera: detector, outDir: Path, names: Mapping[str, str], buildDate: str
+) -> None:
     """*build the VIS 1x1 map and write it with its binned forms*"""
     dark, darkPaths = archive.stack(camera, archive.darks("VIS", VIS_DARK_NIGHT, VIS_DARK_EXPTIME))
     bias, _ = archive.stack(camera, archive.biases(VIS_DARK_NIGHT))
@@ -582,7 +614,7 @@ def build_vis_maps(archive: raw_archive, camera: detector, outDir: Path, names: 
             **low_cards("VIS"),
             "BINNING": (binning, "binned from the 1x1 map, any bad pixel"),
         }
-        write_map(outDir / name, bin_mask(hot, binx, biny), bin_mask(low, binx, biny), cards, history, date)
+        write_map(outDir / name, bin_mask(hot, binx, biny), bin_mask(low, binx, biny), cards, history, buildDate)
 
 
 def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -630,7 +662,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             saturationAdu=FLAT_SATURATION_ADU[arm],
         )
         build(archive, camera, Path(args.out_dir), parameters[arm]["bad-pixel map"], args.date)
-    print(f"read {len(archive.framesUsed)} frames; left out {len(archive.excludedDarks)} excluded darks")
+    print(
+        f"stacked {len(archive.framesUsed)} different frames, every stack finite; left out "
+        f"{len(archive.excluded_darks)} of {len(archive.checked_darks)} long NIR darks"
+    )
     return 0
 
 

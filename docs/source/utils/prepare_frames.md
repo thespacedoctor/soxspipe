@@ -83,7 +83,7 @@ The default detector bitmap is read from the static calibration suite and conver
 
 **The SOXS maps.** SOXS ships one NIR map and one VIS map, used for every date. The VIS map comes in three binnings (1x1, 2x1 and 2x2). The maps flag two kinds of pixel:
 
-- Hot pixels, which have a high dark rate: above 0.5 e-/s in the NIR and above 100 e-/hr in the VIS.
+- Hot pixels, which have a high dark rate: at least 0.5 e-/s in the NIR and above 100 e-/hr in the VIS.
 - Low-response pixels, which read well below their neighbours in a lamp flat: below 70% in the NIR and below 80% in the VIS.
 
 | Map | Hot | Low response | Flagged pixels |
