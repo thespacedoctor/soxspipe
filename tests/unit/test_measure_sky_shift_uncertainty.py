@@ -480,6 +480,19 @@ def test_unmeasured_orders_counts_a_measured_zero_that_the_source_card_vouches_f
     assert sorted(leftOutVis) == [2, 3]
 
 
+def test_unmeasured_orders_names_an_order_that_the_flexure_model_shifted() -> None:
+    # ARRANGE: THE MODEL SHIFTED i, AND r IS A PREDICTION FROM THE SKY, WHICH COUNTS
+    header = _with_source_cards(_vis_header({1: 0.02, 4: -0.03}), {1: "model"}, comment="predicted from i and ABSROT")
+    header = _with_source_cards(header, {4: "model"}, comment="flexure model at ABSROT")
+
+    # ACT
+    leftOut = shift_tool.unmeasured_orders(header, "VIS", {1: 0.02, 4: -0.03})
+
+    # ASSERT
+    assert list(leftOut) == [4]
+    assert "flexure model" in leftOut[4]
+
+
 def test_unmeasured_orders_falls_back_to_the_old_inference_for_an_order_without_a_source_card() -> None:
     # ARRANGE: ONLY ORDER 4 HAS A SOURCE CARD, SO r STILL FOLLOWS ITS ARM-LEVEL CARD
     header = _vis_header({1: 0.0, 2: 0.0, 3: 0.0, 4: 0.03}, rSource="none", ugSource="model", iSnr=12.0)

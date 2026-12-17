@@ -22,7 +22,7 @@ from tests.unit._horne_nir_scene import (
     true_shift_nm,
     true_shift_px,
 )
-from tests.unit._horne_vis_scene import qc_by_name
+from tests.unit._horne_vis_scene import qc_by_name, without_flexure_model
 
 pytestmark = pytest.mark.unit
 
@@ -272,7 +272,7 @@ def test_switching_the_global_fit_off_restores_the_per_order_tuning(log, tmp_pat
 
 def test_an_attached_arc_still_skips_the_tuning(log, tmp_path, monkeypatch):
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = without_flexure_model(build_extractor(log, tmp_path))
     extractor._arc_attachment = lambda: (3.0, 1.0)
     calls = _spy_global_fit(monkeypatch)
     scene = build_orders()
@@ -654,7 +654,7 @@ def test_each_order_offers_its_own_measured_shift_as_a_seed(log, tmp_path, monke
 def test_an_order_with_a_dispersion_but_a_single_wavelength_is_skipped_and_left_unshifted(log, tmp_path):
     # ARRANGE: THE DISPERSION MAP GIVES THE ORDER A DISPERSION, BUT ITS WAVELENGTH COLUMN HAS NO RANGE
     flat = ORDERS[-1]
-    extractor = build_extractor(log, tmp_path)
+    extractor = without_flexure_model(build_extractor(log, tmp_path))
     realDispersions = extractor._signed_order_dispersions
     extractor._signed_order_dispersions = lambda df, orders: {**realDispersions(df, orders), flat: -0.05}
     scene = build_orders()
@@ -702,7 +702,7 @@ def test_an_order_with_missing_pixel_scales_does_not_stop_the_fit(log, tmp_path)
 
 def test_an_order_with_only_missing_pixel_scales_is_left_unshifted(log, tmp_path):
     # ARRANGE
-    extractor = build_extractor(log, tmp_path)
+    extractor = without_flexure_model(build_extractor(log, tmp_path))
     scene = build_orders()
     scene.loc[scene["order"] == ORDERS[2], "pixelScaleNm"] = np.nan
 

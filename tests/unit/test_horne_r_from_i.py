@@ -25,6 +25,7 @@ from tests.unit._horne_vis_scene import (
     sky_from_lines,
     sky_spectrum,
     vis_parameters,
+    without_flexure_model,
 )
 
 pytestmark = pytest.mark.unit
@@ -234,7 +235,7 @@ def test_r_is_measured_independently_when_the_science_angle_is_unusable(log: obj
 
 def test_r_gets_no_shift_when_i_fails_and_fewer_than_two_r_lines_are_kept(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     scene = _scene(CATALOGUE + 0.03)
     before = scene.copy()
 
@@ -251,7 +252,7 @@ def test_r_gets_no_shift_when_i_fails_and_fewer_than_two_r_lines_are_kept(log: o
 
 def test_any_vis_order_with_fewer_than_two_kept_lines_gets_no_shift(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     scene = _scene(CATALOGUE + 0.03)
     before = scene.copy()
 
@@ -300,7 +301,7 @@ def test_r_is_measured_independently_when_the_dispersion_is_unknown(log: object,
 
 def test_an_order_without_usable_sky_data_gets_no_shift(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     scene = _scene(CATALOGUE + 0.03)
     scene.loc[scene["order"] == 4, "skyFlux"] = np.nan
     before = scene.copy()

@@ -32,7 +32,7 @@ from soxspipe.commonutils.horne_extraction import horne_extraction
 from soxspipe.commonutils.phase3 import fit_card_comment
 from soxspipe.commonutils.wavelength_keywords import spec_sye_cards
 from tests.unit._horne_nir_scene import DISPERSION, ORDERS, build_extractor, build_orders, nir_parameters
-from tests.unit._horne_vis_scene import KEYWORDS, qc_by_name
+from tests.unit._horne_vis_scene import KEYWORDS, qc_by_name, without_flexure_model
 
 pytestmark = pytest.mark.unit
 
@@ -370,7 +370,7 @@ def test_every_order_of_a_per_order_fallback_has_the_untuned_value_as_there_is_n
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE: ONE ORDER HAS LINES, TOO FEW FOR THE GLOBAL FIT, SO NO SKY FIT RMS PX EXISTS
-    extractor = _extractor(log, tmp_path)
+    extractor = without_flexure_model(_extractor(log, tmp_path))
 
     # ACT
     _tune(extractor, build_orders(linesOnly=ORDERS[:1]))
@@ -438,8 +438,8 @@ def test_the_per_order_tuning_of_the_generic_path_writes_the_same_cards(log: obj
 
 def test_every_nir_order_has_the_untuned_value_when_tuning_is_switched_off(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = _extractor(log, tmp_path)
-    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
+    extractor = without_flexure_model(_extractor(log, tmp_path))
+    extractor.recipeSettings = {"tune-wavelength-to-skylines": False, "apply-flexure-model": False}
 
     # ACT
     _tune(extractor, build_orders())
@@ -526,9 +526,9 @@ def test_a_nir_arm_without_the_untuned_value_has_no_card_for_the_orders_that_nee
 
 def test_a_second_nir_extraction_keeps_the_larger_error_of_each_order_in_one_row(log: object, tmp_path: Path) -> None:
     # ARRANGE: THE FIRST EXTRACTION IS TUNED (SMALL ERRORS), THE SECOND IS NOT (THE UNTUNED VALUE)
-    extractor = _extractor(log, tmp_path)
+    extractor = without_flexure_model(_extractor(log, tmp_path))
     _tune(extractor, build_orders())
-    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
+    extractor.recipeSettings = {"tune-wavelength-to-skylines": False, "apply-flexure-model": False}
 
     # ACT
     _tune(extractor, build_orders())
@@ -540,10 +540,10 @@ def test_a_second_nir_extraction_keeps_the_larger_error_of_each_order_in_one_row
 
 def test_a_second_nir_extraction_with_a_smaller_error_does_not_lower_it(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = _extractor(log, tmp_path)
-    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
+    extractor = without_flexure_model(_extractor(log, tmp_path))
+    extractor.recipeSettings = {"tune-wavelength-to-skylines": False, "apply-flexure-model": False}
     _tune(extractor, build_orders())
-    extractor.recipeSettings = {}
+    extractor.recipeSettings = {"apply-flexure-model": False}
 
     # ACT
     _tune(extractor, build_orders())
@@ -609,8 +609,8 @@ def test_spec_sye_of_a_nir_arm_with_the_untuned_value_for_every_order_is_that_va
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE
-    extractor = _extractor(log, tmp_path)
-    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
+    extractor = without_flexure_model(_extractor(log, tmp_path))
+    extractor.recipeSettings = {"tune-wavelength-to-skylines": False, "apply-flexure-model": False}
     _tune(extractor, build_orders())
 
     # ACT

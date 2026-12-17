@@ -19,6 +19,7 @@ from tests.unit._horne_vis_scene import (
     build_extractor,
     night_header,
     qc_by_name,
+    without_flexure_model,
 )
 
 pytestmark = pytest.mark.unit
@@ -81,7 +82,7 @@ def test_a_bright_i_sky_is_shifted_and_its_snr_recorded(log: object, tmp_path: P
 
 def test_a_faint_i_sky_with_the_same_lines_gets_no_shift(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     scene = _scene(iHeight=FAINT_HEIGHT)
     expectedSnr = _expected_i_snr(FAINT_HEIGHT)
 
@@ -120,7 +121,7 @@ def test_a_faint_i_sky_sends_r_to_its_own_measurement_and_leaves_u_and_g_unshift
 
 def test_a_faint_r_sky_measured_on_its_own_gets_no_shift(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     scene = _scene(rHeight=FAINT_HEIGHT, iHeight=FAINT_HEIGHT)
 
     # ACT
@@ -140,7 +141,7 @@ def test_r_measured_on_its_own_from_one_bright_and_one_noise_level_line_gets_no_
     # A BRIGHT LINE (SNR 7.4) CARRIES THE COMBINED SNR PAST THE GATE, BUT THE SECOND LINE (SNR 5 / 3.93 = 1.27, AND
     # 1.23 AT THE NEAREST SAMPLE, 0.02 nm OFF ITS PEAK) IS AT NOISE LEVEL, AS ON 20260626T044348, WHERE IT PULLED THE
     # TWO-LINE MEDIAN 1.2 px OFF
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     scene = _scene(rHeight=np.array([30.0, 5.0]), iHeight=FAINT_HEIGHT, rCentres=CATALOGUE[[2, 7]] + R_LINE_OFFSET_NM)
 
     # ACT
