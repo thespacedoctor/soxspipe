@@ -3122,7 +3122,7 @@ class base_recipe:
 
         `report_output` normally runs only after a fit, so without this call the number of saturated lines would reach
         the log but not the workspace database. The caller raises the error again, and the recipe keeps the ``fail``
-        status.
+        status. A report that fails is logged, so it does not hide ``error``.
 
         **Key Arguments:**
 
@@ -3133,7 +3133,11 @@ class base_recipe:
 
         self.dateObs = dateObs
         self.qc = concat_tables([self.qc, error.qc])
-        self.report_output()
+        try:
+            self.report_output()
+        except Exception as reportError:
+            # ANY FAILURE HERE IS LOGGED AND NOT RAISED, OR IT WOULD REPLACE THE SATURATION ERROR THAT THE CALLER RAISES
+            self.log.error(f"The QCs of the saturated arc could not be reported: {reportError}", exc_info=True)
 
     def flag_poor_data(self):
         """*a method to flag data as 'poor' quality based on QC values exceeding thresholds defined in the settings file*

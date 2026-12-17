@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import sqlite3
 from importlib import import_module
 from pathlib import Path
@@ -28,6 +29,7 @@ from soxspipe.commonutils.saturation import (
     saturated_frame,
     saturated_pixel_mask,
 )
+from soxspipe.recipes.base_recipe import base_recipe
 from tests.factories import product_table, qc_table
 
 pytestmark = pytest.mark.unit
@@ -464,6 +466,38 @@ def test_the_saturated_line_count_reaches_the_database_when_the_arc_fails(
     assert float(value) == 1.0
     assert rest == ["pass", "SYNTHETIC.sof", "2026-01-08T10:11:23"]
     assert others == {SATURATED_LINES_QC, "DETECTOR TEMP", "CPATH TEMP"}
+
+
+def test_a_failed_qc_report_does_not_hide_the_saturation_error(monkeypatch: pytest.MonkeyPatch, log: Any) -> None:
+    # ARRANGE
+    errors: list[str] = []
+    recipe = base_recipe.__new__(base_recipe)
+    recipe.log = SimpleNamespace(error=lambda message, **kwargs: errors.append(message))
+    recipe.qc = qc_table().iloc[0:0]
+
+    def locked_report() -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(recipe, "report_output", locked_report)
+
+    # ACT: NO ERROR ESCAPES, SO THE `raise` OF THE CALLER RAISES THE SATURATION ERROR
+    recipe._report_saturated_arc(_all_saturated_error(log), "2026-01-08T10:11:23")
+
+    # ASSERT
+    assert len(errors) == 1
+    assert "database is locked" in errors[0]
+
+
+def test_the_saturation_error_survives_a_process_boundary() -> None:
+    # ARRANGE
+    error = AllArcLinesSaturatedError("all 4 arc lines are saturated", qc_table())
+
+    # ACT: A COPY REBUILDS THE ERROR FROM __reduce__, AS PICKLE DOES
+    copied = copy.copy(error)
+
+    # ASSERT
+    assert str(copied) == "all 4 arc lines are saturated"
+    pd.testing.assert_frame_equal(copied.qc, error.qc)
 
 
 class _RecordedError(Exception):

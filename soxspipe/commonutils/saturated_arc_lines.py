@@ -50,6 +50,10 @@ class AllArcLinesSaturatedError(ArithmeticError):
         super().__init__(message)
         self.qc = qc
 
+    def __reduce__(self) -> tuple[type[AllArcLinesSaturatedError], tuple[str, pd.DataFrame]]:
+        # THE DEFAULT PASSES ONLY THE MESSAGE TO __init__, SO THE ERROR COULD NOT LEAVE A WORKER PROCESS
+        return type(self), (self.args[0], self.qc)
+
 
 def flag_saturated_lines(saturatedMask: np.ndarray, xPositions: npt.ArrayLike, yPositions: npt.ArrayLike) -> np.ndarray:
     """*flag the positions with a saturated pixel within ``SATURATED_LINE_HALF_WIDTH`` pixels in x and y*
