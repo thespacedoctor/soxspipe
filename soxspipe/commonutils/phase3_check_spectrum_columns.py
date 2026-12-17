@@ -3,12 +3,12 @@
 *the checks of the spectrum columns that the SOXS layout adds to the standard, and of the keywords that describe them*
 
 The standard fixes ``WAVE``, ``FLUX`` and ``ERR`` and leaves the other columns to the data provider. A SOXS spectrum has
-the layout that DY-2293 settled: ``QUAL``, ``BGFLUX`` (stare), ``FLUX_COUNTS``, ``ERR_COUNTS``, ``EXPOSURE`` (joined)
-and ``FLUX_BOXCAR``, each with a unit, a UCD, a UType and a format, and a flux in physical units or, with
-``FLUXCAL`` set to ``UNCALIBRATED``, in counts. The expected values below are written out here and not read from the
-writer, so a wrong writer cannot pass its own check. The enum values of the standard that the package already names,
-such as ``FLUXCAL_ABSOLUTE`` and ``FLUXCAL_UNCALIBRATED``, are the exception: they are imported. The checks of the range
-keywords compare each with the table it describes.
+the layout that DY-2293 settled: ``QUAL``, ``BGFLUX`` (stare), ``FLUX_COUNTS``, ``ERR_COUNTS``, ``EXPOSURE`` (joined),
+``FLUX_BOXCAR`` and, last, ``BGFLUX_COUNTS`` (a calibrated stare spectrum, DY-2787), each with a unit, a UCD, a UType
+and a format, and a flux in physical units or, with ``FLUXCAL`` set to ``UNCALIBRATED``, in counts. The expected values
+below are written out here and not read from the writer, so a wrong writer cannot pass its own check. The enum values
+of the standard that the package already names, such as ``FLUXCAL_ABSOLUTE`` and ``FLUXCAL_UNCALIBRATED``, are the
+exception: they are imported. The checks of the range keywords compare each with the table it describes.
 
 Author
 : David Young
@@ -93,6 +93,7 @@ FIXED_DESCRIPTORS = {
     "FLUX_COUNTS": (COUNT_UNIT, "phot.count;src.net", "eso:Data.FluxAxis.Value"),
     "ERR_COUNTS": (COUNT_UNIT, "stat.error;phot.count;src.net", "eso:Data.FluxAxis.Accuracy.StatError"),
     "EXPOSURE": ("s", None, None),
+    "BGFLUX_COUNTS": (COUNT_UNIT, "phot.count;src.net", "eso:Data.BackgroundModel.Value"),
 }
 
 # THE TYPE LETTER OF THE TFORM OF EACH COLUMN: DOUBLE FOR THE EXACT WAVELENGTHS, A 32-BIT INTEGER FOR QUAL, SINGLE FOR
@@ -107,10 +108,11 @@ COLUMN_FORMATS = {
     "FLUX_COUNTS": "E",
     "ERR_COUNTS": "E",
     "EXPOSURE": "E",
+    "BGFLUX_COUNTS": "E",
 }
 
 # THE COLUMNS THAT HOLD A VALUE OF THE MAIN FLUX, WHICH A BIN WITH NO DATA SETS TO 0
-ZEROED_AT_NO_DATA = ("FLUX", "ERR", "BGFLUX", "FLUX_BOXCAR", "FLUX_COUNTS", "ERR_COUNTS")
+ZEROED_AT_NO_DATA = ("FLUX", "ERR", "BGFLUX", "FLUX_BOXCAR", "FLUX_COUNTS", "ERR_COUNTS", "BGFLUX_COUNTS")
 # THE KEYWORDS THAT THE WRITER COMPUTES FROM THE ARRAYS ARE MATCHED TO THIS PRECISION. THE ABSOLUTE PART ONLY MATTERS
 # FOR A SNR NEAR 0
 RELATIVE_TOLERANCE = 1e-6
@@ -251,8 +253,10 @@ def check_spectrum_column_set(product: Phase3Product) -> list[Finding]:
     """*report a missing QUAL, count columns that do not follow ``FLUXCAL``, and a column outside the layout*
 
     ``QUAL`` is always there. An ``ABSOLUTE`` spectrum has both ``FLUX_COUNTS`` and ``ERR_COUNTS``. An ``UNCALIBRATED``
-    spectrum has neither, because its ``FLUX`` and ``ERR`` already hold the counts. A column outside the layout is a
-    warning. A file that is not named as a ``_ph3`` product is skipped.
+    spectrum has neither, because its ``FLUX`` and ``ERR`` already hold the counts. An ``UNCALIBRATED`` spectrum has no
+    ``BGFLUX_COUNTS`` either, because its ``BGFLUX`` already holds counts. An ``ABSOLUTE`` spectrum is not required to
+    have it, because a product from before DY-2787 lacks it. A column outside the layout is a warning. A file that is
+    not named as a ``_ph3`` product is skipped.
 
     **Key Arguments:**
 
@@ -285,6 +289,13 @@ def check_spectrum_column_set(product: Phase3Product) -> list[Finding]:
             fail(
                 f"FLUX_COUNTS and ERR_COUNTS must be left out when FLUXCAL is 'UNCALIBRATED', because FLUX and ERR "
                 f"hold the counts ({LAYOUT_RULE})"
+            )
+        )
+    if fluxCal == FLUXCAL_UNCALIBRATED and "BGFLUX_COUNTS" in names:
+        findings.append(
+            fail(
+                f"BGFLUX_COUNTS must be left out when FLUXCAL is 'UNCALIBRATED', because BGFLUX holds the counts "
+                f"({LAYOUT_RULE})"
             )
         )
     findings.extend(

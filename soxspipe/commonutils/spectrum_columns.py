@@ -3,7 +3,8 @@
 *The error and flux columns of a merged spectrum, in the SOXS layout and in the X-Shooter layout*
 
 A SOXS merged spectrum holds ``FLUX_COUNTS`` and ``ERR_COUNTS`` (the error in electrons), and, once a response was
-applied, ``FLUX`` and ``ERR``. A stare spectrum also gets ``BGFLUX``, the subtracted sky (see ``background_flux``). A
+applied, ``FLUX`` and ``ERR``. A stare spectrum also gets ``BGFLUX``, the subtracted sky (see ``background_flux``), and,
+once calibrated, ``BGFLUX_COUNTS``, the same sky in electrons (DY-2787). A
 SOXS spectrum also holds ``FLUX_BOXCAR_COUNTS``, the robust boxcar extraction, and, once calibrated, ``FLUX_BOXCAR``
 (DY-1339). An X-Shooter merged spectrum keeps the older layout: ``FLUX_COUNTS`` and ``VARIANCE``, and
 ``FLUX_CALIBRATED`` and ``ERR_CALIBRATED`` once calibrated. The layout follows the columns, so code that reads a
@@ -32,6 +33,8 @@ VARIANCE_COLUMN = "VARIANCE"
 FLUX_COLUMN = "FLUX"
 ERR_COLUMN = "ERR"
 BACKGROUND_COLUMN = "BGFLUX"
+# THE SUBTRACTED SKY IN ELECTRONS, ON THE BASIS OF FLUX_COUNTS, ONLY IN A FLUX-CALIBRATED STARE SPECTRUM (DY-2787)
+BACKGROUND_COUNTS_COLUMN = "BGFLUX_COUNTS"
 # THE EXPOSURE TIME (S) BEHIND EACH BIN OF A JOINED SPECTRUM
 EXPOSURE_COLUMN = "EXPOSURE"
 # THE X-SHOOTER NAMES OF THE CALIBRATED FLUX AND ERROR
