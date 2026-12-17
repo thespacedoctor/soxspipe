@@ -234,7 +234,7 @@ def test_the_constructor_runs_the_input_workflow_in_order(
     # ASSERT
     assert calls == [
         "set_of_files",
-        "print:# VERIFYING INPUT FRAMES",
+        "print:\n# VERIFYING INPUT FRAMES",
         "verify",
         "print:# VERIFYING INPUT FRAMES - ALL GOOD",
         "sort",
@@ -333,7 +333,7 @@ def test_a_verbose_construction_prints_the_raw_frame_summary(
     # ASSERT
     printed = [message for level, message in log.messages if level == "print"]
     assert printed == [
-        "# VERIFYING INPUT FRAMES",
+        "\n# VERIFYING INPUT FRAMES",
         "# VERIFYING INPUT FRAMES - ALL GOOD",
         "# RAW INPUT FRAMES - SUMMARY",
         "SUMMARY TABLE",
@@ -355,7 +355,7 @@ def test_a_quiet_construction_prints_only_the_verification_announcements(
 
     # ASSERT
     printed = [message for level, message in log.messages if level == "print"]
-    assert printed == ["# VERIFYING INPUT FRAMES", "# VERIFYING INPUT FRAMES - ALL GOOD"]
+    assert printed == ["\n# VERIFYING INPUT FRAMES", "# VERIFYING INPUT FRAMES - ALL GOOD"]
 
 
 # ============================================================================

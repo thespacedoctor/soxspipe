@@ -2,6 +2,8 @@
 
 When running a recipe, `soxspipe` writes informative logs to the terminal (stdout), allowing the user to keep track of the reduction progress in real-time. For provenance, this information is also written to a log file adjacent to the recipe's product file(s). Warnings logged by the recipe, and Python warnings raised while the recipe runs, such as a numpy `RuntimeWarning`, are also printed to the terminal and written to the same file.
 
+One blank line comes before each `WARNING`, `ERROR`, and `CRITICAL` message, so you can find it quickly. There can be more than one when the message before it ends with blank lines of its own. This applies to the terminal, the recipe's log file, the `_ERROR.log` file, and `soxspipe.log`. You do not need to change the settings file of an existing workspace.
+
 In a multiprocessing run (`soxspipe reduce all -m`), the terminal does not show the warnings of the reductions, because each worker process repeats them. They are still written to each recipe's log file and to `soxspipe.log`. Errors are still printed. After each recipe group, one line gives the number of warnings, for example `12 warnings from 8 reductions; see the per-recipe .log files`. No line is printed when there are no warnings.
 
 
@@ -23,6 +25,7 @@ Here is an example log file from one of the simpler recipes (`mdark`):
 
 ```text
 Recipe Command: soxspipe mdark sof/20260111T083044_NIR_3_MDARK_10_0S_SOXS.sof -s ./soxspipe.yaml
+
 # VERIFYING INPUT FRAMES
 
 	Gain is being read from the detector parameter file (not the FITS header)

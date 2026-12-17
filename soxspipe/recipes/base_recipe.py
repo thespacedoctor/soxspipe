@@ -18,6 +18,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from soxspipe.commonutils import detector_lookup, filenamer, keyword_lookup, subtract_background
+from soxspipe.commonutils.cli_colour import log_recipe_command
 from soxspipe.commonutils.instrument_identifier import (
     SOXS_INSTRUMENT,
     XSH_INSTRUMENT,
@@ -259,7 +260,7 @@ class base_recipe:
         self._resolve_product_path(log, inputFrames, verbose, overwrite)
 
         if command:
-            self.log.print(f"\nRecipe Command: {command}")
+            log_recipe_command(self.log, command)
 
         from soxspipe.commonutils.toolkit import get_calibrations_path
 

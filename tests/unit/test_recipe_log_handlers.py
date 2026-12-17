@@ -20,10 +20,12 @@ from fundamentals.logs import PRINT_LEVEL_OFFSET
 
 import soxspipe.commonutils as commonutils
 import soxspipe.commonutils.toolkit as toolkit
+from soxspipe.commonutils.cli_colour import install_console_colour
 from soxspipe.commonutils.slit_illumination import OFFSET_COLUMNS, STATUS_FAILED
 from soxspipe.commonutils.slit_illumination_offsets import NO_OFFSET, resolve_order_offsets
 from soxspipe.recipes import base_recipe
 from soxspipe.recipes.rectified_2d_output import rectified_2d_output
+from tests.factories import TerminalStream, add_console_handler
 
 pytestmark = pytest.mark.unit
 
@@ -228,6 +230,27 @@ def test_a_serial_reducer_success_writes_the_trailer_to_the_recipe_log_then_deta
     assert not (tmp_path / "A" / "A_ERROR.log").exists()
     _assert_detached(sharedLog)
     _assert_closed(attachedHandlers)
+
+
+@pytest.mark.usefixtures("colour_allowed")
+def test_a_serial_reducer_colours_the_command_on_the_terminal_and_not_in_the_recipe_log(
+    monkeypatch, tmp_path, sharedLog
+):
+    # ARRANGE
+    sharedLog.print = lambda message, **kwargs: sharedLog.log(logging.INFO + 5, message, **kwargs)
+    console = TerminalStream(isTerminal=True)
+    add_console_handler(sharedLog, console)
+    install_console_colour(sharedLog)
+    runner = _serial_reducer(monkeypatch, tmp_path, sharedLog, _finishing_run_recipe(tmp_path / "A" / "A.fits"))
+
+    # ACT
+    runner.reduce(batch=10, multiprocess=False)
+
+    # ASSERT
+    assert "\n\x1b[33mRecipe Command:\x1b[0m \x1b[1;36msoxspipe mbias A.sof" in console.getvalue()
+    recipeLogText = (tmp_path / "A" / "A.log").read_text()
+    assert "\nRecipe Command: soxspipe mbias A.sof \n" in recipeLogText
+    assert "\x1b" not in recipeLogText
 
 
 def test_a_serial_reducer_failure_is_logged_to_the_recipe_error_log_then_the_handlers_detach(

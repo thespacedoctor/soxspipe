@@ -207,3 +207,41 @@ def test_a_styled_log_print_sends_the_plain_line_to_a_log_whose_print_takes_only
 
     # ASSERT
     assert printed == [PLAIN_LINE]
+
+
+COMMAND = "soxspipe mdark sof/dark.sof -s ./soxspipe.yaml"
+PLAIN_COMMAND_LINE = f"\nRecipe Command: {COMMAND}\n"
+
+
+def test_the_recipe_command_line_is_yellow_then_cyan_on_a_terminal_and_plain_in_the_log_file(file_logger) -> None:
+    # ARRANGE
+    logger, filePath = file_logger
+    console = TerminalStream(isTerminal=True)
+    add_console_handler(logger, console)
+    cli_colour.install_console_colour(logger)
+
+    # ACT
+    cli_colour.log_recipe_command(logger, COMMAND)
+
+    # ASSERT
+    assert console.getvalue() == f"\n{YELLOW}Recipe Command:{RESET} {CYAN_BOLD}{COMMAND}{RESET}\n"
+    assert filePath.read_text(encoding="utf-8") == PLAIN_COMMAND_LINE
+
+
+@pytest.mark.parametrize(("isTerminal", "noColor"), [(False, False), (True, True)], ids=["not a terminal", "NO_COLOR"])
+def test_the_recipe_command_line_is_plain_where_colour_is_not_allowed(
+    file_logger, monkeypatch: pytest.MonkeyPatch, isTerminal: bool, noColor: bool
+) -> None:
+    # ARRANGE
+    if noColor:
+        monkeypatch.setenv("NO_COLOR", "1")
+    logger, _ = file_logger
+    console = TerminalStream(isTerminal=isTerminal)
+    add_console_handler(logger, console)
+    cli_colour.install_console_colour(logger)
+
+    # ACT
+    cli_colour.log_recipe_command(logger, COMMAND)
+
+    # ASSERT
+    assert console.getvalue() == PLAIN_COMMAND_LINE

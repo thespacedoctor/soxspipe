@@ -224,7 +224,7 @@ class soxs_mbias(base_recipe):
 
         # VERIFY THE FRAMES ARE THE ONES EXPECTED BY SOXS_MBIAS - NO MORE, NO LESS.
         # PRINT SUMMARY OF FILES.
-        self.log.print("# VERIFYING INPUT FRAMES")
+        self.log.print("\n# VERIFYING INPUT FRAMES")
         self.verify_input_frames()
         erase_previous_line()
         self.log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
@@ -261,7 +261,7 @@ class soxs_mbias(base_recipe):
 
         if error:
             erase_previous_line()
-            self.log.error("# VERIFYING INPUT FRAMES - **ERROR**\n")
+            self.log.print("# VERIFYING INPUT FRAMES - **ERROR**\n")
             self.log.print(self.inputFrames.summary)
             self.log.print("")
             raise TypeError(error)

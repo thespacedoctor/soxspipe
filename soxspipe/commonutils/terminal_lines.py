@@ -56,7 +56,7 @@ def erase_previous_line() -> None:
     ```python
     from soxspipe.commonutils.terminal_lines import erase_previous_line
 
-    log.print("# VERIFYING INPUT FRAMES")
+    log.print("\\n# VERIFYING INPUT FRAMES")
     erase_previous_line()
     log.print("# VERIFYING INPUT FRAMES - ALL GOOD")
     ```
@@ -73,8 +73,8 @@ def erase_previous_line() -> None:
 def print_rule() -> None:
     """*print a horizontal rule as wide as the terminal on stdout, then a blank line*
 
-    The rule goes to stdout only, never to a log file. Its width is the terminal width, or 80 characters when
-    stdout is not a terminal.
+    The rule goes to stdout only, never to a log file. It is bold cyan on a terminal, and plain when stdout is not a
+    terminal or ``NO_COLOR`` is set. Its width is the terminal width, or 80 characters when stdout is not a terminal.
 
     **Usage:**
 
@@ -87,9 +87,11 @@ def print_rule() -> None:
     """
     from rich.console import Console
 
-    console = Console(file=sys.stdout, highlight=False)
-    console.rule(characters=RULE_CHARACTER, style="none")
-    console.print()
+    from soxspipe.commonutils.cli_colour import NAME_STYLE, paint
+
+    # `paint` AND NOT A RICH STYLE, BECAUSE RICH STILL WRITES THE CODE FOR BOLD WHEN `NO_COLOR` IS SET
+    width = Console(file=sys.stdout).width
+    print(f"{paint(RULE_CHARACTER * width, NAME_STYLE)}\n")
 
 
 def _terminal_log_handlers() -> list[logging.Handler]:

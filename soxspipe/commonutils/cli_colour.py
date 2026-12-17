@@ -176,3 +176,24 @@ def log_print_styled(log: Any, parts: Sequence[StyledPart]) -> None:
         log.print(plainLine)
         return
     log.print(plainLine, extra={STYLED_PARTS_ATTRIBUTE: list(parts)})
+
+
+def log_recipe_command(log: Any, command: str) -> None:
+    """*``log.print`` the "Recipe Command:" line, with the label in the header style and the command in the name style*
+
+    The line starts with a blank line. The colour shows on a terminal only, as for `log_print_styled`.
+
+    **Key Arguments:**
+
+    - ``log`` -- the logger
+    - ``command`` -- the command that reruns the recipe
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.cli_colour import log_recipe_command
+
+    log_recipe_command(log, "soxspipe mbias sof/bias.sof")
+    ```
+    """
+    log_print_styled(log, [("\n", None), ("Recipe Command:", HEADER_STYLE), (" ", None), (command, NAME_STYLE)])
