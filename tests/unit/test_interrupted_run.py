@@ -234,6 +234,20 @@ def test_passed_sofs_lists_a_sof_only_when_every_row_passed(database: sqlite3.Co
     assert passed_sofs(database, SESSION) == frozenset({"all-pass.sof"})
 
 
+def test_passed_sofs_lists_a_passed_sof_that_did_not_write_one_of_its_files(database: sqlite3.Connection) -> None:
+    """A row stored as `unwritten` does not take the pass from its SOF, and does not give one either (DY-2778)."""
+    _add_row(database, "no-2d.sof", "unwritten")
+    _add_row(database, "no-2d.sof", "pass")
+    _add_row(database, "failed.sof", "unwritten")
+    _add_row(database, "failed.sof", "fail")
+    _add_row(database, "only-unwritten.sof", "unwritten")
+    _add_row(database, "half-null.sof", "unwritten")
+    _add_row(database, "half-null.sof", "pass")
+    _add_row(database, "half-null.sof", None)
+
+    assert passed_sofs(database, SESSION) == frozenset({"no-2d.sof"})
+
+
 def test_passed_sofs_is_empty_for_a_database_with_no_status_column() -> None:
     connection = sqlite3.connect(":memory:")
     connection.execute("create table product_frames (sof text)")

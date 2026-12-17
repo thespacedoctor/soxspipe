@@ -497,8 +497,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         self._barycentre_science_spectrum()
         self._write_ascii_spectrum(bool(filePathFluxcal))
         self._write_rectified_2d_products(rectified)
-        if shouldStack:
-            self._report_unwritten_2d()
+        self._report_unwritten_2d(isStacked=shouldStack)
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, filePathFluxcal)
 
         qcTable = self.report_output()

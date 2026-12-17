@@ -57,6 +57,7 @@ def _nod(log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, traced: str, 
     recipe.recipeSettings = {"save_single_frame_extractions": False, "use_flat": False}
     recipe.twoDMap, recipe.dispMap = "map.fits", "disp.fits"
     recipe.startNightDate = "2026-01-17"
+    recipe.workspaceRootPath, recipe.currentSession = str(tmpPath), None
     recipe.scienceHeaders = False
     recipe.generateReponseCurve = False
     recipe.onTargetFrames = tuple(_entry(name, index) for index, name in enumerate([*NAMES[0], *NAMES[1]]))

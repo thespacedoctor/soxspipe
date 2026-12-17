@@ -50,6 +50,7 @@ def _spy_2d(recipe: Any, monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> l
     monkeypatch.setattr(recipe, "_rectify_extraction", rectify)
     monkeypatch.setattr(recipe, "_merge_rectified", merge)
     monkeypatch.setattr(recipe, "_write_rectified_2d_products", write)
+    monkeypatch.setattr(recipe, "_report_unwritten_2d", lambda **_: None)
     return kept
 
 

@@ -79,4 +79,4 @@ A science SOF that is stacked also gets a rectified 2D spectrum of its arm, name
 
 The data organiser predicts both files. A standard star, X-Shooter data and a `--no-stack` run have no 2D file. A nodding SOF that you reduce in stare mode has one, named `<SOF>_STAREMODE_2D.fits`: the mean of the 2D spectra of its two nod positions.
 
-If a run writes the 1D spectrum but not its 2D file, the recipe logs a warning that names the missing file, and the workspace database does not record that file as `pass`.
+If a run writes the 1D spectrum but not one of its 2D files, the recipe logs a warning that names the missing file, and the workspace database stores the status `unwritten` for it. The recipe also deletes the copy of that file that an earlier run of the SOF left. A `--no-stack` run of a nodding or offset SOF deletes the old 2D file too, with no warning.

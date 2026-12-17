@@ -10,7 +10,8 @@ A science recipe makes the 2D spectrum in three steps, because the 1D spectrum c
 2. When the 1D spectrum is stacked, ``_merge_rectified`` merges the orders at exactly the joins the stack used.
 3. After flux calibration and the barycentric correction, ``_write_rectified_2d_products`` calibrates the merged
    counts with the factors the 1D calibration used, scales the wavelength axis by the velocity the 1D spectrum took,
-   and writes the files beside the merged spectrum. ``_report_unwritten_2d`` then warns when a file is missing.
+   and writes the files beside the merged spectrum. ``_report_unwritten_2d`` then warns about each missing file, and
+   deletes the one an earlier run left in its place.
 
 Every recipe hands the rectified orders and then the merged counts from step to step as values. The stare recipe puts
 the orders on the ``stack_extraction`` it already passes along. The nod and offset recipes extract inside several calls
@@ -36,6 +37,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from soxspipe.commonutils.spectrum_names import rectified_2d_file_name, rectified_2d_label, rectified_2d_pro_catg
+from soxspipe.commonutils.unwritten_products import delete_earlier_products
 
 if TYPE_CHECKING:
     import logging
@@ -85,10 +87,13 @@ class rectifying_host(Protocol):
     orderCurves: Mapping[int, order_curve] | None
     rectified2dPath: str | None
     rectified2dKinds: tuple[bool, ...]
+    written2dKinds: tuple[bool, ...]
     unwrittenProducts: tuple[str, ...]
     slitIlluminationResolved: Mapping[int, resolved_offset] | None
     qc: pd.DataFrame
     recipeName: str
+    workspaceRootPath: str
+    currentSession: str | None
     dateObs: str
 
     def _is_science_spectrum(self) -> bool: ...
@@ -172,8 +177,11 @@ class rectified_2d_output:
     # THE PATH OF THE SKY-SUBTRACTED 2D FILE THE LAST WRITE RECORDED, OR None WHEN IT WROTE NONE. THE QC PLOT DRAWS IT.
     # THE PATH IS RECORDED, NEVER FOUND ON DISK, SO A FILE OF AN EARLIER RUN IS NOT PICKED UP
     rectified2dPath = None
-    # THE 2D FILES THE RECIPE WRITES: True FOR THE SKY-SUBTRACTED ONE, False FOR THE ONE BEFORE SKY SUBTRACTION
+    # THE 2D FILES THE RECIPE MUST WRITE, WHICH ARE THE ONES A JOIN NEEDS: True FOR THE SKY-SUBTRACTED ONE, False FOR
+    # THE ONE BEFORE SKY SUBTRACTION
     rectified2dKinds: tuple[bool, ...] = (True,)
+    # THE KINDS THE LAST WRITE RECORDED
+    written2dKinds: tuple[bool, ...] = ()
     # {ORDER: resolved_offset} OF THE SLIT-ILLUMINATION MEASUREMENT OF THE FRAME BEING EXTRACTED, OR None WHEN THE
     # RECIPE MEASURED NONE. ONLY THE STARE RECIPE MEASURES IT (DY-2646); THE NOD AND OFFSET RECIPES KEEP None (DY-2649)
     slitIlluminationResolved = None
@@ -436,6 +444,7 @@ class rectified_2d_output:
         - ``RuntimeError`` -- if a request for the 2D spectrum is still open
         """
         self.rectified2dPath = None
+        self.written2dKinds = ()
         if self._rectify_request is not None:
             raise RuntimeError("The 2D spectrum was written inside an open request: write it after the extractions.")
         calibrator, self.rectifiedCalibrator = self.rectifiedCalibrator, None
@@ -445,31 +454,41 @@ class rectified_2d_output:
         for isSkySubtracted in (True, False):
             if isSkySubtracted or merged.noSkySub is not None:
                 self._write_rectified_2d_file(isSkySubtracted, merged, calibration)
+                self.written2dKinds = (*self.written2dKinds, isSkySubtracted)
 
-    def _report_unwritten_2d(self: rectifying_host) -> None:
-        """*warn when the 2D files of a final science spectrum were not written, and name them for the database*
+    def _report_unwritten_2d(self: rectifying_host, *, isStacked: bool = True) -> None:
+        """*delete the old copy of each 2D file this run did not write, and warn when the file was due*
 
-        Call it after ``_write_rectified_2d_products``, in a pass that makes a 2D spectrum: not for a run that stacks
-        nothing. Sets ``self.unwrittenProducts`` to the names of the missing files, or to an empty tuple when the files
-        were written or the recipe makes none (a standard star, X-Shooter or ``--no-stack``). The 1D spectrum is good,
-        so the recipe does not fail (DY-2778).
+        Call it after ``_write_rectified_2d_products``, for a final spectrum whose 1D file was written. Each file of
+        ``rectified2dKinds`` counts on its own. An old copy is deleted whether or not the file was due, so a join never
+        takes a 2D spectrum of an earlier run with the new 1D spectrum. Sets ``self.unwrittenProducts`` to the names of
+        the missing files that were due. No file is due from a standard star, X-Shooter or a run that stacks nothing.
+        The 1D spectrum is good, so the recipe does not fail (DY-2778).
+
+        **Key Arguments:**
+
+        - ``isStacked`` -- *False* for a run that stacks nothing, which makes no 2D spectrum. Default *True*
 
         **Usage:**
 
         ```python
         self._write_rectified_2d_products(rectified)
-        self._report_unwritten_2d()
+        self._report_unwritten_2d(isStacked=shouldStack)
         ```
         """
-        self.unwrittenProducts = ()
-        if self.rectified2dPath is not None or not self._rectified_2d_wanted():
-            return
         stem = self.filenameTemplate.removesuffix(".fits")
-        self.unwrittenProducts = tuple(rectified_2d_file_name(stem, kind) for kind in self.rectified2dKinds)
-        self.log.warning(
-            f"The 1D spectrum was written, but its rectified 2D spectrum was not: {', '.join(self.unwrittenProducts)}. "
-            "The `soxs-join` recipe needs it to make a Phase 3 product."
+        missing = tuple(
+            rectified_2d_file_name(stem, kind) for kind in self.rectified2dKinds if kind not in self.written2dKinds
         )
+        delete_earlier_products(
+            [f"{self.productDir}/{name}" for name in missing], self.workspaceRootPath, self.currentSession, self.log
+        )
+        self.unwrittenProducts = missing if isStacked and self._rectified_2d_wanted() else ()
+        if self.unwrittenProducts:
+            self.log.warning(
+                "The 1D spectrum was written, but not every rectified 2D spectrum. Missing: "
+                f"{', '.join(self.unwrittenProducts)}. The `soxs-join` recipe needs it to make a Phase 3 product."
+            )
 
     def _write_rectified_2d_file(
         self: rectifying_host,

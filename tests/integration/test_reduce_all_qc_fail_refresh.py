@@ -267,30 +267,119 @@ def test_a_stored_status_that_cannot_be_read_is_logged_and_the_run_goes_on(
     assert run.dependent_sofs() == [FAILED_CALIBRATION]
 
 
-@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
-def test_a_product_file_a_passing_recipe_did_not_write_is_not_stored_as_pass(
-    log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, run: _Run, multiprocess: bool
-) -> None:
-    """The SOF keeps its pass on the files it wrote, in both ways of running the recipe (DY-2778)."""
-    # ARRANGE: THE NOD SOF PREDICTS A 2D FILE BESIDE ITS SPECTRUM, AND THE RECIPE SAYS IT DID NOT WRITE IT
-    run.calibrationQc = "pass"
-    run.unwrittenProducts = ("nod_2D.fits",)
+def _predict_2d_file(workspace: Path) -> None:
+    """Give the nod SOF a predicted 2D file, whose row comes before the row of its spectrum."""
     with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection, connection:
-        connection.execute(
-            "INSERT INTO product_frames (sof, file, complete) VALUES (?, 'nod_2D.fits', 1)", (DEPENDENT_SOF,)
+        connection.execute("DELETE FROM product_frames WHERE sof = ?", (DEPENDENT_SOF,))
+        connection.executemany(
+            "INSERT INTO product_frames (sof, file, complete) VALUES (?, ?, 1)",
+            [(DEPENDENT_SOF, "nod_2D.fits"), (DEPENDENT_SOF, "nod.fits")],
         )
-    _install_recipe_body(monkeypatch, workspace, run)
 
-    # ACT
-    _two_recipe_reducer(log, workspace).reduce(multiprocess=multiprocess)
 
-    # ASSERT
+def _statuses(workspace: Path) -> dict[str, str | None]:
+    """Return the session status of each product file of the nod SOF."""
     with closing(sqlite3.connect(workspace / "soxspipe.db")) as connection:
-        stored = dict(
+        return dict(
             connection.execute(
                 f"SELECT file, {STATUS_COLUMN} FROM product_frames WHERE sof = ?",  # noqa: S608
                 (DEPENDENT_SOF,),
             )
         )
-    assert stored == {"nod.fits": "pass", "nod_2D.fits": None}
+
+
+def _skip_messages(log: Any) -> list[str]:
+    return [str(message) for _, message in log.messages if "Skipped the" in str(message)]
+
+
+@pytest.fixture
+def unwritten_2d(workspace: Path, monkeypatch: pytest.MonkeyPatch, run: _Run) -> dict[str, str]:
+    """Make the nod recipe pass without its predicted 2D file, and return the statuses that must be stored."""
+    run.calibrationQc = "pass"
+    run.unwrittenProducts = ("nod_2D.fits",)
+    _predict_2d_file(workspace)
+    _install_recipe_body(monkeypatch, workspace, run)
+    return {"nod.fits": "pass", "nod_2D.fits": "unwritten"}
+
+
+@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
+def test_a_second_reduce_all_leaves_out_a_passed_sof_that_did_not_write_its_2d_file(
+    log: Any, workspace: Path, run: _Run, unwritten_2d: dict[str, str], multiprocess: bool
+) -> None:
+    """The missing file is not stored as a pass, and the SOF still counts as passed (DY-2778)."""
+    # ARRANGE
+    _two_recipe_reducer(log, workspace).reduce(multiprocess=multiprocess)
+    assert _statuses(workspace) == unwritten_2d
+
+    # ACT
+    second = _two_recipe_reducer(log, workspace)
+    selected = second.select_sof_files_to_process(reductionTarget="all")
+    second.reduce(multiprocess=multiprocess)
+
+    # ASSERT
+    assert DEPENDENT_SOF not in selected["sof"].tolist()
+    assert len(run.dependent_sofs()) == 1
+    assert _skip_messages(log) == []
+    assert _statuses(workspace) == unwritten_2d
     assert run.failure_refreshes() == 0
+
+
+@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
+def test_a_passed_sof_that_did_not_write_its_2d_file_is_refused_with_no_message_and_keeps_its_statuses(
+    log: Any,
+    workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    run: _Run,
+    unwritten_2d: dict[str, str],
+    multiprocess: bool,
+) -> None:
+    """A selected SOF whose product is in place refuses to run, and the refusal changes no status (DY-2778)."""
+    # ARRANGE: SELECT THE PASSED SOFS TOO, AS A NAMED SOF IS
+    _two_recipe_reducer(log, workspace).reduce(multiprocess=multiprocess)
+    second = _two_recipe_reducer(log, workspace)
+    monkeypatch.setattr(second, "_passed_this_session_clause", lambda: "")
+
+    # ACT
+    second.reduce(multiprocess=multiprocess)
+
+    # ASSERT
+    assert len(run.dependent_sofs()) == 1
+    assert _skip_messages(log) == []
+    assert _statuses(workspace) == unwritten_2d
+
+
+@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
+def test_an_interrupted_rerun_of_a_sof_that_did_not_write_its_2d_file_is_rebuilt(
+    log: Any, workspace: Path, run: _Run, unwritten_2d: dict[str, str], multiprocess: bool
+) -> None:
+    """The start of a run takes the pass from every row, so a run that was cut off never counts as passed (DY-2778)."""
+    # ARRANGE: A RERUN STARTS AND IS KILLED BEFORE ITS VERDICT
+    _two_recipe_reducer(log, workspace).reduce(multiprocess=multiprocess)
+    _start_run(log, workspace, True, sofName=DEPENDENT_SOF).conn.close()
+    assert set(_statuses(workspace).values()) == {"fail"}
+
+    # ACT
+    _two_recipe_reducer(log, workspace).reduce(multiprocess=multiprocess)
+
+    # ASSERT
+    assert len(run.dependent_sofs()) == 2
+    assert _statuses(workspace) == unwritten_2d
+
+
+@pytest.mark.parametrize("multiprocess", [False, True], ids=["serial", "multiprocess"])
+def test_a_rerun_that_writes_the_2d_file_stores_it_as_pass_and_does_not_count_as_a_recovery(
+    log: Any, workspace: Path, run: _Run, unwritten_2d: dict[str, str], multiprocess: bool
+) -> None:
+    # ARRANGE: THE SOF PASSED BEFORE, SO THE SOFS THAT USE IT NEED NO REFRESH
+    _two_recipe_reducer(log, workspace).reduce(multiprocess=multiprocess)
+    run.unwrittenProducts = ()
+    second = _two_recipe_reducer(log, workspace)
+    second.overwrite = True
+    run.events.clear()
+
+    # ACT
+    second.reduce(multiprocess=multiprocess)
+
+    # ASSERT
+    assert _statuses(workspace) == {"nod.fits": "pass", "nod_2D.fits": "pass"}
+    assert [value for event, value in run.events if event == "refresh" and value is not None] == []

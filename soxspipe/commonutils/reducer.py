@@ -33,7 +33,7 @@ from soxspipe.commonutils.interrupted_run import (
 )
 from soxspipe.commonutils.recovered_pending import write_recovered_pending
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
-from soxspipe.commonutils.unwritten_products import clear_unwritten_statuses
+from soxspipe.commonutils.unwritten_products import UNWRITTEN_STATUS, has_passed, record_unwritten_products
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -340,7 +340,7 @@ class reducer:
 
         - ``interrupted`` -- the SOF file names whose last run was cut off (see ``interrupted_run``). They are rerun
           over their existing product
-        - ``passed`` -- the SOF file names whose product rows all have the session status ``pass``
+        - ``passed`` -- the SOF file names that have passed in this session (see ``passed_sofs``)
         """
         from soxspipe.commonutils.data_organiser import _validate_owned_path
         from soxspipe.commonutils.workspace_database import connect_workspace_database
@@ -481,8 +481,8 @@ class reducer:
 
         The product file cannot mark a SOF as done, as a stare SOF reduced frame by frame never writes the predicted
         product. The session status can. ``product_frames`` holds one row per product file, so a SOF is left out only
-        when it has a passing row and no row that is not passing. The match is on ``sof`` with ``=``, so a row with
-        no ``sof`` matches nothing.
+        when it has a passing row and every other row is passing or names a file its passing run did not write (see
+        ``unwritten_products``). The match is on ``sof`` with ``=``, so a row with no ``sof`` matches nothing.
 
         **Return:**
 
@@ -494,7 +494,8 @@ class reducer:
         rowsOfThisSof = "select 1 from product_frames p where p.sof = raw_frame_sets.sof"
         return (
             f" and not (exists ({rowsOfThisSof} and p.{statusColumn} = 'pass') "  # noqa: S608
-            f"and not exists ({rowsOfThisSof} and p.{statusColumn} is not 'pass')) "  # noqa: S608
+            f"and not exists ({rowsOfThisSof} and p.{statusColumn} is not 'pass' "  # noqa: S608
+            f"and p.{statusColumn} is not '{UNWRITTEN_STATUS}')) "
         )
 
     @staticmethod
@@ -666,7 +667,8 @@ def _write_sof_statuses(cursor, statusColumn, passing, failing, errorMessages=No
 
     - ``cursor`` -- a cursor on the workspace database
     - ``statusColumn`` -- the validated ``status_<session>`` column of ``product_frames``
-    - ``passing`` -- the SOF file names to set to ``pass``
+    - ``passing`` -- the SOF file names to set to ``pass``. A row stored as ``unwritten`` stays: only a SOF that
+      refused to run still has one, as the dispatch of a batch replaces it
     - ``failing`` -- the SOF file names to set to ``fail``
     - ``errorMessages`` -- a dictionary of SOF file name to the failure message to store in ``error_message``.
       Default *None*
@@ -677,7 +679,7 @@ def _write_sof_statuses(cursor, statusColumn, passing, failing, errorMessages=No
         sqlQueries.append(
             (
                 f"update product_frames set {statusColumn} = 'pass' where sof in ({passingClause}) "  # noqa: S608
-                f"and ({statusColumn} != 'pass' or {statusColumn} is null)",
+                f"and ({statusColumn} not in ('pass', '{UNWRITTEN_STATUS}') or {statusColumn} is null)",
                 passingParams,
             )
         )
@@ -1730,7 +1732,9 @@ def _batch_regressed(priorRows, failing):
 
 
 def _recovered_sofs(priorRows, passing):
-    """*list the passing SOFs whose stored session status was not null and not* ``pass``
+    """*list the passing SOFs whose stored session status was not null and not a pass*
+
+    A row stored as ``unwritten`` belongs to a SOF that had passed, so it is not a failure to recover from.
 
     These SOFs failed or were interrupted before this batch and pass now, so the SOFs built without their products
     must be built again (see ``calibration_recovery``).
@@ -1747,7 +1751,7 @@ def _recovered_sofs(priorRows, passing):
     return sorted(
         sofName
         for sofName in passing
-        if any(status is not None and status != "pass" for _, status in priorRows.get(sofName, []))
+        if any(status not in (None, "pass", UNWRITTEN_STATUS) for _, status in priorRows.get(sofName, []))
     )
 
 
@@ -1777,8 +1781,8 @@ class _batch_outcome:
 def _sort_results(results, priorRows):
     """*sort the worker results of a bulk batch into a* ``_batch_outcome``
 
-    A ``previous-pass`` result is a pass only when every stored row of the SOF already says ``pass``. A refused run
-    over a product with any other stored status (failed QC, interrupted, no verdict) says nothing about the
+    A ``previous-pass`` result is a pass only when the stored rows of the SOF already say so (see ``has_passed``). A
+    refused run over a product with any other stored status (failed QC, interrupted, no verdict) says nothing about the
     product, so the SOF keeps its stored state.
 
     **Key Arguments:**
@@ -1797,7 +1801,7 @@ def _sort_results(results, priorRows):
         elif status in ("previous-pass", "previous-fail"):
             refused.append(sof)
             storedStatuses = [stored for _, stored in priorRows.get(sof, [])]
-            isStoredPass = bool(storedStatuses) and all(stored == "pass" for stored in storedStatuses)
+            isStoredPass = has_passed(storedStatuses)
             if status == "previous-fail":
                 failing.append(sof)
             elif isStoredPass:
@@ -1977,7 +1981,7 @@ def _run_recipe_bulk(  # noqa: PLR0915
                 write_recovered_pending(c, sessionId, recovered)
             _write_sof_statuses(c, statusColumn, outcome.passing, outcome.failing, outcome.errorMessages)
             for sofName, fileNames in outcome.unwritten.items():
-                clear_unwritten_statuses(c, statusColumn, sofName, fileNames)
+                record_unwritten_products(c, statusColumn, sofName, fileNames)
     finally:
         conn.close()
 
