@@ -925,7 +925,6 @@ class horne_extraction(base_util):
         # THE DRIFT IS MEASURED FROM THE FITTED OBJECT TRACE, WHICH A FALLBACK EXTRACTION DOES NOT HAVE
         if not self.traceFallback:
             self.plot_slit_drift_qc(transformer=transformer)
-        # THE SKY COMES FIRST: THE LAST MASK CACHED BECOMES ``bpMask``, WHICH MUST BE THE OBJECT FRAME'S
         if self.subtractedFrame:
             from soxspipe.commonutils.slit_mean_sky import cache_sky_frame
 
@@ -4814,6 +4813,8 @@ def compute_extractions(
     """
     import numpy as np
 
+    from soxspipe.commonutils.slit_mean_sky import SKY_LAYER, slit_mean_sky
+
     # WORK ON A COPY SO THE CALLER'S SLICES FRAME IS NEVER MODIFIED
     crossDispersionSlicesDF = crossDispersionSlicesDF.copy()
 
@@ -4857,9 +4858,7 @@ def compute_extractions(
     crossDispersionSlicesDF["varianceSpectrum"] = 1 / horneDenominatorSum
     crossDispersionSlicesDF["extractedFluxOptimal"] = horneNumeratorSum / horneDenominatorSum
     crossDispersionSlicesDF["extractedFluxBoxcar"] = orderRectifiedImages["fluxRaw"].T.sum(axis=1)
-    if "fluxSky" in orderRectifiedImages:
-        from soxspipe.commonutils.slit_mean_sky import slit_mean_sky
-
+    if SKY_LAYER in orderRectifiedImages:
         crossDispersionSlicesDF["skyFlux"] = slit_mean_sky(orderRectifiedImages)
     crossDispersionSlicesDF["extractedFluxBoxcarRobust"] = (
         np.ma.masked_array(orderRectifiedImages["fluxRaw"].T, mask=orderRectifiedImages["mask"].T)
@@ -4983,6 +4982,8 @@ def compute_boxcar_extractions(crossDispersionSlicesDF, orderRectifiedImages):
     """
     import numpy as np
 
+    from soxspipe.commonutils.slit_mean_sky import SKY_LAYER, slit_mean_sky
+
     # WORK ON A COPY SO THE CALLER'S SLICES FRAME IS NEVER MODIFIED
     crossDispersionSlicesDF = crossDispersionSlicesDF.copy()
     mask = orderRectifiedImages["mask"]
@@ -4991,9 +4992,7 @@ def compute_boxcar_extractions(crossDispersionSlicesDF, orderRectifiedImages):
     crossDispersionSlicesDF["wavelengthMean"] = np.ma.mean(wavelengthMasked.T, axis=1).filled(np.nan)
 
     crossDispersionSlicesDF["extractedFluxBoxcar"] = orderRectifiedImages["fluxRaw"].T.sum(axis=1)
-    if "fluxSky" in orderRectifiedImages:
-        from soxspipe.commonutils.slit_mean_sky import slit_mean_sky
-
+    if SKY_LAYER in orderRectifiedImages:
         crossDispersionSlicesDF["skyFlux"] = slit_mean_sky(orderRectifiedImages)
     crossDispersionSlicesDF["extractedFluxBoxcarRobust"] = (
         np.ma.masked_array(orderRectifiedImages["fluxRaw"].T, mask=mask.T).sum(axis=1).astype(float).filled(np.nan)

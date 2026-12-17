@@ -312,6 +312,7 @@ class image_transformer(base_util):
         returnCoverage: bool = False,
         debug: bool = False,
         squaredWeights: bool = False,
+        recordMask: bool = True,
     ) -> list[np.ndarray] | None:
         """
         *Place an image in the transformer's cache. These images can be acted on later.*
@@ -329,6 +330,8 @@ class image_transformer(base_util):
               variance image gives the variance of the cell's weighted sum, the sum of w^2 sigma^2 over its pixels.
               With ``associatedMask`` the renormalisation of the weights is squared too. Flux images and the Horne
               variance layer keep the linear weights. Default *False*
+            - ``recordMask`` -- if True, the flagged cells of ``associatedMask`` become the ``bpMask`` layer, in place
+              of any earlier one. Set it to False for a frame whose mask is not the mask of the object. Default *True*
 
         **Return:**
 
@@ -358,7 +361,7 @@ class image_transformer(base_util):
             if returnCoverage:
                 orderCoverage.append(weights["coverage"])
 
-            if bpmArray is not None:
+            if bpmArray is not None and recordMask:
                 bpm = self.flagged_cells(_apply_weights(badPixels, weights))
                 orderTable["bpMask"] = list(bpm.T)
                 self._cache_image_names.add("bpMask")

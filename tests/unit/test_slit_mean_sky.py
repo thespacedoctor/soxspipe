@@ -15,7 +15,8 @@ from astropy import units as u
 from astropy.nddata import CCDData
 
 from soxspipe.commonutils.horne_extraction import compute_boxcar_extractions, compute_extractions
-from soxspipe.commonutils.slit_mean_sky import cache_sky_frame, slit_mean_sky
+from soxspipe.commonutils.slit_mean_sky import SKY_LAYER, cache_sky_frame, slit_mean_sky
+from tests.factories import soxs_merge_extractor
 from tests.factories.transformer_stubs import ClipRejectMappingStub
 from tests.unit._full_slit_scene import (
     DETECTOR_COLUMNS,
@@ -51,13 +52,17 @@ def _sky_frame(badRows: tuple[int, ...] = (17,), value: float = HOT, *, isMasked
     return CCDData(data, unit=u.electron, mask=mask)
 
 
+def _images_of_order_10(transformer) -> dict[str, np.ndarray]:
+    [index] = [i for i, order in enumerate(transformer.uniqueOrders) if order == 10]
+    return transformer.get_order_rectified()[index]
+
+
 def _order_images(transformer, skyFrame: CCDData) -> dict[str, np.ndarray]:
     """The rectified images of order 10, with a flat object and no flag on the object frame."""
     objectFrame = np.ones((DETECTOR_ROWS, DETECTOR_COLUMNS))
     cache_sky_frame(transformer, skyFrame)
     transformer.cache_image("fluxRaw", objectFrame, associatedMask=np.zeros(objectFrame.shape, dtype=bool))
-    [index] = [i for i, order in enumerate(transformer.uniqueOrders) if order == 10]
-    return transformer.get_order_rectified()[index]
+    return _images_of_order_10(transformer)
 
 
 def test_a_hot_pixel_that_the_mask_flags_does_not_reach_the_sky_spectrum(transformer) -> None:
@@ -100,10 +105,71 @@ def test_a_wavelength_whose_whole_slit_is_flagged_has_no_sky_value(transformer) 
     np.testing.assert_allclose(np.delete(sky, HOT_COLUMN), SKY)
 
 
-def test_the_mask_of_the_sky_frame_does_not_become_the_mask_of_the_object(transformer) -> None:
-    images = _order_images(transformer, _sky_frame())
+def test_an_object_frame_with_no_mask_does_not_take_the_mask_of_the_sky_frame(transformer) -> None:
+    cache_sky_frame(transformer, _sky_frame())
+    transformer.cache_image("fluxRaw", np.ones((DETECTOR_ROWS, DETECTOR_COLUMNS)), associatedMask=None)
 
-    assert not images["bpMask"].any()
+    assert all("bpMask" not in images for images in transformer.get_order_rectified())
+
+
+@pytest.mark.parametrize("isSkyFirst", [True, False])
+def test_the_mask_of_the_object_frame_is_kept_whichever_frame_is_cached_first(transformer, isSkyFirst: bool) -> None:
+    # ARRANGE: THE OBJECT FRAME HAS ITS OWN FLAGGED PIXEL, IN ANOTHER COLUMN THAN THE SKY FRAME
+    objectMask = np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool)
+    objectMask[17, HOT_COLUMN + 3] = True
+    steps = [
+        lambda: cache_sky_frame(transformer, _sky_frame()),
+        lambda: transformer.cache_image("fluxRaw", np.ones(objectMask.shape), associatedMask=objectMask),
+    ]
+
+    # ACT
+    for step in steps if isSkyFirst else reversed(steps):
+        step()
+
+    # ASSERT
+    images = _images_of_order_10(transformer)
+    assert np.argwhere(images["bpMask"]).tolist() == [[1, HOT_COLUMN + 3], [2, HOT_COLUMN + 3]]
+
+
+def test_images_with_no_sky_flags_give_the_plain_mean() -> None:
+    assert slit_mean_sky({SKY_LAYER: np.array([[1.0, 2.0], [3.0, np.nan]])}).tolist() == [
+        2.0,
+        pytest.approx(np.nan, nan_ok=True),
+    ]
+
+
+def test_a_stare_order_with_no_sky_model_has_no_sky_but_keeps_its_flux(log: object, transformer) -> None:
+    """An order too bright to model has a sky model of 0, flagged over the whole order (DY-1285)."""
+    # ARRANGE: ORDER 10 HAS NO SKY MODEL, AND ORDER 11 BESIDE IT HAS ONE
+    noModel = CCDData(
+        np.zeros((DETECTOR_ROWS, DETECTOR_COLUMNS)),
+        unit=u.electron,
+        mask=np.ones((DETECTOR_ROWS, DETECTOR_COLUMNS), dtype=bool),
+    )
+    images = _order_images(transformer, noModel)
+    images = {
+        **images,
+        "variance": np.ones(images["fluxRaw"].shape),
+        "mask": images["bpMask"],
+        "wavelength": np.tile(500.0 + 0.1 * np.arange(ORDER_COLUMNS), (ORDER_ROWS, 1)),
+    }
+    slices = pd.DataFrame({"order": 10, "pixelScaleNm": np.full(ORDER_COLUMNS, 0.1)})
+
+    # ACT
+    unmodelled = compute_boxcar_extractions(slices, images)
+    modelled = unmodelled.assign(order=11, wavelengthMean=unmodelled["wavelengthMean"] - 50.0, skyFlux=SKY)
+    merged, _ = soxs_merge_extractor(log, "NIR").merge_extracted_orders(
+        pd.concat([unmodelled, modelled], ignore_index=True)
+    )
+
+    # ASSERT
+    assert len(unmodelled) == ORDER_COLUMNS
+    assert unmodelled["skyFlux"].isna().all()
+    np.testing.assert_allclose(unmodelled["extractedFluxOptimal"], ORDER_ROWS)
+    wave, skyCounts, flux = (merged[name].values.value for name in ("WAVE", "SKY_COUNTS", "FLUX_COUNTS"))
+    hasFlux = flux > 0
+    assert np.isnan(skyCounts[hasFlux & (wave > 490.0)]).all()
+    np.testing.assert_allclose(skyCounts[hasFlux & (wave < 490.0)], SKY, rtol=1e-6)
 
 
 def test_a_sky_frame_with_no_mask_gives_the_plain_mean(transformer) -> None:
@@ -138,10 +204,7 @@ def test_both_extractions_leave_the_flagged_sky_cells_out(extraction: str) -> No
     np.testing.assert_allclose(result["extractedFluxOptimal"], 2.0)
 
 
-def test_the_extraction_caches_the_sky_with_its_own_mask_before_the_object(
-    log: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The last mask cached becomes ``bpMask``, so the object frame must come after the sky frame."""
+def test_the_extraction_caches_the_sky_with_its_own_mask(log: object, monkeypatch: pytest.MonkeyPatch) -> None:
     # ARRANGE
     extractor, _, _ = _configure_synthetic_orchestration(log, monkeypatch, products=False)
     calls: list[tuple[str, object]] = []
@@ -150,7 +213,7 @@ def test_the_extraction_caches_the_sky_with_its_own_mask_before_the_object(
         def __init__(self, **kwargs: object) -> None:
             pass
 
-        def cache_image(self, name: str, image: np.ndarray, associatedMask: object = None) -> None:
+        def cache_image(self, name: str, image: np.ndarray, associatedMask: object = None, **kwargs: object) -> None:
             calls.append((name, associatedMask))
 
         def get_order_slices(self) -> list[pd.DataFrame]:
@@ -172,6 +235,4 @@ def test_the_extraction_caches_the_sky_with_its_own_mask_before_the_object(
     extractor.extract()
 
     # ASSERT
-    names = [name for name, _ in calls]
-    assert names.index("fluxSky") < names.index("fluxRaw")
     np.testing.assert_array_equal(dict(calls)["fluxSky"], skyMask)

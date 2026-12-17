@@ -3,7 +3,10 @@
 *The sky spectrum of an order: the mean of the rectified sky across the slit, without the bad pixels of the sky frame*
 
 The sky frame is the sky model of a stare, and the frame of the other slit position of a nod or an offset. The mask of
-this frame is used, not the mask of the object frame: a cosmic ray that hit only the object says nothing about the sky.
+the sky frame is used. For a nod or an offset it is a different mask from the object frame's, and a cosmic ray that hit
+only the object does not remove sky. For a stare the sky model starts from a copy of the object frame, mask included, so
+the two masks are nearly the same. A stare order with no sky model is flagged over the whole order (DY-1285), so it has
+no sky value.
 
 Author
 : David Young
@@ -30,8 +33,7 @@ SKY_FLAGGED_LAYER = "skyFlagged"
 def cache_sky_frame(transformer: image_transformer, skyFrame: CCDData) -> None:
     """*rectify a sky frame, with its flagged pixels left out, and the area of each cell that is flagged*
 
-    Call it before the object frame is cached. ``cache_image`` keeps the last mask it was given as ``bpMask``, which
-    must be the mask of the object frame.
+    The ``bpMask`` layer is left as it is, because it holds the mask of the object frame.
 
     **Key Arguments:**
 
@@ -51,7 +53,7 @@ def cache_sky_frame(transformer: image_transformer, skyFrame: CCDData) -> None:
     if skyFrame.mask is not None:
         isFlagged = isFlagged | np.asarray(skyFrame.mask).astype(bool)
     # A CELL THAT IS PARTLY FLAGGED IS SCALED UP FROM ITS GOOD PIXELS, SO NO CELL CARRIES THE VALUE OF A FLAGGED PIXEL
-    transformer.cache_image(SKY_LAYER, data, associatedMask=isFlagged)
+    transformer.cache_image(SKY_LAYER, data, associatedMask=isFlagged, recordMask=False)
     transformer.cache_image(SKY_FLAGGED_LAYER, isFlagged.astype(float))
 
 
@@ -63,7 +65,7 @@ def slit_mean_sky(orderRectifiedImages: Mapping[str, np.ndarray]) -> np.ndarray:
     **Key Arguments:**
 
     - ``orderRectifiedImages`` -- the rectified images of the order (slit rows by wavelength columns): ``fluxSky`` and,
-      when the sky frame was cached with its flags, ``skyFlagged``
+      when the sky frame was cached with ``cache_sky_frame``, ``skyFlagged``. Without it no cell is flagged
 
     **Return:**
 
