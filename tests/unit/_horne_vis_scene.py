@@ -25,6 +25,7 @@ I_LINE_OFFSET_NM = 0.04
 SCIENCE_ABSROT = -19.76611
 KEYWORDS = {
     "ABSROT": "ESO ADA ABSROT END",
+    "ABSROT_START": "ESO ADA ABSROT START",
     "PAR_ANG_START": "ESO TEL PARANG START",
     "MJDOBS": "MJD-OBS",
     "EXPTIME": "EXPTIME",
@@ -99,6 +100,12 @@ def build_extractor(
     extractor.recipeSettings = {}
     extractor.dateObs = "2026-07-05T05:26:29"
     extractor._get_local_skylines_for_order = lambda *args: (CATALOGUE, CATALOGUE)
+    return extractor
+
+
+def without_flexure_model(extractor: horne_extraction) -> horne_extraction:
+    """*the extractor with the rotator-flexure model off, for a test of what the sky lines alone do (DY-2486)*"""
+    extractor.recipeSettings = {**extractor.recipeSettings, "apply-flexure-model": False}
     return extractor
 
 

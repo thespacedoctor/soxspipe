@@ -22,6 +22,7 @@ from soxspipe.commonutils.ug_wavelength_transfer import (
     exposure_window,
     load_r_transfer_coefficients,
     load_ug_transfer_coefficients,
+    mid_exposure_rotator_angle,
     nm_shift_to_detector_px,
     predict_r_detector_shift,
     predict_ug_detector_shifts,
@@ -34,7 +35,11 @@ from soxspipe.commonutils.ug_wavelength_transfer import (
 
 pytestmark = pytest.mark.unit
 
-KEYWORDS = {"ABSROT": "ESO ADA ABSROT END", "PAR_ANG_START": "ESO TEL PARANG START"}
+KEYWORDS = {
+    "ABSROT": "ESO ADA ABSROT END",
+    "ABSROT_START": "ESO ADA ABSROT START",
+    "PAR_ANG_START": "ESO TEL PARANG START",
+}
 
 
 def _kw(alias: str) -> str:
@@ -491,3 +496,45 @@ def test_an_xsh_nir_exposure_window_lasts_dit_times_ndit(log: object) -> None:
 
     # ASSERT
     assert window == pytest.approx((59000.0, 59000.01))
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "expected"),
+    [
+        (32.35044, 56.93777, 44.644105),
+        # A FRAME THAT TURNS THROUGH THE WRAP: THE MEAN IS AT THE WRAP, NOT AT 0 DEGREES
+        (178.0, -178.0, 180.0),
+        (-176.0, 178.0, 181.0),
+        # REAL ANGLES CAN SIT BELOW -180 DEGREES
+        (-182.36675, -182.50388, -182.435315),
+    ],
+)
+def test_mid_exposure_angle_is_the_mean_of_the_start_and_end_angles(start: float, end: float, expected: float) -> None:
+    # ACT
+    angle = mid_exposure_rotator_angle(_header(ABSROT_START=start, ABSROT=end, PAR_ANG_START=21.1), _kw)
+
+    # ASSERT: THE SAME DIRECTION, WHATEVER THE TURN COUNT
+    assert (angle - expected + 180.0) % 360.0 - 180.0 == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("start", [None, True, "UNKNOWN"])
+def test_mid_exposure_angle_is_the_end_angle_when_the_start_cannot_be_read(start: object) -> None:
+    # ARRANGE
+    header = _header(ABSROT=56.93777, PAR_ANG_START=21.1)
+    if start is not None:
+        header[KEYWORDS["ABSROT_START"]] = start
+
+    # ACT / ASSERT
+    assert mid_exposure_rotator_angle(header, _kw) == 56.93777
+
+
+@pytest.mark.parametrize("cards", [{"ABSROT_START": 10.0}, {"ABSROT_START": 0.0, "ABSROT": 0.0, "PAR_ANG_START": 0.0}])
+def test_mid_exposure_angle_needs_a_usable_end_angle(cards: dict) -> None:
+    # ACT / ASSERT
+    assert mid_exposure_rotator_angle(_header(**cards), _kw) is None
+
+
+@pytest.mark.parametrize("instrument", ["soxs", "xsh"])
+def test_the_start_angle_alias_reads_the_absrot_start_card(log: object, instrument: str) -> None:
+    # ACT / ASSERT
+    assert keyword_lookup(log=log, settings={"instrument": instrument}).get("ABSROT_START") == "ESO ADA ABSROT START"

@@ -23,6 +23,7 @@ from typing import Any
 from soxspipe.commonutils.sequence_airmass import sequence_duration
 from soxspipe.commonutils.slit_illumination_qc import (
     CALIBRATION_ROTATOR_PARK_ANGLE_DEGREES,
+    FULL_TURN_DEGREES,
     read_rotator_angle,
     rotator_angle_spread,
 )
@@ -327,6 +328,38 @@ def usable_rotator_angle(header, kw):
     return angle
 
 
+def mid_exposure_rotator_angle(header: Mapping[str, Any], kw: Any) -> float | None:
+    """*the rotator angle in degrees halfway through a frame's exposure, or None if it has no usable angle*
+
+    A long exposure turns by many degrees between ``ESO ADA ABSROT START`` and ``ESO ADA ABSROT END``, so the angle is
+    the mean of the two, across the wrap at +/-180 degrees (DY-2486). A frame with no readable start angle takes its
+    end angle.
+
+    **Key Arguments:**
+
+    - ``header`` -- the FITS header to read
+    - ``kw`` -- the keyword lookup, mapping an alias such as ``ABSROT_START`` to the header keyword
+
+    **Return:**
+
+    - ``angle`` -- the angle in degrees, or *None* when the end angle is not usable (``usable_rotator_angle``)
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.ug_wavelength_transfer import mid_exposure_rotator_angle
+    angle = mid_exposure_rotator_angle(frame.header, self.kw)
+    ```
+    """
+    end = usable_rotator_angle(header, kw)
+    if end is None:
+        return None
+    start = read_rotator_angle(header, kw("ABSROT_START"))
+    if start is None:
+        return end
+    return end - math.remainder(end - start, FULL_TURN_DEGREES) / 2
+
+
 def exposure_window(header, kw):
     """*the start and end of a frame's exposure as MJDs, or None if either cannot be read*
 
@@ -370,8 +403,8 @@ def attached_arc_offsets(scienceHeaders, arcHeader, kw):
     is the gap from the end of the earlier exposure to the start of the later one (``exposure_window``): the arc end
     to the first frame's start for an arc before the block, the last frame's end to the arc start for an arc after
     it, and 0 for an arc that overlaps the block. The rotator offset is the wrap-aware difference between the arc and
-    the frame nearest to it in time, the earlier on a tie (``usable_rotator_angle``), so 179 and -179 degrees are 2
-    degrees apart.
+    the frame nearest to it in time, the earlier on a tie, each halfway through its exposure
+    (``mid_exposure_rotator_angle``), so 179 and -179 degrees are 2 degrees apart.
 
     **Key Arguments:**
 
@@ -392,9 +425,9 @@ def attached_arc_offsets(scienceHeaders, arcHeader, kw):
     ```
     """
     arcWindow = exposure_window(arcHeader, kw)
-    arcAngle = usable_rotator_angle(arcHeader, kw)
+    arcAngle = mid_exposure_rotator_angle(arcHeader, kw)
     scienceWindows = [exposure_window(header, kw) for header in scienceHeaders]
-    scienceAngles = [usable_rotator_angle(header, kw) for header in scienceHeaders]
+    scienceAngles = [mid_exposure_rotator_angle(header, kw) for header in scienceHeaders]
     if not scienceHeaders or arcWindow is None or arcAngle is None or None in scienceWindows + scienceAngles:
         return None
 

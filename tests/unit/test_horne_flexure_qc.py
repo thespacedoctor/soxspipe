@@ -130,7 +130,7 @@ def test_frame_without_a_usable_absrot_gets_no_cards_and_one_info_line(log, tmp_
     assert "ABSROT" in infoLines[0]
 
 
-def test_vis_frame_whose_i_shift_was_not_measured_gets_no_cards(log, tmp_path) -> None:
+def test_vis_frame_whose_i_shift_was_not_measured_gets_the_prediction_only(log, tmp_path) -> None:
     # ARRANGE: NO SKY LINES IN i, SO ITS SHIFT IS NOT MEASURED (SRC none)
     extractor = _vis_extractor(log, tmp_path)
 
@@ -138,9 +138,8 @@ def test_vis_frame_whose_i_shift_was_not_measured_gets_no_cards(log, tmp_path) -
     extractor._tune_or_skip(build_sky_scene(iHeight=0.0), "VIS")
 
     # ASSERT
-    assert PRED not in _names(extractor)
+    assert _value(extractor, PRED) == pytest.approx(VIS_I_PRED_AT_90, abs=1e-3)
     assert RESID not in _names(extractor)
-    assert len(_messages(log, "info")) == 1
 
 
 def test_switching_the_model_off_records_no_cards(log, tmp_path) -> None:
@@ -263,7 +262,7 @@ def test_nod_extracting_twice_leaves_one_row_of_each_card(log, tmp_path) -> None
     assert _names(extractor).count(RESID) == 1
 
 
-def test_attached_arc_skip_records_no_cards(log, tmp_path) -> None:
+def test_attached_arc_skip_records_the_prediction_only(log, tmp_path) -> None:
     # ARRANGE
     extractor = _vis_extractor(log, tmp_path)
     extractor._arc_attachment = lambda: (1.0, 1.0)
@@ -272,7 +271,7 @@ def test_attached_arc_skip_records_no_cards(log, tmp_path) -> None:
     extractor._tune_or_skip(build_sky_scene(), "VIS")
 
     # ASSERT
-    assert PRED not in _names(extractor)
+    assert _value(extractor, PRED) == pytest.approx(VIS_I_PRED_AT_90, abs=1e-3)
     assert RESID not in _names(extractor)
 
 

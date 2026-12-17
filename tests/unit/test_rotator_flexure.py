@@ -25,6 +25,7 @@ from soxspipe.commonutils.rotator_flexure import (
     flexure_warning,
     load_flexure_models,
     model_for_order,
+    predict_order_shifts,
     predict_px,
     record_flexure_qcs,
     rotator_angle,
@@ -36,7 +37,11 @@ from soxspipe.commonutils.rotator_flexure import (
 pytestmark = pytest.mark.unit
 
 RESOURCES = Path(soxspipe.__file__).parent / "resources"
-KEYWORDS = {"ABSROT": "ESO ADA ABSROT END", "PAR_ANG_START": "ESO TEL PARANG START"}
+KEYWORDS = {
+    "ABSROT": "ESO ADA ABSROT END",
+    "ABSROT_START": "ESO ADA ABSROT START",
+    "PAR_ANG_START": "ESO TEL PARANG START",
+}
 NIR = flexure_coeffs(c=-3.17, cos=2.64, sin=2.09, rmsPx=0.70)
 VIS_R = flexure_coeffs(c=0.213, cos=-0.796, sin=-1.485, rmsPx=0.45)
 VIS_I = flexure_coeffs(c=0.55, cos=-1.115, sin=-1.446, rmsPx=0.56)
@@ -317,13 +322,14 @@ def test_frame_without_a_usable_absrot_gets_no_check_and_a_reason() -> None:
     assert "ABSROT" in reason
 
 
-def test_frame_with_no_sky_measured_shift_gets_no_check_and_a_reason() -> None:
+def test_frame_with_no_sky_measured_shift_gets_a_prediction_and_no_residual() -> None:
     # ACT
     check, reason = evaluate_flexure(_models("NIR"), 10, [], {"ESO ADA ABSROT END": 90.0}, {}, _kw)
 
     # ASSERT
-    assert check is None
-    assert "sky" in reason
+    assert reason is None
+    assert check.predictedPx == pytest.approx(-1.08, abs=1e-3)
+    assert check.residualPx is None
 
 
 def test_order_without_a_model_gets_no_check_and_a_reason() -> None:
@@ -448,3 +454,53 @@ def test_dropping_flexure_rows_from_a_table_without_names_changes_nothing() -> N
 
     # ASSERT
     assert kept.empty
+
+
+def test_recording_a_check_without_a_residual_replaces_both_rows_with_the_prediction() -> None:
+    # ARRANGE
+    qc = record_flexure_qcs(pd.DataFrame(), "soxs-nod", "2026-01-22T03:21:00", flexure_check(-1.08, -0.42))
+
+    # ACT
+    qc = record_flexure_qcs(qc, "soxs-nod", "2026-01-22T03:21:00", flexure_check(-2.0, None))
+
+    # ASSERT
+    assert dict(zip(qc["qc_name"], qc["qc_value"], strict=True)) == {"SKY FLEX PRED PX": -2.0}
+
+
+def test_a_check_without_a_residual_gives_no_warning() -> None:
+    # ACT / ASSERT
+    assert flexure_warning(flexure_check(-5.0, None)) is None
+
+
+def test_order_shifts_are_the_prediction_the_wavelength_shift_and_the_model_rms() -> None:
+    # ARRANGE: ORDER 1 RISES IN WAVELENGTH WITH PIXEL AND ORDER 4 FALLS. F_r(90) = -1.272, F_i(90) = -0.896 px
+    dispersions = {1: 0.05, 2: -0.025, 4: -0.04}
+
+    # ACT
+    shifts, reason = predict_order_shifts(_models("VIS"), [1, 2, 4], dispersions, {"ESO ADA ABSROT END": 90.0}, {}, _kw)
+
+    # ASSERT: THE CORRECTION IS MINUS DISPERSION TIMES THE MOTION, AND u (2) HAS NO CURVE
+    assert reason is None
+    assert set(shifts) == {1, 4}
+    assert shifts[1].shiftPx == pytest.approx(-1.272, abs=1e-3)
+    assert shifts[1].shiftNm == pytest.approx(0.0636, abs=1e-4)
+    assert shifts[1].errorNm == pytest.approx(0.0225)
+    assert shifts[4].shiftNm == pytest.approx(-0.03584, abs=1e-5)
+    assert shifts[4].errorNm == pytest.approx(0.0224)
+
+
+def test_order_shifts_leave_out_an_order_with_no_dispersion() -> None:
+    # ACT
+    shifts, _ = predict_order_shifts(_models("NIR"), [10, 11], {11: -0.05}, {"ESO ADA ABSROT END": 90.0}, {}, _kw)
+
+    # ASSERT
+    assert set(shifts) == {11}
+
+
+def test_frame_without_a_usable_absrot_gets_no_order_shifts_and_a_reason() -> None:
+    # ACT
+    shifts, reason = predict_order_shifts(_models("NIR"), [10], {10: -0.05}, {}, {}, _kw)
+
+    # ASSERT
+    assert shifts == {}
+    assert "ABSROT" in reason

@@ -22,6 +22,7 @@ from tests.unit._horne_vis_scene import (
     build_extractor,
     build_orders,
     night_header,
+    without_flexure_model,
 )
 
 pytestmark = pytest.mark.unit
@@ -339,7 +340,7 @@ def test_the_hand_off_with_corrections_survives_pickling_and_deep_copy() -> None
 
 def test_a_repeated_nir_flat_extraction_does_not_hand_on_the_earlier_corrections(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_nir_extractor(log, tmp_path)
+    extractor = without_flexure_model(build_nir_extractor(log, tmp_path))
     extractor.notFlattened = ""
     extractor._correct_wavelengths(build_nir_orders(), "NIR")
     extractor._arc_attachment = lambda: (3.0, 1.0)

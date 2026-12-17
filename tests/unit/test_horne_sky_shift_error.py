@@ -27,6 +27,7 @@ from tests.unit._horne_vis_scene import (
     night_header,
     qc_by_name,
     vis_parameters,
+    without_flexure_model,
 )
 
 pytestmark = pytest.mark.unit
@@ -156,7 +157,7 @@ def test_vis_u_and_g_from_the_transfer_model_have_their_rms_times_their_dispersi
 
 def test_vis_i_refused_has_the_untuned_value(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
 
     # ACT
     _tune(extractor, build_sky_scene(iHeight=FAINT_HEIGHT))
@@ -168,7 +169,7 @@ def test_vis_i_refused_has_the_untuned_value(log: object, tmp_path: Path) -> Non
 
 def test_vis_r_refused_has_the_untuned_value(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
 
     # ACT
     _tune(extractor, build_sky_scene(rHeight=FAINT_HEIGHT, iHeight=FAINT_HEIGHT))
@@ -210,8 +211,8 @@ def test_vis_u_and_g_of_an_arm_without_the_transfer_model_have_the_untuned_value
 
 def test_every_order_has_the_untuned_value_when_tuning_is_switched_off(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
-    extractor.recipeSettings = {"tune-wavelength-to-skylines": False}
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
+    extractor.recipeSettings = {"tune-wavelength-to-skylines": False, "apply-flexure-model": False}
 
     # ACT
     extractor._tune_or_skip(build_sky_scene(), "VIS")
@@ -236,7 +237,7 @@ def test_every_order_has_the_attached_arc_value_when_an_arc_is_attached(log: obj
 
 def test_a_skipped_vis_frame_has_error_cards_but_no_shift_cards(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     extractor._arc_attachment = lambda: (1.0, 1.0)
 
     # ACT
@@ -299,7 +300,7 @@ def test_every_error_comment_fits_its_fits_card(log: object, tmp_path: Path, sce
 
 def test_a_second_extraction_keeps_the_larger_error_of_an_order_in_one_row(log: object, tmp_path: Path) -> None:
     # ARRANGE: THE FIRST EXTRACTION MEASURES i, THE SECOND REFUSES IT, AND BOTH WRITE TO ONE QC TABLE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     _tune(extractor, build_sky_scene())
     measured = _errors(extractor)[4]
 
@@ -313,7 +314,7 @@ def test_a_second_extraction_keeps_the_larger_error_of_an_order_in_one_row(log: 
 
 def test_a_second_extraction_with_a_smaller_error_does_not_lower_it(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     _tune(extractor, build_sky_scene(iHeight=FAINT_HEIGHT))
 
     # ACT
@@ -328,7 +329,7 @@ def test_a_vis_arm_without_the_untuned_value_has_no_card_for_the_orders_that_nee
 ) -> None:
     # ARRANGE: i IS REFUSED, SO u AND g ARE LEFT UNSHIFTED TOO, AND THE THREE NEED THE UNTUNED VALUE. r IS MEASURED
     parameters = {key: value for key, value in vis_parameters().items() if key != "sky-shift-uncertainty-nm"}
-    extractor = build_extractor(log, tmp_path, night_header(), detectorParams=parameters)
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header(), detectorParams=parameters))
 
     # ACT
     _tune(extractor, build_sky_scene(iHeight=FAINT_HEIGHT))

@@ -26,6 +26,7 @@ from tests.unit._horne_vis_scene import (
     night_header,
     qc_by_name,
     vis_parameters,
+    without_flexure_model,
 )
 
 pytestmark = pytest.mark.unit
@@ -111,7 +112,7 @@ def test_vis_i_is_measured_when_its_guards_pass(log: object, tmp_path: Path) -> 
 
 def test_vis_i_has_no_shift_when_fewer_than_two_sky_lines_are_kept(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     extractor._get_local_skylines_for_order = lambda wmin, wmax, order, col: (
         (CATALOGUE[:1], CATALOGUE[:1]) if order == 4 else (CATALOGUE, CATALOGUE)
     )
@@ -128,7 +129,7 @@ def test_vis_i_has_no_shift_when_fewer_than_two_sky_lines_are_kept(log: object, 
 
 def test_vis_i_has_no_shift_when_the_sky_line_snr_is_below_the_threshold(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
 
     # ACT
     _tune_vis(extractor, _vis_scene(iHeight=FAINT_HEIGHT))
@@ -144,7 +145,7 @@ def test_vis_i_refused_just_below_the_threshold_is_none_although_its_snr_card_re
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
     scene = _vis_scene(iHeight=NEAR_THRESHOLD_HEIGHT)
     extractor._get_local_skylines_for_order = lambda *args: (CATALOGUE, CATALOGUE)
 
@@ -204,7 +205,7 @@ def test_vis_r_combined_with_the_i_prediction_is_model(log: object, tmp_path: Pa
 
 def test_vis_r_refused_is_none(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header())
+    extractor = without_flexure_model(build_extractor(log, tmp_path, night_header()))
 
     # ACT
     _tune_vis(extractor, _vis_scene(rHeight=FAINT_HEIGHT, iHeight=FAINT_HEIGHT))
@@ -233,7 +234,9 @@ def test_vis_r_without_r_from_i_coefficients_is_measured_although_no_r_source_ca
 
 def test_vis_r_without_r_from_i_coefficients_is_none_when_refused(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = build_extractor(log, tmp_path, night_header(), detectorParams=_without("r-from-i-transfer"))
+    extractor = without_flexure_model(
+        build_extractor(log, tmp_path, night_header(), detectorParams=_without("r-from-i-transfer"))
+    )
 
     # ACT
     _tune_vis(extractor, _vis_scene(rHeight=FAINT_HEIGHT))
@@ -357,7 +360,7 @@ def test_nir_per_order_fallback_order_without_a_kept_sky_line_is_none_although_i
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE: ONE ORDER HOLDS LINES, SO THE GLOBAL FIT HAS TOO FEW AND EVERY ORDER IS TUNED ALONE
-    extractor = build_nir_extractor(log, tmp_path)
+    extractor = without_flexure_model(build_nir_extractor(log, tmp_path))
 
     # ACT
     _tune_nir(extractor, build_nir_orders(linesOnly=NIR_ORDERS[:1]))
@@ -373,7 +376,7 @@ def test_nir_per_order_fallback_order_without_a_kept_sky_line_is_none_although_i
 
 def test_the_generic_per_order_path_writes_source_cards_too(log: object, tmp_path: Path) -> None:
     # ARRANGE: X-SHOOTER NIR WITH NO sky-tuning BLOCK TUNES EVERY ORDER ALONE, WITH NO GLOBAL FIT (DY-2682)
-    extractor = build_nir_extractor(log, tmp_path, inst="xsh")
+    extractor = without_flexure_model(build_nir_extractor(log, tmp_path, inst="xsh"))
     lineless = NIR_ORDERS[-1]
 
     # ACT
@@ -406,7 +409,7 @@ def test_the_generic_path_gives_no_shift_from_one_catalogue_line_matched_by_two_
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE: TWO PEAKS, 0.05 nm BELOW AND 0.10 nm ABOVE ONE CATALOGUE LINE, THAT FOLLOW EACH ITERATION'S SHIFT
-    extractor = build_nir_extractor(log, tmp_path, inst="xsh")
+    extractor = without_flexure_model(build_nir_extractor(log, tmp_path, inst="xsh"))
     start = float(_generic_order_scene()["wavelengthMean"].min())
     catalogue = np.array([start + 5.0])
 
@@ -424,7 +427,7 @@ def test_the_generic_path_writes_a_zero_shift_when_the_last_iteration_keeps_no_l
     log: object, tmp_path: Path
 ) -> None:
     # ARRANGE: TWO FIXED CENTRES 0.25 nm FROM THEIR LINES MATCH THE 0.5 nm FIRST ITERATION ONLY
-    extractor = build_nir_extractor(log, tmp_path, inst="xsh")
+    extractor = without_flexure_model(build_nir_extractor(log, tmp_path, inst="xsh"))
     start = float(_generic_order_scene()["wavelengthMean"].min())
     catalogue = np.array([start + 5.0, start + 10.0])
     centres = catalogue - 0.25

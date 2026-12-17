@@ -63,7 +63,7 @@ if TYPE_CHECKING:
     from .image_transformer import image_transformer
     from .log_grid_merge import OrderPixels
     from .nir_sky_refit import order_sky_correction, sky_refit_result, sky_tuning_settings
-    from .rotator_flexure import sky_measurement
+    from .rotator_flexure import flexure_coeffs, order_shift, sky_measurement
     from .slit_end_margin import object_position, position_check
     from .telluric_correction import telluric_correction
     from .telluric_shift import telluric_shift_result
@@ -101,8 +101,9 @@ class shift_error(NamedTuple):
 
 
 # THE VALUES OF THE SKY SHIFT O<n> SRC CARD: THE SHIFT COMES FROM THE ORDER'S OWN SKY LINES, INCLUDING A NIR OWN-SEED
-# ORDER (MEASURED), FROM A PREDICTION (MODEL: VIS r PREDICTED OR COMBINED, VIS u/g, AND NIR GLOBAL-FIT ORDERS WITH
-# SOURCE global OR own-offset), OR WAS NEVER APPLIED, SO THE 0 IN ITS SKY SHIFT O<n> CARD IS A PLACEHOLDER (NONE)
+# ORDER (MEASURED), FROM A PREDICTION (MODEL: VIS r PREDICTED OR COMBINED, VIS u/g, NIR GLOBAL-FIT ORDERS WITH SOURCE
+# global OR own-offset, AND ANY ORDER SHIFTED BY THE ROTATOR-FLEXURE MODEL), OR WAS NEVER APPLIED, SO THE 0 IN ITS
+# SKY SHIFT O<n> CARD IS A PLACEHOLDER (NONE)
 SHIFT_SOURCE_MEASURED = "measured"
 SHIFT_SOURCE_MODEL = "model"
 SHIFT_SOURCE_NONE = "none"
@@ -126,6 +127,9 @@ UG_MODEL_COMMENT = "predicted from r/i and ABSROT"
 UG_SKIPPED_COMMENT = "u/g transfer model not applied"
 UG_NO_MODEL_COMMENT = "no u/g transfer model"
 NO_GLOBAL_CORRECTION_COMMENT = "no global-fit correction"
+NO_FLEXURE_CURVE_COMMENT = "no flexure curve for the order"
+# WHERE A SHIFT OF THE ROTATOR-FLEXURE MODEL CAME FROM, IN THE LOG LINE OF THE SHIFT
+FLEXURE_LOG_SOURCE = " (from the rotator-flexure model)"
 # THE COMMENTS OF THE SKY SHIFT O<n> ERR CARD, ONE PER FORMULA (DY-2359)
 ERROR_MEASURED_COMMENT = "SE of median of sky lines"
 ERROR_R_PREDICTED_COMMENT = "r-from-i model rms"
@@ -133,6 +137,7 @@ ERROR_R_COMBINED_COMMENT = "measured + r-from-i model"
 ERROR_UG_MODEL_COMMENT = "u/g model rms"
 ERROR_UNTUNED_COMMENT = "untuned arm value"
 ERROR_ATTACHED_ARC_COMMENT = "attached-arc arm value"
+ERROR_FLEXURE_COMMENT = "flexure model rms"
 # THE ERROR CARD IS WRITTEN TO THE 5TH DECIMAL (0.01 pm): THE VALUES ARE 0.0008 TO 0.08 nm
 SHIFT_ERROR_DECIMALS = 5
 # THE LEGEND LABEL (AND LINE GID) OF THE 1-SIGMA ERROR LINE ON THE OPTIMAL-FLUX PANEL OF THE EXTRACTED-SPECTRUM QC PLOT
@@ -1713,12 +1718,14 @@ class horne_extraction(base_util):
         """*tune the wavelength solution to the sky lines, unless tuning is switched off or a SOXS arc is attached*
 
         The recipe setting ``tune-wavelength-to-skylines`` switches tuning off when it is ``False`` (DY-1154). A
-        settings file without the key tunes. When tuning is switched off, the spectrum is returned unchanged and the
-        skip is logged, noted on the QC plots and recorded as the ``SKY TUNING`` QC.
+        settings file without the key tunes. When tuning is switched off, the skip is logged, noted on the QC plots and
+        recorded as the ``SKY TUNING`` QC.
 
         With an attached arc (``_arc_attachment``) the arc solution is accurate enough that tuning only adds noise
-        (DY-1665), so the spectrum is returned unchanged and the skip is logged, noted on the QC plots and recorded
-        as the ``SKY TUNING`` QC.
+        (DY-1665), so the skip is logged, noted on the QC plots and recorded as the ``SKY TUNING`` QC.
+
+        Either way, the orders with a rotator-flexure curve then take the shift that the model predicts for the
+        frame's rotator angle (``_apply_flexure_model``, DY-2486).
 
         **Key Arguments:**
 
@@ -1727,11 +1734,13 @@ class horne_extraction(base_util):
 
         **Return:**
 
-        - ``extractedOrdersDF`` -- the tuned data-frame, or the input if tuning was skipped
+        - ``extractedOrdersDF`` -- the tuned data-frame, or the input if tuning was skipped and the flexure model gives
+          no shift
 
         **Raises:**
 
-        - ``ValueError`` -- if ``tune-wavelength-to-skylines`` is neither ``True`` nor ``False``
+        - ``ValueError`` -- if ``tune-wavelength-to-skylines`` or ``apply-flexure-model`` is neither ``True`` nor
+          ``False``
         """
         from soxspipe.commonutils.toolkit import append_qc, utcnow_string
 
@@ -1749,6 +1758,9 @@ class horne_extraction(base_util):
             tuned = self._skip_tuning(extractedOrdersDF, message)
             qcValue, untunedKind = SKY_TUNING_SKIPPED_QC_VALUE, ATTACHED_ARC_KEY
 
+        modelled = {}
+        if untunedKind is not None:
+            tuned, modelled = self._apply_flexure_model(tuned, arm)
         if not isinstance(self.qc, bool):
             self.qc = append_qc(
                 self.qc,
@@ -1762,7 +1774,10 @@ class horne_extraction(base_util):
                 toHeader=True,
             )
             if untunedKind is not None:
-                self._record_untuned_error_qcs(extractedOrdersDF, arm, untunedKind)
+                # NEXT TO AN ATTACHED ARC THE MODEL ONLY ADDS THE SMALL DIFFERENTIAL, SO THE ARC'S OWN ERROR STANDS
+                modelErrors = self._flexure_errors(modelled) if untunedKind == UNTUNED_KEY else {}
+                self._record_untuned_error_qcs(extractedOrdersDF, arm, untunedKind, modelErrors)
+                self._record_flexure_qcs(arm, [])
         return tuned
 
     def _skyline_tuning_switched_on(self):
@@ -1801,6 +1816,107 @@ class horne_extraction(base_util):
         self.skyShiftsNm = None
         self.skyShiftSources = None
         return extractedOrdersDF
+
+    def _predicted_flexure_shifts(
+        self, arm: str, orders: Sequence[Any], dispersions: Mapping[Any, float]
+    ) -> dict[Any, "order_shift"]:
+        """*the shift the rotator-flexure model predicts for each order that has a curve (DY-2486)*
+
+        An arm with no model (X-Shooter), a recipe with ``apply-flexure-model`` set to ``False`` and a frame with no
+        usable ``ABSROT`` give no shifts. VIS u and g have no curve.
+
+        **Key Arguments:**
+
+        - ``arm`` -- the arm of the instrument
+        - ``orders`` -- the orders to predict
+        - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
+
+        **Return:**
+
+        - ``shifts`` -- ``{order: order_shift}``
+
+        **Raises:**
+
+        - ``ValueError`` -- if ``apply-flexure-model`` is neither ``True`` nor ``False``
+        """
+        from soxspipe.commonutils import rotator_flexure
+
+        models = self._flexure_models()
+        if models is None:
+            return {}
+        shifts, reason = rotator_flexure.predict_order_shifts(
+            models,
+            orders,
+            dispersions,
+            self.skySubtractedFrame.header,
+            self._dispersion_map_header() or {},
+            self.kw,
+        )
+        if reason is not None:
+            self.log.debug(f"{arm.upper()} orders with no rotator-flexure shift: {reason}")
+        return shifts
+
+    def _flexure_models(self) -> "dict[int | str, flexure_coeffs] | None":
+        """Return the arm's rotator-flexure curves, or None if it has none or ``apply-flexure-model`` is ``False``."""
+        from soxspipe.commonutils import rotator_flexure
+
+        if not rotator_flexure.flexure_switched_on(self.recipeSettings):
+            return None
+        return rotator_flexure.load_flexure_models(self.detectorParams)
+
+    @staticmethod
+    def _flexure_errors(modelled: Mapping[Any, "order_shift"]) -> dict[Any, shift_error]:
+        """Return the uncertainty of each order the flexure model shifted: the curve's rms times the dispersion."""
+        return {o: shift_error(shift.errorNm, ERROR_FLEXURE_COMMENT) for o, shift in modelled.items()}
+
+    def _apply_flexure_model(
+        self, extractedOrdersDF: "pd.DataFrame", arm: str
+    ) -> tuple["pd.DataFrame", dict[int, "order_shift"]]:
+        """*shift the orders of a frame whose skyline tuning was skipped by the rotator-flexure model (DY-2486)*
+
+        The shift is the flexure of the science frame minus that of the arc, so next to an attached arc it is the small
+        differential between the two rotator angles. When the model shifts an order, every order gets its
+        ``SKY SHIFT O<n>``, ``PX`` and ``SRC`` QCs (``model``, or 0 and ``none`` without a curve), and the shifts are
+        kept for the not-flattened extraction. When it shifts none, nothing is changed or recorded.
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- a data-frame containing the extracted orders (shifted in place and returned)
+        - ``arm`` -- the arm of the instrument
+
+        **Return:**
+
+        - ``extractedOrdersDF`` -- the shifted data-frame
+        - ``modelled`` -- ``{order: order_shift}`` of the shifted orders
+        """
+        import numpy as np
+
+        from soxspipe.commonutils.rotator_flexure import FLEXURE_SHIFT_COMMENT
+
+        if not self.dispersionMap or self._flexure_models() is None:
+            return extractedOrdersDF, {}
+        orders = [int(o) for o in np.sort(extractedOrdersDF["order"].unique())]
+        dispersions = self._order_dispersions(extractedOrdersDF, orders, True)
+        modelled = self._predicted_flexure_shifts(arm, orders, dispersions)
+        if not modelled:
+            return extractedOrdersDF, {}
+
+        self._print_and_note("Rotator-flexure model shifts applied in place of the skyline tuning")
+        noCurve = shift_source(SHIFT_SOURCE_NONE, NO_FLEXURE_CURVE_COMMENT)
+        sources = {
+            o: shift_source(SHIFT_SOURCE_MODEL, FLEXURE_SHIFT_COMMENT) if o in modelled else noCurve for o in orders
+        }
+        self.skyShiftsNm = {o: modelled[o].shiftNm if o in modelled else 0.0 for o in orders}
+        self.skyShiftSources = {o: source.value for o, source in sources.items()}
+        if not isinstance(self.qc, bool):
+            for o in orders:
+                unshiftedPx = 0.0 if o in dispersions else None
+                self._record_order_shift_qc(
+                    o, self.skyShiftsNm[o], modelled[o].shiftPx if o in modelled else unshiftedPx
+                )
+                self._record_order_source_qc(o, sources[o])
+        appliedNm = [(o, shift.shiftNm) for o, shift in modelled.items()]
+        return self._shift_orders(extractedOrdersDF, appliedNm, arm, source=FLEXURE_LOG_SOURCE), modelled
 
     def _read_nir_sky_tuning(self) -> "sky_tuning_settings | None":
         """*the ``sky-tuning`` settings of a NIR extraction, or None for any other arm*
@@ -1855,8 +1971,9 @@ class horne_extraction(base_util):
         fitted together (``nir_sky_velocity``): one velocity (``Δλ/λ``) that is a polynomial in wavelength for every
         order except those of the ``own-correction-orders`` setting, which keep their own pixel correction
         (``nir_sky_refit``). If only the velocity fit fails, every order keeps its pixel correction, the reason is
-        logged and the ``SKY TUNING`` QC stays ``skylines-global``. If the pixel fit itself falls back, or no order
-        gives a seed, the frame is tuned order by order and the QC says ``skylines-per-order``.
+        logged and the ``SKY TUNING`` QC stays ``skylines-global``. If no order gives a seed, the rotator-flexure model
+        gives it (DY-2486). If the pixel fit itself falls back, or there is no seed at all, the frame is tuned order by
+        order and the QC says ``skylines-per-order``.
 
         **Key Arguments:**
 
@@ -1877,10 +1994,13 @@ class horne_extraction(base_util):
         shiftsNm, orderStats = self._measure_orders(extractedOrdersDF, orders, arm, False, dispersions)
         geometry, orderLines = self._nir_order_lines(extractedOrdersDF, orders, dispersions)
         lineCounts = {o: stats["nLines"] for o, stats in orderStats.items()}
+        seedPx = nir_sky_refit.global_seed_px(shiftsNm, lineCounts, dispersions)
+        if seedPx is None:
+            seedPx = self._flexure_seed_px(arm)
         result = nir_sky_velocity.fit_nir_sky_corrections(
             orderLines,
             geometry,
-            nir_sky_refit.global_seed_px(shiftsNm, lineCounts, dispersions),
+            seedPx,
             self.nirSkyTuning,
             ownSeedsPx=nir_sky_refit.own_seeds_px(shiftsNm, lineCounts, dispersions),
         )
@@ -1896,7 +2016,27 @@ class horne_extraction(base_util):
                 f"Velocity sky-line fit not used ({result.velocityFallbackReason}): "
                 "every order takes the pixel-shift correction"
             )
-        return self._apply_global_fit(extractedOrdersDF, orders, result), SKY_TUNING_GLOBAL_QC_VALUE
+        return self._apply_global_fit(extractedOrdersDF, orders, result, dispersions), SKY_TUNING_GLOBAL_QC_VALUE
+
+    def _flexure_seed_px(self, arm: str) -> float | None:
+        """Return the rigid detector shift (px) the flexure model predicts for the NIR line matching, or None."""
+        from soxspipe.commonutils.rotator_flexure import flexure_reference_order, predict_frame_px
+
+        models = self._flexure_models()
+        if models is None:
+            return None
+        seedPx, reason = predict_frame_px(
+            models,
+            flexure_reference_order(arm),
+            self.skySubtractedFrame.header,
+            self._dispersion_map_header() or {},
+            self.kw,
+        )
+        if seedPx is None:
+            self.log.info(f"No seed from the rotator-flexure model: {reason}")
+        else:
+            self.log.info(f"No order gave a seed shift: the rotator-flexure model gives {seedPx:+0.2f} px")
+        return seedPx
 
     def _print_and_note(self, message):
         """Print a message and, when the log collects extraction notes, note it for the QC plots."""
@@ -1990,24 +2130,64 @@ class horne_extraction(base_util):
         except (TypeError, ValueError):
             return None
 
-    def _apply_global_fit(self, extractedOrdersDF, orders, result):
+    def _flexure_corrections(
+        self,
+        extractedOrdersDF: "pd.DataFrame",
+        arm: str,
+        orders: Sequence[Any],
+        dispersions: Mapping[Any, float],
+    ) -> tuple[dict[int, "order_sky_correction"], dict[int, shift_error]]:
+        """*the rigid flexure-model corrections of the NIR orders the global fit gave none, and their errors (DY-2486)*
+
+        **Key Arguments:**
+
+        - ``extractedOrdersDF`` -- a data-frame containing the extracted orders
+        - ``arm`` -- the arm of the instrument
+        - ``orders`` -- the orders with no correction of the fit
+        - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
+
+        **Return:**
+
+        - ``corrections`` -- ``{order: order_sky_correction}``, without the orders the model cannot shift
+        - ``errors`` -- ``{order: shift_error}`` of the same orders
+        """
+        from soxspipe.commonutils.rotator_flexure import rigid_flexure_correction
+
+        if not orders:
+            return {}, {}
+        modelled = {int(o): shift for o, shift in self._predicted_flexure_shifts(arm, orders, dispersions).items()}
+        corrections = {
+            o: rigid_flexure_correction(
+                o, shift.shiftPx, self._order_slice(extractedOrdersDF, o)["wavelengthMean"], dispersions[o]
+            )
+            for o, shift in modelled.items()
+        }
+        return corrections, self._flexure_errors(modelled)
+
+    def _apply_global_fit(self, extractedOrdersDF, orders, result, dispersions):
         """*add the global fit's corrections to the wavelengths and record the sky-shift, error and fit QCs*
+
+        An order the fit gives no correction takes the rigid shift of the rotator-flexure model, if it has one
+        (DY-2486). Such an order counts neither in the fit's errors nor in the flexure QCs.
 
         **Key Arguments:**
 
         - ``extractedOrdersDF`` -- a data-frame containing the extracted orders
         - ``orders`` -- the orders, in the order the QCs are recorded
         - ``result`` -- the ``sky_refit_result`` of a fit that did not fall back
+        - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
 
         **Return:**
 
         - ``tuned`` -- a new data-frame with the corrected wavelengths
         """
         from soxspipe.commonutils.nir_sky_refit import MAX_TIGHT_TOLERANCE_NM, apply_sky_corrections
-        from soxspipe.commonutils.rotator_flexure import sky_measurement
+        from soxspipe.commonutils.rotator_flexure import FLEXURE_SHIFT_COMMENT, sky_measurement
         from soxspipe.commonutils.toolkit import order_label
 
-        corrections = result.corrections
+        uncorrected = [o for o in orders if int(o) not in result.corrections]
+        modelled, modelErrors = self._flexure_corrections(extractedOrdersDF, self.arm, uncorrected, dispersions)
+        corrections = {**result.corrections, **modelled}
         self.skyCorrections = corrections
         self.skyShiftsNm = {o: c.shift_nm for o, c in corrections.items()}
         sources = {}
@@ -2019,6 +2199,14 @@ class horne_extraction(base_util):
                 self._record_order_source_qc(o, sources[int(o)])
                 continue
             orderText = order_label(o, self.arm)
+            if int(o) in modelled:
+                self.log.print(
+                    f"\t\t{correction.shift_nm:0.2f} nm shift{FLEXURE_LOG_SOURCE} applied to order {orderText}"
+                )
+                self._record_order_shift_qc(o, correction.shift_nm, correction.shiftPx)
+                sources[int(o)] = shift_source(SHIFT_SOURCE_MODEL, FLEXURE_SHIFT_COMMENT)
+                self._record_order_source_qc(o, sources[int(o)])
+                continue
             ownLines = "none" if correction.ownSeedLines is None else correction.ownSeedLines
             seedText = (
                 ""
@@ -2043,9 +2231,11 @@ class horne_extraction(base_util):
             self._record_order_source_qc(o, sources[int(o)])
         self.skyShiftSources = {o: source.value for o, source in sources.items()}
         if self._has_sky_shift_error_formulas(self.arm):
-            self._record_global_fit_errors(orders, result)
+            self._record_global_fit_errors([o for o in orders if int(o) not in modelled], result)
+            for o, error in modelErrors.items():
+                self._record_order_error_qc(o, error)
         self._record_global_fit_qcs(result)
-        self._record_flexure_qcs(self.arm, [sky_measurement(c.shiftPx, c.nLines) for c in corrections.values()])
+        self._record_flexure_qcs(self.arm, [sky_measurement(c.shiftPx, c.nLines) for c in result.corrections.values()])
         if self.debug:
             self._plot_nir_sky_fit(result)
         return apply_sky_corrections(extractedOrdersDF, corrections)
@@ -2091,10 +2281,12 @@ class horne_extraction(base_util):
     def _record_flexure_qcs(self, arm: str, samples: Sequence["sky_measurement"]) -> None:
         """*record the ``SKY FLEX PRED PX`` and ``SKY FLEX RESID PX`` QCs, and warn on a large residual (DY-2486)*
 
+        A frame with no sky-measured shift has nothing to compare, so it records ``SKY FLEX PRED PX`` alone.
+
         The cards compare the sky-measured shift with the rotator-flexure model. They change no wavelength and have no
         acceptable range, so they never fail a recipe. An arm with no model, a recipe with ``apply-flexure-model`` set
-        to ``False`` and a run with no QC table record nothing. A frame without a usable ``ABSROT``, or with no
-        sky-measured shift, records nothing, logs one info line and drops the cards of an earlier extraction.
+        to ``False`` and a run with no QC table record nothing. A frame without a usable ``ABSROT`` records
+        nothing, logs one info line and drops the cards of an earlier extraction.
 
         **Key Arguments:**
 
@@ -2107,10 +2299,8 @@ class horne_extraction(base_util):
         """
         from soxspipe.commonutils import rotator_flexure
 
-        if not rotator_flexure.flexure_switched_on(self.recipeSettings) or isinstance(self.qc, bool):
-            return
-        models = rotator_flexure.load_flexure_models(self.detectorParams)
-        if models is None:
+        models = self._flexure_models()
+        if models is None or isinstance(self.qc, bool):
             return
         check, reason = rotator_flexure.evaluate_flexure(
             models,
@@ -3119,7 +3309,13 @@ class horne_extraction(base_util):
             )
         return None if error is None else shift_error(error.valueNm, NIR_ERROR_COMMENTS[error.basis])
 
-    def _record_untuned_error_qcs(self, extractedOrdersDF: "pd.DataFrame", arm: str, kind: str) -> None:
+    def _record_untuned_error_qcs(
+        self,
+        extractedOrdersDF: "pd.DataFrame",
+        arm: str,
+        kind: str,
+        modelErrors: Mapping[int, shift_error] | None = None,
+    ) -> None:
         """*write the per-arm untuned uncertainty as the ``SKY SHIFT O<n> ERR`` QC of every order, for a SOXS VIS or NIR
         frame whose tuning was skipped (DY-2359, DY-2360)*
 
@@ -3132,6 +3328,8 @@ class horne_extraction(base_util):
         - ``extractedOrdersDF`` -- a data-frame containing the extracted orders
         - ``arm`` -- the arm of the instrument
         - ``kind`` -- ``UNTUNED_KEY`` for tuning switched off, ``ATTACHED_ARC_KEY`` for an attached arc
+        - ``modelErrors`` -- ``{order: shift_error}`` of the orders whose shift came from the flexure model, which take
+          that error instead. Default *None*
         """
         import numpy as np
 
@@ -3147,11 +3345,14 @@ class horne_extraction(base_util):
             )
             effectiveKind = UNTUNED_KEY
             error = self._untuned_error(effectiveKind)
-        if error is None:
-            self._warn_of_missing_untuned_value(effectiveKind, "every order")
-            return
-        for o in orders:
-            self._record_order_error_qc(o, error)
+        errors = {int(o): (modelErrors or {}).get(int(o), error) for o in orders}
+        missing = [o for o, found in errors.items() if found is None]
+        if missing:
+            affected = "every order" if len(missing) == len(errors) else f"orders {', '.join(map(str, missing))}"
+            self._warn_of_missing_untuned_value(effectiveKind, affected)
+        for o, found in errors.items():
+            if found is not None:
+                self._record_order_error_qc(o, found)
 
     def _record_line_snr_qc(self, order, lineSnr):
         """Append the ``SKY LINE SNR O<n>`` QC: the order's combined sky-line signal-to-noise (DY-1663)."""
@@ -3171,7 +3372,11 @@ class horne_extraction(base_util):
         )
 
     def _finalise_order_shifts(self, arm, uniqueOrders, shiftsNm, orderStats, dispersions):
-        """*add the modelled VIS u/g shifts to the measured per-order shifts and record the sky-shift QCs*
+        """*add the modelled shifts to the measured per-order shifts and record the sky-shift QCs*
+
+        An order the sky lines could not shift takes the rotator-flexure shift first (DY-2486), then VIS u and g take
+        the transfer model's. Its guards read the sky-line statistics of r and i, so they refuse an r or i shift that
+        only the flexure model gave.
 
         **Key Arguments:**
 
@@ -3183,16 +3388,27 @@ class horne_extraction(base_util):
 
         **Return:**
 
-        - ``orderShifts`` -- a list of per-order wavelength shifts (nm), with u/g modelled when the guards pass
+        - ``orderShifts`` -- a list of per-order wavelength shifts (nm), with the modelled orders' shifts in place
         - ``sources`` -- ``{order: shift_source}``, where each of those shifts came from (DY-2461)
         """
+        from soxspipe.commonutils.rotator_flexure import FLEXURE_SHIFT_COMMENT
         from soxspipe.commonutils.ug_wavelength_transfer import nm_shift_to_detector_px
 
         sources = {o: orderStats.get(o, {}).get("shiftSource", NO_SKY_LINE_SHIFT_SOURCE) for o in uniqueOrders}
+        refused = [o for o in uniqueOrders if sources[o].value == SHIFT_SOURCE_NONE]
+        modelled = self._predicted_flexure_shifts(arm, refused, dispersions)
+        for o in modelled:
+            self.log.info(f"order {int(o)}: {sources[o].comment}; shifted by the rotator-flexure model")
+        shiftsNm = {**shiftsNm, **{o: shift.shiftNm for o, shift in modelled.items()}}
+        sources.update(dict.fromkeys(modelled, shift_source(SHIFT_SOURCE_MODEL, FLEXURE_SHIFT_COMMENT)))
         if arm.upper() == "VIS":
             shiftsNm, ugSources = self._apply_ug_transfer(shiftsNm, orderStats, dispersions)
             sources.update(ugSources)
-        errors = self._order_errors(arm, uniqueOrders, sources, orderStats, dispersions)
+        skyOrders = [o for o in uniqueOrders if o not in modelled]
+        errors = {
+            **self._order_errors(arm, skyOrders, sources, orderStats, dispersions),
+            **self._flexure_errors(modelled),
+        }
         for o in uniqueOrders:
             shiftPx = nm_shift_to_detector_px(shiftsNm[o], dispersions[o]) if o in dispersions else None
             self._record_order_shift_qc(o, shiftsNm[o], shiftPx)

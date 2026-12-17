@@ -16,7 +16,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from itertools import accumulate
 from typing import Any, NamedTuple
 
-from soxspipe.commonutils.ug_wavelength_transfer import VIS_I_ORDER, usable_rotator_angle
+import numpy as np
+import pandas as pd
+
+from soxspipe.commonutils.nir_sky_refit import order_geometry, order_sky_correction
+from soxspipe.commonutils.ug_wavelength_transfer import (
+    VIS_I_ORDER,
+    detector_px_to_nm_shift,
+    mid_exposure_rotator_angle,
+)
 
 MODEL_KEY = "rotator-flexure-model"
 # THE YAML KEY OF A CURVE THAT SERVES EVERY ORDER OF THE ARM (NIR), AND THE KEY IT GETS IN THE LOADED MODELS
@@ -31,6 +39,10 @@ RESID_QC_NAME = "SKY FLEX RESID PX"
 PRED_QC_COMMENT = "Flexure shift predicted from ABSROT"
 RESID_QC_COMMENT = "Sky-measured minus predicted shift"
 QC_DECIMALS = 3
+# THE COMMENT OF THE SKY SHIFT O<n> SRC CARD OF AN ORDER SHIFTED BY THE MODEL (AT MOST ABOUT 31 CHARACTERS)
+FLEXURE_SHIFT_COMMENT = "flexure model at ABSROT"
+# THE source OF THE order_sky_correction OF A NIR ORDER THAT THE GLOBAL SKY FIT LEFT OUT AND THE MODEL SHIFTED
+SOURCE_FLEXURE = "flexure-model"
 # A SKY-MEASURED SHIFT THIS FAR (px) FROM THE PREDICTION IS FLAGGED. THE NIR CURVE'S LEAVE-ONE-NIGHT-OUT RMS IS 0.70 px.
 # THE VIS rms_px (0.45 FOR r, 0.56 FOR i) ARE THE RMS OF THE SKY SHIFT MINUS THE ARC PREDICTION ON 25 JUNE/JULY 2026
 # FRAMES, NOT LEAVE-ONE-NIGHT-OUT. 2 px IS ABOUT 3 TIMES THESE AND POINTS TO A WRONG SKY-LINE LOCK, OR A FRAME OFF THE
@@ -186,9 +198,9 @@ def shift_against_calibration_px(coeffs: flexure_coeffs, scienceDeg: float, cali
 def rotator_angle(header: Mapping[str, Any], kw: Any) -> float | None:
     """*the frame's rotator angle in degrees, or None if it has no usable ``ABSROT``*
 
-    Every read of a rotator angle for the model, science or calibration, goes through this function, so a ruling on
-    which point of the exposure to use (start, middle or end) changes one place. ``ABSROT`` is the end of the exposure
-    for now.
+    Every read of a rotator angle for the model, science or calibration, goes through this function. It is the angle
+    halfway through the exposure (``mid_exposure_rotator_angle``; ruling of 2026-12-10), or the end angle when the
+    start angle is missing.
 
     **Key Arguments:**
 
@@ -206,7 +218,7 @@ def rotator_angle(header: Mapping[str, Any], kw: Any) -> float | None:
     angle = rotator_angle(frame.header, self.kw)
     ```
     """
-    return usable_rotator_angle(header, kw)
+    return mid_exposure_rotator_angle(header, kw)
 
 
 class sky_measurement(NamedTuple):
@@ -217,10 +229,20 @@ class sky_measurement(NamedTuple):
 
 
 class flexure_check(NamedTuple):
-    """The model's prediction for a frame (px) and the sky-measured shift minus that prediction (px)."""
+    """The model's prediction for a frame (px) and the sky-measured shift minus that prediction (px), or *None* for a
+    frame with no sky-measured shift."""
 
     predictedPx: float
-    residualPx: float
+    residualPx: float | None
+
+
+class order_shift(NamedTuple):
+    """The shift the model predicts for one order: the detector motion (px), the wavelength shift that corrects it (nm),
+    and its uncertainty, the rms of the curve times the dispersion (nm)."""
+
+    shiftPx: float
+    shiftNm: float
+    errorNm: float
 
 
 def flexure_switched_on(recipeSettings: Mapping[str, Any]) -> bool:
@@ -285,6 +307,136 @@ def weighted_median_px(samples: Iterable[sky_measurement]) -> float | None:
     return kept[index].shiftPx
 
 
+def predict_frame_px(
+    models: Mapping[int | str, flexure_coeffs],
+    order: Any,
+    scienceHeader: Mapping[str, Any],
+    calibrationHeader: Mapping[str, Any],
+    kw: Any,
+) -> tuple[float | None, str | None]:
+    """*the shift (px) that the model predicts for an order of a science frame against its calibration frame*
+
+    A daytime arc has no usable ``ABSROT`` and then the reference is 0 (``shift_against_calibration_px``).
+
+    **Key Arguments:**
+
+    - ``models`` -- the result of ``load_flexure_models``
+    - ``order`` -- the order whose curve predicts the shift (NIR: any, the curve is arm-wide)
+    - ``scienceHeader`` -- the header of the science frame
+    - ``calibrationHeader`` -- the header of the arc the wavelength solution comes from
+    - ``kw`` -- the keyword lookup, mapping an alias such as ``ABSROT`` to the header keyword
+
+    **Return:**
+
+    - ``shiftPx`` -- the predicted shift, or *None* if it cannot be made
+    - ``reason`` -- why there is no prediction, or *None* when there is one
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import predict_frame_px
+    shiftPx, reason = predict_frame_px(models, 4, scienceHeader, arcHeader, self.kw)
+    ```
+    """
+    coeffs = model_for_order(models, order)
+    if coeffs is None:
+        return None, f"the flexure model has no curve for order {order}"
+    scienceDeg = rotator_angle(scienceHeader, kw)
+    if scienceDeg is None:
+        return None, "the science frame has no usable ABSROT"
+    # NO PARK-ANGLE FALLBACK: THE CURVE IS MEASURED AGAINST A DAYTIME ARC, WHICH shift_against_calibration_px HANDLES
+    return shift_against_calibration_px(coeffs, scienceDeg, rotator_angle(calibrationHeader, kw)), None
+
+
+def predict_order_shifts(
+    models: Mapping[int | str, flexure_coeffs],
+    orders: Iterable[Any],
+    dispersions: Mapping[Any, float],
+    scienceHeader: Mapping[str, Any],
+    calibrationHeader: Mapping[str, Any],
+    kw: Any,
+) -> tuple[dict[Any, order_shift], str | None]:
+    """*the shift to apply to each order that has a curve and a dispersion*
+
+    **Key Arguments:**
+
+    - ``models`` -- the result of ``load_flexure_models``
+    - ``orders`` -- the orders to predict
+    - ``dispersions`` -- ``{order: signed dispersion (nm/px)}``
+    - ``scienceHeader`` -- the header of the science frame
+    - ``calibrationHeader`` -- the header of the arc the wavelength solution comes from
+    - ``kw`` -- the keyword lookup, mapping an alias such as ``ABSROT`` to the header keyword
+
+    **Return:**
+
+    - ``shifts`` -- ``{order: order_shift}``, without the orders that have no curve or no dispersion
+    - ``reason`` -- why the last order left out has no shift, or *None* when every order has one
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import predict_order_shifts
+    shifts, reason = predict_order_shifts(models, [1, 4], dispersions, scienceHeader, arcHeader, self.kw)
+    ```
+    """
+    shifts = {}
+    reason = None
+    for order in orders:
+        coeffs = model_for_order(models, order)
+        if coeffs is None:
+            continue
+        if order not in dispersions:
+            reason = f"order {order} has no dispersion"
+            continue
+        shiftPx, whyNot = predict_frame_px(models, order, scienceHeader, calibrationHeader, kw)
+        if shiftPx is None:
+            reason = whyNot
+            continue
+        dispersion = dispersions[order]
+        shifts[order] = order_shift(
+            shiftPx, detector_px_to_nm_shift(shiftPx, dispersion), coeffs.rmsPx * abs(dispersion)
+        )
+    return shifts, reason
+
+
+def rigid_flexure_correction(
+    order: int, shiftPx: float, wavelengthsNm: Iterable[float], dispersionNmPerPx: float
+) -> order_sky_correction:
+    """*the predicted shift of a NIR order as a correction that the global sky fit's other users can apply*
+
+    Every row of the order moves by the same detector shift. The order reached no fit because its pixel scales are not
+    usable, so the geometry takes the size of the dispersion as the pixel scale.
+
+    **Key Arguments:**
+
+    - ``order`` -- the order
+    - ``shiftPx`` -- the predicted detector shift (px)
+    - ``wavelengthsNm`` -- the wavelengths (nm) of the order's rows
+    - ``dispersionNmPerPx`` -- the order's signed dispersion (nm/px)
+
+    **Return:**
+
+    - ``correction`` -- the ``order_sky_correction``
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.rotator_flexure import rigid_flexure_correction
+    correction = rigid_flexure_correction(14, -1.08, orderDF["wavelengthMean"], -0.05)
+    ```
+    """
+    wavelengths = pd.to_numeric(pd.Series(wavelengthsNm), errors="coerce").to_numpy(dtype=float)
+    low, high = np.nanmin(wavelengths), np.nanmax(wavelengths)
+    geometry = order_geometry(
+        centreNm=float((high + low) / 2),
+        # AN ORDER WITH ONE WAVELENGTH STILL NEEDS A RANGE TO DIVIDE BY. A RIGID SHIFT DOES NOT DEPEND ON IT
+        halfRangeNm=float((high - low) / 2) or 1.0,
+        dispersionNmPerPx=float(dispersionNmPerPx),
+        medianPixelScaleNm=abs(float(dispersionNmPerPx)),
+    )
+    return order_sky_correction(order, float(shiftPx), (0.0,), 0.0, 0, geometry, source=SOURCE_FLEXURE)
+
+
 def evaluate_flexure(
     models: Mapping[int | str, flexure_coeffs],
     referenceOrder: Any,
@@ -295,9 +447,8 @@ def evaluate_flexure(
 ) -> tuple[flexure_check | None, str | None]:
     """*compare the sky-measured shift of a frame with the shift the flexure model predicts for its rotator angle*
 
-    The measured shift is the line-count-weighted median of ``samples``. The prediction is the curve of
-    ``referenceOrder`` against the calibration frame. The calibration is the dispersion map's arc: a daytime arc has no
-    usable ``ABSROT`` and then the reference is 0 (``shift_against_calibration_px``).
+    The measured shift is the line-count-weighted median of ``samples``. The prediction is that of ``predict_frame_px``.
+    A frame with no sky-measured shift has a prediction and no residual.
 
     **Key Arguments:**
 
@@ -310,7 +461,7 @@ def evaluate_flexure(
 
     **Return:**
 
-    - ``check`` -- the ``flexure_check``, or *None* if it cannot be made
+    - ``check`` -- the ``flexure_check``, or *None* if there is no prediction
     - ``reason`` -- why there is no check, or *None* when there is one
 
     **Usage:**
@@ -320,19 +471,11 @@ def evaluate_flexure(
     check, reason = evaluate_flexure(models, 4, samples, scienceHeader, arcHeader, self.kw)
     ```
     """
-    coeffs = model_for_order(models, referenceOrder)
-    if coeffs is None:
-        return None, f"the flexure model has no curve for order {referenceOrder}"
-    scienceDeg = rotator_angle(scienceHeader, kw)
-    if scienceDeg is None:
-        return None, "the science frame has no usable ABSROT"
+    predictedPx, reason = predict_frame_px(models, referenceOrder, scienceHeader, calibrationHeader, kw)
+    if predictedPx is None:
+        return None, reason
     measuredPx = weighted_median_px(samples)
-    if measuredPx is None:
-        return None, "no order has a sky-measured shift"
-    # NO PARK-ANGLE FALLBACK: THE CURVE IS MEASURED AGAINST A DAYTIME ARC, WHICH shift_against_calibration_px HANDLES
-    calibrationDeg = rotator_angle(calibrationHeader, kw)
-    predictedPx = shift_against_calibration_px(coeffs, scienceDeg, calibrationDeg)
-    return flexure_check(predictedPx, measuredPx - predictedPx), None
+    return flexure_check(predictedPx, None if measuredPx is None else measuredPx - predictedPx), None
 
 
 def flexure_warning(check: flexure_check) -> str | None:
@@ -344,7 +487,7 @@ def flexure_warning(check: flexure_check) -> str | None:
 
     **Return:**
 
-    - ``message`` -- the warning text, or *None* if the residual is within the limit
+    - ``message`` -- the warning text, or *None* if the residual is within the limit or there is none
 
     **Usage:**
 
@@ -353,7 +496,7 @@ def flexure_warning(check: flexure_check) -> str | None:
     message = flexure_warning(check)
     ```
     """
-    if abs(check.residualPx) <= FLEXURE_RESIDUAL_WARNING_PX:
+    if check.residualPx is None or abs(check.residualPx) <= FLEXURE_RESIDUAL_WARNING_PX:
         return None
     return (
         f"The sky-measured shift is {check.residualPx:+.2f} px from the {check.predictedPx:+.2f} px that the "
@@ -365,7 +508,7 @@ def record_flexure_qcs(qcTable: Any, recipeName: str, dateObs: str, check: flexu
     """*write the ``SKY FLEX PRED PX`` and ``SKY FLEX RESID PX`` QCs to a QC table, replacing any earlier ones*
 
     A nod or offset recipe extracts more than once into the same table, so the rows of an earlier extraction are
-    dropped first and the table holds one row of each.
+    dropped first and the table holds one row of each. A check with no residual writes only ``SKY FLEX PRED PX``.
 
     **Key Arguments:**
 
@@ -376,7 +519,7 @@ def record_flexure_qcs(qcTable: Any, recipeName: str, dateObs: str, check: flexu
 
     **Return:**
 
-    - ``qcTable`` -- a new QC table with the two rows
+    - ``qcTable`` -- a new QC table with the rows of the check
 
     **Usage:**
 
@@ -394,6 +537,8 @@ def record_flexure_qcs(qcTable: Any, recipeName: str, dateObs: str, check: flexu
         (RESID_QC_NAME, check.residualPx, RESID_QC_COMMENT),
     ]
     for name, value, comment in rows:
+        if value is None:
+            continue
         qcTable = append_qc(
             qcTable,
             recipeName=recipeName,

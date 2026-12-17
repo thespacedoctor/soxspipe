@@ -26,8 +26,10 @@ The printed value is the largest over orders of the per-order RMS, because `SPEC
 pooled over all orders and frames is printed as a yaml comment, with the per-order values.
 
 An order that was neither measured nor modelled is left out of the RMS, because the pipeline records it as a shift of
-exactly 0.000 nm. The script names each order it leaves out on stderr. Only an order with a recorded shift of exactly 0
-can be left out, and a non-zero shift always counts.
+exactly 0.000 nm. An order that the rotator-flexure model shifted (DY-2486) is left out too, because its shift was
+never measured on the sky. Its `SRC` card is `model` with the comment `flexure model at ABSROT`. The script names each
+order it leaves out on stderr. Apart from the flexure orders, only an order with a recorded shift of exactly 0 can be
+left out.
 
 A product from a build with DY-2461 has an `ESO QC SKY SHIFT O<n> SRC` card for every order that has a shift card. It is
 `measured`, `model` or `none`, and `none` marks an order whose 0.000 nm is a placeholder. The script reads that card
@@ -58,9 +60,9 @@ card marks them:
   SNR card of 5.4, so the script leaves it out. Leaving out a near-zero shift only raises the RMS.
 
 The shifts include the noise of the sky-line measurement, so both values are upper limits. A frame that skipped tuning
-(`SKY TUNING = skipped: attached arc`) holds no shift. The `attached-arc` value needs frames that were tuned although
-their arc is attached, which means products from a build before DY-1665 (soxspipe 9d0d450c) or a run with the skip
-removed. The script names each product it leaves out.
+(`SKY TUNING = skipped: attached arc`) holds no shift, or only shifts of the rotator-flexure model. The `attached-arc`
+value needs frames that were tuned although their arc is attached, which means products from a build before DY-1665
+(soxspipe 9d0d450c) or a run with the skip removed. The script names each product it leaves out.
 
 **Usage**
 
@@ -256,7 +258,7 @@ def _unmeasured_vis_orders(header: fits.Header) -> dict[int, str]:
 
 
 def unmeasured_orders(header: fits.Header, arm: str, shifts: Mapping[int, float]) -> dict[int, str]:
-    """*the orders of a product whose shift is a recorded zero, not a measured or modelled shift*
+    """*the orders of a product whose shift is a recorded zero or comes from the rotator-flexure model*
 
     A measured or modelled shift of exactly 0.000 nm has none of the marks, so it is not named. An order with a
     ``SKY SHIFT O<n> SRC`` card is decided by that card alone. See the module docstring for the cards of the older
@@ -278,6 +280,9 @@ def unmeasured_orders(header: fits.Header, arm: str, shifts: Mapping[int, float]
     leftOut = unmeasured_orders(header, "VIS", read_sky_shifts(header))
     ```
     """
+    common.ensure_repo_on_path()
+    from soxspipe.commonutils.rotator_flexure import FLEXURE_SHIFT_COMMENT
+
     sources = read_shift_sources(header)
     leftOut = {
         order: f"{shift_source_card(order)} is {source} ({reason})"
@@ -290,8 +295,14 @@ def unmeasured_orders(header: fits.Header, arm: str, shifts: Mapping[int, float]
     for order in unsourced:
         if shift_px_card(order) not in header:
             leftOut.setdefault(order, f"a shift of 0 and no {shift_px_card(order)} card")
-    # ONLY A RECORDED ZERO CAN BE A NON-MEASUREMENT: A NON-ZERO SHIFT IS ALWAYS A MEASUREMENT
-    return {order: reason for order, reason in sorted(leftOut.items()) if shifts.get(order) == 0}
+    # APART FROM THE FLEXURE ORDERS, ONLY A RECORDED ZERO CAN BE A NON-MEASUREMENT
+    zeros = {order: reason for order, reason in leftOut.items() if shifts.get(order) == 0}
+    flexure = {
+        order: f"{shift_source_card(order)} is {source} ({reason})"
+        for order, (source, reason) in sources.items()
+        if order in shifts and reason == FLEXURE_SHIFT_COMMENT
+    }
+    return dict(sorted({**zeros, **flexure}.items()))
 
 
 def rms_about_zero(values: Sequence[float]) -> float:

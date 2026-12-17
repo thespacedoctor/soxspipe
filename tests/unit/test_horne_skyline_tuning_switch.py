@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from tests.factories.shipped_settings import shipped_settings
-from tests.unit._horne_vis_scene import build_extractor, night_header, qc_by_name
+from tests.unit._horne_vis_scene import build_extractor, night_header, qc_by_name, without_flexure_model
 
 pytestmark = pytest.mark.unit
 
@@ -42,7 +42,7 @@ def _spectrum() -> pd.DataFrame:
 @pytest.mark.parametrize("arm", ["VIS", "NIR"])
 def test_tuning_switched_off_passes_the_spectrum_through_untuned(log: object, tmp_path: Path, arm: str) -> None:
     # ARRANGE
-    extractor = _extractor(log, tmp_path, {SETTING: False})
+    extractor = without_flexure_model(_extractor(log, tmp_path, {SETTING: False}))
     spectrum = _spectrum()
 
     # ACT

@@ -15,7 +15,7 @@ from soxspipe.commonutils.ug_wavelength_transfer import (
     attached_arc_offsets,
     is_attached_arc,
 )
-from tests.unit._horne_vis_scene import KEYWORDS, build_extractor, qc_by_name
+from tests.unit._horne_vis_scene import KEYWORDS, build_extractor, qc_by_name, without_flexure_model
 
 pytestmark = pytest.mark.unit
 
@@ -247,6 +247,20 @@ def test_an_arc_before_or_after_the_science_frame_is_attached(after: bool) -> No
     assert _attached(_arc(3.0, 1.0, after=after)) is True
 
 
+def test_the_rotator_offset_uses_the_mid_exposure_angle_of_the_science_frame() -> None:
+    # ARRANGE: A LONG FRAME TURNS FROM 10 TO 22 DEGREES. ITS END IS 7 DEGREES FROM THE ARC, ITS MIDDLE 1 DEGREE
+    science = _header(absrot=22.0)
+    science[KEYWORDS["ABSROT_START"]] = 10.0
+    arc = _header(minutesFromScience=6.0, absrot=15.0, exptime=ARC_EXPTIME)
+
+    # ACT
+    _, degrees = _offsets(arc, science)
+
+    # ASSERT
+    assert degrees == pytest.approx(1.0)
+    assert _attached(arc, science) is True
+
+
 def test_an_arc_without_a_rotator_angle_is_not_attached() -> None:
     assert _attached(_header(minutesFromScience=6.0, absrot=None, exptime=ARC_EXPTIME)) is False
 
@@ -341,7 +355,7 @@ def _spectrum() -> pd.DataFrame:
 @pytest.mark.parametrize("arm", ["VIS", "NIR"])
 def test_an_attached_soxs_arc_skips_tuning_and_records_it(log: object, tmp_path: Path, arm: str) -> None:
     # ARRANGE
-    extractor = _gate_extractor(log, tmp_path, _arc(4.0, 0.5))
+    extractor = without_flexure_model(_gate_extractor(log, tmp_path, _arc(4.0, 0.5)))
     spectrum = _spectrum()
 
     # ACT
@@ -451,7 +465,7 @@ def test_an_x_shooter_extraction_is_tuned_even_with_an_attached_looking_arc(log:
 
 def test_the_skip_is_added_to_the_extraction_notes(log: object, tmp_path: Path) -> None:
     # ARRANGE
-    extractor = _gate_extractor(extraction_note_logger(log), tmp_path, _arc(4.0, 0.5))
+    extractor = without_flexure_model(_gate_extractor(extraction_note_logger(log), tmp_path, _arc(4.0, 0.5)))
 
     # ACT
     extractor._tune_or_skip(_spectrum(), "VIS")
