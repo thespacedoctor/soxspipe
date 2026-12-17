@@ -3119,6 +3119,8 @@ def test_compute_extractions_keeps_its_columns_and_values_after_sharing_the_sort
         "extractedFluxBoxcarRobust",
         "snr",
         "qual",
+        "maskedWeightShare",
+        "clipRejectedWeightShare",
     ]
     np.testing.assert_array_equal(result["wavelengthMean"], [501.0, 502.0, 503.0])
     np.testing.assert_allclose(result["extractedFluxOptimal"], [80.0, 60.0, 40.0])
@@ -3482,6 +3484,8 @@ def test_single_order_extraction_returns_sorted_science_columns(log: object) -> 
         "skyFlux",
         "slitEdgeTruncated",
         "qual",
+        "maskedWeightShare",
+        "clipRejectedWeightShare",
     ]
     assert result["slitEdgeTruncated"].tolist() == [False, False, False]
     assert result["wavelengthMean"].tolist() == [501.0, 502.0, 503.0]
