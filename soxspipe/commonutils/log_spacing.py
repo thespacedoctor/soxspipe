@@ -82,8 +82,12 @@ def install_log_spacing(log: Any) -> None:
     logger = log
     while isinstance(logger, logging.Logger):
         for handler in logger.handlers:
-            if not _is_spaced(handler.formatter):
-                handler.setFormatter(spaced_formatter(handler.formatter))
+            handler.acquire()
+            try:
+                if not _is_spaced(handler.formatter):
+                    handler.setFormatter(spaced_formatter(handler.formatter))
+            finally:
+                handler.release()
         logger = logger.parent if logger.propagate else None
 
 
