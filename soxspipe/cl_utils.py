@@ -261,7 +261,7 @@ def main(arguments=None):
     from fundamentals.logs import emptyLogger
 
     from soxspipe.commonutils import data_organiser, toolkit
-    from soxspipe.commonutils.cli_colour import install_console_colour
+    from soxspipe.commonutils.cli_colour import install_console_colour, log_recipe_command
     from soxspipe.commonutils.data_organiser import DatabasePreservationError, _UnsafePathError
     from soxspipe.commonutils.scratch import removing_new_scratch
     from soxspipe.commonutils.terminal_lines import print_rule
@@ -804,6 +804,8 @@ def main(arguments=None):
     su = soxspipe_tools(arguments=arguments)
     arguments, settings, log, dbConn = su.setup()
     settings = _settings_with_identifier(settings)
+    # THE SETUP REPLACED THE CONSOLE HANDLER, AND THE RECIPE COMMAND IS STILL TO BE PRINTED
+    install_console_colour(log)
 
     d = myDaemon(log=log, name="soxspipe", pwd=os.getcwd())
     d.errLog = home + "/.config/soxspipe/daemon.log"
@@ -827,7 +829,7 @@ def main(arguments=None):
 
     if not a["prep"] and not a["session"] and not a["reduce"] and not a["watch"] and not a["list"]:
         try:
-            log.print(f"\nRecipe Command: {(' ').join(sys.argv)}")
+            log_recipe_command(log, " ".join(sys.argv))
             log.print(f"Recipe Run Time: {runningTime}\n\n")
         finally:
             # THE TRAILER IS THE RECIPE'S LAST MESSAGE, SO A LATER ERROR MUST NOT REACH ITS LOG FILES
