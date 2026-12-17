@@ -60,6 +60,12 @@ from soxspipe.commonutils.pinhole_set_offsets import (
     flag_offset_pinhole_sets,
 )
 from soxspipe.commonutils.polynomials import chebyshev_order_wavelength_polynomials
+from soxspipe.commonutils.saturated_arc_lines import (
+    SATURATED_LINES_QC,
+    SATURATED_LINES_QC_COMMENT,
+    drop_saturated_lines,
+    sets_below_pinhole_minimum,
+)
 from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import (
     QC_PLOT_DECORATION_HEIGHT_INCHES,
@@ -133,6 +139,10 @@ TWO_SPACING_JUMP = 1.5
 # SUB-PIXEL DRIFT OF THE GUESS WOULD OTHERWISE DECIDE WHICH LINE IS KEPT (DY-2207)
 AMBIGUITY_DISTANCE_RATIO = 1.5
 
+# THE DETECTION PASSES. THE LAST ONE MEASURES THE POSITIONS THE FIT USES; THE EARLIER ONES CORRECT THE PREDICTIONS
+DETECTION_PASSES = 3
+FINAL_DETECTION_ITERATION = DETECTION_PASSES - 1
+
 
 class WholeSpacingShift(NamedTuple):
     """*the whole-pinhole-spacing part of a first-iteration multi-pinhole shift*
@@ -180,6 +190,11 @@ class PinholePattern(NamedTuple):
 FIT_NOT_CONVERGED_MESSAGE = (
     "Could not converge on a good fit to the dispersion solution. "
     "Please check the quality of your data or adjust your fitting parameters."
+)
+
+ALL_LINES_SATURATED_MESSAGE = (
+    "No arc line is left to fit: every arc line is saturated ({saturated} lines). Please check the exposure time of "
+    "the arc frame."
 )
 
 NO_LINES_SURVIVED_MESSAGE = (
@@ -351,6 +366,8 @@ class create_dispersion_map:
     - ``arcFrame`` -- the calibrated arc frame used to determine spectral resolution. Default *None*
     - ``debug`` -- debug mode. Default *False*
     - ``turnOffMP`` -- turn off multiprocessing. Default *False*.
+    - ``saturatedMask`` -- boolean image of the saturated raw pixels of the pinhole frame. Arc lines with a saturated
+      core are dropped before the final detection pass. Default *None*, which drops none.
 
     **Usage:**
 
@@ -374,6 +391,10 @@ class create_dispersion_map:
     ```
     """
 
+    # THE SATURATED RAW PIXELS OF THE PINHOLE FRAME (NONE: NOT LOOKED FOR) AND THE NUMBER OF ARC LINES DROPPED FOR THEM
+    saturatedMask: "np.ndarray | None" = None
+    saturatedLineCount = 0
+
     def __init__(
         self,
         log,
@@ -391,8 +412,10 @@ class create_dispersion_map:
         arcFrame=None,
         debug=False,
         turnOffMP=False,
+        saturatedMask=None,
     ):
         self.log = log
+        self.saturatedMask = saturatedMask
         log.debug("instantiating a new 'create_dispersion_map' object")
 
         import copy
@@ -732,6 +755,60 @@ class create_dispersion_map:
                 ],
                 ignore_index=True,
             )
+
+    def _write_saturated_lines_qc(self, utcnow: str) -> None:
+        """*add the number of arc lines dropped for saturation to the QC table, when saturation was looked for*
+
+        Information only: no QC range reads it, so an arc never fails on it.
+
+        **Key Arguments:**
+
+        - ``utcnow`` -- the reduction date of the QC row
+        """
+        import pandas as pd
+
+        if self.saturatedMask is None:
+            return
+        row = {
+            "soxspipe_recipe": self.recipeName,
+            "qc_name": SATURATED_LINES_QC,
+            "qc_value": self.saturatedLineCount,
+            "qc_comment": SATURATED_LINES_QC_COMMENT,
+            "qc_unit": "lines",
+            "obs_date_utc": self.dateObs,
+            "reduction_date_utc": utcnow,
+            "to_header": True,
+        }
+        self.qc = concat_tables([self.qc, pd.DataFrame([row])], ignore_index=True)
+
+    def _drop_saturated_arc_lines(self, orderPixelTable: "pd.DataFrame") -> "pd.DataFrame":
+        """*return the line table without the lines whose core is saturated on the raw frame (DY-2722)*
+
+        Sets ``self.saturatedLineCount``. Raises ``ArithmeticError``, the type `get` raises when no fit can be found,
+        when no line is left.
+
+        **Key Arguments:**
+
+        - ``orderPixelTable`` -- the line table, with the shift-corrected predicted positions
+
+        **Return:**
+
+        - ``orderPixelTable`` -- the table of unsaturated lines, or the table itself when there is no saturated-pixel
+          mask
+        """
+        if self.saturatedMask is None:
+            return orderPixelTable
+
+        keptLines, self.saturatedLineCount = drop_saturated_lines(orderPixelTable, self.saturatedMask)
+        self.log.print(
+            f"\t{self.saturatedLineCount} of {len(orderPixelTable.index)} arc lines have a saturated core and are "
+            "dropped before the final detection pass"
+        )
+        if keptLines.empty:
+            message = ALL_LINES_SATURATED_MESSAGE.format(saturated=self.saturatedLineCount)
+            self.log.error(message)
+            raise ArithmeticError(message)
+        return keptLines
 
     def _find_cluster_center_with_fallback(self, x_data, y_data, fallback_median):
         """*FIND CLUSTER CENTER USING DBSCAN WITH AUTOMATIC PARAMETER ADJUSTMENT*"""
@@ -1424,7 +1501,7 @@ class create_dispersion_map:
                 iteration = 0
                 self.log.print("\n# FINDING PINHOLE ARC-LINES ON IMAGE\n")
                 iraf = False
-                while iteration < 3:
+                while iteration < DETECTION_PASSES:
                     # GET DETECTION PARAMETERS FOR CURRENT ITERATION
                     (
                         self.windowHalf,
@@ -1433,6 +1510,10 @@ class create_dispersion_map:
                         brightest,
                         exclude_border,
                     ) = self._get_detection_parameters(iteration, tightFit)
+
+                    # THE PREDICTIONS NOW SIT ON THE LINES, SO A SATURATED CORE CAN BE FOUND AT THEM
+                    if iteration == FINAL_DETECTION_ITERATION:
+                        orderPixelTable = self._drop_saturated_arc_lines(orderPixelTable)
 
                     # DETECT LINES ON PINHOLE FRAME
                     orderPixelTable = self.detect_pinhole_arc_lines(
@@ -1553,17 +1634,12 @@ class create_dispersion_map:
             # COLLECT MISSING LINES INTO THEIR OWN TABLE (THE WRITER AND QC PLOT SORT AND FLIP IT IN PLACE)
             mask = orderPixelTable["observed_x"].isnull()
             missingLines = orderPixelTable.loc[mask].copy()
-            # GROUP RESULTS BY WAVELENGTH
-            lineGroups = missingLines.groupby(["wavelength", "order"])
-            lineGroups = lineGroups.size().to_frame(name="count").reset_index()
-
             # CREATE THE LIST OF INCOMPLETE MULTIPINHOLE WAVELENGTHS & ORDER SETS TO DROP
             orderPixelTable["dropped"] = False
             if "SPAT" in self.recipeName.upper():
-                missingLineThreshold = 9 - self.recipeSettings["mph_line_set_min"]
-                mask = lineGroups["count"] > missingLineThreshold
-                lineGroups = lineGroups.loc[mask]
-                setsToDrop = lineGroups[["wavelength", "order"]]
+                setsToDrop = sets_below_pinhole_minimum(
+                    orderPixelTable, FULL_PINHOLE_COUNT, self.recipeSettings["mph_line_set_min"]
+                )
                 s = orderPixelTable[["wavelength", "order"]].merge(setsToDrop, indicator=True, how="left")
                 s["dropped"] = False
                 s.loc[(s["_merge"] == "both"), "dropped"] = True
@@ -1580,8 +1656,10 @@ class create_dispersion_map:
                     orderPixelTable.groupby(["wavelength", "order"]).apply(straighten_mph_sets).reset_index(drop=True)
                 )
 
-            # CALCULATE LINE DETECTION STATISTICS
-            percentageDetectedLines = float(f"{float(detectedLines) / float(totalLines):.6f}")
+            # CALCULATE LINE DETECTION STATISTICS. THE FRACTIONS ARE OF THE UNSATURATED LINES, SO SATURATION DOES NOT
+            # FAIL AN ARC THROUGH THEIR QC RANGES
+            unsaturatedLines = totalLines - self.saturatedLineCount
+            percentageDetectedLines = float(f"{float(detectedLines) / float(unsaturatedLines):.6f}")
 
             # GET CURRENT UTC TIMESTAMP FOR QC RECORDS
             utcnow = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S")
@@ -1647,7 +1725,7 @@ class create_dispersion_map:
         goodLinesFN, missingLinesFN = self._get_output_filenames()
 
         # CALCULATE GOOD LINES PERCENTAGE STATISTICS
-        percentageGoodLines = float(f"{float(len(goodLinesTable.index)) / float(totalLines):.6f}")
+        percentageGoodLines = float(f"{float(len(goodLinesTable.index)) / float(unsaturatedLines):.6f}")
 
         # WRITE LINE DETECTION QC METRICS
         self._write_qc_metrics(
@@ -1657,6 +1735,7 @@ class create_dispersion_map:
             percentageGoodLines,
             utcnow,
         )
+        self._write_saturated_lines_qc(utcnow)
 
         # STEP 8: PREPARE LINE LISTS WITH PROPER COLUMNS AND QC METRICS
         self._write_line_list_qc(clippedLinesTable, utcnow)

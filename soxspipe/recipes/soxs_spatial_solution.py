@@ -638,6 +638,7 @@ class soxs_spatial_solution(base_recipe):
             create2DMap=False,
             startNightDate=self.startNightDate,
             debug=self.debug,
+            saturatedMask=self._saturated_mask([self.multiPinholeFrame]),
         ).get()
 
         print("\n\nTUNING SOXSPIPE\n")
@@ -707,6 +708,7 @@ class soxs_spatial_solution(base_recipe):
             arcFrame=self.slit_arc,
             debug=self.debug,
             turnOffMP=self.turnOffMP,
+            saturatedMask=self._saturated_mask([self.multiPinholeFrame]),
         ).get()
 
         filename = os.path.basename(mapPath)

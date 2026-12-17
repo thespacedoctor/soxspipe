@@ -505,6 +505,7 @@ class soxs_disp_solution(base_recipe):
             productsTable=self.products,
             sofName=self.sofName,
             startNightDate=self.startNightDate,
+            saturatedMask=self._saturated_mask([self.pinholeFrame]),
         ).get()
 
         from fundamentals import fmultiprocess
@@ -579,6 +580,7 @@ class soxs_disp_solution(base_recipe):
             sofName=self.sofName,
             startNightDate=self.startNightDate,
             turnOffMP=self.turnOffMP,
+            saturatedMask=self._saturated_mask([self.pinholeFrame]),
         ).get()
 
         filename = os.path.basename(productPath)

@@ -698,9 +698,10 @@ class base_recipe:
     def _find_saturated_pixels(self, frame: CCDData) -> np.ndarray | None:
         """*find the saturated pixels of a trimmed raw frame and keep a record of them (DY-2721)*
 
-        Only the recipes in ``SATURATION_COUNT_RECIPES`` look, and only when the arm's detector parameters give a
-        ``saturation`` level. The record keeps the mask itself only for the recipes that mask saturated pixels, and for
-        the SOXS VIS lamp-flat recipe, which counts the saturated in-order pixels of each flat (DY-2749).
+        Only the recipes in ``SATURATION_COUNT_RECIPES`` and the SOXS NIR arc recipes look, and only when the arm's
+        detector parameters give a ``saturation`` level. The record keeps the mask itself only for the recipes that
+        mask saturated pixels, for the SOXS VIS lamp-flat recipe, which counts the saturated in-order pixels of each
+        flat (DY-2749), and for the SOXS NIR arc recipes, which drop the saturated arc lines (DY-2722).
 
         **Key Arguments:**
 
@@ -713,6 +714,7 @@ class base_recipe:
         import numpy as np
 
         from soxspipe.commonutils.saturation import (
+            checks_saturated_arcs,
             keeps_saturated_mask,
             saturated_frame,
             saturated_pixel_mask,
@@ -720,7 +722,10 @@ class base_recipe:
         )
 
         level = saturation_level(self.detectorParams)
-        if self.recipeName not in SATURATION_COUNT_RECIPES or level is None:
+        isLooking = self.recipeName in SATURATION_COUNT_RECIPES or checks_saturated_arcs(
+            self.recipeName, self.inst, self.arm
+        )
+        if not isLooking or level is None:
             return None
 
         saturatedMask = saturated_pixel_mask(
@@ -763,6 +768,8 @@ class base_recipe:
         """
         from soxspipe.commonutils.saturation import frames_mask
 
+        if not self.saturatedFrames:
+            return None
         return frames_mask(self.saturatedFrames, self._frame_saturation_keys(frames))
 
     def _record_saturated_pixels_qc(self, frames: list[CCDData] | None = None) -> None:
