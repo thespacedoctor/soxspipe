@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     import numpy as np
     from astropy.nddata import CCDData
 
+    from soxspipe.commonutils.saturated_arc_lines import AllArcLinesSaturatedError
     from soxspipe.commonutils.stack_counts import CountedStack
 
 os.environ["TERM"] = "vt100"
@@ -3114,6 +3115,24 @@ class base_recipe:
 
         self.log.debug("completed the ``report_output`` method")
         return self.qc[dbColumns]
+
+    def _report_saturated_arc(self, error: AllArcLinesSaturatedError, dateObs: str) -> None:
+        """*report the QCs of an arc whose lines are all saturated, before the recipe fails (DY-2722)*
+
+        `report_output` normally runs only after a fit, so without this call the number of saturated lines would reach
+        the log but not the workspace database. The caller raises the error again, and the recipe keeps the ``fail``
+        status.
+
+        **Key Arguments:**
+
+        - ``error`` -- the error of the dispersion mapper, with its QC table
+        - ``dateObs`` -- the observation date of the arc frame
+        """
+        from soxspipe.commonutils.toolkit import concat_tables
+
+        self.dateObs = dateObs
+        self.qc = concat_tables([self.qc, error.qc])
+        self.report_output()
 
     def flag_poor_data(self):
         """*a method to flag data as 'poor' quality based on QC values exceeding thresholds defined in the settings file*

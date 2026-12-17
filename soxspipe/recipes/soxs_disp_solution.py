@@ -14,6 +14,7 @@ import os
 
 from soxspipe.commonutils import create_dispersion_map
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+from soxspipe.commonutils.saturated_arc_lines import AllArcLinesSaturatedError
 from soxspipe.commonutils.terminal_lines import erase_previous_line
 from soxspipe.commonutils.toolkit import append_product, concat_tables, utcnow_string
 
@@ -563,25 +564,29 @@ class soxs_disp_solution(base_recipe):
             self.recipeSettings["order-deg"] = self.polyOrders[:2]
             self.recipeSettings["wavelength-deg"] = self.polyOrders[2:4]
 
-        (
-            productPath,
-            mapImagePath,
-            res_plots,
-            qcTable,
-            productsTable,
-            lineDetectionTable,
-        ) = create_dispersion_map(
-            log=self.log,
-            settings=self.settings,
-            recipeSettings=self.recipeSettings,
-            pinholeFrame=self.pinholeFrame,
-            qcTable=self.qc,
-            productsTable=self.products,
-            sofName=self.sofName,
-            startNightDate=self.startNightDate,
-            turnOffMP=self.turnOffMP,
-            saturatedMask=self._saturated_mask([self.pinholeFrame]),
-        ).get()
+        try:
+            (
+                productPath,
+                mapImagePath,
+                res_plots,
+                qcTable,
+                productsTable,
+                lineDetectionTable,
+            ) = create_dispersion_map(
+                log=self.log,
+                settings=self.settings,
+                recipeSettings=self.recipeSettings,
+                pinholeFrame=self.pinholeFrame,
+                qcTable=self.qc,
+                productsTable=self.products,
+                sofName=self.sofName,
+                startNightDate=self.startNightDate,
+                turnOffMP=self.turnOffMP,
+                saturatedMask=self._saturated_mask([self.pinholeFrame]),
+            ).get()
+        except AllArcLinesSaturatedError as error:
+            self._report_saturated_arc(error, self.pinholeFrame.header[self.kw("DATE_OBS")])
+            raise
 
         filename = os.path.basename(productPath)
 

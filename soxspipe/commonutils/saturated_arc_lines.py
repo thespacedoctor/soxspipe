@@ -36,6 +36,21 @@ SATURATED_LINES_QC_COMMENT = "Arc lines dropped before detection: saturated core
 SET_COLUMNS = ["wavelength", "order"]
 
 
+class AllArcLinesSaturatedError(ArithmeticError):
+    """*every arc line of the frame is saturated, so none is left to fit*
+
+    **Key Arguments:**
+
+    - ``message`` -- the failure message
+    - ``qc`` -- the QC table of the dispersion mapper, with the ``N LINES SATURATED`` row. The recipe reports it,
+      because the mapper returns nothing when it raises
+    """
+
+    def __init__(self, message: str, qc: pd.DataFrame) -> None:
+        super().__init__(message)
+        self.qc = qc
+
+
 def flag_saturated_lines(saturatedMask: np.ndarray, xPositions: npt.ArrayLike, yPositions: npt.ArrayLike) -> np.ndarray:
     """*flag the positions with a saturated pixel within ``SATURATED_LINE_HALF_WIDTH`` pixels in x and y*
 

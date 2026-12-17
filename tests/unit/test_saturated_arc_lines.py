@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
 from importlib import import_module
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,6 +17,7 @@ from soxspipe.commonutils.create_dispersion_map import create_dispersion_map
 from soxspipe.commonutils.saturated_arc_lines import (
     SATURATED_LINES_QC,
     SATURATED_PINHOLES_COLUMN,
+    AllArcLinesSaturatedError,
     drop_saturated_lines,
     flag_saturated_lines,
     sets_below_pinhole_minimum,
@@ -24,6 +28,7 @@ from soxspipe.commonutils.saturation import (
     saturated_frame,
     saturated_pixel_mask,
 )
+from tests.factories import product_table, qc_table
 
 pytestmark = pytest.mark.unit
 
@@ -192,7 +197,7 @@ def test_the_mapper_drops_no_line_and_writes_no_qc_without_a_mask(log: Any) -> N
 
     # ASSERT
     assert result is lines
-    assert mapper.saturatedLineCount == 0
+    assert mapper.saturatedLineCount is None
     assert mapper.qc.empty
 
 
@@ -220,14 +225,24 @@ def test_the_mapper_records_the_number_of_dropped_lines(log: Any, pixels: list[t
     assert row["to_header"] is True
 
 
-def test_the_mapper_stops_with_a_clear_error_when_every_line_is_saturated(log: Any) -> None:
-    # ARRANGE
+def _all_saturated_error(log: Any) -> AllArcLinesSaturatedError:
+    """The error the mapper raises for an arc whose only line is saturated."""
     mapper = _mapper(log, np.ones((40, 40), dtype=bool))
     lines = pd.DataFrame({"wavelength": [1.0], "order": [17], "detector_x_shifted": [5.0], "detector_y_shifted": [5.0]})
-
-    # ACT AND ASSERT
-    with pytest.raises(ArithmeticError, match="every arc line is saturated"):
+    with pytest.raises(AllArcLinesSaturatedError) as raised:
         mapper._drop_saturated_arc_lines(lines)
+    return raised.value
+
+
+def test_the_mapper_records_the_count_before_it_stops_when_every_line_is_saturated(log: Any) -> None:
+    # ACT
+    error = _all_saturated_error(log)
+
+    # ASSERT
+    assert isinstance(error, ArithmeticError)
+    assert "No usable arc lines are left to fit: all 1 arc lines are saturated" in str(error)
+    (row,) = error.qc.to_dict("records")
+    assert (row["qc_name"], row["qc_value"]) == (SATURATED_LINES_QC, 1)
 
 
 def _workflow_mapper(log: Any, lines: pd.DataFrame, mask: np.ndarray | None, seen: dict[str, Any]) -> Any:
@@ -308,8 +323,8 @@ def test_get_tests_the_shifted_positions_before_the_final_detection_pass(log: An
     values = dict(zip(qc["qc_name"], qc["qc_value"], strict=True))
     assert values[SATURATED_LINES_QC] == 1
     assert (values["DETLINES TOT"], values["DETLINES NUM"]) == (4, 3)
-    # THE FRACTIONS ARE OF THE UNSATURATED LINES, SO SATURATION CANNOT FAIL THE ARC THROUGH THEIR QC RANGES
-    assert (values["DETLINES FRAC"], values["GOODLINES FRAC"]) == (1.0, 1.0)
+    # THE FRACTIONS ARE OF THE FULL LINE LIST, SATURATED LINES INCLUDED
+    assert (values["DETLINES FRAC"], values["GOODLINES FRAC"]) == (0.75, 0.75)
 
 
 def test_get_is_unchanged_without_a_saturated_mask(log: Any) -> None:
@@ -324,6 +339,131 @@ def test_get_is_unchanged_without_a_saturated_mask(log: Any) -> None:
     assert seen["lines per pass"] == [4, 4, 4]
     assert SATURATED_LINES_QC not in qc["qc_name"].tolist()
     assert SATURATED_PINHOLES_COLUMN not in detections.columns
+
+
+def test_get_takes_the_total_and_the_saturated_count_from_the_bootstrapped_line_list(log: Any) -> None:
+    # ARRANGE: THE FIRST LIST HAS 4 LINES (2 SATURATED), THE BOOTSTRAPPED ONE 6 (1 SATURATED: COLUMN 12 = 16 - 4)
+    first = _four_lines().assign(detector_x=[10.0, 16.0, 16.5, 30.0])
+    bootstrapped = pd.concat([_four_lines(), _four_lines().iloc[:2].assign(detector_y=32.0)], ignore_index=True)
+    mapper = _workflow_mapper(log, first, _mask_with((20, 12)), {})
+    mapper._initialize_recipe_settings = lambda: (True, False, 1, 1, 0)
+    mapper.create_new_static_line_list = lambda *, dispersionMapPath: bootstrapped.copy()
+
+    # ACT
+    *_, qc, _, _ = mapper.get()
+
+    # ASSERT
+    values = dict(zip(qc["qc_name"], qc["qc_value"], strict=True))
+    assert (values["DETLINES TOT"], values["DETLINES NUM"], values[SATURATED_LINES_QC]) == (6, 5, 1)
+    assert (values["DETLINES FRAC"], values["GOODLINES FRAC"]) == (0.833333, 0.833333)
+
+
+def test_get_writes_no_saturated_qc_when_the_detections_are_supplied(log: Any) -> None:
+    # ARRANGE: A TUNING RUN, WHICH REUSES THE DETECTIONS OF AN EARLIER RUN, SO NO SATURATION TEST RUNS
+    mapper = _workflow_mapper(log, _four_lines(), _mask_with((20, 12)), {})
+    mapper.lineDetectionTable = _four_lines().assign(observed_x=10.0, observed_y=20.0)
+
+    # ACT
+    *_, qc, _, _ = mapper.get()
+
+    # ASSERT
+    values = dict(zip(qc["qc_name"], qc["qc_value"], strict=True))
+    assert SATURATED_LINES_QC not in values
+    assert (values["DETLINES TOT"], values["DETLINES FRAC"]) == (4, 1.0)
+
+
+def test_only_the_returned_detections_keep_the_saturated_pinhole_counts(log: Any) -> None:
+    # ARRANGE: THE COUNTS SERVE A LATER TUNING RUN. THE FIT, THE QC PLOT AND THE LINE FILES DO NOT USE THEM
+    mapper = _workflow_mapper(log, _four_lines(), _mask_with((20, 12)), {})
+    columns: dict[str, list[str]] = {}
+    fit = mapper.fit_polynomials
+
+    def recording_fit(**kwargs: Any) -> Any:
+        columns["fitted"] = list(kwargs["orderPixelTable"].columns)
+        columns["missing"] = list(kwargs["missingLines"].columns)
+        return fit(**kwargs)
+
+    mapper.fit_polynomials = recording_fit
+
+    # ACT
+    *_, detections = mapper.get()
+
+    # ASSERT
+    assert SATURATED_PINHOLES_COLUMN in detections.columns
+    assert SATURATED_PINHOLES_COLUMN not in columns["fitted"] + columns["missing"]
+
+
+@pytest.mark.parametrize(
+    ("moduleName", "frameAttribute", "methodName", "arguments"),
+    [
+        ("soxs_disp_solution", "pinholeFrame", "_fit_dispersion_solution", (lambda name: name,)),
+        ("soxs_spatial_solution", "multiPinholeFrame", "_fit_spatial_solution", ("d", "o")),
+    ],
+)
+def test_the_saturated_line_count_reaches_the_database_when_the_arc_fails(
+    log: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    moduleName: str,
+    frameAttribute: str,
+    methodName: str,
+    arguments: tuple[Any, ...],
+) -> None:
+    # ARRANGE: THE DATABASE HOLDS A ROW FROM AN EARLIER RUN OF THE SAME SOF
+    error = _all_saturated_error(log)
+
+    def failing_get() -> None:
+        raise error
+
+    module = import_module(f"soxspipe.recipes.{moduleName}")
+    build_mapper = lambda **kwargs: SimpleNamespace(get=failing_get)  # noqa: E731
+    monkeypatch.setattr(import_module("soxspipe.commonutils"), "create_dispersion_map", build_mapper)
+    monkeypatch.setattr(module, "create_dispersion_map", build_mapper, raising=False)
+    recipeClass = getattr(module, moduleName)
+    recipe = recipeClass.__new__(recipeClass)
+    recipe.log = log
+    recipe.kw = lambda name: name
+    recipe.inst = "soxs"
+    recipe.detectorTemp = 40.0
+    recipe.cptemp = 10.0
+    recipe.settings = {}
+    recipe.recipeSettings = {}
+    recipe.recipeName = "soxs-disp-solution"
+    recipe.polyOrders = False
+    recipe.qc = qc_table().iloc[0:0]
+    recipe.products = product_table().iloc[0:0]
+    recipe.sofName = "SYNTHETIC"
+    recipe.startNightDate = "2026-01-07"
+    recipe.dateObs = "2026-01-08T10:11:23"
+    recipe.create2DMap = False
+    recipe.slit_arc = None
+    recipe.debug = False
+    recipe.turnOffMP = True
+    recipe.verbose = True
+    recipe.cosmicRayProduct = None
+    recipe.saturatedFrames = ()
+    setattr(recipe, frameAttribute, SimpleNamespace(header={"MJDOBS": 1.0, "DATE_OBS": "2026-01-08T10:11:23"}))
+
+    with contextlib.closing(sqlite3.connect(tmp_path / "soxspipe.db")) as conn:
+        oldRow = qc_table().assign(qc_order="-1", qc_flag="pass", sof_name="SYNTHETIC.sof").drop(columns=["to_header"])
+        oldRow.to_sql("quality_control", conn, index=False)
+        conn.commit()
+        recipe.conn = conn
+
+        # ACT
+        with pytest.raises(AllArcLinesSaturatedError):
+            getattr(recipe, methodName)(*arguments)
+
+        # ASSERT
+        rows = conn.execute(
+            "select qc_value, qc_flag, sof_name, obs_date_utc from quality_control where qc_name = ?",
+            (SATURATED_LINES_QC,),
+        ).fetchall()
+        others = {name for (name,) in conn.execute("select qc_name from quality_control")}
+    ((value, *rest),) = rows
+    assert float(value) == 1.0
+    assert rest == ["pass", "SYNTHETIC.sof", "2026-01-08T10:11:23"]
+    assert others == {SATURATED_LINES_QC, "DETECTOR TEMP", "CPATH TEMP"}
 
 
 class _RecordedError(Exception):
