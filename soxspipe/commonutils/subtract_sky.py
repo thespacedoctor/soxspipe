@@ -2807,6 +2807,33 @@ class subtract_sky:
         )
         return tck, allKnots
 
+    @staticmethod
+    def _check_order_has_usable_sky(imageMapOrder, isClipped):
+        """*stop the fit of an order with no usable sky pixels, with an error that names the order (DY-2773)*
+
+        **Key Arguments:**
+
+        - ``imageMapOrder`` -- single order dataframe, as given to ``fit_bspline_curve_to_sky``
+        - ``isClipped`` -- boolean series, True for each pixel left out of the fit
+
+        **Raises:**
+
+        - ``ValueError`` -- if no unmasked pixel has a flux, or too few are left for the rolling windows to have
+          measured the noise of the order anywhere
+        """
+        import numpy as np
+
+        isUsable = ~isClipped & np.isfinite(imageMapOrder["flux"])
+        hasNoise = np.isfinite(imageMapOrder["residual_windowed_std"]).any()
+        if isUsable.any() and hasNoise:
+            return
+        order = int(imageMapOrder["order"].iloc[0])
+        raise ValueError(
+            f"order {order} has no usable sky pixels, or too few to fit its sky: {int(isUsable.sum())} of "
+            f"{len(imageMapOrder)} are left after masking. The usual cause is a calibration frame that masks the "
+            "whole order: check the bad pixels (`QUAL`) of this order in the master dark and master flat."
+        )
+
     def fit_bspline_curve_to_sky(self, imageMapOrder):
         """*fit a single-order univariate bspline to the unclipped sky pixels (wavelength vs flux)*
 
@@ -2822,6 +2849,7 @@ class subtract_sky:
 
         **Raises:**
 
+        - ``ValueError`` -- if the order has no usable sky pixels, naming the order (DY-2773)
         - ``ValueError`` -- if FITPACK cannot fit the spline (for example, too many knots for the number of data points)
         - ``ValueError`` -- if FITPACK reports a poor fit (``ier`` of 10 or more, which includes 50)
           on the first iteration, as there is no earlier fit to revert to
@@ -2854,6 +2882,7 @@ class subtract_sky:
 
         # CREATE ARRAYS NEEDED FOR BSPLINE FITTING
         mask_all_clipped = imageMapOrder["flagged_all_clipped"].eq(True)
+        self._check_order_has_usable_sky(imageMapOrder, mask_all_clipped)
         goodWl = imageMapOrder.loc[~mask_all_clipped, "wavelength"]
 
         # REPLACE NANS IN residual_windowed_std
