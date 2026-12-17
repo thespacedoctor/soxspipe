@@ -389,7 +389,6 @@ def test_the_soxs_registry_holds_the_p3215_values() -> None:
     # ASSERT
     assert registry[SPECTRAL_DEG_PATH] == ([4, 4], [5, 4])
     assert registry["soxs-spat-solution/nir/wavelength-deg"] == ([5, 4], [6, 4])
-    assert registry["soxs-disp-solution/nir/qc-acceptable-ranges/detlines-frac"] == ([0.9, 1.01], [0.85, 1.01])
     assert registry["soxs-mflat/nir/qc-acceptable-ranges/ordexp90"] == ([30000, 60000], [30000, 70000])
     assert registry["soxs-stare-std/vis/sky-subtraction/min_points_per_knot"] == (155, 77)
 
@@ -406,6 +405,14 @@ def test_the_soxs_registry_supersedes_the_own_correction_orders_default_of_order
 def _registry_chain(path: str) -> list[tuple[Any, Any, str]]:
     """*the (old, new, ticket) entries of one registry path, in the order they are applied*"""
     return [(item.old, item.new, item.ticket) for item in superseded_defaults("soxs") if item.path == path]
+
+
+def test_the_soxs_registry_chains_the_nir_detlines_frac_range_from_dy2207_to_dy2722() -> None:
+    # ACT
+    chain = _registry_chain("soxs-disp-solution/nir/qc-acceptable-ranges/detlines-frac")
+
+    # ASSERT
+    assert chain == [([0.9, 1.01], [0.85, 1.01], "DY-2207"), ([0.85, 1.01], [0.78, 1.01], "DY-2722")]
 
 
 def test_the_soxs_registry_chains_the_ramp_slopes_of_orders_13_and_14_from_dy2473_to_dy2507() -> None:

@@ -291,3 +291,41 @@ def test_the_mask_and_count_of_named_frames_come_from_their_mjd(log: Any, tmp_pa
     assert mask.tolist() == first.tolist()
     assert recipe._saturated_mask().all()
     assert _flags(recipe)[SATURATED_PIXELS_QC] == (1, "pass")
+
+
+@pytest.mark.parametrize("recipeName", ["soxs-disp-solution", "soxs-spat-solution"])
+def test_a_nir_arc_recipe_keeps_the_saturated_pixels_without_masking_them(
+    log: Any, tmp_path: Path, recipeName: str
+) -> None:
+    # ARRANGE: A SATURATED CORE WITH A HOLE (DY-2722)
+    _bad_pixel_map(tmp_path / "calibrations")
+    recipe = _recipe(log, tmp_path, recipeName=recipeName, arm="NIR", saturation=NIR_LEVEL)
+    recipe.detectorParams["saturation-holes"] = True
+    data = np.full((8, 8), 200.0)
+    data[2:5, 2:5] = 47000.0
+    data[3, 3] = 12.0
+    rawPath = _raw_frame_with(tmp_path, data)
+
+    # ACT
+    preparedPath = recipe._prepare_single_frame(rawPath)
+
+    # ASSERT
+    prepared = CCDData.read(preparedPath, hdu=0, unit=u.electron, hdu_uncertainty="ERRS", hdu_mask="QUAL")
+    assert prepared.mask.sum() == 0
+    arcMask = recipe._saturated_mask([prepared])
+    assert arcMask[2:5, 2:5].all()
+    assert arcMask.sum() == 9
+
+
+def test_a_vis_arc_recipe_does_not_look_for_saturated_pixels(log: Any, tmp_path: Path) -> None:
+    # ARRANGE
+    _bad_pixel_map(tmp_path / "calibrations")
+    recipe = _recipe(log, tmp_path, recipeName="soxs-disp-solution", saturation=VIS_LEVEL)
+    rawPath = _raw_frame_with(tmp_path, np.full((8, 8), VIS_LEVEL))
+
+    # ACT
+    recipe._prepare_single_frame(rawPath)
+
+    # ASSERT
+    assert recipe.saturatedFrames == ()
+    assert recipe._saturated_mask() is None

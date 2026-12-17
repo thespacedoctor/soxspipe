@@ -20,6 +20,10 @@ For each line in the line list:
 * DAOStarFinder is employed to search for the *observed* detector position ($X, Y$) of the arc line via 2D Gaussian profile fitting on the stamp (see {numref}`arc_line_stamp`).
 * The bad-pixel mask is considered when measuring the position of the pinhole arc-line and if a lines falls on a bad-pixel it is ignored.
 
+The lines are measured in three passes. The first two passes find how far the line list is from the lines on the frame and correct the predicted positions. The fit uses the positions measured in the third pass.
+
+On SOXS NIR frames, arc lines with a saturated core are dropped just before the third pass. A line is dropped when a saturated raw pixel lies within 2 pixels (in x and y) of its corrected predicted position. A saturated pixel is at or above 45000 ADU, or is a "hole": a wrong value near 0 in a saturated core (see [`prepare_frames`](./prepare_frames.md)). The positions are corrected first because the line list can be several pixels away from the lines. On a multi-pinhole frame each pinhole is tested alone, and a saturated pinhole counts as a lost one when the set is compared with `mph_line_set_min`. The `N LINES SATURATED` QC gives the number of lines dropped. The `DETLINES FRAC` and `GOODLINES FRAC` QCs are fractions of the full line list, so a saturated line counts as not detected. When every line is saturated the recipe fails with a message that says so, and still writes the QC to the workspace database. SOXS VIS and X-Shooter arcs are not tested.
+
 :::{figure-md} arc_line_stamp
 ![image-20240913113957207](../_images/image-20240913113957207.png){width=300px}
 

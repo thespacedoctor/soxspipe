@@ -499,7 +499,10 @@ def test_the_dispersion_map_receives_the_reduction_state(
         "arcFrame",
         "debug",
         "turnOffMP",
+        "saturatedMask",
     }
+    # A VIS ARC IS NOT SEARCHED FOR SATURATED LINES (DY-2722)
+    assert arguments["saturatedMask"] is None
     assert arguments["create2DMap"] is True
     assert arguments["debug"] is False
     assert arguments["turnOffMP"] is True

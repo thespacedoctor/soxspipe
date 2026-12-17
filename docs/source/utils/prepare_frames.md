@@ -25,6 +25,8 @@ The saturated pixels are added to the bad-pixel mask, so sky modelling and optim
 
 `soxs_mflat` writes `N SATURATED PIXELS` too, for information only. It does not mask the pixels. On SOXS VIS it keeps the saturated pixels of each lamp flat, leaves a flat with more than 200 saturated in-order pixels out of the stack, and fails when fewer than 5 flats are left (see [`soxs_mflat`](../recipes/soxs_mflat.md)).
 
+On SOXS NIR, `soxs_disp_solution` and `soxs_spatial_solution` also find the saturated pixels of each raw arc frame. They do not mask the pixels. They drop the arc lines with a saturated core (see [`create_dispersion_map`](./create_dispersion_map.md)).
+
 **2. ADU to Electrons**
 
 Next, the pixel data is converted from ADU to electron counts by multiplying each pixel value in the raw frame by the detector gain (the gain is read in units of electrons/ADU).

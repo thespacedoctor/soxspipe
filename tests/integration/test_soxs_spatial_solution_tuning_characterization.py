@@ -96,7 +96,10 @@ def test_tuning_fits_the_line_list_once_then_sweeps_the_polynomial_grid(
         "create2DMap",
         "startNightDate",
         "debug",
+        "saturatedMask",
     }
+    # A VIS ARC IS NOT SEARCHED FOR SATURATED LINES (DY-2722)
+    assert mapArguments["saturatedMask"] is None
     assert mapArguments["create2DMap"] is False
     assert mapArguments["debug"] is True
     assert mapArguments["startNightDate"] == "2024-01-02"

@@ -10,6 +10,7 @@
 | `DETLINES FRAC` | Proportion of input line-list lines detected on single pinhole frame |       | VIS: [0.95,1.0]| 
 | `DETLINES TOT` | Total number of line in single line-list                             | lines | - |
 | `GOODLINES FRAC` | Proportion of good, unclipped lines in single pinhole frame | lines | VIS: [0.55,1.0] NIR: [0.4,1.0] |
+| `N LINES SATURATED` | SOXS NIR only: the number of lines dropped before the final detection pass because their core is saturated on the raw frame. Information only. `DETLINES FRAC` and `GOODLINES FRAC` count these lines as not detected. See [`create_dispersion_map`](../utils/create_dispersion_map.md) | lines | - |
 | `PINHOLE COUNT MIN` | The minimum number of pinholes found across all orders (9 in the mask; the top VIS u-order pinhole can be vignetted) | pinholes | VIS: 8 or 9, NIR: 9 |
 | `X RES MAX`              | Maximum residual in fitting of pinholes along x-axis (global)  | pixels    | - |
 | `X RES MIN`              | Minimum residual in fitting of pinholes along x-axis (global)  | pixels    | - |
