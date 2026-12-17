@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from soxspipe.commonutils.cli_colour import NAME_STYLE, log_print_styled, progress_bar_colour
+from soxspipe.commonutils.cli_colour import NAME_STYLE, log_print_styled, log_recipe_command, progress_bar_colour
 from soxspipe.commonutils.instrument_identifier import settings_with_identifier
 from soxspipe.commonutils.interrupted_run import (
     clear_interrupted_marker,
@@ -294,7 +294,7 @@ class reducer:
                         runningTime = times.calculate_time_difference(startTime, endTime)
                         sys.argv[0] = os.path.basename(sys.argv[0])
 
-                        self.log.print(f"\nRecipe Command: {row['command'].replace('_obj ', ' ')} ")
+                        log_recipe_command(self.log, f"{row['command'].replace('_obj ', ' ')} ")
                         self.log.print(f"Recipe Run Time: {runningTime}\n\n")
                     finally:
                         # THE TRAILER IS THE RECIPE'S LAST MESSAGE, SO A LATER ERROR MUST NOT REACH ITS LOG FILES

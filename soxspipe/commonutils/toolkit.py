@@ -2209,6 +2209,8 @@ def route_warnings_to_console(log):
 def add_recipe_logger(log, productPath):
     """*add a recipe-specific handler to the default logger that writes the recipe's logs beside the product*
 
+    One blank line comes before each WARNING, ERROR and CRITICAL message in both log files.
+
     **Key Arguments:**
 
     - ``log`` -- original logger
@@ -2228,6 +2230,8 @@ def add_recipe_logger(log, productPath):
     """
     import logging
     import os
+
+    from soxspipe.commonutils.log_spacing import spaced_formatter
 
     remove_recipe_logger(log)
 
@@ -2252,7 +2256,7 @@ def add_recipe_logger(log, productPath):
     recipeLogFormatter = logging.Formatter("%(message)s")
     recipeLog.set_name("recipeLog")
     recipeLog.setLevel(RECIPE_LOG_LEVEL)
-    recipeLog.setFormatter(recipeLogFormatter)
+    recipeLog.setFormatter(spaced_formatter(recipeLogFormatter))
     recipeLog.addFilter(MaxFilter(logging.ERROR, alsoAdmit=WARNINGS_LOGGER_NAME))
     log.addHandler(recipeLog)
 
@@ -2266,7 +2270,7 @@ def add_recipe_logger(log, productPath):
     )
     recipeErr.set_name("recipeErr")
     recipeErr.setLevel(logging.ERROR)
-    recipeErr.setFormatter(recipeErrFormatter)
+    recipeErr.setFormatter(spaced_formatter(recipeErrFormatter))
     log.addHandler(recipeErr)
 
     return log

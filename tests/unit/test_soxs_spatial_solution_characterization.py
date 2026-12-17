@@ -402,7 +402,7 @@ def test_a_quiet_construction_prints_no_frame_summary(
 
     # ASSERT
     printed = [message for level, message in log.messages if level == "print"]
-    assert printed[-2:] == ["# VERIFYING INPUT FRAMES", "# VERIFYING INPUT FRAMES - ALL GOOD"]
+    assert printed[-2:] == ["\n# VERIFYING INPUT FRAMES", "# VERIFYING INPUT FRAMES - ALL GOOD"]
     assert "SUMMARY TABLE" not in printed
 
 

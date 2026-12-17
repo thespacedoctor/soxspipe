@@ -6,6 +6,7 @@ import io
 import logging
 import os
 import queue
+import re
 import signal
 import sqlite3
 from collections import Counter
@@ -17,7 +18,8 @@ from typing import Any
 
 import pytest
 
-from tests.factories import logging_settings
+from soxspipe.commonutils.log_spacing import install_log_spacing
+from tests.factories import add_console_handler, logging_settings
 
 pytestmark = pytest.mark.unit
 
@@ -229,6 +231,31 @@ def test_a_worker_record_with_a_traceback_reaches_the_parent_file_with_the_trace
     )
     assert logText.count("Traceback (most recent call last):") == 1
     assert logText.rstrip().endswith("No such file or directory: '/dy1534/no/such/path'")
+
+
+def test_the_errors_of_a_worker_have_one_blank_line_before_them_in_the_parent_log_and_terminal(
+    tmp_path: Path,
+    parent_log: logging.Logger,
+    parent_log_file: Path,
+) -> None:
+    """The real worker logs two errors for a recipe that fails, the first ending and the second starting a line."""
+    # ARRANGE
+    terminal = io.StringIO()
+    consoleHandler = add_console_handler(parent_log, terminal)
+    consoleHandler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    install_log_spacing(parent_log)
+
+    # ACT
+    try:
+        _run_bulk(tmp_path, parent_log, parent_log_file, ["soxspipe unsupported a.sof"], poolSize=1)
+    finally:
+        parent_log.removeHandler(consoleHandler)
+
+    # ASSERT
+    for text in (terminal.getvalue(), _log_text(parent_log_file)):
+        errorText = text[text.index("ERROR: ") - 1 :]
+        assert errorText.startswith("\nERROR: Recipe failed with the following error:\n\nTraceback")
+        assert re.search(r"[^\n]\n\nERROR: Recipe Command: soxspipe unsupported a.sof\n", errorText)
 
 
 # THE FAILED STOP LEAVES THE LISTENER THREAD BLOCKED ON THE QUEUE, AND IT RAISES WHEN THE MANAGER IS SHUT DOWN

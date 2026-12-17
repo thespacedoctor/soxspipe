@@ -462,7 +462,7 @@ def test_add_recipe_logger_replaces_handlers_and_separates_messages(
         "recipeLog",
         "recipeErr",
     ]
-    assert (tmp_path / "nested" / "product.log").read_text() == "recipe progress\nrecipe warning\n"
+    assert (tmp_path / "nested" / "product.log").read_text() == "recipe progress\n\nrecipe warning\n"
     errorText = (tmp_path / "nested" / "product_ERROR.log").read_text()
     assert "recipe failure" in errorText
     assert "recipe warning" not in errorText
