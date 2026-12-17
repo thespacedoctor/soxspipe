@@ -9,7 +9,6 @@ Date Created
 : May 17, 2023
 """
 
-import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -65,6 +64,7 @@ if TYPE_CHECKING:
     from .log_grid_merge import OrderPixels
     from .nir_sky_refit import order_sky_correction, sky_refit_result, sky_tuning_settings
     from .rotator_flexure import sky_measurement
+    from .slit_end_margin import object_position, position_check
     from .telluric_correction import telluric_correction
     from .telluric_shift import telluric_shift_result
 
@@ -156,6 +156,8 @@ PROFILE_MIN_LOCAL_SUPPORT = 0.5
 SLIT_EDGE_PEAK_FRACTION = 0.5
 # AN ORDER SPILLS IF MORE THAN THIS FRACTION OF ITS COLUMNS ARE TRUNCATED AT THE SLIT EDGE
 SLIT_EDGE_ORDER_FRACTION = 0.2
+# WARN WHEN THE SLIT-END MARGIN CHECK COVERS LESS THAN THIS FRACTION OF THE SLICES OF AN ORDER AT ONE NOD POSITION
+MINIMUM_CHECKED_FRACTION = 0.5
 SLIT_END_MARGIN_SETTING = "slit-end-margin-arcsec"
 
 # SLIT POSITION (ARCSEC) ON WHICH THE BOXCAR FALLBACK IS CENTRED WHEN NO OBJECT TRACE WAS FOUND
@@ -315,9 +317,13 @@ class horne_extraction(base_util):
     - ``onTargetFrames`` -- the on-target frames that reach this extraction (``on_target_frame`` tuple). The merged
       spectrum gets their frame-accounting cards, on a copy of its header. Default *None* adds none (DY-2356)
     - ``slitEndMarginArcsec`` -- the margin (arcsec) that the object of a flux standard must keep from a usable slit
-      end. An order where the object holds half its peak within the margin counts in ``nearSlitEdgeOrders`` and the
-      ``N ORDERS NEAR SLIT EDGE`` QC. The slit image moves along the slit with the rotator, so the rotator-0 slit ends
-      are not exact (DY-2509). Default *None* does not check
+      end. An order where the object centre is within the margin in more than ``SLIT_EDGE_ORDER_FRACTION`` of the
+      slices is kept in ``nearSlitEdgeOrders`` and counts in the ``N ORDERS NEAR SLIT EDGE`` QC. The slit image moves
+      along the slit with the rotator, so the rotator-0 slit ends are not exact (DY-2509). Default *None* does not check
+    - ``objectPositions`` -- the ``slit_end_margin.object_position`` of each nod position whose object the frame holds,
+      each checked against the slit ends of its own difference frame. A frame that combines the A-B and the shifted B-A
+      difference holds both, and its own mask does not show the slit ends of B (DY-2739). Default *None* checks the
+      object trace in the frame itself
     - ``saturatedMask`` -- boolean image of the saturated raw pixels of the frames in the extraction, the shape of the
       frame. The flattened extraction counts the dispersion pixels whose object trace (within 3 arcsec of the fitted
       object centre, or of the slit centre of a fallback extraction, inside the order's WLMIN-WLMAX window) holds one.
@@ -421,7 +427,9 @@ class horne_extraction(base_util):
     curveSamples = ()
     # THE MARGIN (ARCSEC) A FLUX STANDARD'S OBJECT MUST KEEP FROM A USABLE SLIT END, OR None FOR NO CHECK (DY-2509)
     slitEndMarginArcsec = None
-    # THE ORDERS WHERE THE OBJECT IS WITHIN THAT MARGIN, AS (ORDER, WL MIN, WL MAX, FRACTION) TUPLES
+    # THE NOD POSITIONS OF THE OBJECT THAT THE MARGIN IS CHECKED AT, OR None FOR THE OBJECT TRACE ALONE (DY-2739)
+    objectPositions = None
+    # THE ORDERS WHERE THE OBJECT IS WITHIN THAT MARGIN, AS near_slit_end RECORDS
     nearSlitEdgeOrders = ()
     # TRUE TO WRITE THE ``_EXTRACTED_ORDERS`` TABLE WITHOUT A PRODUCTS TABLE (THE NOD AND OFFSET RECIPES, DY-2718)
     writeOrdersTable = False
@@ -458,6 +466,7 @@ class horne_extraction(base_util):
         orderLevelFactors: Mapping[int, float] | None = None,
         orderCurves: "Mapping[int, order_curve] | None" = None,
         slitEndMarginArcsec: float | None = None,
+        objectPositions: "Sequence[object_position] | None" = None,
         saturatedMask: "np.ndarray | None" = None,
         writeOrdersTable: bool = False,
     ):
@@ -500,6 +509,7 @@ class horne_extraction(base_util):
         self.orderLevelFactors = orderLevelFactors
         self.orderCurves = orderCurves
         self.slitEndMarginArcsec = slitEndMarginArcsec
+        self.objectPositions = objectPositions
         self.nearSlitEdgeOrders = []
         self.saturatedMask = saturatedMask
         # SET BY extract WHEN THERE IS A SATURATED-PIXEL MASK TO COUNT (DY-2721)
@@ -934,14 +944,6 @@ class horne_extraction(base_util):
         orderSlices = transformer.get_order_slices()
         wlMinMax = transformer.get_order_wavelength_ranges()
         orderRectifiedImages = transformer.get_order_rectified()
-        # THE SLIT SCALE OF EACH ORDER TURNS THE SLIT-END MARGIN FROM ARCSEC INTO ROWS
-        rowArcsecs = (
-            transformer.get_order_row_arcsec()
-            if self.slitEndMarginArcsec is not None
-            else [None] * len(orderRectifiedImages)
-        )
-        if self.slitEndMarginArcsec is not None:
-            self._warn_if_margin_cannot_be_checked(transformer, rowArcsecs)
         self._record_aperture_width_qc(orderRectifiedImages)
 
         # IF NO SKY FRAME WAS PROVIDED, FILL THE SKY COLUMN WITH ZEROS
@@ -953,9 +955,7 @@ class horne_extraction(base_util):
 
         from fundamentals import fmultiprocess
 
-        inputArray = [
-            [s, r, rowArcsec] for s, r, rowArcsec in zip(orderSlices, orderRectifiedImages, rowArcsecs, strict=True)
-        ]
+        inputArray = [[s, r] for s, r in zip(orderSlices, orderRectifiedImages, strict=True)]
 
         # EXTRACTION RUNS IN-PROCESS (turnOffMP=True BELOW). WARNINGS LOGGED INSIDE WORKER PROCESSES WOULD NOT REACH
         # THE PLOT NOTES, BECAUSE EACH WORKER RECORDS INTO ITS OWN COPY OF self.log
@@ -976,7 +976,6 @@ class horne_extraction(base_util):
             residualClippingSigma=read_residual_clipping_sigma(self.recipeSettings),
             debug=self.debug,
             boxcarOnly=self.traceFallback,
-            slitEndMarginArcsec=self.slitEndMarginArcsec,
             turnOffMP=True,
             progressBar=True,
         )
@@ -996,8 +995,8 @@ class horne_extraction(base_util):
                 e = e.loc[mask]
                 updatedExtractions.append(e)
 
-        extractions = self._summarise_near_slit_edge(updatedExtractions)
-        extractions = self._summarise_slit_edge_spill(extractions)
+        self._check_slit_end_margin(updatedExtractions, transformer)
+        extractions = self._summarise_slit_edge_spill(updatedExtractions)
 
         self.plot_extracted_spectrum_qc(extractions=extractions)
 
@@ -1252,7 +1251,7 @@ class horne_extraction(base_util):
 
         - ``extractions`` -- the data-frames without the ``slitEdgeTruncated`` column
         """
-        self.slitEdgeOrders = _orders_over_fraction(extractions, "slitEdgeTruncated")
+        self.slitEdgeOrders = _spilled_orders(extractions)
 
         if not self.notFlattened:
             self._report_slit_edge_spill()
@@ -1283,79 +1282,97 @@ class horne_extraction(base_util):
             toHeader=True,
         )
 
-    def _warn_if_margin_cannot_be_checked(self, transformer, rowArcsecs):
-        """*warn about the orders whose slit-end margin check cannot see a slit end or an object near it (DY-2509)*
+    def _check_slit_end_margin(self, extractions: "list[pd.DataFrame]", transformer: "image_transformer") -> None:
+        """*find the orders whose object centre is within the slit-end margin and report them (DY-2509, DY-2739)*
 
-        The check only sees a slit end inside the extraction window, which reaches half of its
-        ``floor(2 * slitHalfLength + 0.5)`` rows either side of the trace centre. A window narrower than the margin
-        cannot see an end that is within the margin but beyond the window. An order on the fallback slit centre has a
-        window that is centred on the global slit centre, not on the object, so its window is not known to hold the
-        object or its nearest slit end.
-
-        **Key Arguments:**
-
-        - ``transformer`` -- the image transformer, which holds the order numbers and the fallback flags
-        - ``rowArcsecs`` -- the height of a row of each order's rectified image, in arcsec
-        """
-        # THE WINDOW HOLDS FLOOR(2 * slitHalfLength + 0.5) ROWS (SEE image_transformer._slit_edges), HALF EACH SIDE
-        halfRows = math.floor(2 * self.slitHalfLength + 0.5) / 2
-        narrow = [
-            f"{order} ({halfRows * rowArcsec:.2f} arcsec)"
-            for order, rowArcsec in zip(transformer.uniqueOrders, rowArcsecs, strict=True)
-            if halfRows * rowArcsec < self.slitEndMarginArcsec
-        ]
-        if narrow:
-            self.log.warning(
-                f"The extraction window of order(s) {', '.join(narrow)} reaches less than the "
-                f"{self.slitEndMarginArcsec:g} arcsec `{SLIT_END_MARGIN_SETTING}` either side of the object, so a "
-                "slit end inside the margin but outside the window is not seen. Raise "
-                "`horne-extraction-slit-length` or lower the margin."
-            )
-        fallback = [
-            str(order)
-            for order, isFallback in zip(transformer.uniqueOrders, transformer.orderSlitCentreFallback, strict=True)
-            if isFallback
-        ]
-        if fallback:
-            self.log.warning(
-                f"Order(s) {', '.join(fallback)} use the fallback slit centre, so their extraction window is not "
-                f"centred on the object and the `{SLIT_END_MARGIN_SETTING}` check cannot be relied on there."
-            )
-
-    def _summarise_near_slit_edge(self, extractions):
-        """*find the orders where the object comes within the slit-end margin, report them and drop the per-slice flag*
-
-        Sets ``self.nearSlitEdgeOrders``. With no margin (``slitEndMarginArcsec`` is *None*) nothing is checked and the
-        data-frames are returned as they are. Otherwise, unless this is the unflattened re-extraction, it also logs
-        one error naming the orders and adds the ``N ORDERS NEAR SLIT EDGE`` QC.
+        Sets ``self.nearSlitEdgeOrders``. The object centre of a slice is the object trace, moved to each nod position
+        of ``self.objectPositions``. The usable slit ends are those of the whole slit. With no margin
+        (``slitEndMarginArcsec`` is *None*) nothing is checked. Otherwise, unless this is the unflattened
+        re-extraction, it also logs one error naming the orders and adds the ``N ORDERS NEAR SLIT EDGE`` QC. A warning
+        names each order and nod position that was not checked in full. An extraction with no object trace has no object
+        to check, so it gets a count of 0 and a warning.
 
         **Key Arguments:**
 
-        - ``extractions`` -- the list of per-order extraction data-frames, each with a ``nearSlitEdge`` column when
-          there is a margin
-
-        **Return:**
-
-        - ``extractions`` -- the data-frames without the ``nearSlitEdge`` column
+        - ``extractions`` -- the list of per-order extraction data-frames
+        - ``transformer`` -- the image transformer, which holds the object trace of each order
         """
         self.nearSlitEdgeOrders = []
         if self.slitEndMarginArcsec is None:
-            return extractions
+            return
 
-        self.nearSlitEdgeOrders = _orders_over_fraction(extractions, "nearSlitEdge")
+        if self.traceFallback:
+            self._warn_of_unchecked_slit_ends(["every order (no object trace)"])
+        else:
+            checks = self._slit_end_checks(extractions, transformer)
+            self.nearSlitEdgeOrders = [check.nearEnd for check in checks if check.nearEnd]
+            self._warn_of_unchecked_slit_ends(_unchecked_slit_ends(checks, transformer))
+
         if not self.notFlattened:
             self._report_near_slit_edge()
 
-        return [e.drop(columns=["nearSlitEdge"]) for e in extractions]
+    def _slit_end_checks(
+        self, extractions: "list[pd.DataFrame]", transformer: "image_transformer"
+    ) -> "list[position_check]":
+        """*check the object centre of each extracted order, at each nod position, against the usable slit ends*
+
+        **Key Arguments:**
+
+        - ``extractions`` -- the list of per-order extraction data-frames
+        - ``transformer`` -- the image transformer, which holds the object trace of each order
+
+        **Return:**
+
+        - ``checks`` -- a ``slit_end_margin.position_check`` for each order with a slice, at each nod position
+        """
+        import numpy as np
+
+        from soxspipe.commonutils.slit_end_margin import check_slit_ends, object_position, two_d_map
+
+        images = two_d_map(*(self.twoDMap[name].data for name in ("ORDER", "WAVELENGTH", "SLIT")), self.dispersionAxis)
+        positions = self.objectPositions or [object_position("", self.skySubtractedFrame.mask)]
+        centreCoeffs = dict(zip(transformer.uniqueOrders, transformer.orderSlitCentreCoeffs, strict=True))
+        checks = []
+        for e in extractions:
+            if e.empty:
+                continue
+            order = int(e["order"].iloc[0])
+            wavelengths = e["wavelengthMean"].to_numpy(dtype=float)
+            checks += check_slit_ends(
+                order=order,
+                wavelengths=wavelengths,
+                centres=np.polyval(centreCoeffs[order], wavelengths),
+                positions=positions,
+                images=images,
+                marginArcsec=self.slitEndMarginArcsec,
+                minimumFraction=SLIT_EDGE_ORDER_FRACTION,
+            )
+        return checks
+
+    def _warn_of_unchecked_slit_ends(self, unchecked: "Sequence[str]") -> None:
+        """*warn about the orders that could not be tested against the slit-end margin in full*
+
+        **Key Arguments:**
+
+        - ``unchecked`` -- one description for each order and nod position, with the reason
+        """
+        if unchecked:
+            self.log.warning(
+                f"The `{SLIT_END_MARGIN_SETTING}` check could not be made in full, so it cannot be relied on, for "
+                f"{', '.join(unchecked)}. A slice is checked where the object centre is known and a usable slit end "
+                "is measured close to its wavelength."
+            )
 
     def _report_near_slit_edge(self):
         """*log the slit-end margin error and add the ``N ORDERS NEAR SLIT EDGE`` QC*"""
+        from soxspipe.commonutils.slit_end_margin import describe_near_slit_ends
         from soxspipe.commonutils.toolkit import append_qc, utcnow_string
 
         if self.nearSlitEdgeOrders:
             self.log.error(
-                f"The object comes within {self.slitEndMarginArcsec:g} arcsec of the usable slit end in order(s) "
-                f"{self._describe_orders(self.nearSlitEdgeOrders)}. The slit image moves with the rotator, so the "
+                f"The object centre comes within {self.slitEndMarginArcsec:g} arcsec of the usable slit end in "
+                f"order(s) {self._describe_orders([near[:4] for near in self.nearSlitEdgeOrders])} "
+                f"({describe_near_slit_ends(self.nearSlitEdgeOrders)}). The slit image moves with the rotator, so the "
                 "slit end of the rotator-0 flat can lie under the object. The margin is the "
                 f"`{SLIT_END_MARGIN_SETTING}` setting."
             )
@@ -1366,7 +1383,7 @@ class horne_extraction(base_util):
             self.qc,
             recipeName=self.recipeName,
             qcName="N ORDERS NEAR SLIT EDGE",
-            qcValue=len(self.nearSlitEdgeOrders),
+            qcValue=len({near.order for near in self.nearSlitEdgeOrders}),
             qcComment="Number of orders where the object is within the slit-end margin",
             obsDateUtc=self.dateObs,
             reductionDateUtc=utcnow_string(),
@@ -1379,7 +1396,7 @@ class horne_extraction(base_util):
 
         **Key Arguments:**
 
-        - ``orders`` -- ``(order, wlMin, wlMax, fraction)`` tuples from ``_orders_over_fraction``
+        - ``orders`` -- ``(order, wlMin, wlMax, fraction)`` tuples
 
         **Return:**
 
@@ -4416,13 +4433,41 @@ class horne_extraction(base_util):
         return
 
 
-def _orders_over_fraction(extractions, flagColumn):
-    """*find the orders where more than ``SLIT_EDGE_ORDER_FRACTION`` of the slices carry a flag*
+def _unchecked_slit_ends(checks: "Sequence[position_check]", transformer: "image_transformer") -> list[str]:
+    """*describe the orders and nod positions that the slit-end margin check did not cover in full*
 
     **Key Arguments:**
 
-    - ``extractions`` -- the list of per-order extraction data-frames
-    - ``flagColumn`` -- the boolean column to count, ``slitEdgeTruncated`` or ``nearSlitEdge``
+    - ``checks`` -- the ``position_check`` of each order and nod position that was checked
+    - ``transformer`` -- the image transformer, which holds every order and its fallback flag
+
+    **Return:**
+
+    - ``unchecked`` -- one description with its reason for each order on the fallback slit centre, each order with no
+      extracted slice, and each position with fewer than ``MINIMUM_CHECKED_FRACTION`` of its slices checked
+    """
+    unchecked = []
+    for order, isFallback in zip(transformer.uniqueOrders, transformer.orderSlitCentreFallback, strict=True):
+        ofOrder = [check for check in checks if check.order == order]
+        if isFallback:
+            # THE FALLBACK IS A MEAN SLIT POSITION, NOT THE CENTRE OF THE OBJECT IN THIS ORDER
+            unchecked.append(f"order {order} (fallback slit centre)")
+            continue
+        if not ofOrder:
+            unchecked.append(f"order {order} (no extracted slice)")
+        for check in ofOrder:
+            if check.checkedFraction < MINIMUM_CHECKED_FRACTION:
+                where = f" at nod position {check.position}" if check.position else ""
+                unchecked.append(f"order {order}{where} ({check.checkedFraction:.0%} of the slices checked)")
+    return unchecked
+
+
+def _spilled_orders(extractions):
+    """*find the orders where the object spills over the slit edge in more than ``SLIT_EDGE_ORDER_FRACTION`` of slices*
+
+    **Key Arguments:**
+
+    - ``extractions`` -- the list of per-order extraction data-frames, each with a ``slitEdgeTruncated`` column
 
     **Return:**
 
@@ -4432,7 +4477,7 @@ def _orders_over_fraction(extractions, flagColumn):
     for e in extractions:
         if e.empty:
             continue
-        fraction = float(e[flagColumn].mean())
+        fraction = float(e["slitEdgeTruncated"].mean())
         if fraction > SLIT_EDGE_ORDER_FRACTION:
             orders.append(
                 (
@@ -4458,15 +4503,13 @@ def extract_single_order(
     residualClippingSigma=RESIDUAL_CLIPPING_SIGMA_DEFAULT,
     debug=False,
     boxcarOnly=False,
-    slitEndMarginArcsec=None,
 ):
     """
     *extract the object spectrum for a single order*
 
     **Key Arguments:**
 
-    - ``inputData`` -- the order's cross-dispersion slices dataframe and rectified images, and, when
-      ``slitEndMarginArcsec`` is set, the height of a rectified row in arcsec (the slit scale of the order)
+    - ``inputData`` -- the order's cross-dispersion slices dataframe and rectified images
     - ``funclog`` -- logger
     - ``slitHalfLength`` -- half-length of the extraction aperture in detector pixels
     - ``clippingSigma`` -- sigma used to clip outliers when fitting the object profile
@@ -4481,8 +4524,6 @@ def extract_single_order(
     - ``debug`` -- show the rectified images. Default *False*
     - ``boxcarOnly`` -- skip the object-profile fit and report the robust boxcar sum as the extracted spectrum. Used
       when no object trace was found. Default *False*
-    - ``slitEndMarginArcsec`` -- the margin (arcsec) that the object must keep from a usable slit end. Adds the
-      ``nearSlitEdge`` column. Default *None* checks no margin and adds no column
 
     **Return:**
 
@@ -4495,8 +4536,6 @@ def extract_single_order(
     import numpy as np
 
     crossDispersionSlicesDF, orderRectifiedImages = inputData[0], inputData[1]
-    # THE MARGIN IN ROWS OF THE RECTIFIED ORDER, FROM ITS OWN SLIT SCALE
-    slitEndMarginRows = None if slitEndMarginArcsec is None else slitEndMarginArcsec / inputData[2]
 
     # 1) SELECTING THE ORDER FROM THE ORDER PIXEL TABLE - THIS IS THE CONTINUUM OF THE OBJECT
     order = crossDispersionSlicesDF["order"].values[0]
@@ -4513,8 +4552,6 @@ def extract_single_order(
     if boxcarOnly:
         # NO OBJECT TRACE: NOTHING TO FIT A PROFILE TO, AND NO SLIT-EDGE SPILL TO MEASURE
         crossDispersionSlicesDF["slitEdgeTruncated"] = False
-        if slitEndMarginRows is not None:
-            crossDispersionSlicesDF["nearSlitEdge"] = False
         extractions = compute_boxcar_extractions(
             crossDispersionSlicesDF=crossDispersionSlicesDF, orderRectifiedImages=orderRectifiedImages
         )
@@ -4532,7 +4569,6 @@ def extract_single_order(
             debug=debug,
             minimumProfileFraction=minimumProfileFraction,
             residualClippingSigma=residualClippingSigma,
-            slitEndMarginRows=slitEndMarginRows,
         )
         _log_profile_clip_cap(
             log=funclog,
@@ -4564,8 +4600,6 @@ def extract_single_order(
     ]
     # A BOXCAR EXTRACTION HAS NO SHARES, SO THE MERGE KEEPS THE "ANY MASKED PIXEL" RULE FOR IT
     columns.extend(column for column in SLICE_SHARE_COLUMNS.values() if column in extractions.columns)
-    if slitEndMarginRows is not None:
-        columns.append("nearSlitEdge")
     return OrderExtraction(extractions[columns], clipRejects)
 
 
@@ -4581,12 +4615,8 @@ def _extract_optimal_order(
     minimumProfileFraction=MINIMUM_PROFILE_FRACTION_DEFAULT,
     residualClippingSigma=RESIDUAL_CLIPPING_SIGMA_DEFAULT,
     debug=False,
-    slitEndMarginRows=None,
 ):
     """*fit the object profile of one order and extract it optimally*
-
-    ``slitEndMarginRows`` is the margin of the slit-end check in rows of the rectified order. When it is set, the slices
-    get a ``nearSlitEdge`` flag next to ``slitEdgeTruncated``.
 
     **Return:**
 
@@ -4617,13 +4647,6 @@ def _extract_optimal_order(
     crossDispersionSlicesDF["slitEdgeTruncated"] = _slit_edge_truncated_columns(
         orderRectifiedImages["fluxRaw"], orderRectifiedImages["mask"], orderRectifiedImages["unsupported"]
     )
-    if slitEndMarginRows is not None:
-        crossDispersionSlicesDF["nearSlitEdge"] = _near_slit_end_columns(
-            orderRectifiedImages["fluxRaw"],
-            orderRectifiedImages["mask"],
-            orderRectifiedImages["unsupported"],
-            slitEndMarginRows,
-        )
 
     # PLOT THE RECTIFIED IMAGES
     if debug:
@@ -5439,81 +5462,6 @@ def _slit_edge_truncated_columns(fluxRaw, mask, unsupported):
         topSpill = unsupported[0] & (usableFlux[firstSupported, columnIndex] >= threshold)
         bottomSpill = unsupported[-1] & (usableFlux[lastSupported, columnIndex] >= threshold)
     return hasSupport & (peak > 0) & (topSpill | bottomSpill)
-
-
-def _near_slit_end_columns(fluxRaw, mask, unsupported, marginRows):
-    """*flag wavelength columns where the object holds much of its peak flux within a margin of a usable slit end*
-
-    The slit end is where the unsupported rows that touch the top or bottom of the window meet the first supported
-    row. A column is near the end when the flux holds at least ``SLIT_EDGE_PEAK_FRACTION`` of the column's peak
-    anywhere between the end and the margin, so an object between the end and the margin is flagged as well as one
-    whose wing reaches the margin. A column the slit edge truncates is near the end too.
-
-    **Key Arguments:**
-
-    - ``fluxRaw`` -- the rectified flux array (rows are slit positions, columns are wavelength)
-    - ``mask`` -- the boolean bad-pixel mask, True where a pixel is masked
-    - ``unsupported`` -- boolean array from ``_unsupported_pixel_mask``
-    - ``marginRows`` -- the margin in rows of the rectified order. Anything under half a row is taken as half a row
-
-    **Return:**
-
-    - ``near`` -- boolean array with one value per wavelength column
-    """
-    import numpy as np
-
-    usable = ~mask & np.isfinite(fluxRaw)
-    usableFlux = np.where(usable, fluxRaw, np.nan)
-    peak = np.max(np.where(usable, fluxRaw, -np.inf), axis=0)
-    supported = usable & ~unsupported
-
-    threshold = SLIT_EDGE_PEAK_FRACTION * peak
-    nearTop = unsupported[0] & (_peak_flux_within_margin(usableFlux, supported, marginRows) >= threshold)
-    nearBottom = unsupported[-1] & (
-        _peak_flux_within_margin(usableFlux[::-1], supported[::-1], marginRows) >= threshold
-    )
-    return supported.any(axis=0) & (peak > 0) & (nearTop | nearBottom)
-
-
-def _peak_flux_within_margin(usableFlux, supported, marginRows):
-    """*the highest flux in each column between the slit end at the top of the array and the margin*
-
-    The flux is a piecewise-linear function of the row centres, so the highest value is at a row centre inside the
-    margin or at the margin itself, where it is interpolated between the two row centres around it.
-
-    **Key Arguments:**
-
-    - ``usableFlux`` -- the rectified flux, NaN where a pixel is masked or not finite
-    - ``supported`` -- boolean array, True where a pixel is usable and supported. The slit end of a column is the top
-      of its first supported row
-    - ``marginRows`` -- the margin in rows. Anything under half a row is taken as half a row
-
-    **Return:**
-
-    - ``reach`` -- the highest flux per column, or ``-inf`` where no usable flux is in reach
-    """
-    import numpy as np
-
-    rowCount, columnCount = usableFlux.shape
-    columnIndex = np.arange(columnCount)
-    endRow = np.argmax(supported, axis=0)
-    limit = max(float(marginRows), 0.5)
-
-    distanceFromEnd = np.arange(rowCount)[:, np.newaxis] + 0.5 - endRow[np.newaxis, :]
-    inReach = (distanceFromEnd > 0) & (distanceFromEnd <= limit) & np.isfinite(usableFlux)
-    reach = np.where(inReach, usableFlux, -np.inf).max(axis=0)
-
-    # THE MARGIN POINT FALLS BETWEEN THE CENTRES OF TWO ROWS: INTERPOLATE BETWEEN THEM
-    wholeRows = np.floor(limit - 0.5)
-    nearerRow = endRow + int(wholeRows)
-    furtherRow = nearerRow + 1
-    weight = limit - 0.5 - wholeRows
-    lastRow = rowCount - 1
-    atMargin = (1 - weight) * usableFlux[np.minimum(nearerRow, lastRow), columnIndex] + weight * usableFlux[
-        np.minimum(furtherRow, lastRow), columnIndex
-    ]
-    atMargin = np.where((furtherRow <= lastRow) & np.isfinite(atMargin), atMargin, -np.inf)
-    return np.maximum(reach, atMargin)
 
 
 def read_slit_end_margin_arcsec(recipeSettings: Mapping) -> float | None:
