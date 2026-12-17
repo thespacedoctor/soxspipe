@@ -81,6 +81,23 @@ The appropriate bitmap extension is selected and simply added as the 'FLAG' exte
 
 The default detector bitmap is read from the static calibration suite and converted to a boolean mask, with values >0 becoming TRUE to indicate these pixels must be masked. All other values are set to FALSE. This map is added as the 'QUAL' extension of the image. 
 
+**The SOXS maps.** SOXS ships one NIR map and one VIS map, used for every date. The VIS map comes in three binnings (1x1, 2x1 and 2x2). The maps flag two kinds of pixel:
+
+- Hot pixels, which have a high dark rate: above 0.5 e-/s in the NIR and above 100 e-/hr in the VIS.
+- Low-response pixels, which read well below their neighbours in a lamp flat: below 70% in the NIR and below 80% in the VIS.
+
+| Map | Hot | Low response | Flagged pixels |
+| -- | -- | -- | -- |
+| NIR | 462 | 398 | 819 |
+| VIS 1x1 | 2 | 2 | 4 |
+| VIS 2x1 and 2x2 | 2 | 1 | 3 |
+
+A pixel can be both hot and low. A pixel of a binned VIS map is bad when any 1x1 pixel under it is bad.
+
+A NIR pixel is flagged only when it is bad on both nights of a period, in most of the periods between detector warm-ups. The same rule applies to the low-response VIS pixels. The VIS hot pixels come from a single night, because the archive holds only one night of VIS darks.
+
+The header of each map gives the thresholds, the input nights and the build date. The `REASON` image of the file gives the reason for each flagged pixel (1 hot, 4 low response, 5 both). The recipes read only the first image and ignore `REASON`. The script `tools/build_soxs_bad_pixel_maps.py` rebuilds the maps from the raw archive.
+
 Finally, the prepared frames are saved into an intermediate frames location with the prefix `pre_`.
 
 Viewing the image in DS9 (using the command `ds9 -multiframe -tile columns pre_filename.fits` to show all extensions as tiled frames), we can see the 'FLUX', 'QUAL' and 'ERR' extensions are now all present.
