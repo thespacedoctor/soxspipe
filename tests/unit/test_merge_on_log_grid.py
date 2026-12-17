@@ -296,6 +296,23 @@ def test_sky_counts_stay_nan_when_the_extraction_had_no_sky_frame(log: object) -
     assert np.isnan(_column(merged, "SKY_COUNTS")).all()
 
 
+def test_a_slice_with_no_sky_value_empties_only_the_sky_of_its_own_bins(log: object) -> None:
+    # ARRANGE: ONE SLICE HAD EVERY SKY PIXEL FLAGGED (DY-1337)
+    orders = _order(10, 1000.0, 400, 50.0)
+    orders.loc[200, "skyFlux"] = np.nan
+
+    # ACT
+    merged, _ = _extractor(log, "NIR").merge_extracted_orders(orders)
+
+    # ASSERT: THE FLUX AND THE SKY OF EVERY OTHER BIN ARE AS BEFORE
+    sky = _column(merged, "SKY_COUNTS")
+    hasNoSky = np.isnan(sky)
+    assert 1 <= hasNoSky.sum() <= 3
+    assert np.abs(_wave(merged)[hasNoSky] - orders["wavelengthMean"][200]).max() < 0.1
+    np.testing.assert_allclose(sky[~hasNoSky], 1.5, rtol=1e-6)
+    np.testing.assert_allclose(_column(merged, "FLUX_COUNTS"), 50.0, rtol=1e-6)
+
+
 def test_no_sky_column_is_made_when_the_extractor_carries_no_sky_counts(log: object) -> None:
     # ARRANGE
     extractor = _extractor(log, "NIR", carrySkyCounts=False)
