@@ -569,10 +569,7 @@ class soxs_offset(soxs_nod):
         # THE STACKED SPECTRUM IS BUILT FROM ALL THE CYCLES, SO IT CARRIES THEIR ROOT MEAN SQUARE READ NOISE
         self._record_cycle_read_noise(cycleRons)
         self._record_nod_object_detection(positions)
-        stackedSpectrum, extractionPath = self.stack_extractions(
-            cycleSpectraA,
-            orderJoins=orderJoins,
-        )
+        stackedSpectrum, extractionPath = self.stack_extractions(cycleSpectraA, orderJoins=orderJoins)
         productPath = extractionPath
 
         return stackedSpectrum, productPath, orderJoins
@@ -581,6 +578,7 @@ class soxs_offset(soxs_nod):
         self, allFrameON: Any, allFrameOFF: Any, orderTablePath: str, master_flat: Any
     ) -> StackedOffsetPair:
         """*stack the ON and OFF frames, extract the pair, and build a response curve when requested*
+
         When the pair has no object trace, it is extracted again as a robust boxcar at the slit centre (DY-2746).
 
         **Key Arguments:**

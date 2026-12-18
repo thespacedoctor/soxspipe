@@ -49,7 +49,9 @@ def _small_map_images():
     return build_two_d_map_images(500.0 + 0.02 * rows, 0.2 * (columns - 16.0), np.ones(SHAPE))
 
 
-def _install_alignment(monkeypatch: pytest.MonkeyPatch, positionA: float, positionB: float) -> list[dict[str, Any]]:
+def _install_alignment(
+    monkeypatch: pytest.MonkeyPatch, positionA: float, positionB: float, shiftArcsec: float = 0.0
+) -> list[dict[str, Any]]:
     """Make the slit alignment report an object at ``positionA`` for the A group and ``positionB`` for the B group."""
     slitAlignment = import_module("soxspipe.commonutils.slit_alignment")
     received: list[dict[str, Any]] = []
@@ -65,7 +67,7 @@ def _install_alignment(monkeypatch: pytest.MonkeyPatch, positionA: float, positi
                     "mjd": [frame.header["MJD-OBS"] for frame in group.frames],
                     "order": 1,
                     "position_arcsec": position,
-                    "shift_arcsec": 0.0,
+                    "shift_arcsec": shiftArcsec,
                     "is_fallback": False,
                     "is_reference": True,
                 }
@@ -100,6 +102,7 @@ def _stacked_run(
     positions: tuple[float, float] | None = (1.5, -1.5),
     debug: bool = False,
     slitLength: float = 10,
+    shiftArcsec: float = 0.0,
 ):
     recipe, _ = _nod_recipe(log, tmp_path, SINGLE_PAIR)
     recipe.debug = debug
@@ -108,11 +111,33 @@ def _stacked_run(
     recipe.generateReponseCurve = isStandard
     _, captured = _patch(recipe, monkeypatch, tmp_path)
     if positions is not None:
-        _install_alignment(monkeypatch, *positions)
+        _install_alignment(monkeypatch, *positions, shiftArcsec=shiftArcsec)
     monkeypatch.setattr(import_module("soxspipe.commonutils"), "response_function", _StubResponse)
     constructions = _real_cycle(recipe, monkeypatch)
     recipe.produce_product()
     return recipe, constructions, captured
+
+
+def test_the_alignment_hands_the_shift_of_each_frame_to_the_boxcar_of_an_untraced_stack(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE FRAMES HAVE THE OFFSETS 3 AND -3 ARCSEC (DY-2746)
+    aligned: list[Any] = []
+    align = soxs_nod._align_ab_frames
+
+    def spy(self: Any, *args: Any) -> Any:
+        aligned.append(align(self, *args))
+        return aligned[-1]
+
+    monkeypatch.setattr(soxs_nod, "_align_ab_frames", spy)
+
+    # ACT
+    recipe, _, _ = _stacked_run(log, tmp_path, monkeypatch, isStandard=False, shiftArcsec=0.5)
+
+    # ASSERT
+    framesA, framesB, _, pairAlignment = aligned[0]
+    assert pairAlignment.frameShifts == ([{1: 0.5}], [{1: 0.5}])
+    assert recipe._boxcar_centres(framesA, framesB, pairAlignment.frameShifts) == {"A": -3.5, "B": 2.5}
 
 
 def test_a_science_nod_with_a_measured_position_is_extracted_once(

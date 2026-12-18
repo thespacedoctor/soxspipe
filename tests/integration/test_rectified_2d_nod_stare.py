@@ -43,12 +43,13 @@ def test_a_position_stack_carries_the_counts_of_its_flat_fielded_stack(
     monkeypatch.setattr(recipe, "_stack_aligned_frames", lambda frames: CountedStack(stacked, counts))
 
     # ACT
-    stack = recipe._stack_position("A", [frame], [frame], [{}], None, False, ["a.fits"])
+    stack = recipe._stack_position("A", [frame], [frame], [{10: 0.5}], None, False, ["a.fits"])
 
     # ASSERT
     assert stack.stackCounts is counts
     assert stack.flattened is stacked
-    assert stack.expectedSlitPosition == -2.1
+    # THE ALIGNMENT MOVED THE FRAME, AND THE OBJECT IN IT, 0.5 ARCSEC DOWN THE SLIT (DY-2746)
+    assert stack.expectedSlitPosition == -2.6
 
 
 def test_a_position_is_extracted_with_its_counts_and_the_request_for_a_2d_spectrum(

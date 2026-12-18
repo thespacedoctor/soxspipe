@@ -19,7 +19,6 @@ from soxspipe.recipes.extraction_stacking import NO_TRACE_STANDARD_MESSAGE
 from tests.factories.science_flow import nod_flow_recipe, offset_flow_recipe
 from tests.integration.test_soxs_nod_cycle_characterization import _ab_frames, _spectrum_frames, _stack_recipe
 
-
 pytestmark = pytest.mark.integration
 
 
