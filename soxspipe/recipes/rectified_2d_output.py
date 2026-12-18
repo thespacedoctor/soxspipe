@@ -18,7 +18,7 @@ the orders on the ``stack_extraction`` it already passes along. The nod and offs
 that return the 1D spectra only, so a request (``_rectifying_extractions``) collects the rectified orders of the A-B or
 ON-OFF extraction, and the recipe merges them where it knows the joins and passes the merged counts to step 3. A nod
 with an object trace in the B position only keeps the B-A extraction, so its 1D and 2D spectra hold the same frames
-(DY-2778).
+(DY-2778). A nod that extracts A-B and B-A one by one keeps their average (``nod_2d_pair``, DY-2786).
 
 Only the final science spectrum gets a 2D file: a standard star, X-Shooter, a ``--no-stack`` run and the frame of a
 stare ``_F<n>`` product have none.
@@ -56,6 +56,8 @@ if TYPE_CHECKING:
     from soxspipe.commonutils.slit_illumination_offsets import resolved_offset
     from soxspipe.commonutils.stack_counts import StackCounts
     from soxspipe.commonutils.telluric_correction import telluric_correction
+
+    from .nod_2d_pair import HeldPosition, NodPairAlignment
 
 
 class extractor_geometry(Protocol):
@@ -144,16 +146,22 @@ class RectifyRequest:
     """*a request for the 2D spectrum of one flat-fielded extraction made while it is open*
 
     The extraction is the A-B (or ON-OFF) one, or the B-A one when only the B position of a nod has an object trace.
+    With a ``pairAlignment``, it is the average of both positions when both have a trace (DY-2786).
 
     **Key Arguments:**
 
     - ``stackCounts`` -- the frames the clips of the extracted frame removed and the frames that contributed at each
       pixel, or *None* when the frame is not a stack
     - ``extraction`` -- the rectified orders of the extraction, set when it has been made. Default *None*
+    - ``pairAlignment`` -- the ``NodPairAlignment`` of a nod whose two positions are extracted one by one. Default
+      *None*, for a request that takes the first extraction made
+    - ``heldPositions`` -- the positions with a trace that wait for ``_rectify_held_positions``. Default ``()``
     """
 
     stackCounts: StackCounts | None
     extraction: RectifiedExtraction | None = None
+    pairAlignment: NodPairAlignment | None = None
+    heldPositions: tuple[HeldPosition, ...] = ()
 
 
 class rectified_2d_output:
@@ -352,7 +360,7 @@ class rectified_2d_output:
 
     @contextmanager
     def _rectifying_extractions(
-        self, stackCounts: StackCounts | None
+        self, stackCounts: StackCounts | None, pairAlignment: NodPairAlignment | None = None
     ) -> Iterator[Callable[[], tuple[RectifiedExtraction, ...]]]:
         """*ask for the 2D spectrum of one flat-fielded extraction made inside the block*
 
@@ -362,6 +370,8 @@ class rectified_2d_output:
 
         - ``stackCounts`` -- the frames the clips of the extracted frame removed and the frames that contributed at each
           pixel, or *None* when the frame is not a stack
+        - ``pairAlignment`` -- the ``NodPairAlignment`` of a nod whose two positions are extracted one by one, so that
+          the request holds both. Default *None*
 
         **Return:**
 
@@ -382,7 +392,7 @@ class rectified_2d_output:
         """
         if self._rectify_request is not None:
             raise RuntimeError("A request for the 2D spectrum is already open: requests do not nest.")
-        self._rectify_request = RectifyRequest(stackCounts)
+        self._rectify_request = RectifyRequest(stackCounts, pairAlignment=pairAlignment)
         closed: RectifyRequest | None = None
 
         def kept() -> tuple[RectifiedExtraction, ...]:

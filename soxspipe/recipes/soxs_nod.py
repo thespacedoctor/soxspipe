@@ -41,6 +41,7 @@ from soxspipe.commonutils.toolkit import (
 
 from .base_recipe import base_recipe
 from .extraction_stacking import extraction_stacking, slit_edge_failure
+from .nod_2d_pair import NodPairAlignment, nod_2d_pair
 from .nod_object_check import NoObjectTraceError, nod_object_check, traced_positions
 
 if TYPE_CHECKING:
@@ -101,7 +102,7 @@ def _offset_standard_frame_error(imageTypes: Sequence[str]) -> str | bool:
     return False
 
 
-class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
+class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
     """
     *Reduce SOXS/Xshooter data taken in nodding mode*
 
@@ -459,7 +460,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         self._delete_stale_cycle_qc_rows()
         try:
             if shouldStack:
-                allFrameA, allFrameB, shiftAndAdd = self._align_ab_frames(
+                allFrameA, allFrameB, shiftAndAdd, pairAlignment = self._align_ab_frames(
                     allFrameA, allFrameB, allFrameANames, allFrameBNames
                 )
                 stacked = self._reduce_stacked_ab_pair(
@@ -469,6 +470,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
                     master_flat=master_flat,
                     shiftAndAdd=shiftAndAdd,
                     frameNames=(allFrameANames, allFrameBNames),
+                    pairAlignment=pairAlignment,
                 )
                 stackedSpectrum, orderJoins = stacked.stackedSpectrum, stacked.orderJoins
                 forceFailure, rectified = stacked.forceFailure, stacked.rectified
@@ -771,8 +773,11 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         - ``allFrameA`` -- the aligned A frames
         - ``allFrameB`` -- the aligned B frames
         - ``shiftAndAdd`` -- the ``shift_and_add_plan`` that combines the A-B and B-A differences, or *None* when the
-          object position was not measured at both nod positions
+          object position was not measured at both nod positions, or when the throw is shorter than the aperture
+        - ``pairAlignment`` -- the ``NodPairAlignment``: the plan that was measured, also when the throw is too short,
+          the map images, and the commanded throw
         """
+        from soxspipe.commonutils.nod_frames import commanded_throw
         from soxspipe.commonutils.nod_shift_and_add import build_shift_and_add_plan, plan_clears_aperture
         from soxspipe.commonutils.slit_alignment import frame_group
 
@@ -783,12 +788,14 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         obsDateUtc = allFrameA[0].header[self.kw("DATE_OBS")]
         self._record_slit_alignment(results, obsDateUtc=obsDateUtc, hasShifts=len(allFrameA) > 1)
         shiftAndAdd = build_shift_and_add_plan(self.log, *results)
+        mapImages = next((result.mapImages for result in results if result.mapImages is not None), None)
+        pairAlignment = NodPairAlignment(shiftAndAdd, mapImages, commanded_throw(allFrameA, allFrameB, self.kw))
         if shiftAndAdd is not None and not plan_clears_aperture(
             self.log, shiftAndAdd, self._horne_aperture_pixels(allFrameA[0])
         ):
             shiftAndAdd = None
         self._record_nod_combination(shiftAndAdd, obsDateUtc)
-        return allFrameA, allFrameB, shiftAndAdd
+        return allFrameA, allFrameB, shiftAndAdd, pairAlignment
 
     def _horne_aperture_pixels(self, frame):
         """*the full length of the Horne extraction aperture in binned pixels of a frame*
@@ -1315,11 +1322,13 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         master_flat: Any,
         shiftAndAdd: Any = None,
         frameNames: tuple[Sequence[str], Sequence[str]] = ((), ()),
+        pairAlignment: NodPairAlignment | None = None,
     ) -> StackedAbPair:
         """*stack the A and B frames, extract the pair, and build a response curve when requested*
 
         With a ``shiftAndAdd`` plan, the B-A difference is shifted onto the A-B difference and the two are averaged,
-        so each pass makes one extraction. Without one, each pass extracts the A-B and the B-A difference.
+        so each pass makes one extraction. Without one, each pass extracts the A-B and the B-A difference, and the 2D
+        spectrum of a science nod is still made from their average when both have an object trace (DY-2786).
 
         **Key Arguments:**
 
@@ -1330,13 +1339,16 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         - ``shiftAndAdd`` -- the ``shift_and_add_plan`` that combines the two differences, or *None*. Default *None*
         - ``frameNames`` -- the file names of the A frames and of the B frames, which identify them in the on-target
           list. Default ``((), ())`` leaves no frame out of it
+        - ``pairAlignment`` -- the ``NodPairAlignment`` of the pair, which gives the 2D spectrum its shift when there is
+          no ``shiftAndAdd`` plan. Default *None* makes that 2D spectrum from the A-B frame alone
 
         **Return:**
 
         - ``stacked`` -- the ``StackedAbPair``: the stacked extraction, the order joins of the B-A extraction (or of
           the A-B extraction when the B-A extraction found no object trace, or those of the one extraction with a
           ``shiftAndAdd`` plan), the response curve's failure flag, and the merged 2D counts of the A-B (or combined)
-          frame, or of the B-A frame when only B has an object trace, at the joins of the stacked spectrum
+          frame, of the average of both frames, or of the B-A frame when only B has an object trace, at the joins of
+          the stacked spectrum
         """
         forceFailure = False
 
@@ -1370,8 +1382,11 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
         self.orderJoinRatios = ()
         self.orderCurveSamples = ()
         # THE 2D SPECTRUM IS THE A-B FRAME (OR THE COMBINED FRAME) OF THIS FIRST, FLAT-FIELDED PASS, OR THE B-A FRAME
-        # WHEN ONLY B HAS A TRACE. A-B AND B-A HOLD THE SAME RAW FRAMES, SO THE POOLED COUNTS FIT BOTH
-        with self._rectifying_extractions(stackCounts) as keptExtractions:
+        # WHEN ONLY B HAS A TRACE. A-B AND B-A HOLD THE SAME RAW FRAMES, SO THE POOLED COUNTS FIT BOTH. WHEN BOTH ARE
+        # EXTRACTED ONE BY ONE, THE 2D SPECTRUM IS STILL MADE FROM THEIR AVERAGE, SO IT HOLDS THE FRAMES OF THE 1D
+        # SPECTRUM (DY-2786). A STANDARD HAS NO 2D SPECTRUM, SO ITS POSITIONS ARE NOT HELD
+        heldAlignment = pairAlignment if shiftAndAdd is None and self._rectified_2d_wanted() else None
+        with self._rectifying_extractions(stackCounts, heldAlignment) as keptExtractions:
             mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
                 aFrame=aFrame,
                 bFrame=bFrame,
@@ -1380,6 +1395,7 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
                 masterFlat=masterFlat,
                 shiftAndAdd=shiftAndAdd,
             )
+            self._rectify_held_positions()
         joinRatios = self.orderJoinRatios
         curveSamples = self.orderCurveSamples
         # THE ORDERS ARE CUT AT THE JOINS THE 1D STACK USES BELOW: THOSE OF THE B-A EXTRACTION, OR THE A-B ONE'S WHEN
@@ -2200,10 +2216,10 @@ class soxs_nod(nod_object_check, extraction_stacking, base_recipe):
             self._record_saturated_pixels_qc()
             self.orderJoinRatios = (*self.orderJoinRatios, *optimalExtractor.joinRatios)
             self.orderCurveSamples = (*self.orderCurveSamples, *optimalExtractor.curveSamples)
-        # THE FLAT-FIELDED A-B (OR COMBINED) FRAME OF A STACKED PAIR GIVES THE 2D SPECTRUM. A POSITION WITH NO TRACE IS
-        # NOT IN THE 1D SPECTRUM, SO THE B-A FRAME GIVES IT WHEN ONLY B HAS A TRACE (DY-2778)
-        if not notFlattened and mergedSpectrumDF is not None and not self._has_kept_extraction():
-            self._keep_requested_extraction(optimalExtractor, skySubtractedFrame)
+        # THE FLAT-FIELDED FRAMES OF A STACKED PAIR GIVE THE 2D SPECTRUM. A POSITION WITH NO TRACE IS NOT IN THE 1D
+        # SPECTRUM, SO IT IS NOT KEPT (DY-2778)
+        if not notFlattened and mergedSpectrumDF is not None:
+            self._keep_nod_position(optimalExtractor, skySubtractedFrame)
         if not notFlattened:
             self.flatPassHandoffs = MappingProxyType(
                 {**self.flatPassHandoffs, extractionKey: optimalExtractor.flatPassHandoff}

@@ -48,8 +48,21 @@ def _entry(name: str, index: int) -> on_target_frame:
     )
 
 
-def _nod(log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, traced: str, recipeName: str) -> Any:
-    """Return a nod recipe whose extraction finds an object trace in the ``traced`` positions only."""
+def _nod(
+    log: Any,
+    tmpPath: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    traced: str,
+    recipeName: str,
+    objects: dict[str, np.ndarray] | None = None,
+    traceTables: dict[str, pd.DataFrame] | None = None,
+) -> Any:
+    """Return a nod recipe whose extraction finds an object trace in the ``traced`` positions only.
+
+    ``objects`` gives the counts to add to the level of the A and of the B frame, and ``traceTables`` the object trace
+    each extraction reports. By default a frame is flat and a trace table holds the orders alone.
+    """
+    tables = traceTables or dict.fromkeys("AB", pd.DataFrame({"order": [10, 11]}))
     recipe = _stack_recipe(log, tmpPath, recipeName=recipeName)
     recipe.detectorParams = {**recipe.detectorParams, **DETECTOR_PARAMS}
     recipe.filenameTemplate = "SYNTHETIC.fits"
@@ -60,6 +73,7 @@ def _nod(log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, traced: str, 
     recipe.workspaceRootPath, recipe.currentSession = str(tmpPath), None
     recipe.scienceHeaders = False
     recipe.generateReponseCurve = False
+    recipe.inst = "soxs"
     recipe.onTargetFrames = tuple(_entry(name, index) for index, name in enumerate([*NAMES[0], *NAMES[1]]))
     spectra = dict(zip("AB", _spectrum_frames(), strict=True))
 
@@ -82,7 +96,7 @@ def _nod(log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, traced: str, 
         def __init__(self, **kwargs: Any) -> None:
             self.position = "A" if np.nanmedian(kwargs["skySubtractedFrame"].data) > 0 else "B"
             isTraced = self.position in traced
-            self.orderPixelTable = pd.DataFrame({"order": [10, 11]}) if isTraced else None
+            self.orderPixelTable = tables[self.position] if isTraced else None
 
         def extract(self) -> tuple[Any, Any, Any, Any, Any]:
             if self.orderPixelTable is None:
@@ -91,7 +105,7 @@ def _nod(log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, traced: str, 
 
     def stack(frames: Any, **_: Any) -> CountedStack:
         frame = synthetic_ccd(shape=SHAPE, prepared=True)
-        frame.data = np.full(SHAPE, LEVELS[frames[0]])
+        frame.data = np.full(SHAPE, LEVELS[frames[0]]) + (0.0 if objects is None else objects[frames[0]])
         return CountedStack(frame, StackCounts(np.zeros(SHAPE, dtype=np.uint16), np.full(SHAPE, 2, dtype=np.uint16)))
 
     def pass_through(**kwargs: Any) -> Any:
