@@ -3,6 +3,8 @@
 The nod recipe and the stare recipe, when it reduces the frames of a nodding SOF (DY-2194), share these functions.
 """
 
+import math
+
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 
 # THE REDUCTION MODES OF A NODDING SOF. NOD MODE SUBTRACTS A-B PAIRS; STARE MODE STACKS THE A AND B FRAMES APART
@@ -51,6 +53,33 @@ def split_ab_frames(allObjectFrames, allFilenames, kw):
         allFrameANames,
         allFrameBNames,
     )
+
+
+def commanded_throw(allFrameA, allFrameB, kw):
+    """*the distance along the slit that the telescope was commanded to move between the two nod positions*
+
+    It is read from the earliest A frame and the earliest B frame. These are the reference frames of the slit
+    alignment, so the object in each stack sits at their position, also when the offsets are jittered.
+
+    **Key Arguments:**
+
+    - ``allFrameA`` -- the A frames
+    - ``allFrameB`` -- the B frames
+    - ``kw`` -- the keyword lookup
+
+    **Return:**
+
+    - ``throwArcsec`` -- the throw in arcsec, without a sign, or *None* when the headers do not give it
+    """
+    try:
+        offsetA, offsetB = (
+            float(min(frames, key=lambda frame: frame.header[kw("MJDOBS")]).header[kw("NOD_CUMULATIVE_OFFSETY")])
+            for frames in (allFrameA, allFrameB)
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+    throwArcsec = abs(offsetA - offsetB)
+    return throwArcsec if math.isfinite(throwArcsec) else None
 
 
 def check_ab_balance(log, allFrameAOffsets, allFrameBOffsets, mode=NOD_MODE):

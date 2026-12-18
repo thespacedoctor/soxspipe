@@ -775,8 +775,9 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         - ``shiftAndAdd`` -- the ``shift_and_add_plan`` that combines the A-B and B-A differences, or *None* when the
           object position was not measured at both nod positions, or when the throw is shorter than the aperture
         - ``pairAlignment`` -- the ``NodPairAlignment``: the plan that was measured, also when the throw is too short,
-          and the map images
+          the map images, and the commanded throw
         """
+        from soxspipe.commonutils.nod_frames import commanded_throw
         from soxspipe.commonutils.nod_shift_and_add import build_shift_and_add_plan, plan_clears_aperture
         from soxspipe.commonutils.slit_alignment import frame_group
 
@@ -788,7 +789,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         self._record_slit_alignment(results, obsDateUtc=obsDateUtc, hasShifts=len(allFrameA) > 1)
         shiftAndAdd = build_shift_and_add_plan(self.log, *results)
         mapImages = next((result.mapImages for result in results if result.mapImages is not None), None)
-        pairAlignment = NodPairAlignment(shiftAndAdd, mapImages)
+        pairAlignment = NodPairAlignment(shiftAndAdd, mapImages, commanded_throw(allFrameA, allFrameB, self.kw))
         if shiftAndAdd is not None and not plan_clears_aperture(
             self.log, shiftAndAdd, self._horne_aperture_pixels(allFrameA[0])
         ):
