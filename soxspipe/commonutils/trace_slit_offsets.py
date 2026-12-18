@@ -150,8 +150,9 @@ def trace_fallback_offsets(
     filled = trace_fallback_offsets(log, resolved, extractor.orderPixelTable)
     ```
 
-    A recipe that measured no slit-illumination offset (nod and offset, DY-2649) passes
-    ``{order: NO_OFFSET for order in orders}``, so every order that the trace places takes a ``trace`` offset.
+    A recipe that measures no slit illumination (nod and offset, DY-2649) calls
+    ``trace_only_slit_offsets.trace_only_offsets``, which passes ``{order: NO_OFFSET for order in orders}``, so every
+    order that the trace places takes a ``trace`` offset.
     """
     filled = dict(resolved)
     traces = {order: trace for order, trace in fit_order_traces(traceTable).items() if order in resolved}

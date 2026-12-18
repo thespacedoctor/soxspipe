@@ -199,14 +199,16 @@ class rectified_2d_output:
     # OF EVERY ORDER FROM THE OBJECT TRACE (DY-2649). A STARE WITH THE MEASUREMENT SWITCHED OFF SHIFTS NO ORDER
     slitOffsetsFromTraceOnly = False
 
-    def _rectified_slit_offsets(self: rectifying_host, traceTable: pd.DataFrame) -> dict[int, float] | None:
+    def _rectified_slit_offsets(
+        self: rectifying_host, traceTable: pd.DataFrame, detectedFraction: float | None = None
+    ) -> dict[int, float] | None:
         """*the slit offset of each order, by which the 2D build shifts that order along the slit*
 
         Each order takes its slit-illumination offset (DY-2647). An order whose offset could be neither measured nor
         borrowed (source ``none``) takes an offset measured from the object trace, relative to its neighbours, when
         the trace places it (source ``trace``, DY-2711). An order with neither is not shifted, and a recipe log
         message says so (DY-2657). The nod and offset recipes measure no slit illumination, so every order takes its
-        offset from the trace, and one warning names the orders it could not place (DY-2649).
+        offset from the trace, with the rules of ``trace_only_slit_offsets`` for a trace that cannot give it (DY-2649).
 
         Each SOXS order gets an ``ORD<n> 2D SLIT SRC`` QC naming the source the 2D build used. Only a SOXS frame is
         shifted: X-Shooter behaviour is unchanged (DY-123).
@@ -215,6 +217,8 @@ class rectified_2d_output:
 
         - ``traceTable`` -- the object trace of the extraction, with the columns ``order``, ``wavelength`` and
           ``slit_position``. A table without them (the boxcar fallback) gives no trace offset
+        - ``detectedFraction`` -- the fraction of the trace samples in which the object was detected, which only a nod
+          or an offset checks. Default *None*, not known
 
         **Return:**
 
@@ -224,19 +228,21 @@ class rectified_2d_output:
         from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
         from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
         from soxspipe.commonutils.slit_illumination_offsets import (
-            NO_OFFSET,
             SOURCE_NONE,
             SOURCE_TRACE,
             applied_offsets,
         )
+        from soxspipe.commonutils.trace_only_slit_offsets import trace_only_offsets
         from soxspipe.commonutils.trace_slit_offsets import trace_fallback_offsets
 
-        resolved = self.slitIlluminationResolved
-        if resolved is None and self.slitOffsetsFromTraceOnly:
-            resolved = {int(order): NO_OFFSET for order in traceTable["order"].unique()}
-        if resolved is None or self.settings.get("instrument", SOXS_INSTRUMENT) != SOXS_INSTRUMENT:
+        if self.settings.get("instrument", SOXS_INSTRUMENT) != SOXS_INSTRUMENT:
             return None
-        filled = trace_fallback_offsets(self.log, resolved, traceTable)
+        if self.slitOffsetsFromTraceOnly:
+            filled = trace_only_offsets(self.log, traceTable, detectedFraction)
+        elif self.slitIlluminationResolved is not None:
+            filled = trace_fallback_offsets(self.log, self.slitIlluminationResolved, traceTable)
+        else:
+            return None
         for order, entry in sorted(filled.items()):
             if entry.source == SOURCE_TRACE:
                 self.log.info(
@@ -250,36 +256,15 @@ class rectified_2d_output:
                     "2D spectrum places this order with no slit shift and its trace may not line up with the "
                     "neighbouring orders",
                 )
-        if self.slitOffsetsFromTraceOnly:
-            self._warn_untraced_orders(filled)
         self._record_2d_slit_source_qcs(filled)
         return applied_offsets(filled)
-
-    def _warn_untraced_orders(self: rectifying_host, filled: Mapping[int, resolved_offset]) -> None:
-        """*warn, once for the frame, about the orders that the object trace could not place on the slit*
-
-        **Key Arguments:**
-
-        - ``filled`` -- ``{order: resolved_offset}``, with the offsets of the object trace applied
-        """
-        from soxspipe.commonutils.slit_illumination_offsets import SOURCE_NONE
-
-        untraced = sorted(order for order, entry in filled.items() if entry.source == SOURCE_NONE)
-        if not untraced:
-            return
-        self.log.warning(
-            f"orders {', '.join(str(order) for order in untraced)}: the object trace is too faint or too scattered to "
-            "measure a slit offset, or no neighbouring order with a usable trace overlaps it in wavelength, so the "
-            "rectified 2D spectrum places these orders uncorrected, and the object may jump along the slit at their "
-            "order joins"
-        )
 
     def _record_2d_slit_source_qcs(self: rectifying_host, filled: Mapping[int, resolved_offset]) -> None:
         """*add an ``ORD<n> 2D SLIT SRC`` QC for each order: the source of the slit offset the 2D build used*
 
         **Key Arguments:**
 
-        - ``filled`` -- ``{order: resolved_offset}``, with the ``trace`` fallback applied
+        - ``filled`` -- ``{order: resolved_offset}``, with the ``trace`` and ``neighbour`` fallbacks applied
         """
         from soxspipe.commonutils.toolkit import append_qc, utcnow_string
 
@@ -312,6 +297,7 @@ class rectified_2d_output:
         frame: CCDData,
         stackCounts: StackCounts | None = None,
         unsubtractedFrame: CCDData | None = None,
+        detectedFraction: float | None = None,
     ) -> RectifiedExtraction | None:
         """*rectify the extracted frame on the full slit, with the sky shifts and slit offsets of the extraction*
 
@@ -323,6 +309,8 @@ class rectified_2d_output:
           for a frame that is not a stack
         - ``unsubtractedFrame`` -- the same frame before sky subtraction, for the ``_2D_NOSKYSUB`` file. Default *None*
           writes none. When it is ``frame`` itself, which happens when no sky was subtracted, it is rectified once
+        - ``detectedFraction`` -- the fraction of the trace samples in which the object was detected. Default *None*,
+          not known
 
         **Return:**
 
@@ -354,7 +342,7 @@ class rectified_2d_output:
             frame,
             extractor.skyShiftsNm,
             extractor.skyCorrections,
-            slitOffsetsArcsec=self._rectified_slit_offsets(extractor.orderPixelTable),
+            slitOffsetsArcsec=self._rectified_slit_offsets(extractor.orderPixelTable, detectedFraction),
             telluricCorrection=extractor.telluricCorrection,
         )
         skySubtracted, noSkySub = _rectify_frames(
@@ -453,13 +441,17 @@ class rectified_2d_output:
         """
         return self._rectify_request is not None and self._rectify_request.extraction is not None
 
-    def _keep_requested_extraction(self, extractor: extractor_geometry, frame: CCDData) -> None:
+    def _keep_requested_extraction(
+        self, extractor: extractor_geometry, frame: CCDData, detectedFraction: float | None = None
+    ) -> None:
         """*keep the rectified orders of an extraction on the open request, if there is one*
 
         **Key Arguments:**
 
         - ``extractor`` -- the ``horne_extraction`` that has just extracted ``frame``
         - ``frame`` -- the flat-fielded frame that was extracted
+        - ``detectedFraction`` -- the fraction of the trace samples in which the object was detected. Default *None*,
+          not known
 
         **Raises:**
 
@@ -471,7 +463,10 @@ class rectified_2d_output:
         if request.extraction is not None:
             raise RuntimeError("A second extraction was kept on one request for the 2D spectrum.")
         self._rectify_request = replace(
-            request, extraction=self._rectify_extraction(extractor, frame, request.stackCounts)
+            request,
+            extraction=self._rectify_extraction(
+                extractor, frame, request.stackCounts, detectedFraction=detectedFraction
+            ),
         )
 
     def _write_rectified_2d_products(self: rectifying_host, merged: RectifiedMergedSet | None) -> None:

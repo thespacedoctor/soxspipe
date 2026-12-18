@@ -793,32 +793,6 @@ def test_xshooter_and_a_run_with_no_slit_illumination_measurement_rectify_with_n
     assert not any(level == "warning" for level, _ in log.messages)
 
 
-def test_a_usable_trace_with_no_usable_neighbour_is_not_shifted_and_the_warning_names_both_orders(
-    tmp_path, log, synthetic_map
-) -> None:
-    # ARRANGE: A NOD OR AN OFFSET WHOSE ORDER 11 TRACE SCATTERS BY 2 ARCSEC (DY-2649)
-    recipe = _Recipe(tmp_path, log)
-    recipe.slitOffsetsFromTraceOnly = True
-    trace = _trace_table(0.7)
-    scatter = np.where(np.arange(len(trace)) % 2, 2.0, -2.0)
-    extractor = _extractor()
-    extractor.orderPixelTable = trace.assign(
-        slit_position=trace["slit_position"] + np.where(trace["order"] == 11, scatter, 0.0)
-    )
-
-    # ACT
-    kept = recipe._rectify_extraction(extractor, _ramp_frame())
-
-    # ASSERT
-    unshifted = _direct_rectification(log, None)
-    for order in (10, 11):
-        np.testing.assert_allclose(kept.skySubtracted[order].flux, unshifted[order].flux)
-    warnings = [message for level, message in log.messages if level == "warning" and "uncorrected" in message]
-    assert len(warnings) == 1
-    assert "orders 10, 11" in warnings[0]
-    assert "no neighbouring order with a usable trace overlaps it in wavelength" in warnings[0]
-
-
 @pytest.mark.parametrize(
     ("kinds", "suffixes"),
     [((True,), ("_2D.fits",)), ((True, False), ("_2D.fits", "_2D_NOSKYSUB.fits"))],

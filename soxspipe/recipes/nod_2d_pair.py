@@ -47,6 +47,7 @@ from soxspipe.commonutils.nod_shift_and_add import (
     shift_flags_along_slit,
 )
 from soxspipe.commonutils.rectified_frame import combine_shifted_counts
+from soxspipe.commonutils.trace_only_slit_offsets import last_detected_fraction
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -96,6 +97,8 @@ class HeldPosition:
     **Key Arguments:**
 
     - ``frame`` -- the flat-fielded difference that was extracted
+    - ``detectedFraction`` -- the fraction of the trace samples in which the object was detected, or *None* when it is
+      not known. For the average of two positions it is the lower one
     - the others -- see ``extractor_geometry``
     """
 
@@ -107,6 +110,13 @@ class HeldPosition:
     skyCorrections: Mapping[int, order_sky_correction] | None
     telluricCorrection: telluric_correction | None
     clipRejectMask: np.ndarray | None
+    detectedFraction: float | None = None
+
+
+def _lower_fraction(positionA: HeldPosition, positionB: HeldPosition) -> float | None:
+    """*the lower detected fraction of the two positions, or None when neither is known*"""
+    fractions = [each.detectedFraction for each in (positionA, positionB) if each.detectedFraction is not None]
+    return min(fractions, default=None)
 
 
 def _combined_clip_rejects(
@@ -144,7 +154,8 @@ class nod_2d_pair:
 
         With a ``pairAlignment`` on the open request, the position is held for ``_rectify_held_positions``. Without one,
         or for an extraction with no trace table, the first position is rectified at once and a second one is left out.
-        Nothing is kept with no open request.
+        Nothing is kept with no open request. Call it right after the extraction, whose ``SAMPLES DET FRAC`` is then the
+        last one of the QC table.
 
         **Key Arguments:**
 
@@ -152,9 +163,12 @@ class nod_2d_pair:
         - ``frame`` -- the flat-fielded difference, or the combined frame, that was extracted
         """
         request = self._rectify_request
-        if request is None or request.pairAlignment is None or extractor.orderPixelTable is None:
+        if request is None:
+            return
+        detectedFraction = last_detected_fraction(self.qc)
+        if request.pairAlignment is None or extractor.orderPixelTable is None:
             if not self._has_kept_extraction():
-                self._keep_requested_extraction(extractor, frame)
+                self._keep_requested_extraction(extractor, frame, detectedFraction)
             return
         held = HeldPosition(
             frame=frame,
@@ -165,6 +179,7 @@ class nod_2d_pair:
             skyCorrections=extractor.skyCorrections,
             telluricCorrection=extractor.telluricCorrection,
             clipRejectMask=extractor.clipRejectMask,
+            detectedFraction=detectedFraction,
         )
         self._rectify_request = replace(request, heldPositions=(*request.heldPositions, held))
 
@@ -194,7 +209,7 @@ class nod_2d_pair:
                 self.log.print(f"Slit shift from nod position A to B in the 2D spectrum (arcsec): {shifts}{medianNote}")
                 position, request = self._average_positions(request, position, positionB, plan)
         self._rectify_request = replace(request, heldPositions=())
-        self._keep_requested_extraction(position, position.frame)
+        self._keep_requested_extraction(position, position.frame, position.detectedFraction)
 
     def _shift_between_positions(
         self: Any, alignment: NodPairAlignment, positionA: HeldPosition, positionB: HeldPosition
@@ -241,13 +256,15 @@ class nod_2d_pair:
 
         **Return:**
 
-        - ``average`` -- ``positionA`` with the average frame and the clip rejects of both extractions
+        - ``average`` -- ``positionA`` with the average frame, the clip rejects of both extractions and the lower
+          detected fraction of the two
         - ``request`` -- the request with the stack counts of the average frame
         """
         average = replace(
             positionA,
             frame=combine_nod_differences(positionA.frame, positionB.frame, plan.orderShifts, plan.mapImages),
             clipRejectMask=_combined_clip_rejects(positionA, positionB, plan),
+            detectedFraction=_lower_fraction(positionA, positionB),
         )
         if request.stackCounts is None:
             return average, request
