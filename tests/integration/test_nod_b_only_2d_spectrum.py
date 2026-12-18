@@ -56,11 +56,14 @@ def _nod(
     recipeName: str,
     objects: dict[str, np.ndarray] | None = None,
     traceTables: dict[str, pd.DataFrame] | None = None,
+    detectedFractions: dict[str, float | None] | None = None,
 ) -> Any:
     """Return a nod recipe whose extraction finds an object trace in the ``traced`` positions only.
 
     ``objects`` gives the counts to add to the level of the A and of the B frame, and ``traceTables`` the object trace
     each extraction reports. By default a frame is flat and a trace table holds the orders alone.
+    ``detectedFractions`` gives the detected fraction that each extraction measures and writes as its
+    ``SAMPLES DET FRAC`` QC. An extraction with the value *None*, the default, measures none and writes no QC row.
     """
     tables = traceTables or dict.fromkeys("AB", pd.DataFrame({"order": [10, 11]}))
     recipe = _stack_recipe(log, tmpPath, recipeName=recipeName)
@@ -97,8 +100,12 @@ def _nod(
             self.position = "A" if np.nanmedian(kwargs["skySubtractedFrame"].data) > 0 else "B"
             isTraced = self.position in traced
             self.orderPixelTable = tables[self.position] if isTraced else None
+            self.detectedFraction = (detectedFractions or {}).get(self.position)
 
         def extract(self) -> tuple[Any, Any, Any, Any, Any]:
+            if self.detectedFraction is not None:
+                row = {"qc_name": "SAMPLES DET FRAC", "qc_value": self.detectedFraction}
+                recipe.qc = pd.concat([recipe.qc, pd.DataFrame([row])], ignore_index=True)
             if self.orderPixelTable is None:
                 return recipe.qc, recipe.products, None, None, None
             return recipe.qc, recipe.products, spectra[self.position], JOINS[self.position], "extraction.fits"
@@ -177,7 +184,10 @@ def test_the_1d_and_2d_spectra_of_a_science_nod_list_the_frames_of_the_positions
     assert np.sign(np.median(_flux(image))) == sign
     assert merges == [join]
     assert recipe.unwrittenProducts == ()
-    assert not any("2D" in message for message in _warnings(log))
+    # THE TRACE TABLES OF THIS HARNESS HOLD NO SLIT POSITIONS, SO THE ORDERS ARE PLACED UNCORRECTED (DY-2649)
+    about2d = [message for message in _warnings(log) if "2D" in message]
+    assert len(about2d) == 1
+    assert "uncorrected" in about2d[0]
 
 
 def test_a_standard_with_a_trace_in_b_only_lists_the_b_frames_and_has_no_2d_spectrum_or_warning(

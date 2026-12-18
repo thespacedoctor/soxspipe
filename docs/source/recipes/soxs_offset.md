@@ -43,6 +43,19 @@ The recipe resamples the ON frames through the 2D map so the object lines up alo
 
 When `stack_before_extraction` is `False`, the recipe extracts each ON/OFF cycle on its own and combines the extracted spectra.
 
+### Line up the orders in the 2D spectrum
+
+Flexure moves the slit image along the slit by an amount that differs from order to order. For SOXS VIS it moves orders 1 and 4 (r and i) one way and orders 2 and 3 (u and g) the other way. Without a correction, the object jumps along the slit where two orders join in the rectified 2D spectrum. The 1D spectrum follows the object trace, so it does not have this problem.
+
+The recipe measures no slit illumination, so it uses the object trace to line up the orders. At each join it compares the traces of the two orders, and then it shifts each order by its slit offset.
+
+- The offsets line up the orders with each other, but they do not give a true slit position. The median offset of each run of overlapping orders is zero. The recipe logs a warning that the slit positions are relative.
+- If the object is detected in less than 60% of the trace samples (the `SAMPLES DET FRAC` QC), its trace is too faint to trust. No order is shifted, the recipe still writes the 2D spectrum, and the log warns that it is uncorrected. When the fraction is not known, the recipe skips this check and says so in the recipe log.
+- If the trace cannot place one order, that order takes the offset of its nearest placed order. The nearest order is the one that is the fewest orders away when the orders are sorted by wavelength, not the one with the smallest wavelength gap. The offset it takes is relative to the group of overlapping orders that the neighbour belongs to. When two placed orders are equally near, one on each side, it takes the mean of their offsets. The log warns when the trace of the order is too scattered to measure.
+- SOXS NIR order 10 does not overlap order 11 in wavelength, so it always takes the offset of its nearest placed order. This is normal: it is written to the recipe log, with no warning.
+- If the trace can place no order, the 2D spectrum is uncorrected, with a warning.
+- The `ORD<N> 2D SLIT SRC` QC gives the source of the offset of each order: `trace`, `neighbour`, or `none`.
+
 ### Extract each cycle with `--no-stack`
 
 The `--no-stack` option sets `stack_before_extraction` to `False` for one run. It does not change your settings file. It works on `soxspipe reduce all`, `soxspipe reduce sof` and `soxspipe offset`. It has no short form.

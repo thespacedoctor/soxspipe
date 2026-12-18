@@ -166,6 +166,10 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
     # OR ADD TO THE SKY-FIT NOISE (DY-2335, DY-2341). THE STARE RECIPE KEEPS IT
     usesMasterDarkReadNoise: bool = False
 
+    # A NOD AND AN OFFSET MEASURE NO SLIT ILLUMINATION, SO THE 2D SPECTRUM LINES ITS ORDERS UP ON THE OBJECT TRACE
+    # (DY-2649). THE OFFSET RECIPE INHERITS IT
+    slitOffsetsFromTraceOnly = True
+
     # EVERY FRAME OF THE SOF AS AN ENTRY, OFF FRAMES INCLUDED, OR None WHEN THE RECIPE HAS NOT BUILT THE LIST. THE
     # ON-TARGET LIST OF A PASS IS A SELECTION OF IT (DY-2356)
     onTargetCandidates = None

@@ -22,7 +22,7 @@ the offsets of a run of overlapping orders up to one constant:
 
 An order joins a run only if its trace has at least ``MIN_TRACE_SAMPLES`` samples that scatter about the fit by no
 more than ``MAX_TRACE_SCATTER_ARCSEC``. An order in a run of one, or with no usable trace, keeps ``none``. The helper
-reads the trace table only, so the nod and offset recipes can use it too (DY-2649). It is pure Python, numpy and
+reads the trace table only, so the nod and offset recipes use it too (DY-2649). It is pure Python, numpy and
 pandas, logs through the logger it is given, and returns new objects without modifying its inputs. Only orders that
 are keys of ``resolved`` are placed.
 """
@@ -150,8 +150,9 @@ def trace_fallback_offsets(
     filled = trace_fallback_offsets(log, resolved, extractor.orderPixelTable)
     ```
 
-    A recipe that measured no slit-illumination offset (nod and offset, DY-2649) passes
-    ``{order: NO_OFFSET for order in orders}``, so every order that the trace places takes a ``trace`` offset.
+    A recipe that measures no slit illumination (nod and offset, DY-2649) calls
+    ``trace_only_slit_offsets.trace_only_offsets``, which passes ``{order: NO_OFFSET for order in orders}``, so every
+    order that the trace places takes a ``trace`` offset.
     """
     filled = dict(resolved)
     traces = {order: trace for order, trace in fit_order_traces(traceTable).items() if order in resolved}

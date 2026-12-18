@@ -39,6 +39,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
 from soxspipe.commonutils.nod_shift_and_add import (
     combine_nod_differences,
     plan_from_extraction_traces,
@@ -47,6 +49,7 @@ from soxspipe.commonutils.nod_shift_and_add import (
     shift_flags_along_slit,
 )
 from soxspipe.commonutils.rectified_frame import combine_shifted_counts
+from soxspipe.commonutils.trace_only_slit_offsets import known_fraction
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -96,6 +99,8 @@ class HeldPosition:
     **Key Arguments:**
 
     - ``frame`` -- the flat-fielded difference that was extracted
+    - ``detectedFraction`` -- the fraction of the trace samples in which the object was detected, or *None* when it is
+      not known. For the average of two positions it is the lower one
     - the others -- see ``extractor_geometry``
     """
 
@@ -107,6 +112,13 @@ class HeldPosition:
     skyCorrections: Mapping[int, order_sky_correction] | None
     telluricCorrection: telluric_correction | None
     clipRejectMask: np.ndarray | None
+    detectedFraction: float | None = None
+
+
+def _lower_fraction(positionA: HeldPosition, positionB: HeldPosition) -> float | None:
+    """*the lower detected fraction of the two positions, the known one when only one is, or None for neither*"""
+    fractions = (known_fraction(positionA.detectedFraction), known_fraction(positionB.detectedFraction))
+    return min((fraction for fraction in fractions if fraction is not None), default=None)
 
 
 def _combined_clip_rejects(
@@ -152,9 +164,11 @@ class nod_2d_pair:
         - ``frame`` -- the flat-fielded difference, or the combined frame, that was extracted
         """
         request = self._rectify_request
-        if request is None or request.pairAlignment is None or extractor.orderPixelTable is None:
+        if request is None:
+            return
+        if request.pairAlignment is None or extractor.orderPixelTable is None:
             if not self._has_kept_extraction():
-                self._keep_requested_extraction(extractor, frame)
+                self._keep_requested_extraction(extractor, frame, extractor.detectedFraction)
             return
         held = HeldPosition(
             frame=frame,
@@ -165,6 +179,7 @@ class nod_2d_pair:
             skyCorrections=extractor.skyCorrections,
             telluricCorrection=extractor.telluricCorrection,
             clipRejectMask=extractor.clipRejectMask,
+            detectedFraction=extractor.detectedFraction,
         )
         self._rectify_request = replace(request, heldPositions=(*request.heldPositions, held))
 
@@ -192,9 +207,10 @@ class nod_2d_pair:
                     else ""
                 )
                 self.log.print(f"Slit shift from nod position A to B in the 2D spectrum (arcsec): {shifts}{medianNote}")
+                self._log_unknown_fraction(position, positionB)
                 position, request = self._average_positions(request, position, positionB, plan)
         self._rectify_request = replace(request, heldPositions=())
-        self._keep_requested_extraction(position, position.frame)
+        self._keep_requested_extraction(position, position.frame, position.detectedFraction)
 
     def _shift_between_positions(
         self: Any, alignment: NodPairAlignment, positionA: HeldPosition, positionB: HeldPosition
@@ -227,6 +243,27 @@ class nod_2d_pair:
                 return tracePlan
         return plausible_plan(self.log, alignment.plan, alignment.throwArcsec)
 
+    def _log_unknown_fraction(self: Any, positionA: HeldPosition, positionB: HeldPosition) -> None:
+        """*write to the recipe log that the faint-object check has the detected fraction of one position only*
+
+        With neither fraction known, ``trace_only_offsets`` logs that the check is skipped. Only SOXS has the check.
+        """
+        if self.settings.get("instrument", SOXS_INSTRUMENT) != SOXS_INSTRUMENT:
+            return
+        fractions = {
+            "A-B": known_fraction(positionA.detectedFraction),
+            "B-A": known_fraction(positionB.detectedFraction),
+        }
+        unknown = [name for name, fraction in fractions.items() if fraction is None]
+        if len(unknown) != 1:
+            return
+        self.log.log(
+            RECIPE_LOG_LEVEL,
+            "The fraction of the trace samples in which the object was detected is not known for the "
+            f"{unknown[0]} extraction, so the rectified 2D spectrum is checked for a faint object with the fraction of "
+            "the other extraction alone",
+        )
+
     def _average_positions(
         self: Any, request: Any, positionA: HeldPosition, positionB: HeldPosition, plan: shift_and_add_plan
     ) -> tuple[HeldPosition, Any]:
@@ -241,13 +278,15 @@ class nod_2d_pair:
 
         **Return:**
 
-        - ``average`` -- ``positionA`` with the average frame and the clip rejects of both extractions
+        - ``average`` -- ``positionA`` with the average frame, the clip rejects of both extractions and the lower
+          detected fraction of the two
         - ``request`` -- the request with the stack counts of the average frame
         """
         average = replace(
             positionA,
             frame=combine_nod_differences(positionA.frame, positionB.frame, plan.orderShifts, plan.mapImages),
             clipRejectMask=_combined_clip_rejects(positionA, positionB, plan),
+            detectedFraction=_lower_fraction(positionA, positionB),
         )
         if request.stackCounts is None:
             return average, request

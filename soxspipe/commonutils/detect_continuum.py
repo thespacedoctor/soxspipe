@@ -667,6 +667,8 @@ class detect_continuum(_base_detect):
     mapBinning = None
     slitOffsetsArcsec = None
     faintTransferReports = ()
+    # THE ``SAMPLES DET FRAC`` THIS DETECTOR MEASURED, OR None WHEN IT SAMPLED NO TRACE (DY-2649)
+    detectedFraction = None
 
     def __init__(
         self,
@@ -2323,6 +2325,7 @@ class detect_continuum(_base_detect):
         )
 
         self.psamp = percent / 100
+        self.detectedFraction = round(float(self.psamp), 3)
         self.qc = concat_tables(
             [
                 self.qc,
@@ -2331,7 +2334,7 @@ class detect_continuum(_base_detect):
                         {
                             "soxspipe_recipe": self.recipeName,
                             "qc_name": "SAMPLES DET FRAC",
-                            "qc_value": round(float(self.psamp), 3),
+                            "qc_value": self.detectedFraction,
                             "qc_comment": "Proportion of samples where a continuum is detected",
                             "qc_unit": None,
                             "obs_date_utc": self.dateObs,

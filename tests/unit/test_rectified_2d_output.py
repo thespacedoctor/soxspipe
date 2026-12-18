@@ -768,25 +768,29 @@ def test_an_order_with_no_slit_illumination_offset_is_rectified_on_the_offset_of
 
 
 @pytest.mark.parametrize(
-    ("instrument", "hasMeasurement"),
-    [("xsh", True), ("soxs", False)],
-    ids=["xshooter-unchanged", "no-measurement"],
+    ("instrument", "hasMeasurement", "traceOnly"),
+    [("xsh", True, False), ("xsh", False, True), ("soxs", False, False)],
+    ids=["xshooter-unchanged", "xshooter-nod-unchanged", "no-measurement"],
 )
 def test_xshooter_and_a_run_with_no_slit_illumination_measurement_rectify_with_no_shift(
-    tmp_path, log, synthetic_map, instrument: str, hasMeasurement: bool
+    tmp_path, log, synthetic_map, instrument: str, hasMeasurement: bool, traceOnly: bool
 ) -> None:
     # ARRANGE: X-SHOOTER BEHAVIOUR STAYS AS IT IS (DY-123), AND A RUN THAT DID NOT MEASURE THE OFFSETS HAS NONE
     recipe = _Recipe(tmp_path, log)
     recipe.settings = {**recipe.settings, "instrument": instrument}
     recipe.slitIlluminationResolved = _resolved_offsets() if hasMeasurement else None
+    recipe.slitOffsetsFromTraceOnly = traceOnly
+    extractor = _extractor()
+    extractor.orderPixelTable = _trace_table(0.7)
 
     # ACT
-    kept = recipe._rectify_extraction(_extractor(), _ramp_frame())
+    kept = recipe._rectify_extraction(extractor, _ramp_frame())
 
     # ASSERT
     unshifted = _direct_rectification(log, None)
     for order in (10, 11):
         np.testing.assert_allclose(kept.skySubtracted[order].flux, unshifted[order].flux)
+    assert not any(level == "warning" for level, _ in log.messages)
 
 
 @pytest.mark.parametrize(

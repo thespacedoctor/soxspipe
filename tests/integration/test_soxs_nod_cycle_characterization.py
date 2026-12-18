@@ -100,6 +100,8 @@ def _patch_extraction_collaborators(
         nearSlitEdgeOrders = ()
         # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
         ordersTableProduct = None
+        # NO TRACE SAMPLED, MATCHING horne_extraction.detectedFraction (DY-2649)
+        detectedFraction = None
         noddingSequence = ""
         # NO TRACE TABLE, LIKE AN EXTRACTION THAT FOUND NO TRACE: THE RECIPE KEEPS NO 2D SPECTRUM OF IT (DY-2367)
         orderPixelTable = None
