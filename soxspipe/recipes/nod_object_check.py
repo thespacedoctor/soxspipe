@@ -44,6 +44,13 @@ def no_trace_message(isOffset: bool) -> str:
     **Return:**
 
     - ``message`` -- the warning text
+
+    **Usage:**
+
+    ```python
+    from soxspipe.recipes.nod_object_check import no_trace_message
+    log.warning(no_trace_message(isOffset=False))
+    ```
     """
     where = "the offset frame of any cycle" if isOffset else "either nod position of any nodding cycle"
     return (
@@ -82,6 +89,13 @@ def has_any_trace(positions: Sequence[tuple[bool, int]]) -> bool:
     **Return:**
 
     - ``hasTrace`` -- True when at least one did
+
+    **Usage:**
+
+    ```python
+    from soxspipe.recipes.nod_object_check import has_any_trace
+    isObjectDetected = has_any_trace([(True, 2), (False, 2)])
+    ```
     """
     return any(hasTrace for hasTrace, _ in positions)
 
@@ -143,19 +157,29 @@ class nod_object_check:
         if not isObjectDetected:
             self.log.warning(no_trace_message(isOffset))
 
-    def _boxcar_centres(self: Any, framesA: Sequence[Any], framesB: Sequence[Any]) -> Mapping[str, float]:
+    def _boxcar_centres(
+        self: Any,
+        framesA: Sequence[Any],
+        framesB: Sequence[Any],
+        frameShifts: tuple[Sequence[Mapping[int, float]], Sequence[Mapping[int, float]]] = ((), ()),
+    ) -> Mapping[str, float]:
         """*the slit position (arcsec) to centre the boxcar of each nod position on*
 
         **Key Arguments:**
 
         - ``framesA`` -- the A frames in the extraction
         - ``framesB`` -- the B frames in the extraction
+        - ``frameShifts`` -- the slit alignment shifts of the A frames and of the B frames, from ``NodPairAlignment``.
+          Default ``((), ())``, for frames that were not aligned
 
         **Return:**
 
         - ``centres`` -- ``{"A": slitPosition, "B": slitPosition}``, the positions the offset headers predict
         """
-        return {"A": expected_slit_position(framesA, self.kw), "B": expected_slit_position(framesB, self.kw)}
+        return {
+            "A": expected_slit_position(framesA, self.kw, frameShifts[0]),
+            "B": expected_slit_position(framesB, self.kw, frameShifts[1]),
+        }
 
     def _pass_state(self: Any) -> dict[str, Any]:
         """*what the extractions of a pass add to, to put back with* ``_restore_pass_state`` *before a boxcar pass*

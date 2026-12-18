@@ -34,7 +34,7 @@ from .nod_object_check import has_any_trace, traced_positions
 from .soxs_nod import soxs_nod
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping
 
     import pandas as pd
 
@@ -326,18 +326,8 @@ class soxs_offset(soxs_nod):
         self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, None)
         return self.report_output()
 
-    def _boxcar_centres(self, framesA: Sequence[Any], framesB: Sequence[Any]) -> Mapping[str, float]:
-        """*the slit position (arcsec) to centre the boxcar of an ON-OFF difference on: the slit centre*
-
-        **Key Arguments:**
-
-        - ``framesA`` -- the ON frames in the extraction
-        - ``framesB`` -- the OFF frames in the extraction
-
-        **Return:**
-
-        - ``centres`` -- ``{"A": 0.0}``, because the one difference of an offset pair is extracted as the A position
-        """
+    def _boxcar_centres(self, *_: Any) -> Mapping[str, float]:
+        """*the slit position (arcsec) of the boxcar of an ON-OFF difference: the slit centre, as the A position*"""
         return {"A": SLIT_CENTRE_ARCSEC}
 
     def _align_on_frames(self, allFrameON, allFrameOFF, allFrameONNames):
@@ -487,8 +477,7 @@ class soxs_offset(soxs_nod):
         """*extract each ON-OFF cycle on its own and stack the extractions*
 
         The nth ON frame and the nth OFF frame make one cycle. ``classify_offset_frames`` orders both lists so that
-        they are from the same template run. When no cycle found an object trace, every cycle is extracted again as a
-        robust boxcar at the slit centre (DY-2746).
+        they are from the same template run. With no object trace in any cycle, each is extracted as a boxcar (DY-2746).
 
         **Key Arguments:**
 
@@ -592,7 +581,6 @@ class soxs_offset(soxs_nod):
         self, allFrameON: Any, allFrameOFF: Any, orderTablePath: str, master_flat: Any
     ) -> StackedOffsetPair:
         """*stack the ON and OFF frames, extract the pair, and build a response curve when requested*
-
         When the pair has no object trace, it is extracted again as a robust boxcar at the slit centre (DY-2746).
 
         **Key Arguments:**
@@ -632,7 +620,7 @@ class soxs_offset(soxs_nod):
 
         masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
-        cycle = {
+        stackedPair = {
             "aFrame": aFrame,
             "bFrame": bFrame,
             "locationSetIndex": STACKED_LOCATION_SET,
@@ -642,22 +630,17 @@ class soxs_offset(soxs_nod):
         stateBefore = self._pass_state()
         # THE 2D SPECTRUM IS THE ON-OFF FRAME OF THIS FIRST, FLAT-FIELDED PASS, OR OF THE BOXCAR PASS THAT REPLACES IT
         with self._rectifying_extractions(stackCounts) as keptExtractions:
-            mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(**cycle)
+            mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(**stackedPair)
         positions = traced_positions((mergedSpectrumDF_A, False), (len(allFrameON), 0))
         if not has_any_trace(positions):
             self._restore_pass_state(stateBefore)
             with self._rectifying_extractions(stackCounts) as keptExtractions:
                 mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(
-                    **cycle, boxcarCentres=self._boxcar_centres(allFrameON, allFrameOFF)
+                    **stackedPair, boxcarCentres=self._boxcar_centres(allFrameON, allFrameOFF)
                 )
         self._record_nod_object_detection(positions)
         rectified = self._merge_rectified(keptExtractions(), orderJoins)
-        stackedSpectrum, extractionPath = self.stack_extractions(
-            [
-                mergedSpectrumDF_A,
-            ],
-            orderJoins=orderJoins,
-        )
+        stackedSpectrum, extractionPath = self.stack_extractions([mergedSpectrumDF_A], orderJoins=orderJoins)
         productPath = extractionPath
 
         if self.generateReponseCurve and self.isBoxcarSpectrum:

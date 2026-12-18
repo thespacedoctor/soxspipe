@@ -758,6 +758,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         from soxspipe.commonutils.nod_frames import commanded_throw
         from soxspipe.commonutils.nod_shift_and_add import build_shift_and_add_plan, plan_clears_aperture
         from soxspipe.commonutils.slit_alignment import frame_group
+        from soxspipe.commonutils.slit_coverage import frame_order_shifts
 
         results = self._align_frame_groups(
             [frame_group(allFrameA, allFrameB, allFrameANames), frame_group(allFrameB, allFrameA, allFrameBNames)],
@@ -767,7 +768,12 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         self._record_slit_alignment(results, obsDateUtc=obsDateUtc, hasShifts=len(allFrameA) > 1)
         shiftAndAdd = build_shift_and_add_plan(self.log, *results)
         mapImages = next((result.mapImages for result in results if result.mapImages is not None), None)
-        pairAlignment = NodPairAlignment(shiftAndAdd, mapImages, commanded_throw(allFrameA, allFrameB, self.kw))
+        pairAlignment = NodPairAlignment(
+            shiftAndAdd,
+            mapImages,
+            commanded_throw(allFrameA, allFrameB, self.kw),
+            (frame_order_shifts(results[0], allFrameANames), frame_order_shifts(results[1], allFrameBNames)),
+        )
         if shiftAndAdd is not None and not plan_clears_aperture(
             self.log, shiftAndAdd, self._horne_aperture_pixels(allFrameA[0])
         ):
@@ -1400,7 +1406,9 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
                 self._replace_nod_combination(aFrame.header[self.kw("DATE_OBS")])
             mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins, keptExtractions = self._extract_stacks_as_boxcars(
                 (aFrame, bFrame),
-                self._boxcar_centres(allFrameA, allFrameB),
+                self._boxcar_centres(
+                    allFrameA, allFrameB, pairAlignment.frameShifts if pairAlignment is not None else ((), ())
+                ),
                 orderTablePath,
                 masterFlat,
                 pooledCounts,
@@ -1472,7 +1480,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
 
         return StackedAbPair(stackedSpectrum, orderJoins, forceFailure, rectified)
 
-    def _replace_nod_combination(self, obsDateUtc):
+    def _replace_nod_combination(self, obsDateUtc: str) -> None:
         """*record that the nod positions were extracted one by one after all, because the combined frame has no trace*
 
         Updates ``self.qc``.

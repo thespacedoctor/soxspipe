@@ -33,7 +33,7 @@ Date Created
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -79,11 +79,14 @@ class NodPairAlignment:
       combined frame, or *None* when it measured no shift
     - ``mapImages`` -- the ``two_d_map_images`` of the frames' binning, or *None* when the alignment read no map
     - ``throwArcsec`` -- the commanded distance between the positions, or *None* when the headers do not give it
+    - ``frameShifts`` -- for the A frames and for the B frames, the ``{order: shift in arcsec}`` each frame was moved
+      by. Default ``((), ())``, for frames that were not aligned
     """
 
     plan: shift_and_add_plan | None
     mapImages: two_d_map_images | None
     throwArcsec: float | None = None
+    frameShifts: tuple[Sequence[Mapping[int, float]], Sequence[Mapping[int, float]]] = ((), ())
 
 
 @dataclass(frozen=True)

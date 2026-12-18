@@ -259,7 +259,7 @@ class nod_stare_stacking:
             uncovered,
             tuple(frameNames),
             flattened.counts,
-            expected_slit_position(objectFrames, self.kw),
+            expected_slit_position(objectFrames, self.kw, alignmentShifts),
         )
 
     def _stack_aligned_frames(self, frames: list[Any]) -> CountedStack:

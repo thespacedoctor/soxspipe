@@ -14,6 +14,7 @@ from astropy import units as u
 from astropy.io import fits
 from astropy.nddata import CCDData, StdDevUncertainty
 
+from soxspipe.commonutils.detect_continuum import NoObjectTraceError
 from soxspipe.commonutils.extraction_notes import extraction_note_logger
 from soxspipe.commonutils.horne_extraction import (
     EXTRACTION_ERROR_LABEL,
@@ -848,8 +849,6 @@ def test_constructor_takes_a_frame_with_no_trace_sample_at_all_as_a_frame_with_n
     log: object, monkeypatch: pytest.MonkeyPatch, noTraceFallback: bool
 ) -> None:
     # ARRANGE: THE DETECTOR RAISES WHEN NO SAMPLE OF ANY ORDER HOLDS A TRACE, INSTEAD OF RETURNING NONE
-    from soxspipe.commonutils.detect_continuum import NoObjectTraceError
-
     extractor, _ = _untraced(log, monkeypatch)
     extractor.traceFallback = False
     extractor.noTraceFallback = noTraceFallback

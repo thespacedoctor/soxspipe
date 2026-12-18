@@ -152,7 +152,7 @@ def _with_qc(recipe: Any, name: str, value: Any) -> pd.DataFrame:
     )
 
 
-def _reduce(recipe: Any) -> Any:
+def _reduce(recipe: Any, frameShifts: Any = ((), ())) -> Any:
     """Run the stacked pass and the last product writes, in the order ``produce_product`` makes them."""
     framesA, framesB = [_Frame("A"), _Frame("A")], [_Frame("B"), _Frame("B")]
     if isinstance(recipe, soxs_offset):
@@ -168,7 +168,7 @@ def _reduce(recipe: Any) -> Any:
             "orders.fits",
             False,
             frameNames=NAMES,
-            pairAlignment=NodPairAlignment(None, mapImages, 8.0),
+            pairAlignment=NodPairAlignment(None, mapImages, 8.0, frameShifts),
         )
     recipe._write_rectified_2d_products(stacked.rectified)
     recipe._report_unwritten_2d()
@@ -360,3 +360,16 @@ def test_a_combined_frame_with_no_trace_is_extracted_again_as_two_positions_and_
     assert cycles[1]["boxcarCentres"] == {"A": -4.0, "B": 4.0}
     assert _qc(recipe, "NOD COMBINED") == [0]
     assert _qc(recipe, "N FRAMES NO OBJECT") == [4]
+
+
+def test_the_aperture_follows_the_shift_that_the_slit_alignment_gave_the_frames(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, calls = _untraced_recipe(log, tmp_path, monkeypatch, "soxs-nod")
+
+    # ACT: THE SECOND A FRAME WAS MOVED 1 ARCSEC UP THE SLIT
+    _reduce(recipe, (({10: 0.0}, {10: -1.0}), ({10: 0.0}, {10: 0.0})))
+
+    # ASSERT
+    assert [call.get("noTraceCentreArcsec") for call in calls][2:] == [-3.5, 4.0]

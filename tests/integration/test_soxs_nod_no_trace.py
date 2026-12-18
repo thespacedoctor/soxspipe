@@ -6,6 +6,7 @@ leaves the others out (DY-1617). A pass with none is extracted again as robust b
 
 from __future__ import annotations
 
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,10 @@ from typing import Any
 import pytest
 
 from soxspipe.recipes import soxs_nod, soxs_offset
+from soxspipe.recipes.extraction_stacking import NO_TRACE_STANDARD_MESSAGE
+from tests.factories.science_flow import nod_flow_recipe, offset_flow_recipe
 from tests.integration.test_soxs_nod_cycle_characterization import _ab_frames, _spectrum_frames, _stack_recipe
+
 
 pytestmark = pytest.mark.integration
 
@@ -423,3 +427,24 @@ def test_a_run_with_a_trace_in_one_position_of_one_cycle_extracts_no_boxcar(
     # ASSERT
     assert recipe.isBoxcarSpectrum is False
     assert _qc_value(recipe, "N FRAMES NO OBJECT") == 3
+
+
+@pytest.mark.parametrize("forceFailure", [False, NO_TRACE_STANDARD_MESSAGE])
+@pytest.mark.parametrize("flow", [nod_flow_recipe, offset_flow_recipe])
+def test_the_recipe_is_failed_with_what_the_stacked_pass_says_of_a_boxcar_spectrum(
+    log: Any, monkeypatch: pytest.MonkeyPatch, flow: Any, forceFailure: bool | str
+) -> None:
+    """The stacked pass of a science run with no trace gives False, and that of a standard gives the message."""
+    # ARRANGE
+    recipe = flow(log, monkeypatch, None)
+    name = "_reduce_stacked_offset_pair" if flow is offset_flow_recipe else "_reduce_stacked_ab_pair"
+    stacked = replace(getattr(recipe, name)(), forceFailure=forceFailure)
+    monkeypatch.setattr(recipe, name, lambda *args, **kwargs: stacked)
+    cleanUp: list[Any] = []
+    monkeypatch.setattr(recipe, "clean_up", lambda forceFail=False: cleanUp.append(forceFail))
+
+    # ACT
+    recipe.produce_product()
+
+    # ASSERT
+    assert cleanUp == [forceFailure]
