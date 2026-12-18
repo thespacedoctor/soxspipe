@@ -518,7 +518,7 @@ class subtract_background:
                 plt.show()
 
         if not isFitted.any():
-            self.log.warning("no scattered-light background was fitted: every pixel between the orders is masked")
+            self.log.warning(f"no scattered-light background fitted: no column has {MIN_FIT_PIXELS} unmasked pixels")
         elif not isFitted.all():
             # FILL BEFORE THE BLUR, OR ZEROS PULL THE MODEL DOWN BESIDE THE BORDER
             fittedRows = np.flatnonzero(isFitted)

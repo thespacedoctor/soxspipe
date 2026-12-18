@@ -29,8 +29,8 @@ The NIR lamp flat now with inter-order and bad pixels masked.
 A bspline is fitted to the unmasked fluxes of each line of pixels in the masked frame, to model the shape of the scattered background light along the entire line (including the masked regions). See {numref}`background_spline`. The direction of the fit depends on the frame:
 
 - **SOXS VIS and X-Shooter:** each detector row is fitted. The rows cross the orders. The outer 20 pixels of the frame are set to zero and are part of the fit.
-- **SOXS NIR master flats:** each detector column is fitted, because the NIR orders run along the rows. The outer 20 pixels of the frame are left out of the fit and are filled from the nearest fitted column or pixel.
-- **SOXS NIR science frames:** each detector row is fitted, along the orders, as for SOXS VIS.
+- **SOXS NIR master flats:** each detector column is fitted, because the NIR orders run along the rows. The outer 20 pixels of the frame are left out of the fit and take the value of the nearest fitted column or pixel.
+- **SOXS NIR science frames:** each detector row is fitted, with the border set to zero, as for SOXS VIS. These rows run along the NIR orders.
 
 If you rebuild a SOXS NIR master flat that was made before this fit ran across the orders, also rebuild the response that was made with it. The pipeline does not check for a mix of old and new.
 

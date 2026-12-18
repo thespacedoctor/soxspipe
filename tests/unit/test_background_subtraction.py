@@ -18,6 +18,12 @@ from tests.factories import instrument_header, pipeline_settings, product_table
 pytestmark = pytest.mark.unit
 backgroundModule = importlib.import_module("soxspipe.commonutils.subtract_background")
 
+# FIVE ORDERS ALONG THE ROWS OF A 410 x 300 FRAME
+ORDER_ROWS = (slice(50, 80), slice(120, 150), slice(190, 220), slice(260, 290), slice(330, 360))
+BLUR_SIGMA = 10
+# THE SMOOTHING REACHES 2 SIGMA PAST THE BORDER
+CLEAR_OF_BORDER = backgroundModule.BORDER_WIDTH + 2 * BLUR_SIGMA + 5
+
 
 def test_constructor_resolves_frame_metadata_and_isolated_output_paths(
     tmp_path: Path,
@@ -321,12 +327,6 @@ def test_subtract_records_background_qc_product(
     ]
 
 
-ORDER_ROWS = (slice(50, 80), slice(120, 150), slice(190, 220), slice(260, 290), slice(330, 360))
-BLUR_SIGMA = 10
-# THE SMOOTHING REACHES 2 SIGMA PAST THE 20 PX BORDER
-CLEAR_OF_BORDER = 20 + 2 * BLUR_SIGMA + 5
-
-
 def _scattered_light_frame(light: np.ndarray) -> CCDData:
     """Return a frame with five bright, masked orders along the rows on top of `light`."""
     data = light.copy()
@@ -391,6 +391,43 @@ def test_turned_fit_returns_a_uniform_background_uniform_up_to_the_frame_edge(
     background = _background(worker, _scattered_light_frame(np.ones((410, 300))), turnFit=True)
 
     np.testing.assert_allclose(background, 1.0, rtol=1e-6)
+
+
+def test_turned_fit_ignores_the_values_in_the_frame_border(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wrong values in the border do not reach the model (DY-2789)."""
+    monkeypatch.setattr(backgroundModule, "quicklook_image", lambda **kwargs: None)
+    worker = _subtractor(tmp_path, log)
+    expected = _background(worker, _scattered_light_frame(_sloping_light()), turnFit=True)
+    frame = _scattered_light_frame(_sloping_light())
+    # THE 3 PX MEDIAN FILTER RUNS BEFORE THE BORDER IS REMOVED, SO ITS REACH IS KEPT CLEAR
+    isOuter = np.ones(frame.data.shape, dtype=bool)
+    reach = backgroundModule.BORDER_WIDTH - 5
+    isOuter[reach:-reach, reach:-reach] = False
+    # WRONG BY TOO LITTLE FOR THE SIGMA CLIP TO REMOVE
+    frame.data[isOuter] += 20.0
+
+    background = _background(worker, frame, turnFit=True)
+
+    np.testing.assert_allclose(background, expected, rtol=1e-6)
+
+
+def test_turned_fit_is_smoothed_along_the_orders_only(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Light that changes only across the orders is not changed by a wide smoothing (DY-2789)."""
+    monkeypatch.setattr(backgroundModule, "quicklook_image", lambda **kwargs: None)
+    light = np.repeat(_sloping_light()[:, :1], 300, axis=1)
+    worker = _subtractor(tmp_path, log)
+    worker.turnFit = True
+
+    worker.frame = _scattered_light_frame(light)
+    narrow = worker.create_background_image(rowFitOrder=2, gaussianSigma=1).data
+    worker.frame = _scattered_light_frame(light)
+    wide = worker.create_background_image(rowFitOrder=2, gaussianSigma=60).data
+
+    np.testing.assert_allclose(wide, narrow, rtol=1e-6)
 
 
 def test_unturned_fit_still_fits_the_rows_with_the_border_as_zeros(
