@@ -5,9 +5,11 @@ on:
   push:
     paths-ignore:
       - "CHANGES.md"
+      - "changes/**"
   pull_request:
     paths-ignore:
       - "CHANGES.md"
+      - "changes/**"
 
 jobs:
   call-workflow:

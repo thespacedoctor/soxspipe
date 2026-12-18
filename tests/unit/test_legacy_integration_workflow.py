@@ -16,6 +16,6 @@ def test_legacy_integration_runs_for_main_prs_and_weekly_schedule() -> None:
     workflow = yaml.load(workflowPath.read_text(), Loader=yaml.BaseLoader)  # noqa: S506
 
     assert workflow["on"] == {
-        "pull_request": {"branches": ["main"], "paths-ignore": ["CHANGES.md"]},
+        "pull_request": {"branches": ["main"], "paths-ignore": ["CHANGES.md", "changes/**"]},
         "schedule": [{"cron": "17 3 * * 1"}],
     }

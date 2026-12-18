@@ -1,0 +1,1 @@
+* **ENHANCEMENT**: unreleased changelog entries go in one file per ticket, `changes/<ticket>.md`, so open pull requests no longer conflict in `CHANGES.md`; `tools/build_changelog.py` joins them at release.

@@ -7,6 +7,7 @@ on:
     # A CHANGE THAT TOUCHES ONLY CHANGES.md CANNOT CHANGE A TEST RESULT
     paths-ignore:
       - "CHANGES.md"
+      - "changes/**"
   schedule:
     - cron: "17 3 * * 1"
 

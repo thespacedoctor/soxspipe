@@ -6,36 +6,15 @@ touch the filesystem for the CLI path.
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 
+from tests.unit._tools_loader import load_tool
+
 pytestmark = pytest.mark.unit
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-MODULE_PATH = REPO_ROOT / "tools" / "check_changelog.py"
-
-
-def _load_check_changelog() -> ModuleType:
-    """*import the checker from tools/, which is not an installed package*
-
-    **Return:**
-
-    - ``module`` -- the imported `check_changelog` module
-    """
-    specification = importlib.util.spec_from_file_location("check_changelog", MODULE_PATH)
-    if specification is None or specification.loader is None:
-        raise AssertionError(f"the changelog checker is not importable from {MODULE_PATH}")
-
-    module = importlib.util.module_from_spec(specification)
-    specification.loader.exec_module(module)
-
-    return module
-
-
-check_changelog = _load_check_changelog()
+check_changelog = load_tool("check_changelog")
 
 
 def _write_changelog(tmp_path: Path, text: str) -> Path:
