@@ -1,13 +1,16 @@
 """
-*the report of the SOFs that a* ``reduce`` *run skips, because an earlier run that did not pass left a product or an
-error log in place (DY-2788)*
+*the SOFs that a* ``reduce`` *run skips, because an earlier run left a product or an error log in place: the report of
+them (DY-2788), and the check that finds them before a batch starts (DY-2793)*
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+
+from soxspipe.commonutils.stare_mode import is_standard_input, predicted_nod_product_path
 
 
 @dataclass(frozen=True)
@@ -81,6 +84,62 @@ def report_skipped_sofs(log: Any, skippedSofs: Sequence[skipped_sof]) -> None:
         log.debug(skip_message(skipped))
     for line in skip_count_lines(skippedSofs):
         log.print(line)
+
+
+def predicted_product_path(recipe: str, sofPath: str, settings: dict[str, Any]) -> str:
+    """*predict the product path that a recipe of the reducer checks before it runs*
+
+    **Key Arguments:**
+
+    - ``recipe`` -- the recipe name the reducer uses, such as ``mflat`` or ``stare_obj``
+    - ``sofPath`` -- the path to the SOF file
+    - ``settings`` -- the settings dictionary the recipe runs with
+
+    **Return:**
+
+    - ``productPath`` -- the predicted path
+    """
+    from soxspipe.commonutils import toolkit
+
+    if "nod" in recipe:
+        return predicted_nod_product_path(settings, sofPath)
+    recipeName = f"soxs-{recipe.replace('_obj', '').replace('_std', '').replace('_', '-')}"
+    if "stare" in recipe and is_standard_input(sofPath):
+        recipeName += "-std"
+    productPath, _ = toolkit.predict_product_path(sofPath, recipeName, outputDir=settings["workspace-root-dir"])
+    return productPath
+
+
+def is_refused(recipe: str, sofPath: str, settings: dict[str, Any]) -> bool:
+    """*say whether a recipe that does not overwrite will refuse to run for a SOF*
+
+    This is the check of ``base_recipe._resolve_product_path``, made without building the recipe: the error log of an
+    earlier failed run, or a complete product, is in place.
+
+    **Key Arguments:**
+
+    - ``recipe`` -- the recipe name the reducer uses, such as ``mflat`` or ``stare_obj``
+    - ``sofPath`` -- the path to the SOF file
+    - ``settings`` -- the settings dictionary the recipe runs with
+
+    **Return:**
+
+    - ``isRefused`` -- *True* when the recipe will refuse to run
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.skipped_sofs import is_refused
+    if not is_refused("mflat", sofPath, settings):
+        ...
+    ```
+    """
+    from soxspipe.commonutils.atomic_fits import is_complete_fits
+
+    productPath = predicted_product_path(recipe, sofPath, settings)
+    if os.path.exists(f"{os.path.splitext(productPath)[0]}_ERROR.log"):
+        return True
+    return os.path.exists(productPath) and is_complete_fits(productPath)
 
 
 def _command_name(recipe: str) -> str:

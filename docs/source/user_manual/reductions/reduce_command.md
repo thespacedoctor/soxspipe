@@ -56,6 +56,18 @@ Skipped 1 mflat SOF: it failed in an earlier run and left an error log. To run i
 
 The message for each SOF is in the log at debug level. `soxspipe reduce sof` prints the full message for the SOF that you name, and the counts for the SOFs that it depends on.
 
+## Reduce in batches
+
+To stop after a given number of recipes, add the `-b` option and the number:
+
+```bash
+soxspipe reduce all . -b 50
+```
+
+The limit is for the whole run, over all recipe types. A SOF that is skipped does not count. Run the command again to reduce the next batch.
+
+The option also works with `-m`. With `-m`, every recipe that runs counts. Without `-m`, a recipe that stops with an error does not count, but a recipe that fails its quality control does.
+
 ## Show QC plots as they are saved
 
 To look at each QC plot while the pipeline runs, add the `--showplots` option:

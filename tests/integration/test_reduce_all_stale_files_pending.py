@@ -64,11 +64,14 @@ def _install_recipe_body(monkeypatch: pytest.MonkeyPatch, organiser: data_organi
         run.ran.append(Path(sof).name)
 
     def run_recipe_bulk(log: Any, recipe: str, sofList: list[str], settings: dict, overwrite: bool, **kwargs: Any):
+        runCount = 0
         for sof in sofList:
             try:
                 run_recipe(log, recipe, sof, settings, overwrite)
             except RecipeProductExistsError:
                 continue
+            runCount += 1
+        return runCount
 
     monkeypatch.setattr(reducerModule, "run_recipe", run_recipe)
     monkeypatch.setattr(reducerModule, "run_recipe_bulk", run_recipe_bulk)

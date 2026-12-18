@@ -302,7 +302,8 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
         sessionId="night1",
     )
 
-    assert result is None
+    # ONE PASSED AND THREE FAILED; THE TWO REFUSED SOFS DID NOT RUN
+    assert result == 4
     assert all(call["turnOffMP"] is True for call in workerCalls)
     with pytest.raises(sqlite3.ProgrammingError):
         connection.execute("select 1")
