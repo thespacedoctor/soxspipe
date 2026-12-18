@@ -373,24 +373,20 @@ def test_an_unbalanced_nodding_sequence_is_rejected_by_count(
     assert calls == []
 
 
-def test_a_sequence_with_no_positive_offsets_is_rejected_as_unbalanced_first(
+def test_a_sequence_with_no_positive_offsets_is_rejected_for_its_missing_position(
     log: Any,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The "no positive offset" error cannot be reached: zero A frames fails the balance test first."""
+    """The "no positive offset" error cannot be reached: zero A frames fails the position test first."""
     # ARRANGE
     headers = [_nod_header(-3.0, 60000.0), _nod_header(-5.0, 60000.1)]
     recipe, _ = _nod_recipe(log, tmp_path, headers)
     _patch(recipe, monkeypatch, tmp_path)
 
     # ACT / ASSERT
-    with pytest.raises(Exception) as raised:
+    with pytest.raises(ValueError, match="has B frames and no A frames"):
         recipe.produce_product()
-
-    assert str(raised.value) == (
-        "Found 0 A frames and 2 B frames. The number of A and B frames must be the same for nodding reductions."
-    )
 
 
 def test_an_empty_inventory_fails_at_the_first_quicklook(
@@ -655,6 +651,39 @@ def test_the_response_of_a_standard_uses_the_mean_airmass_of_every_a_and_b_frame
     # EVERY A AND B FRAME IDENTIFIES THE STAR (DY-2736)
     starts = [header["HIERARCH ESO TEL AIRM START"] for header in responseArguments[0]["standardHeaders"]]
     assert starts == [1.1, 2.1]
+
+
+@pytest.mark.parametrize(
+    ("headers", "expectedTexts"),
+    [
+        pytest.param([{**SINGLE_PAIR[0], "EXPTIME": 1886.0}], ["(1886 s)"], id="one-frame"),
+        pytest.param(
+            [{**SINGLE_PAIR[0], "EXPTIME": 1886.0}, {**SINGLE_PAIR[1], "EXPTIME": 961.0}],
+            ["(1886 s)", "(961 s)"],
+            id="different-exposure-times",
+        ),
+    ],
+)
+def test_frames_that_nod_mode_cannot_pair_stop_an_uncalibrated_reduction_before_it_starts(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    headers: list[dict[str, object]],
+    expectedTexts: list[str],
+) -> None:
+    """The error gives the exposure times and sends the user to stare mode (DY-2702)."""
+    # ARRANGE
+    recipe, _ = _nod_recipe(log, tmp_path, headers)
+    _patch(recipe, monkeypatch, tmp_path)
+    monkeypatch.setattr(recipe, "_align_ab_frames", lambda *_: pytest.fail("the frames were aligned"))
+
+    # ACT
+    with pytest.raises(ValueError, match="stare mode") as caught:
+        recipe.produce_product()
+
+    # ASSERT
+    for text in expectedTexts:
+        assert text in str(caught.value)
 
 
 def test_a_standard_with_unequal_exposure_times_cannot_make_a_response(

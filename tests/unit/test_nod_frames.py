@@ -6,7 +6,12 @@ from typing import Any
 
 import pytest
 
-from soxspipe.commonutils.nod_frames import aligns_each_order, check_ab_balance, split_ab_frames
+from soxspipe.commonutils.nod_frames import (
+    aligns_each_order,
+    check_ab_balance,
+    check_ab_exposure_times,
+    split_ab_frames,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -21,7 +26,14 @@ class FakeFrame:
 
 
 def _keyword(name: str) -> str:
-    return {"NOD_CUMULATIVE_OFFSETY": OFFSET_KEYWORD}[name]
+    return {"NOD_CUMULATIVE_OFFSETY": OFFSET_KEYWORD, "EXPTIME": "EXPTIME"}[name]
+
+
+class ExposedFrame:
+    """A frame whose header holds a raw file name and, when given, an exposure time."""
+
+    def __init__(self, name: str, exptime: float | None) -> None:
+        self.header = {"ARCFILE": name} if exptime is None else {"ARCFILE": name, "EXPTIME": exptime}
 
 
 def test_split_ab_frames_puts_positive_offsets_in_a_and_the_rest_in_b() -> None:
@@ -137,3 +149,75 @@ def test_check_ab_balance_refuses_an_unknown_mode(log: Any) -> None:
 )
 def test_only_soxs_vis_aligns_each_order(instrument: str, arm: str, expected: bool) -> None:
     assert aligns_each_order(instrument, arm) is expected
+
+
+@pytest.mark.parametrize(
+    ("framesA", "framesB", "held"),
+    [
+        ([ExposedFrame("one.fits", 1886.0)], [], "A frames and no B frames"),
+        ([], [ExposedFrame("one.fits", 1886.0)], "B frames and no A frames"),
+    ],
+)
+def test_one_nodding_frame_is_refused_with_its_exposure_time_and_stare_mode(
+    log: Any, framesA: list[ExposedFrame], framesB: list[ExposedFrame], held: str
+) -> None:
+    # ACT
+    with pytest.raises(ValueError, match="stare mode") as caught:
+        check_ab_exposure_times(log, framesA, framesB, _keyword)
+
+    # ASSERT
+    message = str(caught.value)
+    assert held in message
+    assert "one.fits (1886 s)" in message
+    assert "--no-stack" not in message
+    assert ("error", message) in log.messages
+
+
+def test_several_frames_at_one_position_are_refused_with_the_stare_option_that_takes_them(log: Any) -> None:
+    # ARRANGE
+    framesA = [ExposedFrame("a1.fits", 1886.0), ExposedFrame("a2.fits", 1886.0)]
+
+    # ACT / ASSERT
+    with pytest.raises(ValueError, match="stare mode.*--no-stack"):
+        check_ab_exposure_times(log, framesA, [], _keyword)
+
+
+def test_a_and_b_frames_of_different_exposure_times_are_refused_with_both_times_and_stare_mode(log: Any) -> None:
+    # ARRANGE
+    framesA, framesB = [ExposedFrame("a.fits", 1886.0)], [ExposedFrame("b.fits", 961.0)]
+
+    # ACT
+    with pytest.raises(ValueError, match="stare mode") as caught:
+        check_ab_exposure_times(log, framesA, framesB, _keyword)
+
+    # ASSERT
+    message = str(caught.value)
+    assert "A frames: a.fits (1886 s); B frames: b.fits (961 s)" in message
+    assert ("error", message) in log.messages
+
+
+@pytest.mark.parametrize(
+    ("exptimeA", "exptimeB"),
+    [
+        pytest.param(300.0, 300.0, id="equal"),
+        pytest.param(300.0, 300.0005, id="float-noise"),
+        pytest.param(300.0, None, id="one-unreadable"),
+        pytest.param(None, None, id="none-readable"),
+    ],
+)
+def test_a_and_b_frames_with_no_known_difference_in_exposure_time_pass(
+    log: Any, exptimeA: float | None, exptimeB: float | None
+) -> None:
+    # ACT
+    check_ab_exposure_times(log, [ExposedFrame("a.fits", exptimeA)], [ExposedFrame("b.fits", exptimeB)], _keyword)
+
+    # ASSERT
+    assert log.messages == []
+
+
+def test_a_set_with_no_frames_is_left_to_the_balance_check(log: Any) -> None:
+    # ACT
+    check_ab_exposure_times(log, [], [], _keyword)
+
+    # ASSERT
+    assert log.messages == []

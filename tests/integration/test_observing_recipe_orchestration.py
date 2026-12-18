@@ -680,9 +680,9 @@ def test_offset_two_cycles_extract_each_pair_before_final_stack(
         (
             soxs_nod,
             "ECHELLE,SLIT,NODDING",
-            [{"ESO SEQ CUMOFF Y": 3.0}, {"ESO SEQ CUMOFF Y": 2.0}],
+            [{"ESO SEQ CUMOFF Y": 3.0}, {"ESO SEQ CUMOFF Y": 2.0}, {"ESO SEQ CUMOFF Y": -3.0}],
             Exception,
-            "Found 2 A frames and 0 B frames. The number of A and B frames must be the same for nodding reductions.",
+            "Found 2 A frames and 1 B frames. The number of A and B frames must be the same for nodding reductions.",
         ),
         (
             soxs_offset,

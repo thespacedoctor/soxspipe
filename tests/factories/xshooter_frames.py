@@ -331,3 +331,28 @@ def lamp_flat_frames(
     flats = [qth, d2] if isQthFirst else [d2, qth]
     templates += [flat for flat in flats if flat.count]
     return _night_frames(templates, rawInstrument, firstIndex)
+
+
+def split_nod_template_frames(
+    exptimes: dict[str, tuple[float, ...]],
+    dprType: str = "OBJECT",
+    dprTech: str = NOD_TECH,
+    rawInstrument: str = "XSHOOTER",
+    hasCalibrations: bool = False,
+) -> pd.DataFrame:
+    """Return one template whose frames have the given exposure times on each arm, in order (DY-2702).
+
+    ``exptimes`` maps an arm to the exposure time of each of its frames. The arms are one run of the template, as on a
+    real night: they share the observation block and the template start.
+    With ``hasCalibrations`` the calibration templates of each arm follow, so a standard-star SOF can be completed.
+    """
+    # `prep` IGNORES A FLUX STANDARD WHOSE NAME IT DOES NOT KNOW
+    objectName = FLUX_STANDARD_NAME if dprType == "STD,FLUX" else "J0256-2137"
+    arms = []
+    if hasCalibrations:
+        calibrations = [template for arm in exptimes for template in _arm_templates(arm)]
+        arms.append(_night_frames(calibrations, rawInstrument, firstIndex=1))
+    for arm, armExptimes in exptimes.items():
+        template = _Template(arm, dprType, dprTech, len(armExptimes), slit=_SLIT_ARMS[arm], objectName=objectName)
+        arms.append(_template_frames(template, 0, rawInstrument).assign(exptime=list(armExptimes)))
+    return pd.concat(arms, ignore_index=True)

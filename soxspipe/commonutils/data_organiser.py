@@ -82,6 +82,7 @@ from soxspipe.commonutils.missing_calibrations import (
     interrupted_waits,
     missing_reasons,
 )
+from soxspipe.commonutils.nod_exposure_split import warn_of_split_nod_templates
 from soxspipe.commonutils.offset_frames import OFFSET_TECHNIQUES, SKY_TYPE, offset_run_match_sql
 from soxspipe.commonutils.offset_standard_frames import reject_offset_standard_frames
 from soxspipe.commonutils.raw_frames_valid_view import ensure_raw_frames_valid_view
@@ -454,6 +455,8 @@ class data_organiser:
         self.pinnedConsumerNames = {}
         # THE (SOF NAME, COUNT) OF EVERY X-SHOOTER GROUP ALREADY WARNED ABOUT, SO A SESSION WARNS ONCE (DY-2671)
         self.loggedSkippedGroups = set()
+        # THE WARNINGS ABOUT NODDING TEMPLATES SPLIT BY EXPOSURE TIME ALREADY LOGGED, FOR THE SAME REASON (DY-2702)
+        self.loggedNodSplits = set()
         # THE TEMP TABLE THE QC-RANGE QUERIES READ FAILING-QC SOFS FROM WHILE A REBUILD RESTORES STATUSES, ELSE None
         self.failedQcSnapshot = None
         self._reset_held_root_frames()
@@ -4188,6 +4191,8 @@ class data_organiser:
                     minFrames=entry_minimum_frames(name, filters),
                 )
                 rawGroups = pin_rejoined_sof_names(rawGroups, sofNamePins)
+                groupingKeys = [key for key in self.filterKeywords if key not in self.proKeywords]
+                warn_of_split_nod_templates(rawFrames, groupingKeys, self.log, self.loggedNodSplits)
 
                 # ADD PREDICTED PRODUCT TO PRODUCT TABLE - DETERMINE IF COMPLETE LATER
                 incompleteProducts = self.predict_product_frames(productTypes, rawGroups, recipe)
