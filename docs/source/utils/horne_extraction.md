@@ -273,7 +273,7 @@ The optimal extraction corrects the flux for a masked or clip-rejected pixel, be
 
 Set `qual-weight-threshold` in the recipe block of the settings file. The default is 0.05, and a settings file without the key uses 0.05. The value must be at least 0 and less than 1. 0 flags a bin for any masked or clip-rejected pixel with a weight above 0, so a pixel where the object profile is 0 does not count. In a stack of spectra, such as the cycles of a nod, each spectrum is tested on its own, and a bin of the stack gets each bit that a spectrum in the stack has there.
 
-When the extraction finds no object trace, it uses the boxcar sum. A boxcar does not correct for a masked pixel, so any masked pixel flags the bin, whatever the threshold is.
+When the extraction finds no object trace, it uses the boxcar sum. The aperture is centred on the slit centre, or where the nod offset puts the object for nodding frames. A boxcar does not correct for a masked pixel, so any masked pixel flags the bin, whatever the threshold is.
 
 **`FLUX_BOXCAR` can read low in a bin that is not flagged.** The robust boxcar leaves masked pixels out and does not correct for them, but `QUAL` describes `FLUX`. A bin with a masked share at or below `qual-weight-threshold` does not get `QUAL_MASKED_PIXEL`, and its `FLUX_BOXCAR` lacks the flux of the masked pixels.
 

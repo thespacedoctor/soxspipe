@@ -662,9 +662,10 @@ def test_the_stacked_spectrum_of_the_cycles_carries_the_root_mean_square_of_the_
     recipe = _nod_recipe(log)
     seenAtStack: list[list[float]] = []
 
-    def process(aFrame: Any, bFrame: Any, **kwargs: Any) -> tuple[None, None, None]:
+    def process(aFrame: Any, bFrame: Any, **kwargs: Any) -> tuple[str, str, None]:
         recipe._record_science_read_noise_qc(recipe._difference_cycle_frames(aFrame, bFrame)[0])
-        return None, None, None
+        # BOTH POSITIONS FOUND A TRACE. A CYCLE WITH NONE WOULD BE EXTRACTED AGAIN AS A BOXCAR (DY-2746)
+        return "spectrum A", "spectrum B", None
 
     def stack(spectra: Any, orderJoins: Any = None) -> tuple[None, None]:
         seenAtStack.append(list(recipe.qc["qc_value"]))
@@ -759,9 +760,10 @@ def test_the_stacked_spectrum_of_the_offset_cycles_carries_the_root_mean_square_
     recipe.recipeSettings = {"use_flat": False}
     seenAtStack: list[list[float]] = []
 
-    def process(aFrame: Any, bFrame: Any, **kwargs: Any) -> tuple[None, None, None]:
+    def process(aFrame: Any, bFrame: Any, **kwargs: Any) -> tuple[str, str, None]:
         recipe._record_science_read_noise_qc(recipe._difference_cycle_frames(aFrame, bFrame)[0])
-        return None, None, None
+        # BOTH POSITIONS FOUND A TRACE. A CYCLE WITH NONE WOULD BE EXTRACTED AGAIN AS A BOXCAR (DY-2746)
+        return "spectrum A", "spectrum B", None
 
     def stack(spectra: Any, orderJoins: Any = None) -> tuple[None, None]:
         seenAtStack.append(list(recipe.qc["qc_value"]))
@@ -771,6 +773,8 @@ def test_the_stacked_spectrum_of_the_offset_cycles_carries_the_root_mean_square_
     monkeypatch.setattr(recipe, "update_fits_keywords", lambda *args, **kwargs: None)
     monkeypatch.setattr(recipe, "_leave_untraced_frames_out", lambda *args, **kwargs: None)
     monkeypatch.setattr(recipe, "stack_extractions", stack)
+    # THE OBJECT-DETECTION QCS (DY-2746) ARE NOT UNDER TEST HERE
+    monkeypatch.setattr(recipe, "_record_nod_object_detection", lambda *_: None)
 
     # ACT
     recipe._reduce_each_offset_cycle(

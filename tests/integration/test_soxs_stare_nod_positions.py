@@ -18,6 +18,7 @@ from astropy.table import Table
 
 from soxspipe.commonutils.toolkit import append_qc
 from soxspipe.recipes import soxs_stare
+from soxspipe.recipes.extraction_stacking import NO_TRACE_STANDARD_MESSAGE
 from soxspipe.recipes.nod_stare_stacking import position_stack, reduction_inputs, stack_extraction
 from tests.factories import grid_point_nm, synthetic_ccd
 from tests.integration.test_soxs_stare_nod_mode import MARKER, SOF_NAME, _tail_inputs, _tail_recipe
@@ -522,16 +523,75 @@ def test_the_header_and_order_joins_come_from_the_b_position_when_the_a_position
     assert headerFrame is stackB.flattened
 
 
-def test_neither_position_having_a_trace_fails_as_nod_mode_does(
+def test_a_science_run_with_no_trace_at_either_position_combines_the_boxcars_of_both_and_does_not_fail(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # ARRANGE
     recipe, _ = _recipe(log, tmp_path, monkeypatch, fallbacks=("A", "B"))
+    calls = _spy_finish(recipe, monkeypatch)
+    stacks = [stack._replace(expectedSlitPosition=slit) for stack, slit in zip(_stacks(), (-2.1, 2.5), strict=True)]
+    centres: list[float] = []
+    extractor = import_module("soxspipe.commonutils").horne_extraction
 
-    # ACT / ASSERT
-    with pytest.raises(Exception, match="No object trace was found"):
-        recipe._reduce_nod_positions(_stacks(), [], False, _tail_inputs())
-    assert any(level == "error" and "No object trace was found" in message for level, message in log.messages)
+    class RecordingExtractor(extractor):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            centres.append(kwargs["noTraceCentreArcsec"])
+
+    monkeypatch.setattr(import_module("soxspipe.commonutils"), "horne_extraction", RecordingExtractor)
+
+    # ACT
+    productPath, failure = recipe._reduce_nod_positions(stacks, [], False, _tail_inputs())
+
+    # ASSERT: THE SPECTRUM IS THE MEDIAN OF BOTH, AND THE QCS OF BOTH DESCRIBE IT
+    assert failure is False
+    assert list(Table.read(productPath)["FLUX_COUNTS"]) == pytest.approx([15.0])
+    assert centres == [-2.1, 2.5]
+    assert _extract_methods(recipe) == ["boxcar", "boxcar"]
+    assert _qc_values(recipe, POSITION_QC) == [1, 2]
+    assert _qc_values(recipe, "OBJECT DETECTED") == [0]
+    assert _qc_values(recipe, "N FRAMES NO OBJECT") == [2]
+    assert _header_values(productPath, "OBJECT DETECTED") == [0]
+    assert _header_values(productPath, "EXTRACT METHOD") == ["boxcar"]
+    assert any(level == "warning" and "No object trace was found" in text for level, text in log.messages)
+    # THE PLOTS ARE LABELLED AS A BOXCAR
+    assert calls["plot"][0][4] is True
+
+
+def test_a_standard_with_no_trace_at_either_position_writes_the_boxcar_builds_no_response_and_fails(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe, extractions = _recipe(log, tmp_path, monkeypatch, fallbacks=("A", "B"))
+    _standard(recipe)
+    responses: list[Any] = []
+    monkeypatch.setattr(recipe, "_compute_response", lambda *args, **_: responses.append(args))
+
+    # ACT
+    productPath, failure = recipe._reduce_nod_positions(_stacks(), [], False, _tail_inputs())
+
+    # ASSERT
+    assert failure == NO_TRACE_STANDARD_MESSAGE
+    assert responses == []
+    assert extractions == ["A", "B"]
+    assert Path(productPath).is_file()
+
+
+@pytest.mark.parametrize(("fallbacks", "untracedFrames"), [((), 0), (("A",), 1), (("B",), 1)])
+def test_a_run_with_a_trace_records_that_the_object_was_detected(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fallbacks: tuple[str, ...], untracedFrames: int
+) -> None:
+    # ARRANGE
+    recipe, _ = _recipe(log, tmp_path, monkeypatch, fallbacks=fallbacks)
+    _spy_finish(recipe, monkeypatch)
+
+    # ACT
+    productPath, _ = recipe._reduce_nod_positions(_stacks(), [], False, _tail_inputs())
+
+    # ASSERT
+    assert _qc_values(recipe, "OBJECT DETECTED") == [1]
+    assert _qc_values(recipe, "N FRAMES NO OBJECT") == [untracedFrames]
+    assert _header_values(productPath, "OBJECT DETECTED") == [1]
 
 
 def test_the_extract_method_qc_says_optimal_when_one_position_fell_back_to_a_boxcar(

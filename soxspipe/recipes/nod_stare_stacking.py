@@ -13,9 +13,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from soxspipe.commonutils.horne_extraction import SLIT_CENTRE_ARCSEC
+from soxspipe.commonutils.nod_frames import expected_slit_position
 from soxspipe.commonutils.on_target_frames import without_untraced_positions
 from soxspipe.commonutils.spectrum_ascii import write_ascii_spectrum_product
 from soxspipe.commonutils.spectrum_names import SPECTRUM_ASCII_LABEL, SPECTRUM_TABLE_LABEL
+from soxspipe.commonutils.toolkit import concat_tables
 
 if TYPE_CHECKING:
     import numpy as np
@@ -84,8 +87,9 @@ class position_stack(NamedTuple):
     """The stacks of the frames of one nod position, with the pixels of the slit that not every frame covers.
 
     ``frameNames`` are the file names of the position's frames, which identify them in the on-target list (DY-2356).
-    ``stackCounts`` are the frames the sigma clip of the flat-fielded stack removed and the frames that contributed to
-    it at each pixel, or *None* (DY-2367).
+    ``expectedSlitPosition`` is the slit position (arcsec) the nod offset puts the object at, where the boxcar of a
+    position with no object trace is centred (DY-2746). ``stackCounts`` are the frames the sigma clip
+    of the flat-fielded stack removed and the frames that contributed to it at each pixel, or *None* (DY-2367).
     """
 
     position: str
@@ -95,6 +99,7 @@ class position_stack(NamedTuple):
     uncovered: np.ndarray
     frameNames: tuple[str, ...] = ()
     stackCounts: StackCounts | None = None
+    expectedSlitPosition: float = SLIT_CENTRE_ARCSEC
 
 
 class nod_stare_stacking:
@@ -254,6 +259,7 @@ class nod_stare_stacking:
             uncovered,
             tuple(frameNames),
             flattened.counts,
+            expected_slit_position(objectFrames, self.kw, alignmentShifts),
         )
 
     def _stack_aligned_frames(self, frames: list[Any]) -> CountedStack:
@@ -363,6 +369,7 @@ class nod_stare_stacking:
                 stack.uncovered,
                 stackCounts=stack.stackCounts,
                 isRectified=isRectified,
+                noTraceCentreArcsec=stack.expectedSlitPosition,
             )
             extraction = self._extract_not_flattened_of_standard(extraction)
         finally:
@@ -465,12 +472,22 @@ class nod_stare_stacking:
         """
         extractions = {}
         frameNames = {}
+        frameCounts = {}
+        addedQcs = []
         while stacks:
             stack = stacks.pop(0)
             frameNames[stack.position] = stack.frameNames
-            extractions[stack.position] = self._extract_position_keeping_its_qc_only_with_a_trace(
+            frameCounts[stack.position] = len(stack.objectFrames)
+            extractions[stack.position], addedQc = self._extract_position_keeping_its_qc_only_with_a_trace(
                 stack, inputs, rawFrames, isRectified=isFinal
             )
+            addedQcs.append(addedQc)
+        if all(extraction.traceFallback for extraction in extractions.values()):
+            # THE SPECTRUM IS THE MEDIAN OF THE BOXCARS, SO THE QCS OF EVERY POSITION DESCRIBE IT (DY-2746)
+            self.qc = concat_tables([self.qc, *addedQcs], ignore_index=True)
+        self._record_nod_object_detection(
+            [(not extraction.traceFallback, frameCounts[position]) for position, extraction in extractions.items()]
+        )
         self._leave_untraced_positions_out_of_the_list(extractions, frameNames)
         combined = self._combine_extractions(extractions)
         forceFailure = self._finish_extraction(combined, allObjectFrames, inputs.responseFunctionPath, isFinal=isFinal)
@@ -482,8 +499,8 @@ class nod_stare_stacking:
         """*take the frames of a nod position that found no object trace out of the on-target list*
 
         The combined spectrum is the other position's alone, so only the frames of the position with no trace leave,
-        with a warning that names them. When neither position found a trace the combination fails, and the list stays
-        as it is. Updates ``self.onTargetFrames``.
+        with a warning that names them. When neither position found a trace the spectrum holds the boxcars of both, and
+        the list stays as it is. Updates ``self.onTargetFrames``.
 
         **Key Arguments:**
 
@@ -519,11 +536,12 @@ class nod_stare_stacking:
 
     def _extract_position_keeping_its_qc_only_with_a_trace(
         self, stack: position_stack, inputs: reduction_inputs, rawFrames: list[str] | bool, isRectified: bool = False
-    ) -> stack_extraction:
+    ) -> tuple[stack_extraction, Any]:
         """*extract a nod position, and drop the QC rows it added when it found no object trace*
 
         A position with no trace is left out of the combined spectrum, so its QC rows (the boxcar ``EXTRACT METHOD``,
-        the sky and slit QCs of a frame with no object) must not describe that spectrum. Updates ``self.qc``.
+        the sky and slit QCs of a frame with no object) must not describe that spectrum. The caller gets them, for the
+        spectrum of a SOF with no trace at either position. Updates ``self.qc``.
 
         **Key Arguments:**
 
@@ -535,20 +553,22 @@ class nod_stare_stacking:
         **Return:**
 
         - ``extraction`` -- the ``stack_extraction`` of the position
+        - ``addedQc`` -- the QC rows the position added, also when they were dropped
         """
         qcBefore = self.qc.copy()
         extraction = self._extract_position(stack, inputs, rawFrames, isRectified)
+        addedQc = self.qc.iloc[len(qcBefore) :]
         if extraction.traceFallback:
             self.qc = qcBefore
-        return extraction
+        return extraction, addedQc
 
     def _combine_extractions(self, extractions: dict[str, stack_extraction]) -> stack_extraction:
         """*combine the extractions of the nod positions into one spectrum, as the nod recipe combines its cycles*
 
         A position that found no object trace gave a boxcar extraction, which is left out: the spectrum is the other
-        position's alone, and a warning says so. When neither position found a trace the combination fails, as the nod
-        recipe does. The header of the combined product comes from the first position that is kept. Updates
-        ``self.qc`` and ``self.products``.
+        position's alone, and a warning says so. When neither position found a trace, the spectrum is the combination of
+        both boxcars, as the nod recipe makes it (DY-2746). The header of the combined product comes from
+        the first position that is kept. Updates ``self.qc`` and ``self.products``.
 
         **Key Arguments:**
 
@@ -566,7 +586,7 @@ class nod_stare_stacking:
         self._record_position_read_noise(reference)
         stackedSpectrum, extractionPath = self.stack_extractions(
             [
-                None if position not in kept else extraction.mergedSpectrum
+                extraction.mergedSpectrum if position in reference else None
                 for position, extraction in extractions.items()
             ],
             orderJoins=last.orderJoins,
@@ -581,12 +601,12 @@ class nod_stare_stacking:
             responseInputs=None,
             notFlatPath=notFlatPath,
             notFlatSpectrum=None,
-            traceFallback=False,
+            traceFallback=not kept,
             slitEdgeSpill=any(extraction.slitEdgeSpill for extraction in reference.values()),
             nearSlitEdge=any(extraction.nearSlitEdge for extraction in reference.values()),
             extractionNotes=notes,
             # THE 2D SPECTRUM IS THE MEAN OF THE POSITIONS THAT ARE IN THE 1D SPECTRUM, MERGED AT ITS JOINS
-            rectified=tuple(item for extraction in kept.values() for item in extraction.rectified),
+            rectified=tuple(item for extraction in reference.values() for item in extraction.rectified),
             # THE RESPONSE COMBINES THE JOIN RATIOS OF THE POSITIONS THAT ARE IN THE 1D SPECTRUM (DY-2485)
             joinRatios=tuple(ratio for extraction in kept.values() for ratio in extraction.joinRatios),
             curveSamples=tuple(one for extraction in kept.values() for one in extraction.curveSamples),

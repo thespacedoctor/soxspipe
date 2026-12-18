@@ -1,22 +1,22 @@
-"""A nod, nod_std or offset reduction whose extractions found no object trace fails with a clear error (DY-1617).
+"""A nod or offset reduction copes with extractions that found no object trace.
 
-`horne_extraction.extract()` returns a `None` spectrum when it finds no trace. Stacking used to hand that straight
-to `pd.concat`, which raised pandas' `ValueError: All objects passed were None`.
+`horne_extraction.extract()` returns a `None` spectrum when it finds no trace. A cycle pass with a trace somewhere
+leaves the others out (DY-1617). A pass with none is extracted again as robust boxcars (DY-2746).
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import pandas as pd
 import pytest
 
 from soxspipe.recipes import soxs_nod, soxs_offset
-from soxspipe.recipes.nod_object_check import NoObjectTraceError
-from tests.factories.science_flow import nod_flow_recipe
+from soxspipe.recipes.extraction_stacking import NO_TRACE_STANDARD_MESSAGE
+from tests.factories.science_flow import nod_flow_recipe, offset_flow_recipe
 from tests.integration.test_soxs_nod_cycle_characterization import _ab_frames, _spectrum_frames, _stack_recipe
 
 pytestmark = pytest.mark.integration
@@ -101,28 +101,6 @@ def test_stack_still_stacks_the_spectrum_of_the_one_position_that_found_a_trace(
 
     assert len(stacked) == 3
     assert Path(fitsPath).is_file()
-
-
-def test_nod_cycle_loop_raises_the_clear_error_when_every_cycle_found_no_trace(
-    log: Any, tmp_path: Path, passthrough_snr_qcs: None
-) -> None:
-    recipe = _cycle_loop_recipe(soxs_nod, log, tmp_path, "soxs-nod")
-    allFrameA, namesA = _stub_frames(2)
-    allFrameB, namesB = _stub_frames(2)
-
-    with pytest.raises(Exception, match="No object trace was found in either nod position"):
-        recipe._reduce_each_nodding_cycle(allFrameA, allFrameB, namesA, namesB, "orders.fits", False)
-
-
-def test_offset_cycle_loop_raises_the_clear_error_when_every_cycle_found_no_trace(
-    log: Any, tmp_path: Path, passthrough_snr_qcs: None
-) -> None:
-    recipe = _cycle_loop_recipe(soxs_offset, log, tmp_path, "soxs-offset")
-    allFrameON, namesON = _stub_frames(2)
-    allFrameOFF, namesOFF = _stub_frames(2)
-
-    with pytest.raises(Exception, match="No object trace was found in the offset frame"):
-        recipe._reduce_each_offset_cycle(allFrameON, allFrameOFF, namesON, namesOFF, "orders.fits", False)
 
 
 def test_nod_cycle_loop_keeps_the_spectra_of_cycles_that_found_a_trace(
@@ -304,15 +282,6 @@ def test_nod_cycle_uses_the_b_joins_when_both_positions_found_a_trace(
     assert snr_qc_order_joins == [{"20-21": 2}]
 
 
-def test_nod_cycle_raises_when_neither_position_found_a_trace(
-    monkeypatch: pytest.MonkeyPatch, log: Any, tmp_path: Path, passthrough_snr_qcs: None
-) -> None:
-    recipe = _extracting_nod_recipe(monkeypatch, log, tmp_path, [(None, None), (None, None)])
-
-    with pytest.raises(Exception, match="No object trace was found in either nod position"):
-        _run_real_nod_cycle(recipe)
-
-
 def test_nod_stack_stacks_the_one_combined_extraction_of_a_shift_and_add_pass(
     log: Any, tmp_path: Path, passthrough_snr_qcs: None
 ) -> None:
@@ -372,81 +341,109 @@ def test_nod_cycle_loop_records_a_detected_object_and_counts_the_untraced_positi
     assert _qc_value(recipe, "N FRAMES NO OBJECT") == 1
 
 
-def test_nod_cycle_loop_records_no_detected_object_before_it_stops(
+# EVERY CYCLE IS EXTRACTED AGAIN AS A BOXCAR WHEN NONE FOUND A TRACE (DY-2746)
+
+OFFSETS = {"A": [2.1, 2.5], "B": [-2.5, -2.1]}
+
+
+def _untraced_cycles(recipe: Any) -> list[Any]:
+    """Make every traced extraction of the recipe find nothing, and return the boxcar centres it asks for."""
+    centres: list[Any] = []
+    first, second = _spectrum_frames()
+
+    def process(**kwargs: Any) -> tuple[Any, Any, Any]:
+        if "boxcarCentres" not in kwargs:
+            return None, None, None
+        centres.append(kwargs["boxcarCentres"])
+        return first, False if isinstance(recipe, soxs_offset) else second, {"10-11": len(centres)}
+
+    recipe.process_single_ab_nodding_cycle = process
+    recipe.kw = {"NOD_CUMULATIVE_OFFSETY": "CUMOFF", "DATE_OBS": "DATE-OBS"}.get
+    return centres
+
+
+def _nod_frames(position: str) -> tuple[list[Any], list[str]]:
+    frames, names = _stub_frames(2)
+    for frame, offset in zip(frames, OFFSETS[position], strict=True):
+        frame.header["CUMOFF"] = offset
+    return frames, [f"{position}{name}" for name in names]
+
+
+def test_a_nod_with_no_trace_in_any_cycle_stacks_the_boxcars_of_every_cycle(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snr_qc_order_joins: list[Any]
+) -> None:
+    # ARRANGE
+    recipe = _cycle_loop_recipe(soxs_nod, log, tmp_path, "soxs-nod")
+    centres = _untraced_cycles(recipe)
+    monkeypatch.setattr(recipe, "_record_host_contamination", lambda *_: None)
+    framesA, namesA = _nod_frames("A")
+    framesB, namesB = _nod_frames("B")
+
+    # ACT
+    stacked, orderJoins = recipe._reduce_each_nodding_cycle(framesA, framesB, namesA, namesB, "orders.fits", False)
+
+    # ASSERT: EACH CYCLE IS CENTRED ON ITS OWN OFFSETS
+    assert centres == [{"A": -2.1, "B": 2.5}, {"A": -2.5, "B": 2.1}]
+    assert len(stacked) == 3
+    assert orderJoins == {"10-11": 2}
+    assert _qc_value(recipe, "OBJECT DETECTED") == 0
+    assert _qc_value(recipe, "N FRAMES NO OBJECT") == 4
+    assert recipe.isBoxcarSpectrum is True
+    warnings = [message for level, message in log.messages if level == "warning"]
+    assert sum("No object trace was found in either nod position" in message for message in warnings) == 1
+
+
+def test_an_offset_with_no_trace_in_any_cycle_stacks_the_boxcars_at_the_slit_centre(
+    log: Any, tmp_path: Path, passthrough_snr_qcs: None
+) -> None:
+    # ARRANGE
+    recipe = _cycle_loop_recipe(soxs_offset, log, tmp_path, "soxs-offset")
+    centres = _untraced_cycles(recipe)
+    framesOn, namesOn = _stub_frames(2)
+    framesOff, namesOff = _stub_frames(2)
+
+    # ACT
+    stacked, path, _ = recipe._reduce_each_offset_cycle(framesOn, framesOff, namesOn, namesOff, "orders.fits", False)
+
+    # ASSERT
+    assert centres == [{"A": 0.0}, {"A": 0.0}]
+    assert len(stacked) == 3
+    assert Path(path).is_file()
+    assert _qc_value(recipe, "OBJECT DETECTED") == 0
+    assert _qc_value(recipe, "N FRAMES NO OBJECT") == 2
+
+
+def test_a_run_with_a_trace_in_one_position_of_one_cycle_extracts_no_boxcar(
     log: Any, tmp_path: Path, passthrough_snr_qcs: None
 ) -> None:
     # ARRANGE
     recipe = _cycle_loop_recipe(soxs_nod, log, tmp_path, "soxs-nod")
+    first, _ = _spectrum_frames()
 
-    # ACT
-    with pytest.raises(NoObjectTraceError, match="No object trace was found in either nod position"):
-        _run_nod_cycles(recipe, [(None, None, None), (None, None, None)])
+    # ACT: THE RESULTS RUN OUT AFTER TWO CALLS, SO A BOXCAR PASS WOULD RAISE
+    _run_nod_cycles(recipe, [(None, None, None), (first, None, {"10-11": 1})])
 
     # ASSERT
-    assert _qc_value(recipe, "OBJECT DETECTED") == 0
-    assert _qc_value(recipe, "N FRAMES NO OBJECT") == 4
-    assert any("No object trace was found" in str(message) for _, message in log.messages)
+    assert recipe.isBoxcarSpectrum is False
+    assert _qc_value(recipe, "N FRAMES NO OBJECT") == 3
 
 
-def _no_object_flow_recipe(log: Any, monkeypatch: pytest.MonkeyPatch, objectDetectedFlag: str) -> tuple[Any, dict]:
-    """Return a nod recipe whose stacked pass finds no trace, and the record of its `clean_up` call."""
-    recipe = nod_flow_recipe(log, monkeypatch, None)
-    recipe.qc = pd.DataFrame([{"qc_name": "OBJECT DETECTED", "qc_value": 0, "qc_flag": objectDetectedFlag}])
-
-    def no_trace(*args: Any, **kwargs: Any) -> Any:
-        raise NoObjectTraceError("No object trace was found in either nod position of any nodding cycle.")
-
-    cleanUp: dict = {}
-    monkeypatch.setattr(recipe, "_reduce_stacked_ab_pair", no_trace)
-    monkeypatch.setattr(recipe, "clean_up", lambda forceFail=False: cleanUp.setdefault("forceFail", forceFail))
-    return recipe, cleanUp
-
-
-def test_a_nod_with_no_trace_and_a_failed_qc_fails_through_the_qc_not_a_message(
-    log: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("forceFailure", [False, NO_TRACE_STANDARD_MESSAGE])
+@pytest.mark.parametrize("flow", [nod_flow_recipe, offset_flow_recipe])
+def test_the_recipe_is_failed_with_what_the_stacked_pass_says_of_a_boxcar_spectrum(
+    log: Any, monkeypatch: pytest.MonkeyPatch, flow: Any, forceFailure: bool | str
 ) -> None:
+    """The stacked pass of a science run with no trace gives False, and that of a standard gives the message."""
     # ARRANGE
-    recipe, cleanUp = _no_object_flow_recipe(log, monkeypatch, "fail")
+    recipe = flow(log, monkeypatch, None)
+    name = "_reduce_stacked_offset_pair" if flow is offset_flow_recipe else "_reduce_stacked_ab_pair"
+    stacked = replace(getattr(recipe, name)(), forceFailure=forceFailure)
+    monkeypatch.setattr(recipe, name, lambda *args, **kwargs: stacked)
+    cleanUp: list[Any] = []
+    monkeypatch.setattr(recipe, "clean_up", lambda forceFail=False: cleanUp.append(forceFail))
 
     # ACT
-    productPath, qcTable = recipe.produce_product()
+    recipe.produce_product()
 
     # ASSERT
-    assert productPath is None
-    assert qcTable == "qc"
-    assert cleanUp == {"forceFail": False}
-
-
-def test_a_science_nod_with_no_trace_ends_without_an_error_and_is_marked_failed(
-    log: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # ARRANGE
-    recipe, cleanUp = _no_object_flow_recipe(log, monkeypatch, "pass")
-
-    # ACT
-    productPath, qcTable = recipe.produce_product()
-
-    # ASSERT
-    assert productPath is None
-    assert qcTable == "qc"
-    assert "No object trace was found" in cleanUp["forceFail"]
-
-
-def test_the_cycle_inspection_pass_reports_its_qcs_when_no_cycle_found_a_trace(
-    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A standard's `--no-stack` cycle pass that finds no trace reports, so `OBJECT DETECTED = 0` fails the SOF."""
-    # ARRANGE
-    recipe = _cycle_loop_recipe(soxs_nod, log, tmp_path, "soxs-nod-std")
-
-    def no_trace(*args: Any, **kwargs: Any) -> Any:
-        raise NoObjectTraceError("No object trace was found in either nod position of any nodding cycle.")
-
-    monkeypatch.setattr(recipe, "_reduce_each_nodding_cycle", no_trace)
-    monkeypatch.setattr(recipe, "report_output", lambda: "cycle qc")
-
-    # ACT
-    qcTable = recipe._inspect_each_cycle(((), (), (), ()), "orders.fits", False)
-
-    # ASSERT
-    assert qcTable == "cycle qc"
+    assert cleanUp == [forceFailure]

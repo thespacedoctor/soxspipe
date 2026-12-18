@@ -3,10 +3,17 @@
 The nod recipe and the stare recipe, when it reduces the frames of a nodding SOF (DY-2194), share these functions.
 """
 
+from __future__ import annotations
+
 import math
+import statistics
+from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
 from soxspipe.commonutils.sequence_airmass import EXPOSURE_TIME_TOLERANCE_SECONDS, labelled_exposure_times
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
 
 # THE REDUCTION MODES OF A NODDING SOF. NOD MODE SUBTRACTS A-B PAIRS; STARE MODE STACKS THE A AND B FRAMES APART
 NOD_MODE = "nod"
@@ -87,6 +94,43 @@ def commanded_throw(allFrameA, allFrameB, kw):
     offsetA, offsetB = offsets
     throwArcsec = abs(offsetA - offsetB)
     return throwArcsec if math.isfinite(throwArcsec) else None
+
+
+def expected_slit_position(
+    frames: Sequence[Any], kw: Callable[[str], str], alignmentShifts: Sequence[Mapping[int, float]] = ()
+) -> float:
+    """*the slit position at which the nod offset of the headers puts the object in the stack of some frames*
+
+    The slit coordinate runs against the cumulative offset, and its zero is the slit centre. On 180 bright SOXS nods
+    (148 VIS, 32 NIR) the object sits at minus the offset in both arms, with a scatter of about 0.6 arcsec. One
+    X-Shooter VIS nod agrees (DY-2746). An aligned frame is moved down the slit by its shift, so the object moves with
+    it. The position is the mean over the frames, because jittered frames that were not aligned hold the object at
+    different places.
+
+    **Key Arguments:**
+
+    - ``frames`` -- the frames of one nod position
+    - ``kw`` -- the keyword lookup
+    - ``alignmentShifts`` -- for each frame, the ``{order: shift in arcsec}`` the slit alignment moved it by. The median
+      over the orders counts. Default *()*, for frames that were not aligned
+
+    **Return:**
+
+    - ``slitPosition`` -- the expected slit position of the object, in arcsec
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.nod_frames import expected_slit_position
+    slitPosition = expected_slit_position(allFrameA, kw)
+    ```
+    """
+    shifts = [statistics.median(orderShifts.values()) if orderShifts else 0.0 for orderShifts in alignmentShifts]
+    positions = [
+        -float(frame.header[kw("NOD_CUMULATIVE_OFFSETY")]) - shift
+        for frame, shift in zip(frames, shifts or [0.0] * len(frames), strict=True)
+    ]
+    return sum(positions) / len(positions)
 
 
 def check_ab_balance(log, allFrameAOffsets, allFrameBOffsets, mode=NOD_MODE):

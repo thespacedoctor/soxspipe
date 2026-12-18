@@ -142,6 +142,10 @@ def _order_colours(orders):
     return {order: cycle[i % len(cycle)] for i, order in enumerate(orders)}
 
 
+class NoObjectTraceError(ValueError):
+    """*raised when no sample of an object frame holds a trace, so a recipe can extract a boxcar instead (DY-2746)*"""
+
+
 class _base_detect:
     # FILE-NAME SUFFIX OF THE NOT-FLATTENED REPEAT OF A TRACE. ONLY DETECT_CONTINUUM SETS IT
     notFlattened = ""
@@ -2264,6 +2268,8 @@ class detect_continuum(_base_detect):
 
                 if np.isnan(medianShift):
                     message = self._no_trace_message(starvedOrders)
+                    if self._is_object_trace():
+                        raise NoObjectTraceError(message)
                     self.log.error(message)
                     raise ValueError(message)
 

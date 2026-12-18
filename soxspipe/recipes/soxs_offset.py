@@ -16,6 +16,7 @@ import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from soxspipe.commonutils.horne_extraction import SLIT_CENTRE_ARCSEC
 from soxspipe.commonutils.offset_frames import (
     OFFSET_TECHNIQUES,
     SKY_TYPE,
@@ -29,6 +30,7 @@ from soxspipe.commonutils.toolkit import (
     get_calibrations_path,
 )
 
+from .nod_object_check import has_any_trace, traced_positions
 from .soxs_nod import soxs_nod
 
 if TYPE_CHECKING:
@@ -324,6 +326,10 @@ class soxs_offset(soxs_nod):
         self._plot_stacked_spectrum_qcs(stackedSpectrum, orderJoins, None)
         return self.report_output()
 
+    def _boxcar_centres(self, *_: Any) -> Mapping[str, float]:
+        """*the slit position (arcsec) of the boxcar of an ON-OFF difference: the slit centre, as the A position*"""
+        return {"A": SLIT_CENTRE_ARCSEC}
+
     def _align_on_frames(self, allFrameON, allFrameOFF, allFrameONNames):
         """*align the ON frames to each other along the slit; the OFF frames are stacked without alignment*
 
@@ -471,7 +477,7 @@ class soxs_offset(soxs_nod):
         """*extract each ON-OFF cycle on its own and stack the extractions*
 
         The nth ON frame and the nth OFF frame make one cycle. ``classify_offset_frames`` orders both lists so that
-        they are from the same template run.
+        they are from the same template run. With no object trace in any cycle, each is extracted as a boxcar (DY-2746).
 
         **Key Arguments:**
 
@@ -486,7 +492,7 @@ class soxs_offset(soxs_nod):
 
         - ``stackedSpectrum`` -- the stacked extraction
         - ``productPath`` -- the path to the stacked extraction
-        - ``orderJoins`` -- the order joins of the last cycle that found an object trace (*None* if none did)
+        - ``orderJoins`` -- the order joins of the last cycle that found an object trace, or of the last boxcar
         """
         from soxspipe.commonutils.toolkit import quicklook_image
 
@@ -494,6 +500,8 @@ class soxs_offset(soxs_nod):
         orderJoins = None
         sequenceCount = 1
         cycleRons = ()
+        stateBefore = self._pass_state()
+        masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
         for frameON, frameOFF, frameONName, frameOFFName in zip(
             allFrameON, allFrameOFF, allFrameONNames, allFrameOFFNames, strict=False
         ):
@@ -535,11 +543,6 @@ class soxs_offset(soxs_nod):
             self.update_fits_keywords(frame=frameOFF, rawFrames=rawFrames)
             cycleRons = (*cycleRons, self._difference_read_noise(frameON, frameOFF))
 
-            if self.recipeSettings["use_flat"] and master_flat:
-                masterFlat = master_flat
-            else:
-                masterFlat = False
-
             # PROCESSING SINGLE SEQUENCE
             mergedSpectrumDF_A, _, cycleJoins = self.process_single_ab_nodding_cycle(
                 aFrame=frameON,
@@ -551,18 +554,22 @@ class soxs_offset(soxs_nod):
             # A CYCLE WITH NO OBJECT TRACE REPORTS NO ORDER JOINS, SO KEEP THE LATEST ONES AN EARLIER CYCLE FOUND
             if cycleJoins is not None:
                 orderJoins = cycleJoins
-            self._leave_untraced_frames_out(
-                (mergedSpectrumDF_A,), ([frameONName],), (f"ON frame of cycle {sequenceCount}",)
-            )
             cycleSpectraA.append(mergedSpectrumDF_A)
 
             sequenceCount += 1
+        positions = [(spectrum is not None, 1) for spectrum in cycleSpectraA]
+        if has_any_trace(positions):
+            for cycleIndex, (spectrum, name) in enumerate(zip(cycleSpectraA, allFrameONNames, strict=False), start=1):
+                self._leave_untraced_frames_out((spectrum,), ([name],), (f"ON frame of cycle {cycleIndex}",))
+        else:
+            self._restore_pass_state(stateBefore)
+            cycleSpectraA, _, orderJoins = self._extract_cycles_as_boxcars(
+                list(zip(allFrameON, allFrameOFF, strict=False)), orderTablePath, masterFlat
+            )
         # THE STACKED SPECTRUM IS BUILT FROM ALL THE CYCLES, SO IT CARRIES THEIR ROOT MEAN SQUARE READ NOISE
         self._record_cycle_read_noise(cycleRons)
-        stackedSpectrum, extractionPath = self.stack_extractions(
-            cycleSpectraA,
-            orderJoins=orderJoins,
-        )
+        self._record_nod_object_detection(positions)
+        stackedSpectrum, extractionPath = self.stack_extractions(cycleSpectraA, orderJoins=orderJoins)
         productPath = extractionPath
 
         return stackedSpectrum, productPath, orderJoins
@@ -571,6 +578,8 @@ class soxs_offset(soxs_nod):
         self, allFrameON: Any, allFrameOFF: Any, orderTablePath: str, master_flat: Any
     ) -> StackedOffsetPair:
         """*stack the ON and OFF frames, extract the pair, and build a response curve when requested*
+
+        When the pair has no object trace, it is extracted again as a robust boxcar at the slit centre (DY-2746).
 
         **Key Arguments:**
 
@@ -609,25 +618,32 @@ class soxs_offset(soxs_nod):
 
         masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
 
-        # THE 2D SPECTRUM IS THE ON-OFF FRAME OF THIS FIRST, FLAT-FIELDED PASS
+        stackedPair = {
+            "aFrame": aFrame,
+            "bFrame": bFrame,
+            "locationSetIndex": STACKED_LOCATION_SET,
+            "orderTablePath": orderTablePath,
+            "masterFlat": masterFlat,
+        }
+        stateBefore = self._pass_state()
+        # THE 2D SPECTRUM IS THE ON-OFF FRAME OF THIS FIRST, FLAT-FIELDED PASS, OR OF THE BOXCAR PASS THAT REPLACES IT
         with self._rectifying_extractions(stackCounts) as keptExtractions:
-            mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(
-                aFrame=aFrame,
-                bFrame=bFrame,
-                locationSetIndex=STACKED_LOCATION_SET,
-                orderTablePath=orderTablePath,
-                masterFlat=masterFlat,
-            )
+            mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(**stackedPair)
+        positions = traced_positions((mergedSpectrumDF_A, False), (len(allFrameON), 0))
+        if not has_any_trace(positions):
+            self._restore_pass_state(stateBefore)
+            with self._rectifying_extractions(stackCounts) as keptExtractions:
+                mergedSpectrumDF_A, _, orderJoins = self.process_single_ab_nodding_cycle(
+                    **stackedPair, boxcarCentres=self._boxcar_centres(allFrameON, allFrameOFF)
+                )
+        self._record_nod_object_detection(positions)
         rectified = self._merge_rectified(keptExtractions(), orderJoins)
-        stackedSpectrum, extractionPath = self.stack_extractions(
-            [
-                mergedSpectrumDF_A,
-            ],
-            orderJoins=orderJoins,
-        )
+        stackedSpectrum, extractionPath = self.stack_extractions([mergedSpectrumDF_A], orderJoins=orderJoins)
         productPath = extractionPath
 
-        if self.generateReponseCurve:
+        if self.generateReponseCurve and self.isBoxcarSpectrum:
+            forceFailure = self._fail_standard_with_no_trace()
+        elif self.generateReponseCurve:
             from soxspipe.commonutils import response_function
             from soxspipe.commonutils.sequence_airmass import (
                 mean_airmass,
@@ -745,6 +761,7 @@ class soxs_offset(soxs_nod):
             qcTable=self.qc,
             settings=self.settings,
             extractionNotes=list(self.extractionNotes),
+            boxcarExtraction=self.isBoxcarSpectrum,
         )
 
         if filePathFluxcal:
@@ -775,6 +792,7 @@ class soxs_offset(soxs_nod):
                 settings=self.settings,
                 extractionNotes=list(self.extractionNotes),
                 rectified2dPath=self.rectified2dPath,
+                boxcarExtraction=self.isBoxcarSpectrum,
             )
 
         return

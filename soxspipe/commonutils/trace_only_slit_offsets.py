@@ -15,6 +15,8 @@ of Dave, 2026-12-18). The stare recipe does not use them.
    on each side, it takes the mean of their offsets, as ``trace_slit_offsets`` does for measured orders, so the two
    joins share the difference.
 3. **No order placed.** Every order stays uncorrected (source ``none``).
+4. **No object trace at all.** The table of a boxcar extraction names the orders only (DY-2746). Every order stays
+   uncorrected, and none of the checks above applies. The recipe has already warned that there is no trace.
 
 The module is pure Python, numpy and pandas, logs through the logger it is given, and modifies no input.
 """
@@ -60,7 +62,7 @@ def trace_only_offsets(
     - ``log`` -- logger. An order that is not corrected, and an order whose own trace is unusable, is logged as a
       warning. An order that takes a neighbour's offset only because no order overlaps it goes to the recipe log
     - ``traceTable`` -- the object-trace samples, with the columns ``order``, ``wavelength`` (nm) and
-      ``slit_position`` (arcsec)
+      ``slit_position`` (arcsec). The table of a boxcar extraction has ``order`` alone
     - ``detectedFraction`` -- the fraction of the trace samples in which the object was detected. When it is *None*
       (the default) or not finite, the trace is used unchecked and the recipe log says so
 
@@ -77,6 +79,13 @@ def trace_only_offsets(
     ```
     """
     unplaced = {int(order): NO_OFFSET for order in traceTable["order"].unique()}
+    if "slit_position" not in traceTable:
+        log.log(
+            RECIPE_LOG_LEVEL,
+            "There is no object trace to line up the orders along the slit, so the rectified 2D spectrum is not "
+            "corrected",
+        )
+        return unplaced
     fraction = known_fraction(detectedFraction)
     if fraction is None:
         log.log(

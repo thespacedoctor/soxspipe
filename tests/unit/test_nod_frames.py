@@ -10,6 +10,7 @@ from soxspipe.commonutils.nod_frames import (
     aligns_each_order,
     check_ab_balance,
     check_ab_exposure_times,
+    expected_slit_position,
     split_ab_frames,
 )
 
@@ -149,6 +150,27 @@ def test_check_ab_balance_refuses_an_unknown_mode(log: Any) -> None:
 )
 def test_only_soxs_vis_aligns_each_order(instrument: str, arm: str, expected: bool) -> None:
     assert aligns_each_order(instrument, arm) is expected
+
+
+def test_the_object_is_expected_at_minus_the_mean_offset_of_the_frames() -> None:
+    # ACT / ASSERT: THE SLIT COORDINATE RUNS AGAINST THE NOD OFFSET (DY-2746)
+    assert expected_slit_position([FakeFrame(2.1)], _keyword) == -2.1
+    assert expected_slit_position([FakeFrame(-2.5), FakeFrame(-2.1)], _keyword) == pytest.approx(2.3)
+
+
+def test_the_object_is_expected_where_the_slit_alignment_moved_the_jittered_frames() -> None:
+    # ARRANGE: THE SECOND FRAME HOLDS THE OBJECT 2 ARCSEC BELOW THE FIRST, AND THE ALIGNMENT PUT IT BACK (DY-2746)
+    frames = [FakeFrame(2.0), FakeFrame(4.0)]
+
+    # ACT
+    slitPosition = expected_slit_position(frames, _keyword, [{10: 0.0, 11: 0.0}, {10: -2.0, 11: -2.0}])
+
+    # ASSERT
+    assert slitPosition == -2.0
+
+
+def test_frames_of_a_group_that_needed_no_alignment_have_no_shift() -> None:
+    assert expected_slit_position([FakeFrame(2.1)], _keyword, [{}]) == -2.1
 
 
 @pytest.mark.parametrize(
