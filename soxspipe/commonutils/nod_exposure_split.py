@@ -29,6 +29,7 @@ NODDING_TECHNIQUE = "ECHELLE,SLIT,NODDING"
 TEMPLATE_KEYS = ["eso tpl name", "eso tpl start", "eso obs id", "object"]
 # THE TEXT `prep` PUTS IN A MISSING CARD
 MISSING_VALUE = "--"
+MISSING_EXPTIME = -99.99
 
 
 def warn_of_split_nod_templates(
@@ -37,7 +38,7 @@ def warn_of_split_nod_templates(
     """*log one warning for each nodding template that the exposure time splits into several SOFs*
 
     Only frames that share every other grouping key are compared, so the arms of a template can have different
-    exposure times. A frame with no template start is left out, because its template is not known.
+    exposure times. A frame with no template start or no exposure time is left out.
 
     **Key Arguments:**
 
@@ -55,12 +56,18 @@ def warn_of_split_nod_templates(
     """
     if not len(rawFrames.index):
         return
-    isNod = (rawFrames["eso dpr tech"] == NODDING_TECHNIQUE) & (rawFrames["eso tpl start"] != MISSING_VALUE)
+    isNod = (
+        (rawFrames["eso dpr tech"] == NODDING_TECHNIQUE)
+        & (rawFrames["eso tpl start"] != MISSING_VALUE)
+        & rawFrames["eso tpl start"].notna()
+        & (rawFrames["exptime"] != MISSING_EXPTIME)
+        & rawFrames["exptime"].notna()
+    )
     otherKeys = [key for key in groupingKeys if key != "exptime" and key not in TEMPLATE_KEYS]
 
-    for (name, start, _, objectName), template in rawFrames.loc[isNod].groupby(TEMPLATE_KEYS, sort=False):
+    for (name, start, _, objectName), template in rawFrames.loc[isNod].groupby(TEMPLATE_KEYS, sort=False, dropna=False):
         splits: dict[str, list[float]] = {}
-        for _, setup in template.groupby(otherKeys, sort=False):
+        for _, setup in template.groupby(otherKeys, sort=False, dropna=False):
             exptimes = setup["exptime"].unique()
             if len(exptimes) > 1:
                 known = splits.setdefault(setup["eso seq arm"].iloc[0], [])

@@ -49,7 +49,7 @@ The DO puts all stare science frames (`ECHELLE,SLIT,STARE`) of one observation b
 
 ### Nodding frames with different exposure times
 
-Exposure time is a grouping keyword, so the DO puts the frames of a nodding template in one SOF for each exposure time. If the A and B frames have different exposure times, each SOF holds one nod position only, and nod mode cannot reduce it. The `prep` log then gives one warning for the template. It names the template, the exposure times for each arm, and stare mode. The DO still writes the SOFs. See [`soxs_nod`](../recipes/soxs_nod.md) for how to reduce them in stare mode.
+Exposure time is a grouping keyword, so the DO puts the frames of a nodding template in one SOF for each exposure time. If the A and B frames have different exposure times, each SOF holds one nod position only, and nod mode cannot reduce it. The `prep` log then gives one warning for the template. It names the template, the exposure times for each arm, and stare mode. The DO still writes the SOFs. A later `prep` compares only the frames that it has not processed yet, so it may give no warning when the rest of a template arrives late. See [`soxs_nod`](../recipes/soxs_nod.md) for how to reduce them in stare mode.
 
 ### Optional calibrations of NIR nodding frames
 
