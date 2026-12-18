@@ -33,6 +33,7 @@ from soxspipe.commonutils.interrupted_run import (
 )
 from soxspipe.commonutils.recovered_pending import write_recovered_pending
 from soxspipe.commonutils.scratch import clear_workspace_scratch, removing_new_scratch
+from soxspipe.commonutils.skipped_sofs import is_refused, report_skipped_sofs, skip_message, skipped_sof
 from soxspipe.commonutils.unwritten_products import UNWRITTEN_STATUS, has_passed, record_unwritten_products
 
 if TYPE_CHECKING:
@@ -169,7 +170,8 @@ class reducer:
 
         **Key Arguments:**
 
-        - ``batch`` -- the maximum number of recipe batches to run. Default *False* (no limit).
+        - ``batch`` -- the maximum number of recipes to run, over all recipe types. A skipped SOF does not count,
+          and in a serial run a recipe that raises does not count either. Default *False* (no limit).
         - ``multiprocess`` -- run each recipe's reductions in a worker pool. Default *False*.
         - ``poolSize`` -- the number of worker processes in multiprocessing mode. Default *None*, which keeps
           the built-in choice of ``run_recipe_bulk``.
@@ -198,7 +200,8 @@ class reducer:
         if self.reductionTarget != "all":
             self.recipeList = [False]
 
-        if not batch:
+        hasLimit = bool(batch)
+        if not hasLimit:
             batch = 100000000
 
         batchCount = 0
@@ -225,14 +228,17 @@ class reducer:
                     )
                     conn = connect_workspace_database(databasePath)
 
-                    sofList = rawGroups["sof"].tolist()
                     interrupted = frozenset() if self.overwrite else self._stored_run_state()[0]
+                    groupSize = len(rawGroups.index)
+                    if hasLimit:
+                        rawGroups = self._within_batch_limit(rootRecipe, rawGroups, batch - batchCount, interrupted)
+                    sofList = rawGroups["sof"].tolist()
                     for sofName in sorted(interrupted.intersection(sofList)):
                         self.log.print(_rebuild_message(rootRecipe, sofName))
                     sofList = [self.sessionPath + "/sof/" + sof for sof in sofList]
                     # time the bulk run and report when finished
                     startTime = times.get_now_sql_datetime()
-                    run_recipe_bulk(
+                    batchCount += run_recipe_bulk(
                         log=self.log,
                         recipe=rootRecipe,
                         sofList=sofList,
@@ -249,6 +255,8 @@ class reducer:
                     runningTime = times.calculate_time_difference(startTime, endTime)
                     self.log.print(f"Multiprocess for {rootRecipe} recipe completed for {len(sofList)} files.")
                     self.log.print(f"Multiprocess Recipe Run Time: {runningTime}\n\n")
+                    if len(sofList) < groupSize:
+                        self.log.print(_batch_limit_message(batch))
                     if not self.daemon:
                         print_rule()
                     break
@@ -257,9 +265,10 @@ class reducer:
                 # READ ONCE FOR THE GROUP, AND ONLY WHEN A RECIPE REFUSES TO RUN OVER ITS PRODUCT. THIS ASSUMES THE
                 # REFUSED PRODUCTS EXIST BEFORE THE GROUP STARTS: A RECIPE OF THE GROUP DOES NOT MAKE ANOTHER'S
                 runState = functools.cache(self._stored_run_state)
+                skippedSofs = []
                 for index, row in rawGroups.iterrows():
                     if batchCount >= batch:
-                        self.log.print(f"Batch limit of {batch} reached, pausing reductions.")
+                        self.log.print(_batch_limit_message(batch))
                         break
 
                     recipe = row["recipe"].replace("_obj", "")
@@ -271,7 +280,9 @@ class reducer:
 
                     try:
                         try:
-                            if not self._run_serial_recipe(recipe, sof, row, runState):
+                            hasRun, skipped = self._run_serial_recipe(recipe, sof, row, runState)
+                            if not hasRun:
+                                skippedSofs = [*skippedSofs, skipped] if skipped else skippedSofs
                                 continue
                             batchCount += 1
                             hasReturned = True
@@ -285,6 +296,7 @@ class reducer:
                             self._record_failed_sof(sof, str(error))
 
                             if self.quitOnFail:
+                                report_skipped_sofs(self.log, skippedSofs)
                                 sys.exit(1)
 
                             if self.reductionTarget != "all":
@@ -307,6 +319,8 @@ class reducer:
                         needsRefresh = True
                     if not self.daemon:
                         print_rule()
+
+                report_skipped_sofs(self.log, skippedSofs)
 
                 if needsRefresh:
                     do = data_organiser(log=self.log, rootDir=self.workspaceDirectory)
@@ -332,6 +346,34 @@ class reducer:
 
         self.log.debug("completed the ``reduce`` method")
         return
+
+    def _within_batch_limit(
+        self, recipe: str, rawGroups: "pd.DataFrame", limit: int, interrupted: frozenset[str] | set[str]
+    ) -> "pd.DataFrame":
+        """*cut a group of SOFs after the last one that a* ``-m`` *batch may run*
+
+        The SOFs stay in order, as in the serial loop. A SOF whose recipe will refuse to run does not use up the
+        limit, so it is kept in the group and the batch reports it as skipped.
+
+        **Key Arguments:**
+
+        - ``recipe`` -- the recipe name of the group
+        - ``rawGroups`` -- the ``select_sof_files_to_process`` rows of the group
+        - ``limit`` -- the number of recipes the batch may run, at least 1
+        - ``interrupted`` -- the names of the SOFs whose last run was cut off. They run over their existing product
+
+        **Return:**
+
+        - ``rawGroups`` -- the first rows of the group, up to the limit
+        """
+        runCount = 0
+        for position, sofName in enumerate(rawGroups["sof"]):
+            if runCount >= limit:
+                return rawGroups.iloc[:position]
+            canRefuse = not self.overwrite and sofName not in interrupted
+            if not (canRefuse and is_refused(recipe, f"{self.sessionPath}/sof/{sofName}", self.settings)):
+                runCount += 1
+        return rawGroups
 
     def _stored_run_state(self):
         """*read which SOFs of this session were cut off before a verdict, and which have passed*
@@ -411,8 +453,9 @@ class reducer:
 
         A recipe whose product is already in place refuses to run. When the refusal is for a recipe that was
         interrupted before it recorded a verdict (see ``interrupted_run``), it runs again with ``overwrite``. A
-        product that has not passed (it failed its QC, or has no stored status) is skipped with a message that names
-        the recipe and the remedy. A product that passed is skipped without a message.
+        product that has not passed (it failed its QC, or has no stored status) is skipped and returned, so the caller
+        can count it. When it is the SOF the user named, its full message is printed here in place of that. A product
+        that passed is skipped without a message.
 
         **Key Arguments:**
 
@@ -424,8 +467,9 @@ class reducer:
         **Return:**
 
         - ``hasRun`` -- *True* when the recipe ran, *False* when it was skipped
+        - ``skipped`` -- the ``skipped_sof`` to count, or *None*
         """
-        from soxspipe.recipes.base_recipe import RecipeProductExistsError
+        from soxspipe.recipes.base_recipe import RecipePreviouslyFailedError, RecipeProductExistsError
 
         runArguments = {"settings": self.settings, "command": row["command"], "verbose": self.verbose}
         try:
@@ -435,11 +479,15 @@ class reducer:
             if row["sof"] in interrupted:
                 self.log.print(_rebuild_message(recipe, row["sof"]))
                 run_recipe(self.log, recipe, sof, overwrite=True, **runArguments)
-                return True
-            if row["sof"] not in passed:
-                self.log.print(f"Skipped the {recipe} recipe for `{row['sof']}`: {error}")
-            return False
-        return True
+                return True, None
+            if row["sof"] in passed:
+                return False, None
+            skipped = skipped_sof(recipe, row["sof"], str(error), isinstance(error, RecipePreviouslyFailedError))
+            if row["sof"] == self.reductionTarget:
+                self.log.print(skip_message(skipped))
+                return False, None
+            return False, skipped
+        return True, None
 
     def _record_failed_sof(self, sof, errorMessage):
         """*write* ``fail`` *to the session status of a SOF whose recipe raised in the serial loop*
@@ -643,6 +691,11 @@ class reducer:
 
         self.log.debug("completed the ``select_sof_files_to_process`` method")
         return rawGroups[["recipe", "sof", "command"]].drop_duplicates()
+
+
+def _batch_limit_message(batch: int) -> str:
+    """*the message that says the run stops at the batch limit*"""
+    return f"Batch limit of {batch} reached, pausing reductions."
 
 
 def _rebuild_message(recipe, sofName):
@@ -1763,8 +1816,8 @@ class _batch_outcome:
     (their worker crashed, or never started before the batch deadline), so they stay ``fail`` and interrupted.
     ``refused`` SOFs did not run, as their product or error log was already in place, and get their earlier status
     back. ``recorded`` SOFs are the ones whose interrupted marker ends: every SOF that is not ``crashed``.
-    ``skipMessages`` says why a refused SOF was skipped, and ``errorMessages`` holds the failure message of a failing
-    SOF. ``unwritten`` maps a passing SOF to the product files it did not write.
+    ``skipped`` holds the refused SOFs to report, which are those with no stored pass, and ``errorMessages`` holds the
+    failure message of a failing SOF. ``unwritten`` maps a passing SOF to the product files it did not write.
     """
 
     passing: list[str]
@@ -1773,12 +1826,12 @@ class _batch_outcome:
     refused: list[str]
     recorded: list[str]
     errorMessages: dict[str, str]
-    skipMessages: dict[str, str]
+    skipped: list[skipped_sof]
     qcTables: list
     unwritten: dict[str, tuple[str, ...]]
 
 
-def _sort_results(results, priorRows):
+def _sort_results(results, priorRows, recipe):
     """*sort the worker results of a bulk batch into a* ``_batch_outcome``
 
     A ``previous-pass`` result is a pass only when the stored rows of the SOF already say so (see ``has_passed``). A
@@ -1789,9 +1842,10 @@ def _sort_results(results, priorRows):
 
     - ``results`` -- the result dictionaries of ``_bulk_worker``, or ``_failed_result``
     - ``priorRows`` -- the dictionary ``_mark_batch_dispatched`` returned
+    - ``recipe`` -- the name of the recipe of the batch
     """
     passing, failing, crashed, refused, recorded = [], [], [], [], []
-    errorMessages, skipMessages, qcTables, unwritten = {}, {}, [], {}
+    errorMessages, skipped, qcTables, unwritten = {}, [], [], {}
     for result in results:
         sof = os.path.basename(result["sof"])
         status = result["status"]
@@ -1807,7 +1861,7 @@ def _sort_results(results, priorRows):
             elif isStoredPass:
                 passing.append(sof)
             if not isStoredPass:
-                skipMessages[sof] = result["error_message"]
+                skipped.append(skipped_sof(recipe, sof, result["error_message"], status == "previous-fail"))
         elif status == "fail":
             (crashed if result.get("crashed") else failing).append(sof)
             errorMessages[sof] = result["error_message"]
@@ -1815,9 +1869,7 @@ def _sort_results(results, priorRows):
             recorded.append(sof)
         if result["qcTable"] is not None:
             qcTables.append(result["qcTable"])
-    return _batch_outcome(
-        passing, failing, crashed, refused, recorded, errorMessages, skipMessages, qcTables, unwritten
-    )
+    return _batch_outcome(passing, failing, crashed, refused, recorded, errorMessages, skipped, qcTables, unwritten)
 
 
 def run_recipe_bulk(
@@ -1857,9 +1909,13 @@ def run_recipe_bulk(
     ``_worker_log_queue``), so only one process writes and rotates the log file.
     A ``ValueError`` is raised if ``settings`` has no ``logging settings`` block, because spawned workers
     take their log level from it.
+
+    **Return:**
+
+    - ``runCount`` -- the number of SOFs that passed or failed in this batch. A skipped SOF does not count
     """
     try:
-        _run_recipe_bulk(
+        return _run_recipe_bulk(
             log,
             recipe,
             sofList,
@@ -1890,7 +1946,10 @@ def _run_recipe_bulk(  # noqa: PLR0915
     poolSize,
     interruptedSofs,
 ):
-    """*run the reductions of* ``run_recipe_bulk`` *and record their results; the scratch sweep is the caller's*"""
+    """*run the reductions of* ``run_recipe_bulk``*, record their results and return how many SOFs ran*
+
+    The scratch sweep is the caller's.
+    """
     log.debug("starting the ``run_recipe_bulk`` method")
 
     if "logging settings" not in settings:
@@ -1950,7 +2009,7 @@ def _run_recipe_bulk(  # noqa: PLR0915
             wrapperTurnOffMP=wrapperTurnOffMP,
         )
 
-    outcome = _sort_results(results, priorRows)
+    outcome = _sort_results(results, priorRows, recipe)
     statusCounts = [sum(result["status"] == status for result in results) for status in ("pass", "fail")]
     skippedCount = len(results) - sum(statusCounts)
 
@@ -1959,8 +2018,7 @@ def _run_recipe_bulk(  # noqa: PLR0915
         f"Number of failed {recipe} reductions: {statusCounts[1]}. "
         f"Number of pre-existing {recipe} reductions: {skippedCount}.\n"
     )
-    for sof, message in outcome.skipMessages.items():
-        log.print(f"Skipped the {recipe} recipe for `{sof}`: {message}")
+    report_skipped_sofs(log, outcome.skipped)
     # ONLY THE PASSED AND FAILED SOFS RAN IN THIS BATCH; A PRE-EXISTING PRODUCT WAS SKIPPED
     _print_worker_warning_count(log, forwarder.warningCount, sum(statusCounts))
 
@@ -2006,4 +2064,4 @@ def _run_recipe_bulk(  # noqa: PLR0915
             do.close()
 
     log.debug("completed the ``run_recipe_bulk`` method")
-    return
+    return sum(statusCounts)

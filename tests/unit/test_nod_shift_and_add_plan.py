@@ -236,7 +236,7 @@ def test_one_order_with_a_short_throw_stops_the_combination_and_the_warning_name
 
 def test_a_plan_survives_a_pickle_round_trip_with_read_only_shifts(real_map) -> None:
     # ARRANGE
-    plan = shift_and_add_plan({1: -3.0, 2: -3.1}, real_map, 1)
+    plan = shift_and_add_plan({1: -3.0, 2: -3.1}, real_map, 1, (2,))
 
     # ACT
     restored = pickle.loads(pickle.dumps(plan))  # noqa: S301  THE BYTES ARE THIS TEST'S OWN
@@ -244,6 +244,7 @@ def test_a_plan_survives_a_pickle_round_trip_with_read_only_shifts(real_map) -> 
     # ASSERT
     assert restored.orderShifts == plan.orderShifts
     assert restored.fallbackCount == 1
+    assert restored.filledOrders == (2,)
     assert restored.mapImages.orders == real_map.orders
     np.testing.assert_array_equal(restored.mapImages.slit, real_map.slit)
     with pytest.raises(TypeError):

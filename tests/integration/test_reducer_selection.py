@@ -531,9 +531,10 @@ def test_reduce_multiprocess_forwards_selected_group(
         def close(self) -> None:
             pass
 
-    def fake_bulk(**kwargs: object) -> None:
+    def fake_bulk(**kwargs: object) -> int:
         bulkCalls.append(kwargs)
         kwargs["conn"].close()
+        return 1
 
     monkeypatch.setattr(commonutilsModule, "data_organiser", RecordingOrganiser)
     monkeypatch.setattr(reducerModule, "run_recipe_bulk", fake_bulk)

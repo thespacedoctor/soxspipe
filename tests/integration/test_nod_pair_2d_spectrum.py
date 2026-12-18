@@ -17,7 +17,7 @@ from astropy.io import fits
 
 from soxspipe.commonutils.nod_shift_and_add import shift_and_add_plan
 from soxspipe.commonutils.slit_alignment import build_two_d_map_images
-from soxspipe.recipes.nod_2d_pair import NO_SHIFT_MESSAGE, NodPairAlignment
+from soxspipe.recipes.nod_2d_pair import NO_SHIFT_MESSAGE, NO_THROW_MESSAGE, NodPairAlignment
 from tests.integration.test_nod_b_only_2d_spectrum import (
     LEVELS,
     NAMES,
@@ -67,8 +67,8 @@ def _map_images() -> Any:
     )
 
 
-def _reduce(recipe: Any, plan: shift_and_add_plan | None) -> None:
-    alignment = NodPairAlignment(plan, _map_images())
+def _reduce(recipe: Any, plan: shift_and_add_plan | None, throwArcsec: float | None = None) -> None:
+    alignment = NodPairAlignment(plan, _map_images(), throwArcsec)
     stacked = recipe._reduce_stacked_ab_pair(
         ["A", "A"], ["B", "B"], "orders.fits", False, frameNames=NAMES, pairAlignment=alignment
     )
@@ -85,6 +85,16 @@ def _slit_profile(path: Path) -> np.ndarray:
 
 def _science(log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, traceTables: Any = None) -> Any:
     return _nod(log, tmpPath, monkeypatch, "AB", "soxs-nod", objects=_objects(), traceTables=traceTables)
+
+
+def _prints(log: Any) -> list[str]:
+    return [str(message) for level, message in log.messages if level == "print"]
+
+
+def _assert_is_a_minus_b_with_warning(log: Any, path: Path) -> None:
+    """Check for the level between the A and B frames, which the average cancels, and for one warning."""
+    assert np.nanmedian(_slit_profile(path)) > 1
+    assert _warnings(log).count(NO_SHIFT_MESSAGE) == 1
 
 
 def _assert_is_average(profile: np.ndarray) -> None:
@@ -153,11 +163,98 @@ def test_a_shift_that_cannot_be_measured_leaves_the_a_minus_b_frame_and_warns(
     # ACT
     _reduce(recipe, None)
 
-    # ASSERT: THE LEVEL BETWEEN THE FRAMES IS STILL THERE
-    profile = _slit_profile(tmp_path / "SYNTHETIC_2D.fits")
-    assert np.nanmedian(profile) > 1
-    assert _warnings(log).count(NO_SHIFT_MESSAGE) == 1
+    # ASSERT
+    _assert_is_a_minus_b_with_warning(log, tmp_path / "SYNTHETIC_2D.fits")
     assert _provenance(tmp_path / "SYNTHETIC_2D.fits") == _provenance(tmp_path / "SYNTHETIC_SPECTRUM.fits")
+
+
+def test_a_trace_shift_that_agrees_with_the_commanded_throw_is_used(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe = _science(log, tmp_path, monkeypatch, _traces())
+
+    # ACT: THE SHIFT IS -4 ARCSEC, SO ITS SIZE DIFFERS FROM THE THROW BY 0.6 ARCSEC
+    _reduce(recipe, None, throwArcsec=4.6)
+
+    # ASSERT
+    _assert_is_average(_slit_profile(tmp_path / "SYNTHETIC_2D.fits"))
+    assert NO_SHIFT_MESSAGE not in _warnings(log)
+    assert NO_THROW_MESSAGE not in _prints(log)
+
+
+def test_with_no_commanded_throw_the_log_says_once_that_the_check_was_skipped(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe = _science(log, tmp_path, monkeypatch, _traces())
+
+    # ACT
+    _reduce(recipe, None, throwArcsec=None)
+
+    # ASSERT
+    _assert_is_average(_slit_profile(tmp_path / "SYNTHETIC_2D.fits"))
+    assert _prints(log).count(NO_THROW_MESSAGE) == 1
+    assert NO_THROW_MESSAGE not in _warnings(log)
+
+
+def test_the_log_does_not_mention_the_median_shift_when_every_order_was_measured(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe = _science(log, tmp_path, monkeypatch)
+
+    # ACT
+    _reduce(recipe, shift_and_add_plan({ORDER: SHIFT_ARCSEC}, _map_images()))
+
+    # ASSERT
+    (line,) = [message for message in _prints(log) if "Slit shift from nod position A to B" in message]
+    assert line.endswith("order 10: -4.000")
+
+
+def test_a_trace_shift_far_from_the_commanded_throw_gives_way_to_the_alignment(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE A TRACE FOLLOWS A FALSE OBJECT 1 ARCSEC FROM THE B OBJECT
+    traces = _traces()
+    traces["A"] = traces["A"].assign(slit_position=traces["B"]["slit_position"] + 1.0)
+    recipe = _science(log, tmp_path, monkeypatch, traces)
+
+    # ACT
+    _reduce(recipe, shift_and_add_plan({ORDER: SHIFT_ARCSEC}, _map_images()), throwArcsec=4.0)
+
+    # ASSERT
+    _assert_is_average(_slit_profile(tmp_path / "SYNTHETIC_2D.fits"))
+    assert NO_SHIFT_MESSAGE not in _warnings(log)
+
+
+def test_with_no_shift_near_the_commanded_throw_the_a_minus_b_frame_is_written_with_the_warning(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe = _science(log, tmp_path, monkeypatch, _traces())
+
+    # ACT: BOTH SOURCES MEASURE -4 ARCSEC
+    _reduce(recipe, shift_and_add_plan({ORDER: SHIFT_ARCSEC}, _map_images()), throwArcsec=8.0)
+
+    # ASSERT
+    _assert_is_a_minus_b_with_warning(log, tmp_path / "SYNTHETIC_2D.fits")
+    assert any("8.000 arcsec" in message for message in _prints(log))
+
+
+def test_the_log_says_how_many_orders_took_the_median_shift(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe = _science(log, tmp_path, monkeypatch)
+
+    # ACT
+    _reduce(recipe, shift_and_add_plan({ORDER: SHIFT_ARCSEC}, _map_images(), 1, (ORDER,)))
+
+    # ASSERT
+    (line,) = [message for message in _prints(log) if "Slit shift from nod position A to B" in message]
+    assert "order 10: -4.000" in line
+    assert "1 of 1 orders took the median shift because their own was not measured" in line
 
 
 @pytest.mark.parametrize("traced", ["A", "B"])

@@ -234,6 +234,8 @@ def test_a_throw_shorter_than_the_aperture_extracts_the_differences_separately_a
     # THE MEASURED SHIFT IS STILL HANDED ON, FOR THE 2D SPECTRUM (DY-2786)
     assert received[0]["shiftAndAdd"] is None
     assert received[0]["pairAlignment"].plan.orderShifts == pytest.approx({1: -3.0})
+    # THE FRAMES ARE COMMANDED TO +3 AND -3 ARCSEC
+    assert received[0]["pairAlignment"].throwArcsec == pytest.approx(6.0)
     values = _qc_values(recipe)
     assert int(values["NOD COMBINED"]) == 0
     assert int(values["NOD COMBINE FALLBACK NUM"]) == 0

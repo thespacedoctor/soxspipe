@@ -8,7 +8,7 @@ averaged, so one extraction replaces the two the pair needed before.
 
 import copy
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 import numpy as np
@@ -20,25 +20,29 @@ NO_PLAN_MESSAGE = (
     "are extracted separately instead of being combined."
 )
 
+# A MEASURED SHIFT WHOSE SIZE IS FURTHER THAN THIS FROM THE COMMANDED THROW IS NOT THE OBJECT'S (RULING, 2026-12-18)
+MAX_THROW_DIFFERENCE_ARCSEC = 1.0
+
 
 @dataclass(frozen=True)
 class shift_and_add_plan:
     """The slit shift of each order from the B-A difference to the A-B difference, and the map it applies through.
 
     ``orderShifts`` is copied into a read-only mapping. ``fallbackCount`` is the number of orders that took the median
-    of the measured shifts because one of the two nod positions was not measured there.
+    of the measured shifts because one of the two nod positions was not measured there, and ``filledOrders`` names them.
     """
 
     orderShifts: Mapping
     mapImages: object
     fallbackCount: int = 0
+    filledOrders: tuple[int, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "orderShifts", MappingProxyType(dict(self.orderShifts)))
 
     def __reduce__(self):
         """*rebuild the plan from a plain dictionary, as a mapping proxy cannot be pickled*"""
-        return shift_and_add_plan, (dict(self.orderShifts), self.mapImages, self.fallbackCount)
+        return shift_and_add_plan, (dict(self.orderShifts), self.mapImages, self.fallbackCount, self.filledOrders)
 
 
 def combine_nod_differences(abDifference, baDifference, orderShifts, mapImages):
@@ -161,6 +165,54 @@ def _median_filled_plan(log, orderShifts, mapImages):
         {order: shift if np.isfinite(shift) else medianShift for order, shift in orderShifts.items()},
         mapImages,
         len(unmeasured),
+        tuple(unmeasured),
+    )
+
+
+def plausible_plan(log, plan, throwArcsec):
+    """*the plan without the shifts that disagree with the commanded throw*
+
+    A false trace gives a shift that has nothing to do with the throw. Each measured order is judged on its own: it
+    counts as not measured when the size of its shift differs from the throw by more than
+    ``MAX_THROW_DIFFERENCE_ARCSEC``. It then takes the median of the orders that pass, as any unmeasured order does, so
+    one false trace does not cost the shift of the orders that were traced well. An order that had already taken the
+    median is not judged, because it measured nothing, and takes the new median. An arm with one shift for every order
+    passes or fails as a whole. The signs are not compared, because the slit coordinate can run against the offset.
+
+    **Key Arguments:**
+
+    - ``log`` -- logger. It names the orders whose shift was rejected
+    - ``plan`` -- a ``shift_and_add_plan``, or *None*
+    - ``throwArcsec`` -- the commanded throw in arcsec, or *None* to skip the check
+
+    **Return:**
+
+    - ``plan`` -- the plan itself when nothing was rejected, else a new plan, or *None* when no measured order passes
+    """
+    if plan is None or throwArcsec is None:
+        return plan
+    measured = {order: shift for order, shift in plan.orderShifts.items() if order not in plan.filledOrders}
+    passed = {
+        order: shift
+        for order, shift in measured.items()
+        if abs(abs(shift) - throwArcsec) <= MAX_THROW_DIFFERENCE_ARCSEC
+    }
+    if len(passed) == len(measured):
+        return plan
+    rejected = ", ".join(f"order {order}: {shift:+.3f}" for order, shift in measured.items() if order not in passed)
+    log.print(
+        f"Slit shift between the nod positions counted as not measured, because its size differs from the commanded "
+        f"throw of {throwArcsec:.3f} arcsec by more than {MAX_THROW_DIFFERENCE_ARCSEC} arcsec (arcsec): {rejected}"
+    )
+    if not passed:
+        return None
+    medianShift = float(np.median(list(passed.values())))
+    filledOrders = tuple(order for order in plan.orderShifts if order not in passed)
+    return replace(
+        plan,
+        orderShifts={order: passed.get(order, medianShift) for order in plan.orderShifts},
+        fallbackCount=len(filledOrders),
+        filledOrders=filledOrders,
     )
 
 

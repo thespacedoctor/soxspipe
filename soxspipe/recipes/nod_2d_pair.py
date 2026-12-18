@@ -18,6 +18,10 @@ this order:
 The order matters because B-A is the negative of A-B: a shift that is wrong and close to zero would cancel the object.
 One mis-measured order is enough for the alignment to report a throw that is too short.
 
+Either shift counts as not measured when its size is far from the throw the telescope was commanded to make, because a
+false trace gives any shift (ruling of Dave, 2026-12-18). See ``plausible_plan``. The check is skipped when the headers
+do not give the throw.
+
 When neither gives a shift, the 2D spectrum is the A-B frame alone, with a warning.
 
 Author
@@ -38,6 +42,7 @@ import numpy as np
 from soxspipe.commonutils.nod_shift_and_add import (
     combine_nod_differences,
     plan_from_extraction_traces,
+    plausible_plan,
     shift_and_add_plan,
     shift_flags_along_slit,
 )
@@ -58,6 +63,11 @@ NO_SHIFT_MESSAGE = (
     "difference only, while the 1D spectrum is the median of the A-B and B-A extractions."
 )
 
+NO_THROW_MESSAGE = (
+    "The commanded throw between the nod positions could not be read from the headers, so the measured slit shift is "
+    "not checked against it."
+)
+
 
 @dataclass(frozen=True)
 class NodPairAlignment:
@@ -68,10 +78,12 @@ class NodPairAlignment:
     - ``plan`` -- the ``shift_and_add_plan`` the alignment measured, also when the throw is too short to extract the
       combined frame, or *None* when it measured no shift
     - ``mapImages`` -- the ``two_d_map_images`` of the frames' binning, or *None* when the alignment read no map
+    - ``throwArcsec`` -- the commanded distance between the positions, or *None* when the headers do not give it
     """
 
     plan: shift_and_add_plan | None
     mapImages: two_d_map_images | None
+    throwArcsec: float | None = None
 
 
 @dataclass(frozen=True)
@@ -173,7 +185,13 @@ class nod_2d_pair:
                 self.log.warning(NO_SHIFT_MESSAGE)
             else:
                 shifts = ", ".join(f"order {order}: {shift:+.3f}" for order, shift in plan.orderShifts.items())
-                self.log.print(f"Slit shift from nod position A to B in the 2D spectrum (arcsec): {shifts}")
+                medianNote = (
+                    f". {plan.fallbackCount} of {len(plan.orderShifts)} orders took the median shift because their "
+                    "own was not measured."
+                    if plan.fallbackCount
+                    else ""
+                )
+                self.log.print(f"Slit shift from nod position A to B in the 2D spectrum (arcsec): {shifts}{medianNote}")
                 position, request = self._average_positions(request, position, positionB, plan)
         self._rectify_request = replace(request, heldPositions=())
         self._keep_requested_extraction(position, position.frame)
@@ -191,18 +209,23 @@ class nod_2d_pair:
 
         **Return:**
 
-        - ``plan`` -- the plan the two object traces give, else the plan of the alignment, else *None*
+        - ``plan`` -- the plan the two object traces give, else the plan of the alignment, else *None*. Both are
+          checked against the commanded throw
         """
-        if alignment.mapImages is None:
-            return alignment.plan
-        tracePlan = plan_from_extraction_traces(
-            self.log,
-            positionA.orderPixelTable,
-            positionB.orderPixelTable,
-            alignment.mapImages,
-            perOrder=self._aligns_each_order(),
-        )
-        return alignment.plan if tracePlan is None else tracePlan
+        if alignment.throwArcsec is None:
+            self.log.print(NO_THROW_MESSAGE)
+        if alignment.mapImages is not None:
+            tracePlan = plan_from_extraction_traces(
+                self.log,
+                positionA.orderPixelTable,
+                positionB.orderPixelTable,
+                alignment.mapImages,
+                perOrder=self._aligns_each_order(),
+            )
+            tracePlan = plausible_plan(self.log, tracePlan, alignment.throwArcsec)
+            if tracePlan is not None:
+                return tracePlan
+        return plausible_plan(self.log, alignment.plan, alignment.throwArcsec)
 
     def _average_positions(
         self: Any, request: Any, positionA: HeldPosition, positionB: HeldPosition, plan: shift_and_add_plan
