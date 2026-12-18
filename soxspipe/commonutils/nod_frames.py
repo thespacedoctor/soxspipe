@@ -85,6 +85,34 @@ def commanded_throw(allFrameA, allFrameB, kw):
     return throwArcsec if math.isfinite(throwArcsec) else None
 
 
+def expected_slit_position(frames, kw):
+    """*the slit position at which the nod offset of the headers puts the object, for frames with no object trace*
+
+    The slit coordinate runs against the cumulative offset, and its zero is the slit centre. On 180 bright SOXS nods
+    (148 VIS, 32 NIR) the object sits at minus the offset in both arms, with a scatter of about 0.6 arcsec. One
+    X-Shooter VIS nod agrees (DY-2746). Frames with no trace are stacked with no slit alignment, so jittered frames
+    give the mean of their positions.
+
+    **Key Arguments:**
+
+    - ``frames`` -- the frames of one nod position
+    - ``kw`` -- the keyword lookup
+
+    **Return:**
+
+    - ``slitPosition`` -- the expected slit position of the object, in arcsec
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.nod_frames import expected_slit_position
+    slitPosition = expected_slit_position(allFrameA, kw)
+    ```
+    """
+    offsets = [float(frame.header[kw("NOD_CUMULATIVE_OFFSETY")]) for frame in frames]
+    return -sum(offsets) / len(offsets)
+
+
 def check_ab_balance(log, allFrameAOffsets, allFrameBOffsets, mode=NOD_MODE):
     """*refuse an unbalanced (nod mode) or empty-position set of nodding frames and announce the frames to process*
 

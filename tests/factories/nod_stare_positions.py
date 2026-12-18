@@ -19,6 +19,8 @@ from tests.factories.frames import synthetic_ccd
 
 # THE ORDER JOINS OF THE EXTRACTION OF EACH POSITION
 JOINS = {"A": {"10-11": 11}, "B": {"10-11": 12}}
+# THE HEADER CARD THAT HOLDS THE NOD OFFSET (ARCSEC)
+OFFSET_KEYWORD = "ESO SEQ CUMOFF Y"
 
 
 def tail_inputs() -> reduction_inputs:
@@ -69,6 +71,9 @@ def tail_recipe(log: Any) -> soxs_stare:
         onTargetFrames=None,
         generateReponseCurve=False,
         reduceNodAsStare=True,
+        recipeName="soxs-stare",
+        dateObs="2024-01-02T00:00:00",
+        kw={"NOD_CUMULATIVE_OFFSETY": OFFSET_KEYWORD}.__getitem__,
         sofName="SOF",
         filenameTemplate="SOF_STAREMODE.fits",
         recipeSettings={},

@@ -232,16 +232,18 @@ def test_extract_in_fallback_records_the_boxcar_method_and_centres_every_order_o
     assert captured["multiprocessKwargs"]["boxcarOnly"] is True
 
 
-def test_extract_in_fallback_skips_the_slit_drift_plot_that_needs_a_fitted_trace(
+def test_extract_in_fallback_uses_the_given_slit_centre_and_skips_the_slit_drift_plot(
     log: object,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     extractor, _, captured = _configure_synthetic_orchestration(log, monkeypatch, products=False)
     extractor.noTraceFallback = True
     extractor.traceFallback = True
+    extractor.noTraceCentreArcsec = 2.5
 
     extractor.extract()
 
+    assert captured["transformer"]["fixedSlitCentreArcsec"] == 2.5
     assert "slitDriftTransformer" not in captured
 
 
@@ -793,6 +795,80 @@ def test_constructor_warns_that_the_spectrum_is_a_boxcar_at_the_slit_centre_when
             "Check that the object is on the slit.",
         )
     ]
+
+
+def _untraced(log: object, monkeypatch: pytest.MonkeyPatch, **arguments: object) -> tuple[horne_extraction, dict]:
+    return _construct_extractor(
+        log,
+        monkeypatch,
+        headerOverrides={},
+        recipeName="soxs-stare",
+        locationSetIndex=False,
+        traceFound=False,
+        constructorArguments=arguments,
+        noTraceFallback="isKnownUntraced" not in arguments or bool(arguments.pop("fallback", True)),
+    )
+
+
+def test_constructor_centres_the_fallback_on_the_given_slit_position_and_names_it(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ACT
+    extractor, _ = _untraced(log, monkeypatch, noTraceCentreArcsec=-2.1)
+
+    # ASSERT
+    assert extractor.traceFallback is True
+    assert extractor.noTraceCentreArcsec == -2.1
+    [(_, message)] = extractor.extractionNotes
+    assert "centred on slit position -2.10 arcsec, where the nod offset puts the object" in message
+
+
+def test_constructor_does_not_look_for_a_trace_the_recipe_knows_is_missing(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ACT
+    extractor, detectorCall = _untraced(log, monkeypatch, noTraceCentreArcsec=2.5, isKnownUntraced=True)
+
+    # ASSERT
+    assert detectorCall == {}
+    assert extractor.traceFallback is True
+    assert extractor.orderPixelTable["order"].tolist() == [10, 11, 12]
+    assert extractor.flatPassHandoff.objectTracePath is None
+
+
+def test_constructor_refuses_a_known_untraced_frame_without_the_fallback(
+    log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(ValueError, match="needs `noTraceFallback`"):
+        _untraced(log, monkeypatch, isKnownUntraced=True, fallback=False)
+
+
+@pytest.mark.parametrize("noTraceFallback", [True, False])
+def test_constructor_takes_a_frame_with_no_trace_sample_at_all_as_a_frame_with_no_trace(
+    log: object, monkeypatch: pytest.MonkeyPatch, noTraceFallback: bool
+) -> None:
+    # ARRANGE: THE DETECTOR RAISES WHEN NO SAMPLE OF ANY ORDER HOLDS A TRACE, INSTEAD OF RETURNING NONE
+    from soxspipe.commonutils.detect_continuum import NoObjectTraceError
+
+    extractor, _ = _untraced(log, monkeypatch)
+    extractor.traceFallback = False
+    extractor.noTraceFallback = noTraceFallback
+
+    def detect(**_: object) -> object:
+        def get() -> None:
+            raise NoObjectTraceError("NO OBJECT TRACE COULD BE FOUND")
+
+        return SimpleNamespace(get=get)
+
+    monkeypatch.setattr(importlib.import_module("soxspipe.commonutils"), "detect_continuum", detect)
+
+    # ACT
+    hasTrace = extractor._find_object_trace(False)
+
+    # ASSERT
+    assert hasTrace is noTraceFallback
+    assert extractor.traceFallback is noTraceFallback
+    assert (extractor.orderPixelTable is None) is not noTraceFallback
 
 
 def test_constructor_keeps_no_order_table_when_no_trace_is_found_and_fallback_is_off(

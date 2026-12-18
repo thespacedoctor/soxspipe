@@ -18,6 +18,7 @@ from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils import detector_lookup, filenamer, subtract_sky
+from soxspipe.commonutils.horne_extraction import SLIT_CENTRE_ARCSEC
 from soxspipe.commonutils.on_target_frames import (
     build_on_target_frames,
     frames_named,
@@ -40,7 +41,13 @@ from soxspipe.commonutils.unusable_flat_pixels import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import combine_failures, extraction_stacking, slit_edge_failure
+from .extraction_stacking import (
+    NO_TRACE_STANDARD_MESSAGE,
+    combine_failures,
+    extraction_stacking,
+    slit_edge_failure,
+)
+from .nod_object_check import nod_object_check
 from .nod_stare_stacking import nod_stare_stacking, reduction_inputs, response_inputs, stack_extraction
 from .stare_object_check import stare_object_check
 
@@ -56,12 +63,6 @@ os.environ["TERM"] = "vt100"
 # THE SLIT OFFSETS FOLLOW THE ROTATOR ANGLE, SO INPUT FRAMES MORE THAN THIS FAR APART IN ABSROT (DEGREES) ARE FLAGGED
 ABSROT_SPREAD_WARNING_DEGREES = 10.0
 
-# THE FAILURE OF A STANDARD STAR WITH NO OBJECT TRACE, WHERE ONLY A BOXCAR AT THE SLIT CENTRE COULD BE EXTRACTED
-NO_TRACE_STANDARD_MESSAGE = (
-    "No object trace was found in the standard-star frame, so no response curve was made. "
-    "The spectrum is a robust boxcar extraction; check the pointing and conditions."
-)
-
 # THE ``ESO DPR TECH`` OF THE SCIENCE FRAMES OF A STARE SOF, AND OF A NODDING SOF REDUCED IN STARE MODE
 STARE_TECHNIQUE = "ECHELLE,SLIT,STARE"
 NODDING_TECHNIQUE = "ECHELLE,SLIT,NODDING"
@@ -74,7 +75,7 @@ NIR_NOD_STARE_DARK_MESSAGE = (
 )
 
 
-class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, base_recipe):
+class soxs_stare(stare_object_check, nod_object_check, nod_stare_stacking, extraction_stacking, base_recipe):
     """
     *Reduce SOXS/Xshooter data taken in stare mode*
 
@@ -778,6 +779,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
         uncoveredMask: np.ndarray | None = None,
         stackCounts: StackCounts | None = None,
         isRectified: bool = False,
+        noTraceCentreArcsec: float = SLIT_CENTRE_ARCSEC,
     ) -> stack_extraction:
         """*detrend, sky-subtract and extract one stack, leaving flux calibration and the response curve undone*
 
@@ -794,6 +796,8 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
           Default *None*
         - ``isRectified`` -- *True* to keep the rectified 2D spectrum of the extraction for the 2D file (see
           ``rectified_2d_output``). Default *False*
+        - ``noTraceCentreArcsec`` -- the slit position (arcsec) of the robust boxcar that is extracted when there is no
+          object trace. Default is the slit centre
 
         **Return:**
 
@@ -883,6 +887,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
             debug=self.debug,
             turnOffMP=self.turnOffMP,
             noTraceFallback=True,
+            noTraceCentreArcsec=noTraceCentreArcsec,
             scienceHeaders=self.scienceHeaders,
             slitOffsetsArcsec=self.slitIlluminationOffsets,
             readNoise=self._extraction_read_noise(skySubtractedCCDData),
@@ -971,7 +976,7 @@ class soxs_stare(stare_object_check, nod_stare_stacking, extraction_stacking, ba
             )
 
         elif self.generateReponseCurve and extraction.traceFallback:
-            # A BOXCAR AT THE SLIT CENTRE IS NOT A STANDARD-STAR SPECTRUM TO FIT A RESPONSE CURVE TO
+            # A BOXCAR IS NOT A STANDARD-STAR SPECTRUM TO FIT A RESPONSE CURVE TO
             self.log.error(NO_TRACE_STANDARD_MESSAGE)
             forceFailure = NO_TRACE_STANDARD_MESSAGE
             extractionNotes.append(("ERROR", NO_TRACE_STANDARD_MESSAGE))

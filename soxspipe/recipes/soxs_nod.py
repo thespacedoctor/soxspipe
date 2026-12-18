@@ -40,9 +40,9 @@ from soxspipe.commonutils.toolkit import (
 )
 
 from .base_recipe import base_recipe
-from .extraction_stacking import extraction_stacking, slit_edge_failure
+from .extraction_stacking import NO_TRACE_STANDARD_MESSAGE, extraction_stacking, slit_edge_failure
 from .nod_2d_pair import NodPairAlignment, nod_2d_pair
-from .nod_object_check import NoObjectTraceError, nod_object_check, traced_positions
+from .nod_object_check import has_any_trace, nod_object_check, traced_positions
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -462,35 +462,32 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         )
         # A ROW LEFT BY AN EARLIER RUN WOULD DECIDE THE STATUS OF THIS SOF IF THIS RUN'S CYCLE PASS FAILS OR IS EMPTY
         self._delete_stale_cycle_qc_rows()
-        try:
-            if shouldStack:
-                allFrameA, allFrameB, shiftAndAdd, pairAlignment = self._align_ab_frames(
-                    allFrameA, allFrameB, allFrameANames, allFrameBNames
-                )
-                stacked = self._reduce_stacked_ab_pair(
-                    allFrameA,
-                    allFrameB,
-                    orderTablePath=orderTablePath,
-                    master_flat=master_flat,
-                    shiftAndAdd=shiftAndAdd,
-                    frameNames=(allFrameANames, allFrameBNames),
-                    pairAlignment=pairAlignment,
-                )
-                stackedSpectrum, orderJoins = stacked.stackedSpectrum, stacked.orderJoins
-                forceFailure, rectified = stacked.forceFailure, stacked.rectified
-            else:
-                # NO 2D SPECTRUM FOR A RUN WITH NO STACK
-                rectified = None
-                stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
-                    allFrameA,
-                    allFrameB,
-                    allFrameANames,
-                    allFrameBNames,
-                    orderTablePath=orderTablePath,
-                    master_flat=master_flat,
-                )
-        except NoObjectTraceError as error:
-            return self._finish_with_no_object(str(error))
+        if shouldStack:
+            allFrameA, allFrameB, shiftAndAdd, pairAlignment = self._align_ab_frames(
+                allFrameA, allFrameB, allFrameANames, allFrameBNames
+            )
+            stacked = self._reduce_stacked_ab_pair(
+                allFrameA,
+                allFrameB,
+                orderTablePath=orderTablePath,
+                master_flat=master_flat,
+                shiftAndAdd=shiftAndAdd,
+                frameNames=(allFrameANames, allFrameBNames),
+                pairAlignment=pairAlignment,
+            )
+            stackedSpectrum, orderJoins = stacked.stackedSpectrum, stacked.orderJoins
+            forceFailure, rectified = stacked.forceFailure, stacked.rectified
+        else:
+            # NO 2D SPECTRUM FOR A RUN WITH NO STACK
+            rectified = None
+            stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
+                allFrameA,
+                allFrameB,
+                allFrameANames,
+                allFrameBNames,
+                orderTablePath=orderTablePath,
+                master_flat=master_flat,
+            )
 
         # CHECK IF FLUX CALIBRATION IS REQUESTED
         filePathFluxcal = None
@@ -514,26 +511,6 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         self.log.debug("completed the ``produce_product`` method")
 
         return productPath, qcTable
-
-    def _finish_with_no_object(self, message: str) -> tuple[None, Any]:
-        """*report the QC table of a pass that found no object trace, and mark the recipe failed*
-
-        The pass has no spectrum, so no product is written. A standard star fails through its ``OBJECT DETECTED``
-        range. A science nod has no range for it, so it is marked failed with ``message`` (DY-2727).
-
-        **Key Arguments:**
-
-        - ``message`` -- why the pass stopped
-
-        **Return:**
-
-        - ``productPath`` -- always *None*
-        - ``qcTable`` -- the quality control table the recipe reports
-        """
-        qcTable = self.report_output()
-        hasFailedQc = bool((self.qc["qc_flag"] == "fail").any())
-        self.clean_up(forceFail=False if hasFailedQc else message)
-        return None, qcTable
 
     def _build_on_target_frames(self, allFilenames: Sequence[str]) -> None:
         """*list the frames the recipe read, and take every one of them as on target*
@@ -712,13 +689,10 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
 
         - ``qcTable`` -- the QCs of the cycle pass
         """
-        try:
-            stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
-                *cycleFrames, orderTablePath=orderTablePath, master_flat=master_flat
-            )
-        except NoObjectTraceError:
-            # NO CYCLE FOUND A TRACE: THE PASS REPORTS ITS QCS, AND A STANDARD FAILS ON `OBJECT DETECTED` (DY-2727)
-            return self.report_output()
+        # WITH NO TRACE IN ANY CYCLE THE SPECTRUM IS A BOXCAR, AND A STANDARD FAILS ON `OBJECT DETECTED` (DY-2727)
+        stackedSpectrum, orderJoins = self._reduce_each_nodding_cycle(
+            *cycleFrames, orderTablePath=orderTablePath, master_flat=master_flat
+        )
         self._write_ascii_spectrum(False)
         self._plot_nod_stacked_spectrum_qcs(stackedSpectrum, orderJoins, None)
         return self.report_output()
@@ -1195,7 +1169,8 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
     ):
         """*extract each AB cycle on its own and stack the extractions*
 
-        Pairs the A frames and the B frames in order of observation date, each with its file name.
+        Pairs the A frames and the B frames in order of observation date, each with its file name. When no cycle found
+        an object trace, every cycle is extracted again as a robust boxcar at each nod position (DY-2746).
 
         **Key Arguments:**
 
@@ -1209,13 +1184,15 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         **Return:**
 
         - ``stackedSpectrum`` -- the stacked extraction
-        - ``orderJoins`` -- the order joins of the last cycle that found an object trace (*None* if none did)
+        - ``orderJoins`` -- the order joins of the last cycle that found an object trace, or of the last boxcar
         """
         from soxspipe.commonutils.toolkit import quicklook_image
 
         cycleSpectraA = []
         cycleSpectraB = []
         positions = ()
+        stateBefore = self._pass_state()
+        masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
         orderJoins = None
         sequenceCount = 1
         cycleRons = ()
@@ -1268,8 +1245,6 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
             self.update_fits_keywords(frame=frameB, rawFrames=rawFrames)
             cycleRons = (*cycleRons, self._difference_read_noise(frameA, frameB))
 
-            masterFlat = master_flat if self.recipeSettings["use_flat"] and master_flat else False
-
             # PROCESSING SINGLE SEQUENCE
             mergedSpectrumDF_A, mergedSpectrumDF_B, cycleJoins = self.process_single_ab_nodding_cycle(
                 aFrame=frameA,
@@ -1281,16 +1256,30 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
             # A CYCLE WITH NO OBJECT TRACE REPORTS NO ORDER JOINS, SO KEEP THE LATEST ONES AN EARLIER CYCLE FOUND
             if cycleJoins is not None:
                 orderJoins = cycleJoins
-            self._leave_untraced_frames_out(
-                (mergedSpectrumDF_A, mergedSpectrumDF_B),
-                ([frameAName], [frameBName]),
-                (f"A frame of cycle {sequenceCount}", f"B frame of cycle {sequenceCount}"),
-            )
             cycleSpectraA.append(mergedSpectrumDF_A)
             cycleSpectraB.append(mergedSpectrumDF_B)
             positions = (*positions, *traced_positions((mergedSpectrumDF_A, mergedSpectrumDF_B), (1, 1)))
 
             sequenceCount += 1
+        if has_any_trace(positions):
+            for cycleIndex, (spectra, names) in enumerate(
+                zip(
+                    zip(cycleSpectraA, cycleSpectraB, strict=True),
+                    zip(allFrameANames, allFrameBNames, strict=False),
+                    strict=True,
+                ),
+                start=1,
+            ):
+                self._leave_untraced_frames_out(
+                    spectra,
+                    [[name] for name in names],
+                    (f"A frame of cycle {cycleIndex}", f"B frame of cycle {cycleIndex}"),
+                )
+        else:
+            self._restore_pass_state(stateBefore)
+            cycleSpectraA, cycleSpectraB, orderJoins = self._extract_cycles_as_boxcars(
+                list(zip(allFrameA, allFrameB, strict=False)), orderTablePath, masterFlat
+            )
         self._record_host_contamination(allFrameA[0])
         # THE STACKED SPECTRUM IS BUILT FROM ALL THE CYCLES, SO IT CARRIES THEIR ROOT MEAN SQUARE READ NOISE
         self._record_cycle_read_noise(cycleRons)
@@ -1332,7 +1321,9 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
 
         With a ``shiftAndAdd`` plan, the B-A difference is shifted onto the A-B difference and the two are averaged,
         so each pass makes one extraction. Without one, each pass extracts the A-B and the B-A difference, and the 2D
-        spectrum of a science nod is still made from their average when both have an object trace (DY-2786).
+        spectrum of a science nod is still made from their average when both have an object trace (DY-2786). When no
+        extraction found an object trace, the pair is extracted again as a robust boxcar at each nod position, and a
+        standard star builds no response curve and fails (DY-2746).
 
         **Key Arguments:**
 
@@ -1350,9 +1341,9 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
 
         - ``stacked`` -- the ``StackedAbPair``: the stacked extraction, the order joins of the B-A extraction (or of
           the A-B extraction when the B-A extraction found no object trace, or those of the one extraction with a
-          ``shiftAndAdd`` plan), the response curve's failure flag, and the merged 2D counts of the A-B (or combined)
-          frame, of the average of both frames, or of the B-A frame when only B has an object trace, at the joins of
-          the stacked spectrum
+          ``shiftAndAdd`` plan), the response curve's failure flag (or the message of a standard with no trace), and
+          the merged 2D counts of the A-B (or combined) frame, of the average of both frames, or of the B-A frame when
+          only B has an object trace, at the joins of the stacked spectrum
         """
         forceFailure = False
 
@@ -1370,7 +1361,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
             ignore_input_masks=False,
             post_stack_clipping=False,
         )
-        stackCounts = pool_stack_counts([aCounts, bCounts])
+        pooledCounts = stackCounts = pool_stack_counts([aCounts, bCounts])
         # THE COMBINED FRAME IS THE MEAN OF THE A-B DIFFERENCE AND THE B-A DIFFERENCE SHIFTED ALONG THE SLIT. THEY HOLD
         # THE SAME FRAMES, SO THE FRAMES OF THE FRAME ARE THE COUNTS OF THE A-B HALF PLUS THE SHIFTED COUNTS
         if shiftAndAdd is not None:
@@ -1390,6 +1381,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         # EXTRACTED ONE BY ONE, THE 2D SPECTRUM IS STILL MADE FROM THEIR AVERAGE, SO IT HOLDS THE FRAMES OF THE 1D
         # SPECTRUM (DY-2786). A STANDARD HAS NO 2D SPECTRUM, SO ITS POSITIONS ARE NOT HELD
         heldAlignment = pairAlignment if shiftAndAdd is None and self._rectified_2d_wanted() else None
+        stateBefore = self._pass_state()
         with self._rectifying_extractions(stackCounts, heldAlignment) as keptExtractions:
             mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins = self.process_single_ab_nodding_cycle(
                 aFrame=aFrame,
@@ -1400,6 +1392,20 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
                 shiftAndAdd=shiftAndAdd,
             )
             self._rectify_held_positions()
+        positions = traced_positions((mergedSpectrumDF_A, mergedSpectrumDF_B), (len(allFrameA), len(allFrameB)))
+        isTraced = has_any_trace(positions)
+        if not isTraced:
+            self._restore_pass_state(stateBefore)
+            if shiftAndAdd is not None:
+                self._replace_nod_combination(aFrame.header[self.kw("DATE_OBS")])
+            mergedSpectrumDF_A, mergedSpectrumDF_B, orderJoins, keptExtractions = self._extract_stacks_as_boxcars(
+                (aFrame, bFrame),
+                self._boxcar_centres(allFrameA, allFrameB),
+                orderTablePath,
+                masterFlat,
+                pooledCounts,
+                pairAlignment,
+            )
         joinRatios = self.orderJoinRatios
         curveSamples = self.orderCurveSamples
         # THE ORDERS ARE CUT AT THE JOINS THE 1D STACK USES BELOW: THOSE OF THE B-A EXTRACTION, OR THE A-B ONE'S WHEN
@@ -1409,14 +1415,14 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         self._leave_untraced_frames_out(
             (mergedSpectrumDF_A, mergedSpectrumDF_B), frameNames, ("stacked A frames", "stacked B frames")
         )
-        self._record_nod_object_detection(
-            traced_positions((mergedSpectrumDF_A, mergedSpectrumDF_B), (len(allFrameA), len(allFrameB)))
-        )
+        self._record_nod_object_detection(positions)
         stackedSpectrum, extractionPath = self.stack_extractions(
             self._spectra_to_stack(mergedSpectrumDF_A, mergedSpectrumDF_B), orderJoins=orderJoins
         )
 
-        if self.generateReponseCurve:
+        if self.generateReponseCurve and not isTraced:
+            forceFailure = self._fail_standard_with_no_trace()
+        elif self.generateReponseCurve:
             from soxspipe.commonutils import response_function
             from soxspipe.commonutils.sequence_airmass import (
                 mean_airmass,
@@ -1465,6 +1471,70 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
             )
 
         return StackedAbPair(stackedSpectrum, orderJoins, forceFailure, rectified)
+
+    def _replace_nod_combination(self, obsDateUtc):
+        """*record that the nod positions were extracted one by one after all, because the combined frame has no trace*
+
+        Updates ``self.qc``.
+
+        **Key Arguments:**
+
+        - ``obsDateUtc`` -- the observation date to record against the QCs
+        """
+        isCombination = self.qc["qc_name"].isin(["NOD COMBINED", "NOD COMBINE FALLBACK NUM"])
+        self.qc = self.qc.loc[~isCombination]
+        self._record_nod_combination(None, obsDateUtc)
+
+    def _extract_stacks_as_boxcars(
+        self,
+        stacks: tuple[Any, Any],
+        centres: Mapping[str, float],
+        orderTablePath: str,
+        masterFlat: Any,
+        stackCounts: Any,
+        pairAlignment: NodPairAlignment | None,
+    ) -> tuple[Any, Any, Any, Any]:
+        """*extract the A and the B stack as a robust boxcar each, when neither has an object trace (DY-2746)*
+
+        The 2D spectrum is the average of the A-B and the shifted B-A difference, as it is for two traced positions. No
+        shift was measured, so it is the distance between the two apertures, and the object is in both spectra at the
+        same place.
+
+        **Key Arguments:**
+
+        - ``stacks`` -- the A stack and the B stack
+        - ``centres`` -- the slit position (arcsec) of the aperture of each nod position, from ``_boxcar_centres``
+        - ``orderTablePath`` -- the path to the order table
+        - ``masterFlat`` -- the master flat, or False
+        - ``stackCounts`` -- the pooled counts of the two stacks
+        - ``pairAlignment`` -- the ``NodPairAlignment`` of the pair, which gives the 2D map images, or *None*
+
+        **Return:**
+
+        - ``spectrumA`` -- the order-merged boxcar spectrum of the A position
+        - ``spectrumB`` -- the order-merged boxcar spectrum of the B position
+        - ``orderJoins`` -- the order joins of the B-A extraction
+        - ``keptExtractions`` -- the function that returns the rectified orders, from ``_rectifying_extractions``
+        """
+        from soxspipe.commonutils.nod_shift_and_add import shift_and_add_plan
+
+        heldAlignment = None
+        if pairAlignment is not None and self._rectified_2d_wanted():
+            shift = centres["B"] - centres["A"]
+            mapImages = pairAlignment.mapImages
+            plan = None if mapImages is None else shift_and_add_plan(dict.fromkeys(mapImages.orders, shift), mapImages)
+            heldAlignment = NodPairAlignment(plan, mapImages, abs(shift))
+        with self._rectifying_extractions(stackCounts, heldAlignment) as keptExtractions:
+            spectrumA, spectrumB, orderJoins = self.process_single_ab_nodding_cycle(
+                aFrame=stacks[0],
+                bFrame=stacks[1],
+                locationSetIndex=1,
+                orderTablePath=orderTablePath,
+                masterFlat=masterFlat,
+                boxcarCentres=centres,
+            )
+            self._rectify_held_positions()
+        return spectrumA, spectrumB, orderJoins, keptExtractions
 
     @staticmethod
     def _spectra_to_stack(mergedSpectrumDF_A, mergedSpectrumDF_B):
@@ -1557,6 +1627,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
             qcTable=self.qc,
             settings=self.settings,
             extractionNotes=list(self.extractionNotes),
+            boxcarExtraction=self.isBoxcarSpectrum,
         )
 
         if filePathFluxcal:
@@ -1587,6 +1658,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
                 settings=self.settings,
                 extractionNotes=list(self.extractionNotes),
                 rectified2dPath=self.rectified2dPath,
+                boxcarExtraction=self.isBoxcarSpectrum,
             )
 
         return
@@ -1600,6 +1672,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         notFlattened=False,
         masterFlat=False,
         shiftAndAdd=None,
+        boxcarCentres=None,
     ):
         """*process a single AB nodding cycle*
 
@@ -1615,7 +1688,9 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         - ``shiftAndAdd`` -- the ``shift_and_add_plan`` of a stacked nod pair, or *None*. With a plan, the B-A
           difference is shifted onto the A-B difference, the two are averaged, and that one frame is extracted,
           tagged as the A sequence. Default *None*, for one extraction of each difference
-
+        - ``boxcarCentres`` -- the slit position (arcsec) of the object in the ``"A"`` and the ``"B"`` difference. With
+          it, no object trace is looked for, and each difference is extracted as a robust boxcar there (DY-2746).
+          Default *None*
 
         **Return:**
 
@@ -1681,6 +1756,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
             notFlattened=notFlattened,
             combinedFrames=combinedFrames,
             orderShifts=None if shiftAndAdd is None else shiftAndAdd.orderShifts,
+            boxcarCentres=boxcarCentres,
         )
 
         # THE `== True` COMPARISON IS THE OTHER HALF OF THE ASYMMETRY PINNED IN _single_frame_products_table, SO IT IS
@@ -2066,6 +2142,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         notFlattened,
         combinedFrames=None,
         orderShifts=None,
+        boxcarCentres=None,
     ):
         """*optimally extract the cycle's difference frames*
 
@@ -2088,6 +2165,8 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
           extract the differences on their own. Default *None*
         - ``orderShifts`` -- ``{order: slit position (arcsec) of the object at B minus that at A}`` of the combined
           frame, or *None* without one. Default *None*
+        - ``boxcarCentres`` -- the slit position (arcsec) of the boxcar of the ``"A"`` and the ``"B"`` difference, or
+          *None* to extract on the object trace. Default *None*
 
         **Return:**
 
@@ -2102,6 +2181,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         skySubtractedFrame, unflattenedFrame, skyFrame = combinedFrames or (A_minus_B, A_minus_B_notflattened, bFrame)
         # THE COMBINED FRAME HOLDS THE OBJECT OF BOTH POSITIONS AT A. B IS CHECKED AGAINST THE SLIT ENDS WHERE IT WAS
         # OBSERVED, WHICH THE B-A DIFFERENCE STILL SHOWS (DY-2739)
+        boxcarCentres = boxcarCentres or {}
         positions = [object_position("A", A_minus_B.mask)]
         if combinedFrames is not None and orderShifts is not None:
             positions.append(object_position("B", B_minus_A.mask, orderShifts))
@@ -2113,6 +2193,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
             (locationSetIndex, "A"),
             notFlattened,
             objectPositions=positions if "nod" in self.recipeName else None,
+            boxcarCentre=boxcarCentres.get("A"),
         )
         if combinedFrames is not None or "nod" not in self.recipeName:
             return mergedSpectrumDF_A, False, orderJoins, theseProducts
@@ -2126,6 +2207,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
             (locationSetIndex, "B"),
             notFlattened,
             objectPositions=[object_position("B", B_minus_A.mask)],
+            boxcarCentre=boxcarCentres.get("B"),
         )
         # AN EXTRACTION WITH NO OBJECT TRACE REPORTS NO ORDER JOINS, SO IT MUST NOT ERASE THOSE OF THE OTHER
         # POSITION
@@ -2143,6 +2225,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         extractionKey,
         notFlattened,
         objectPositions=None,
+        boxcarCentre=None,
     ):
         """*optimally extract one difference frame*
 
@@ -2164,6 +2247,8 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         - ``notFlattened`` -- if True, the extraction is performed on non-flattened data
         - ``objectPositions`` -- the ``object_position`` of each nod position in the frame, which the slit-end margin
           check tests and names, or *None* for the object trace alone. Default *None*
+        - ``boxcarCentre`` -- the slit position (arcsec) of a robust boxcar extraction that looks for no object trace,
+          or *None* to extract on the trace. Default *None*
 
         **Return:**
 
@@ -2212,6 +2297,12 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
             saturatedMask=None if notFlattened else self._saturated_mask(),
             # THE PER-ORDER TABLE IS WRITTEN EVEN WITH NO SINGLE-FRAME PRODUCTS, AS STARE WRITES IT (DY-2718)
             writeOrdersTable=True,
+            # ONLY THE SECOND PASS OF A FRAME WITH NO TRACE ASKS FOR THE BOXCAR
+            **(
+                {}
+                if boxcarCentre is None
+                else {"noTraceFallback": True, "noTraceCentreArcsec": boxcarCentre, "isKnownUntraced": True}
+            ),
         )
         self.qc, theseProducts, mergedSpectrumDF, orderJoins, _ = optimalExtractor.extract()
         if optimalExtractor.ordersTableProduct is not None:
@@ -2238,6 +2329,24 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
                 describe_near_slit_ends(optimalExtractor.nearSlitEdgeOrders),
             )
         return theseProducts, mergedSpectrumDF, orderJoins
+
+    def _fail_standard_with_no_trace(self) -> str:
+        """*log that a standard with no object trace gets no response curve, and print it on the merged QC plots*
+
+        A boxcar is not a standard-star spectrum to fit a response curve to. Updates ``self.extractionNotes``.
+
+        **Return:**
+
+        - ``forceFailure`` -- the message the recipe fails with
+        """
+        from soxspipe.commonutils.extraction_notes import format_extraction_notes
+
+        self.log.error(NO_TRACE_STANDARD_MESSAGE)
+        self.extractionNotes = (
+            *self.extractionNotes,
+            *format_extraction_notes([("ERROR", NO_TRACE_STANDARD_MESSAGE)]),
+        )
+        return NO_TRACE_STANDARD_MESSAGE
 
     def _collect_extraction_notes(self, extractor, notFlattened):
         """*add an extractor's warnings and errors to the notes printed on the merged QC plots*

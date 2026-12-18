@@ -53,6 +53,14 @@ The recipe measures no slit illumination, so it uses the object trace to line up
 - If the trace of an order is too faint or too scattered, or no neighbouring order with a usable trace overlaps it in wavelength, that order is not shifted. SOXS NIR order 10 does not overlap order 11, so it is never shifted. The recipe still writes the 2D spectrum, and logs a warning that names these orders.
 - The `ORD<N> 2D SLIT SRC` QC gives the source of the offset of each order: `trace` or `none`.
 
+### No object trace
+
+`OBJECT DETECTED` is 1 when at least one ON-OFF difference has an object trace, and `N FRAMES NO OBJECT` counts the ON frames of the differences with none. A cycle with no trace is left out of the spectrum, with a warning.
+
+If no difference has a trace, the recipe extracts each one as a robust boxcar, centred on the slit centre (slit position 0 arcsec), and combines them in the normal way. The recipe logs a warning. `OBJECT DETECTED` is 0 and `EXTRACT METHOD` is `boxcar`. A science SOF does not fail because of the missing trace, and the recipe writes the 1D and the 2D spectrum. Check that the object is on the slit before you use them. A standard star builds no response curve and fails.
+
+The recipe writes the extracted orders of the stacked difference to `<sof name>_EXTRACTED_ORDERS_STACK.fits`, and those of cycle N of a `--no-stack` run to a file with the number N.
+
 ### Extract each cycle with `--no-stack`
 
 The `--no-stack` option sets `stack_before_extraction` to `False` for one run. It does not change your settings file. It works on `soxspipe reduce all`, `soxspipe reduce sof` and `soxspipe offset`. It has no short form.

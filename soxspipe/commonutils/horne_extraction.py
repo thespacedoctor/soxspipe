@@ -305,10 +305,14 @@ class horne_extraction(base_util):
     - ``notFlattened`` -- flag to indicate if the frame is flattened or not. Default *False*
     - ``debug`` -- flag to indicate if debug mode is on (shows plots). Default *False*
     - ``turnOffMP`` -- turn off multiprocessing. True or False. Default *False*. If True, multiprocessing will be turned off and the recipe will run in serial. This is useful for debugging.
-    - ``noTraceFallback`` -- if no object trace is found, fall back to a robust boxcar extraction centred on the slit
-      centre (slit position 0 arcsec) instead of giving up. The fallback is flagged by ``traceFallback``, a warning in
+    - ``noTraceFallback`` -- if no object trace is found, fall back to a robust boxcar extraction centred on
+      ``noTraceCentreArcsec`` instead of giving up. The fallback is flagged by ``traceFallback``, a warning in
       ``extractionNotes``, the ``EXTRACT METHOD`` QC and the plot label. Default *False* (no spectrum is extracted
       when there is no trace)
+    - ``noTraceCentreArcsec`` -- the slit position (arcsec) the fallback aperture is centred on in every order. A nod
+      frame gives the position its offset header predicts (DY-2746). Default is the slit centre, 0 arcsec
+    - ``isKnownUntraced`` -- the recipe already knows that the frame has no object trace, so the trace is not looked
+      for and the fallback extraction is made at once. Needs ``noTraceFallback``. Default *False*
     - ``scienceHeaders`` -- the headers of the raw science frames of the observation block. The attached-arc test
       measures the arc from the first frame's start and the last frame's end (DY-1666). Default *False* uses the
       header of ``skySubtractedFrame``
@@ -384,6 +388,9 @@ class horne_extraction(base_util):
     # SET TRUE IN __init__ WHEN NO OBJECT TRACE WAS FOUND AND noTraceFallback ASKED FOR A BOXCAR EXTRACTION INSTEAD
     noTraceFallback = False
     traceFallback = False
+    # THE SLIT POSITION (ARCSEC) OF THE FALLBACK APERTURE, AND WHETHER THE TRACE SEARCH IS SKIPPED (DY-2746)
+    noTraceCentreArcsec = SLIT_CENTRE_ARCSEC
+    isKnownUntraced = False
 
     # WHETHER THE ORDER-MERGED SPECTRUM CARRIES A SKY_COUNTS COLUMN. NOD AND OFFSET EXTRACTIONS TURN IT OFF: THEIR "SKY"
     # FRAME IS THE OTHER NOD POSITION, NOT A SKY MODEL
@@ -474,6 +481,8 @@ class horne_extraction(base_util):
         objectPositions: "Sequence[object_position] | None" = None,
         saturatedMask: "np.ndarray | None" = None,
         writeOrdersTable: bool = False,
+        noTraceCentreArcsec: float = SLIT_CENTRE_ARCSEC,
+        isKnownUntraced: bool = False,
     ):
         from astropy import units as u
         from astropy.nddata import CCDData
@@ -505,6 +514,8 @@ class horne_extraction(base_util):
         self.turnOffMP = turnOffMP
         self.subtractedFrame = subtractedFrame
         self.noTraceFallback = noTraceFallback
+        self.noTraceCentreArcsec = noTraceCentreArcsec
+        self.isKnownUntraced = isKnownUntraced
         self.flatPass = flatPass
         self.slitOffsetsArcsec = slitOffsetsArcsec
         self.carrySkyCounts = carrySkyCounts
@@ -527,6 +538,8 @@ class horne_extraction(base_util):
                 "A not-flattened extraction reads the object trace and the sky shifts of the flattened extraction of "
                 "the same frame, so it needs the flat pass hand-off (`flatPass`)."
             )
+        if isKnownUntraced and not noTraceFallback:
+            raise ValueError("An extraction with `isKnownUntraced` has no object trace, so it needs `noTraceFallback`.")
         self.notFlattened = "_NOTFLAT" if notFlattened else ""
 
         # DETECTING SEQUENCE AUTOMATICALLY. A STARE RECIPE MAKES ONE SPECTRUM OF ITS SOF, WHATEVER THE NODDING OFFSET OF
@@ -645,16 +658,18 @@ class horne_extraction(base_util):
 
         **Return:**
 
-        - ``hasTrace`` -- *False* when no trace was found and there is no slit-centre fallback, so nothing can be
-          extracted
+        - ``hasTrace`` -- *False* when no trace was found and there is no boxcar fallback, so nothing can be extracted
         """
         from soxspipe.commonutils import detect_continuum
+        from soxspipe.commonutils.detect_continuum import NoObjectTraceError
         from soxspipe.commonutils.toolkit import unpack_order_table
 
         if self.notFlattened:
             # BOTH PASSES TRACE THE SAME UNFLATTENED FRAME, SO THE FLATTENED PASS'S TRACE IS READ, NOT FOUND AGAIN
             productPath = self.flatPass.objectTracePath
             self.orderPixelTable = None
+        elif self.isKnownUntraced:
+            productPath = None
         else:
             detector = detect_continuum(
                 log=self.log,
@@ -671,7 +686,12 @@ class horne_extraction(base_util):
                 debug=self.debug,
                 slitOffsetsArcsec=self.slitOffsetsArcsec,
             )
-            productPath, self.qc, self.products, _, self.orderPixelTable, _ = detector.get()
+            try:
+                productPath, self.qc, self.products, _, self.orderPixelTable, _ = detector.get()
+            except NoObjectTraceError as error:
+                # NO SAMPLE OF ANY ORDER HOLDS A TRACE, WHICH IS ALSO A FRAME WITH NO TRACE (DY-2746)
+                self.log.print(str(error))
+                productPath, self.orderPixelTable = None, None
 
         self.objectTracePath = productPath
         if not self.notFlattened:
@@ -681,25 +701,30 @@ class horne_extraction(base_util):
             # FAILED TO FIND THE TRACE
             if not self.noTraceFallback:
                 return False
-            self._use_slit_centre_boxcar_fallback()
+            self._use_boxcar_fallback()
         else:
             self._unpack_trace(productPath, unpack_order_table)
         return True
 
-    def _use_slit_centre_boxcar_fallback(self):
-        """*prepare a robust boxcar extraction at the slit centre, for when no object trace was found*
+    def _use_boxcar_fallback(self):
+        """*prepare a robust boxcar extraction at* ``noTraceCentreArcsec``, *for when no object trace was found*
 
-        Sets ``orderPixelTable`` to a table of every order (the slit centre is then used for all of them), flags the
-        fallback and logs a warning that reaches the QC plots.
+        Sets ``orderPixelTable`` to a table of every order (the one slit position is then used for all of them), flags
+        the fallback and logs a warning that reaches the QC plots.
         """
         import pandas as pd
 
         self.orderPixelTable = pd.DataFrame({"order": self.orderNums})
         self.traceFallback = True
+        centre = (
+            "the slit centre (slit position 0 arcsec)"
+            if self.noTraceCentreArcsec == SLIT_CENTRE_ARCSEC
+            else f"slit position {self.noTraceCentreArcsec:+.2f} arcsec, where the nod offset puts the object"
+        )
         self.log.warning(
             "No object trace was found, so optimal extraction is not possible. "
             f"The spectrum is a robust boxcar extraction of a {2 * self.slitHalfLength:g}-pixel aperture "
-            "centred on the slit centre (slit position 0 arcsec). Check that the object is on the slit."
+            f"centred on {centre}. Check that the object is on the slit."
         )
 
     def _record_extract_method_qc(self):
@@ -925,7 +950,7 @@ class horne_extraction(base_util):
             dispersionMap=self.dispersionMap,
             associatedFrame=self.skySubtractedFrame,
             slitHalfLength=self.slitHalfLength,
-            fixedSlitCentreArcsec=SLIT_CENTRE_ARCSEC if self.traceFallback else None,
+            fixedSlitCentreArcsec=self.noTraceCentreArcsec if self.traceFallback else None,
         )
         # THE DRIFT IS MEASURED FROM THE FITTED OBJECT TRACE, WHICH A FALLBACK EXTRACTION DOES NOT HAVE
         if not self.traceFallback:

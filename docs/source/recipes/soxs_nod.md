@@ -91,9 +91,19 @@ The 1D spectrum and the rectified 2D spectrum of a SOF always hold the same fram
 
 If the recipe writes the 1D spectrum but cannot write the 2D spectrum, it logs a warning that names the missing file. The SOF keeps its result, because the 1D spectrum is good, and `soxspipe reduce all` does not run it again. The workspace database stores the status `unwritten` for the missing file. If an earlier run left a 2D file of this SOF, the recipe deletes it, so `soxs-join` cannot use it with the new 1D spectrum. The `soxs-join` recipe needs the 2D spectrum, so it cannot use this SOF.
 
-If no position of a pass finds a trace, there is no spectrum to write. The recipe logs a warning, reports its QC table with `OBJECT DETECTED` = 0 and ends without a product. A standard star must always be detected, so `soxs_nod_std` fails through the `object-detected` range in the `qc-acceptable-ranges` of each arm. A science SOF has no range for it, so the recipe marks it failed with a message that says no trace was found.
+If no position of any cycle finds a trace, the recipe cannot use the Horne method. It then extracts each position again as a robust boxcar (the sum of the good pixels in the aperture) and combines the extractions in the normal way. The recipe logs a warning. `OBJECT DETECTED` is 0 and `EXTRACT METHOD` is `boxcar`.
+
+- The aperture is `horne-extraction-slit-length` pixels long. It is centred where the nod offset puts the object, for the A position and the B position separately: the slit position is minus the mean `ESO SEQ CUMOFF Y` value of the frames. On 180 SOXS nods with a bright object, the object was within 1 arcsec of this position in 92 % of the traces.
+- A science SOF does not fail because of the missing trace. Its spectrum takes the normal route: flux calibration, the ASCII file, the QC plots, the rectified 2D spectrum and the join of the arms. Check that the object is on the slit before you use the spectrum.
+- The 1D spectrum and the 2D spectrum hold the frames of both positions. For the 2D spectrum, the recipe shifts $B - A$ onto $A - B$ by the distance between the two apertures and takes the average. The orders are not lined up along the slit, because this needs an object trace.
+- `NOD COMBINED` is 0, because the recipe extracts the two positions one by one.
+- A standard star must always be detected. `soxs_nod_std` writes the boxcar spectrum and no 2D spectrum, builds no response curve, and fails. The `object-detected` range in the `qc-acceptable-ranges` of each arm fails it too.
 
 The `--no-stack` cycle pass of a standard records the same QCs under `<sof name>_CYCLES`. A cycle pass with no trace fails the SOF too.
+
+### Files of each nod position
+
+The recipe writes the extracted orders of each position to a file of its own, before it combines the positions: `<sof name>_EXTRACTED_ORDERS_A1.fits` and `<sof name>_EXTRACTED_ORDERS_B1.fits`. The number is the cycle, and it is 1 for a stacked pass. Both files are also written when neither position has a trace. Use them to compare the two positions, for example when you are not sure that the object is on the slit. A pass that combines the two differences extracts one time, so it writes the `A1` file only.
 
 ### Reduce the frames in stare mode (`--stare`)
 
@@ -113,7 +123,13 @@ In stare mode, the `soxs_stare` recipe reduces the SOF, with these differences f
 6. It models and subtracts the sky of each stack, and extracts the object with the Horne method from each stack, over the full slit. Each stack has its own sky model.
 7. It combines the two extractions as the nod mode combines its cycles: it groups the spectra by wavelength and takes the median. For two spectra the median is the mean. It then flux-calibrates the combined spectrum. For a standard star, it makes the response curve from the combined spectrum. These last steps are those of the [`soxs_stare`](soxs_stare.md) recipe.
 
-If the recipe finds no object trace in one nod position, it logs a warning and uses the extraction of the other position alone. The warning is also on the QC plots. The `EXTRACT METHOD` QC is then `optimal`. If it finds no trace in either position, the recipe stops with an error. Stare mode writes no `OBJECT DETECTED` QC. A stack of 2 frames cannot reject cosmic rays: a SOF with 2 A frames and 2 B frames gives two stacks of 2 frames.
+If the recipe finds no object trace in one nod position, it logs a warning and uses the extraction of the other position alone. The warning is also on the QC plots. The `EXTRACT METHOD` QC is then `optimal`.
+
+If it finds no trace in either position, it extracts each stack as a robust boxcar, centred where the nod offset puts the object, and combines the two extractions in the normal way. This is the same rule as in nod mode (see "No object trace" above). The recipe logs a warning, and `EXTRACT METHOD` is `boxcar`. A science SOF does not fail because of the missing trace. A standard star gets no response curve and fails. Every stacked run in stare mode records the `OBJECT DETECTED` and `N FRAMES NO OBJECT` QCs, as nod mode does. A run that extracts each frame on its own (`--no-stack`) keeps the stare-mode rule: a frame with no trace gets a boxcar at the slit centre.
+
+The spectrum of each position is always written, also when it is not in the combined spectrum: `<sof name>_A_STAREMODE_SPECTRUM.fits` and `<sof name>_B_STAREMODE_SPECTRUM.fits`. A position with no trace has a boxcar spectrum at its expected slit position in this file.
+
+A stack of 2 frames cannot reject cosmic rays: a SOF with 2 A frames and 2 B frames gives two stacks of 2 frames.
 
 The numbers of A frames and B frames can differ, because stare mode stacks each position on its own. The recipe then logs a warning that gives the two numbers, for example `Found 10 A frames and 5 B frames.`, and reduces the frames. The spectra of the two positions are combined with equal weight, whatever the numbers of frames in their stacks. Each position must have at least one frame: if the A or the B position has none, the recipe stops with an error. Nod mode still needs the same number of A frames and B frames. To measure the slit position of the object in a frame for the alignment (step 4), the recipe subtracts a frame of the other position. With the same numbers of A and B frames, it pairs the frames in time order. With different numbers, it uses the frame of the other position nearest in time. These rules are the same for SOXS and X-Shooter. With `--no-stack`, the recipe reduces each frame on its own, does not align frames, and does not check the numbers of A and B frames.
 

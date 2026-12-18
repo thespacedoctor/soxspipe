@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from soxspipe.commonutils.nod_frames import aligns_each_order, check_ab_balance, split_ab_frames
+from soxspipe.commonutils.nod_frames import aligns_each_order, check_ab_balance, expected_slit_position, split_ab_frames
 
 pytestmark = pytest.mark.unit
 
@@ -137,3 +137,9 @@ def test_check_ab_balance_refuses_an_unknown_mode(log: Any) -> None:
 )
 def test_only_soxs_vis_aligns_each_order(instrument: str, arm: str, expected: bool) -> None:
     assert aligns_each_order(instrument, arm) is expected
+
+
+def test_the_object_is_expected_at_minus_the_mean_offset_of_the_frames() -> None:
+    # ACT / ASSERT: THE SLIT COORDINATE RUNS AGAINST THE NOD OFFSET (DY-2746)
+    assert expected_slit_position([FakeFrame(2.1)], _keyword) == -2.1
+    assert expected_slit_position([FakeFrame(-2.5), FakeFrame(-2.1)], _keyword) == pytest.approx(2.3)

@@ -586,7 +586,15 @@ def test_offset_success_returns_extraction_and_records_qc(
     expectedQc = pd.concat([originalQc, extractionQc], ignore_index=True)
     isAlignQc = returnedQc["qc_name"] == "SLIT ALIGN FALLBACK NUM"
     assert returnedQc.loc[isAlignQc, "qc_value"].tolist() == [0]
-    pd.testing.assert_frame_equal(returnedQc.loc[~isAlignQc].reset_index(drop=True), expectedQc, check_dtype=False)
+    # THE ON-OFF PAIR FOUND A TRACE, SO THE OBJECT WAS DETECTED IN EVERY ON FRAME (DY-2746)
+    isObjectQc = returnedQc["qc_name"].isin(["OBJECT DETECTED", "N FRAMES NO OBJECT"])
+    assert dict(zip(returnedQc.loc[isObjectQc, "qc_name"], returnedQc.loc[isObjectQc, "qc_value"], strict=True)) == {
+        "OBJECT DETECTED": 1,
+        "N FRAMES NO OBJECT": 0,
+    }
+    pd.testing.assert_frame_equal(
+        returnedQc.loc[~isAlignQc & ~isObjectQc].reset_index(drop=True), expectedQc, check_dtype=False
+    )
     _assert_merged_product(recipe.products, plotPath)
     assert calls == [
         "stack",

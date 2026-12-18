@@ -39,6 +39,11 @@ if TYPE_CHECKING:
 # UP TO THIS MANY SPECTRA, THE MEDIAN IS THE MEAN, SO ITS VARIANCE IS SUM(VAR) / N**2
 MEDIAN_IS_MEAN_MAX_SPECTRA = 2
 
+# THE FAILURE OF A STANDARD STAR WITH NO OBJECT TRACE, WHERE ONLY A BOXCAR COULD BE EXTRACTED
+NO_TRACE_STANDARD_MESSAGE = (
+    "No object trace was found in the standard-star frame, so no response curve was made. "
+    "The spectrum is a robust boxcar extraction; check the pointing and conditions."
+)
 # THE FAILURE OF A STANDARD STAR WHOSE OBJECT SPILLS OVER THE SLIT EDGE, SO ITS RESPONSE CURVE IS WRONG (DY-802)
 SLIT_EDGE_STANDARD_MESSAGE = (
     "The standard star spills over the slit edge, so this recipe and its response curve are flagged "
