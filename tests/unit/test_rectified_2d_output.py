@@ -816,7 +816,7 @@ def test_a_usable_trace_with_no_usable_neighbour_is_not_shifted_and_the_warning_
     warnings = [message for level, message in log.messages if level == "warning" and "uncorrected" in message]
     assert len(warnings) == 1
     assert "orders 10, 11" in warnings[0]
-    assert "no neighbouring order has a usable trace" in warnings[0]
+    assert "no neighbouring order with a usable trace overlaps it in wavelength" in warnings[0]
 
 
 @pytest.mark.parametrize(

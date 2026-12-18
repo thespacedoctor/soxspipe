@@ -269,8 +269,9 @@ class rectified_2d_output:
             return
         self.log.warning(
             f"orders {', '.join(str(order) for order in untraced)}: the object trace is too faint or too scattered to "
-            "measure a slit offset, or no neighbouring order has a usable trace to compare it with, so the rectified "
-            "2D spectrum places these orders uncorrected, and the object may jump along the slit at their order joins"
+            "measure a slit offset, or no neighbouring order with a usable trace overlaps it in wavelength, so the "
+            "rectified 2D spectrum places these orders uncorrected, and the object may jump along the slit at their "
+            "order joins"
         )
 
     def _record_2d_slit_source_qcs(self: rectifying_host, filled: Mapping[int, resolved_offset]) -> None:

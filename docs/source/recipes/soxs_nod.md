@@ -80,7 +80,7 @@ Flexure moves the slit image along the slit by an amount that differs from order
 The recipe measures no slit illumination, so it uses the object trace to line up the orders. At each join it compares the traces of the two orders, and then it shifts each order by its slit offset. When the 2D spectrum holds both nod positions, they are averaged into one frame before this step, so they share one set of offsets and stay aligned.
 
 - The offsets line up the orders with each other, but they do not give a true slit position. The median offset of each run of overlapping orders is zero. The recipe logs a warning that the slit positions are relative.
-- If the trace of an order is too faint or too scattered, or no neighbouring order has a usable trace, that order is not shifted. The recipe still writes the 2D spectrum, and logs a warning that names these orders.
+- If the trace of an order is too faint or too scattered, or no neighbouring order with a usable trace overlaps it in wavelength, that order is not shifted. SOXS NIR order 10 does not overlap order 11, so it is never shifted. The recipe still writes the 2D spectrum, and logs a warning that names these orders.
 - The `ORD<N> 2D SLIT SRC` QC gives the source of the offset of each order: `trace` or `none`.
 
 ### No object trace
