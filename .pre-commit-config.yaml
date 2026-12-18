@@ -15,7 +15,7 @@ repos:
         name: changelog duplicate bullets
         entry: python tools/check_changelog.py CHANGES.md
         language: system
-        files: ^CHANGES\.md$
+        files: ^(CHANGES\.md|changes/.+\.md)$
         pass_filenames: false
       # THE RUNTIME CHECK IN tests/conftest.py ALREADY GATES CI. THIS CATCHES THE SAME MISTAKE
       # BEFORE THE COMMIT. IT IS PURE AST, SO IT RUNS ON ANY python ON PATH WITHOUT IMPORTING soxspipe
