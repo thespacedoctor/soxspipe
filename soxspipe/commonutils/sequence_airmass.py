@@ -165,6 +165,32 @@ def _frame_label(header, frameNumber):
     return f"frame {frameNumber}"
 
 
+def labelled_exposure_times(headers, kw):
+    """*the raw file name and the exposure time of each frame of a sequence*
+
+    **Key Arguments:**
+
+    - ``headers`` -- the FITS headers of the frames
+    - ``kw`` -- the keyword lookup, mapping an alias such as ``EXPTIME`` to the header keyword
+
+    **Return:**
+
+    - ``labelled`` -- one (file name, exposure time in seconds) pair for each frame, in order. The name is
+      ``frame <n>`` when the header has none, and the exposure time is *None* when it is not readable
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.sequence_airmass import labelled_exposure_times
+    labelled = labelled_exposure_times([frame.header for frame in allObjectFrames], self.kw)
+    ```
+    """
+    return [
+        (_frame_label(header, frameNumber), _exposure_time(header, kw("EXPTIME")))
+        for frameNumber, header in enumerate(headers, start=1)
+    ]
+
+
 def require_equal_exposure_times(headers, kw):
     """*raise an error unless every frame that contributes to a product has the same exposure time*
 
