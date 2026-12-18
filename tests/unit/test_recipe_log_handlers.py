@@ -424,6 +424,7 @@ def _log_no_rectified_2d_offset(log):
         log=log,
         settings={"instrument": "soxs"},
         slitIlluminationResolved={11: NO_OFFSET},
+        slitOffsetsFromTraceOnly=False,
         _record_2d_slit_source_qcs=lambda filled: None,
     )
     # AN EMPTY TRACE TABLE GIVES NO TRACE OFFSET (DY-2711), SO THE ORDER KEEPS NO OFFSET

@@ -177,7 +177,10 @@ def test_the_1d_and_2d_spectra_of_a_science_nod_list_the_frames_of_the_positions
     assert np.sign(np.median(_flux(image))) == sign
     assert merges == [join]
     assert recipe.unwrittenProducts == ()
-    assert not any("SYNTHETIC_2D.fits" in message for message in _warnings(log))
+    # THE TRACE TABLES OF THIS HARNESS HOLD NO SLIT POSITIONS, SO THE ORDERS ARE PLACED UNCORRECTED (DY-2649)
+    about2d = [message for message in _warnings(log) if "2D" in message]
+    assert len(about2d) == 1
+    assert "places these orders uncorrected" in about2d[0]
 
 
 def test_a_standard_with_a_trace_in_b_only_lists_the_b_frames_and_has_no_2d_spectrum_or_warning(
