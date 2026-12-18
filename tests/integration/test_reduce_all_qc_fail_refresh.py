@@ -289,7 +289,7 @@ def _statuses(workspace: Path) -> dict[str, str | None]:
 
 
 def _skip_messages(log: Any) -> list[str]:
-    return [str(message) for _, message in log.messages if "Skipped the" in str(message)]
+    return [str(message) for _, message in log.messages if "Skipped" in str(message)]
 
 
 @pytest.fixture
