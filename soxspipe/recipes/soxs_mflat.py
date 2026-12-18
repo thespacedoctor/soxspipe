@@ -862,6 +862,7 @@ class soxs_mflat(base_recipe):
             qcTable=self.qc,
             lamp=tag,
             startNightDate=self.startNightDate,
+            fitAcrossOrders=True,
         )
         backgroundFrame, combined_normalised_flat, self.products = background.subtract()
 

@@ -663,6 +663,7 @@ def test_single_lamp_background_subtraction_records_bkground_and_mflat_rows(
     assert receivedKwargs["sofName"] == "MASTER_FLAT_VIS"
     assert receivedKwargs["recipeName"] == "soxs-mflat"
     assert receivedKwargs["lamp"] == ""
+    assert receivedKwargs["fitAcrossOrders"] is True
     # EACH OF THE TWO ROWS READS THE CLOCK ONCE: BKGROUND, FINAL MFLAT. THE SOXS VIS SATURATED-FLAT QCS READ IT ONCE
     # MORE (DY-2749)
     assert clockReads == ["read"] * 3
