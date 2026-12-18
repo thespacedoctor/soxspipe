@@ -13,7 +13,6 @@ from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
 from soxspipe.commonutils.slit_illumination_offsets import SOURCE_NEIGHBOUR, SOURCE_NONE, SOURCE_TRACE
 from soxspipe.commonutils.trace_only_slit_offsets import (
     MIN_DETECTED_FRACTION,
-    last_detected_fraction,
     trace_only_offsets,
 )
 
@@ -22,6 +21,7 @@ pytestmark = pytest.mark.unit
 # BLUE TO RED, AS THE SOXS VIS ORDERS ARE NUMBERED. EACH ORDER OVERLAPS THE NEXT
 VIS_RANGES = {2: (350.0, 440.0), 3: (424.0, 547.0), 1: (525.0, 680.0), 4: (662.0, 850.0)}
 VIS_SLITS = {2: 1.0, 3: 1.2, 1: -0.9, 4: -0.7}
+RECIPE_LEVEL = logging.getLevelName(RECIPE_LOG_LEVEL).lower()
 
 
 def _trace_table(
@@ -95,8 +95,7 @@ def test_an_order_that_overlaps_no_neighbour_borrows_with_a_recipe_log_message_a
     assert filled[10].source == SOURCE_NEIGHBOUR
     assert filled[10].offset == filled[11].offset == pytest.approx(0.2)
     assert not any("order 10" in message for message in _messages(log, "warning"))
-    recipeLevel = logging.getLevelName(RECIPE_LOG_LEVEL).lower()
-    recipeLog = _messages(log, recipeLevel)
+    recipeLog = _messages(log, RECIPE_LEVEL)
     assert len(recipeLog) == 1
     assert "order 10" in recipeLog[0]
     assert "+0.200" in recipeLog[0]
@@ -142,15 +141,49 @@ def test_an_order_with_no_wavelengths_has_no_known_neighbour_and_stays_uncorrect
     assert any("order 4" in message and "uncorrected" in message for message in _messages(log, "warning"))
 
 
-@pytest.mark.parametrize(
-    ("table", "expected"),
-    [
-        (pd.DataFrame(), None),
-        (pd.DataFrame({"qc_name": ["N ORDERS"], "qc_value": [4]}), None),
-        (pd.DataFrame({"qc_name": ["SAMPLES DET FRAC"], "qc_value": [np.nan]}), None),
-        (pd.DataFrame({"qc_name": ["SAMPLES DET FRAC"] * 2 + ["N ORDERS"], "qc_value": ["0.9", 0.4, 4]}), 0.4),
-    ],
-    ids=["empty-table", "no-qc", "not-a-number", "last-extraction"],
-)
-def test_the_detected_fraction_is_the_one_of_the_last_extraction(table: pd.DataFrame, expected: float | None) -> None:
-    assert last_detected_fraction(table) == expected
+def test_an_order_between_two_separate_groups_takes_the_offset_its_nearest_neighbour_has_in_its_own_group(
+    log: Any,
+) -> None:
+    # ARRANGE: ORDERS 25-23 AND ORDERS 20-19 OVERLAP WITHIN THEIR GROUP ONLY. ORDER 22 OVERLAPS NEITHER GROUP, IS ONE
+    # ORDER FROM 23 AND TWO FROM 20, AND ORDER 21 IS SCATTERED, ONE ORDER FROM 20 AND TWO FROM 23
+    ranges = {
+        25: (800.0, 845.0),
+        24: (840.0, 885.0),
+        23: (880.0, 925.0),
+        22: (960.0, 980.0),
+        21: (982.0, 1005.0),
+        20: (1010.0, 1055.0),
+        19: (1050.0, 1095.0),
+    }
+    slits = {25: 0.0, 24: 0.4, 23: 1.0, 22: 7.0, 21: 7.0, 20: 5.0, 19: 5.6}
+
+    # ACT
+    filled = trace_only_offsets(log, _trace_table(slits, ranges, scattered=(21,)), 0.9)
+
+    # ASSERT: EACH GROUP HAS ITS OWN ZERO, SO THE 4 ARCSEC BETWEEN THE GROUPS IS NOT IN ANY OFFSET
+    assert [filled[order].offset for order in (25, 24, 23)] == pytest.approx([-0.4, 0.0, 0.6])
+    assert [filled[order].offset for order in (20, 19)] == pytest.approx([-0.3, 0.3])
+    assert (filled[22].source, filled[21].source) == (SOURCE_NEIGHBOUR, SOURCE_NEIGHBOUR)
+    assert filled[22].offset == filled[23].offset
+    assert filled[21].offset == filled[20].offset
+
+
+@pytest.mark.parametrize("fraction", [None, np.nan, np.inf])
+def test_an_unknown_detected_fraction_skips_the_faint_check_with_one_recipe_log_line(
+    log: Any, fraction: float | None
+) -> None:
+    # ACT
+    filled = trace_only_offsets(log, _trace_table(VIS_SLITS, VIS_RANGES), fraction)
+
+    # ASSERT: THE TRACE IS STILL USED, AND THE ONLY WARNING IS THE ONE ABOUT RELATIVE SLIT POSITIONS
+    assert {entry.source for entry in filled.values()} == {SOURCE_TRACE}
+    recipeLog = _messages(log, RECIPE_LEVEL)
+    assert len(recipeLog) == 1
+    assert "skipped" in recipeLog[0]
+    assert len(_messages(log, "warning")) == 1
+
+
+def test_a_known_detected_fraction_logs_no_skipped_check(log: Any) -> None:
+    trace_only_offsets(log, _trace_table(VIS_SLITS, VIS_RANGES), 0.9)
+
+    assert _messages(log, RECIPE_LEVEL) == []

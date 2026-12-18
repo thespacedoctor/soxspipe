@@ -56,13 +56,14 @@ def _nod(
     recipeName: str,
     objects: dict[str, np.ndarray] | None = None,
     traceTables: dict[str, pd.DataFrame] | None = None,
-    detectedFractions: dict[str, float] | None = None,
+    detectedFractions: dict[str, float | None] | None = None,
 ) -> Any:
     """Return a nod recipe whose extraction finds an object trace in the ``traced`` positions only.
 
     ``objects`` gives the counts to add to the level of the A and of the B frame, and ``traceTables`` the object trace
     each extraction reports. By default a frame is flat and a trace table holds the orders alone.
-    ``detectedFractions`` gives the ``SAMPLES DET FRAC`` QC of each extraction. By default there is none.
+    ``detectedFractions`` gives the detected fraction that each extraction measures and writes as its
+    ``SAMPLES DET FRAC`` QC. An extraction with the value *None*, the default, measures none and writes no QC row.
     """
     tables = traceTables or dict.fromkeys("AB", pd.DataFrame({"order": [10, 11]}))
     recipe = _stack_recipe(log, tmpPath, recipeName=recipeName)
@@ -99,10 +100,11 @@ def _nod(
             self.position = "A" if np.nanmedian(kwargs["skySubtractedFrame"].data) > 0 else "B"
             isTraced = self.position in traced
             self.orderPixelTable = tables[self.position] if isTraced else None
+            self.detectedFraction = (detectedFractions or {}).get(self.position)
 
         def extract(self) -> tuple[Any, Any, Any, Any, Any]:
-            if detectedFractions is not None:
-                row = {"qc_name": "SAMPLES DET FRAC", "qc_value": detectedFractions[self.position]}
+            if self.detectedFraction is not None:
+                row = {"qc_name": "SAMPLES DET FRAC", "qc_value": self.detectedFraction}
                 recipe.qc = pd.concat([recipe.qc, pd.DataFrame([row])], ignore_index=True)
             if self.orderPixelTable is None:
                 return recipe.qc, recipe.products, None, None, None

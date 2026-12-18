@@ -31,6 +31,7 @@ class _DetectorSpy:
 
     constructions: list[dict] = []
     productPath: str | None = DETECTED_TRACE_PATH
+    detectedFraction: float | None = 0.8
     reads: list[str] = []
 
     def __init__(self, **kwargs: object) -> None:
@@ -96,6 +97,7 @@ def test_the_flattened_pass_detects_the_trace_once_and_hands_it_on(log: object, 
     assert detector.constructions[0]["traceFrame"] is extractor.unflattenedFrame
     assert detector.reads == [DETECTED_TRACE_PATH]
     assert extractor.flatPassHandoff.objectTracePath == DETECTED_TRACE_PATH
+    assert extractor.detectedFraction == 0.8
 
 
 def test_the_not_flattened_pass_reuses_the_flat_trace_without_detecting(log: object, detector: type) -> None:
@@ -188,3 +190,18 @@ def test_the_trace_survives_pickling_of_the_hand_off() -> None:
     # ASSERT
     assert restored == handoff
     assert restored.objectTracePath == FLAT_TRACE_PATH
+
+
+def test_an_extraction_that_samples_no_trace_does_not_report_the_fraction_of_an_earlier_one(
+    log: object, detector: type, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE QC TABLE HOLDS THE ROW OF AN EARLIER EXTRACTION, AND THIS DETECTOR ADDS NONE (DY-2649)
+    monkeypatch.setattr(detector, "detectedFraction", None)
+    extractor = _extractor(log, notFlattened=False)
+    extractor.qc = pd.DataFrame({"qc_name": ["SAMPLES DET FRAC"], "qc_value": [0.9]})
+
+    # ACT
+    extractor._find_object_trace(locationSetIndex=False)
+
+    # ASSERT
+    assert extractor.detectedFraction is None

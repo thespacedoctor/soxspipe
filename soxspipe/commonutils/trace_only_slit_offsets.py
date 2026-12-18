@@ -6,12 +6,14 @@ of Dave, 2026-12-18). The stare recipe does not use them.
 
 1. **A faint object.** The trace table holds the *fitted* trace, which is smooth also when the fit follows noise, so its
    scatter does not show that the object is faint. The fraction of the samples in which the object was detected does
-   (the ``SAMPLES DET FRAC`` QC). Below ``MIN_DETECTED_FRACTION`` no order of the frame is shifted.
+   (the ``SAMPLES DET FRAC`` QC). Below ``MIN_DETECTED_FRACTION`` no order of the frame is shifted. The check is
+   skipped, with a recipe log message, when the fraction is not known.
 2. **An order the trace cannot place**, because its own trace is too scattered or because no order with a usable trace
    overlaps it in wavelength. It takes the offset of its nearest placed neighbour (source ``neighbour``), so it does not
-   stay behind when its neighbours move. The nearest one is the fewest orders away along the wavelength axis. Between
-   two that are equally near, one on each side, it takes the mean of their offsets, as ``trace_slit_offsets`` does for
-   measured orders, so the two joins share the difference.
+   stay behind when its neighbours move. The nearest one is the fewest orders away along the wavelength axis. The offset
+   is relative to the group of overlapping orders that the neighbour belongs to. Between two that are equally near, one
+   on each side, it takes the mean of their offsets, as ``trace_slit_offsets`` does for measured orders, so the two
+   joins share the difference.
 3. **No order placed.** Every order stays uncorrected (source ``none``).
 
 The module is pure Python, numpy and pandas, logs through the logger it is given, and modifies no input.
@@ -34,39 +36,16 @@ from soxspipe.commonutils.slit_illumination_offsets import (
 )
 from soxspipe.commonutils.trace_slit_offsets import fit_order_traces, trace_fallback_offsets
 
-__all__ = ["MIN_DETECTED_FRACTION", "last_detected_fraction", "trace_only_offsets"]
+__all__ = ["MIN_DETECTED_FRACTION", "known_fraction", "trace_only_offsets"]
 
 # THE SMALLEST FRACTION OF THE TRACE SAMPLES WITH A DETECTED OBJECT AT WHICH THE TRACE LINES THE ORDERS UP. ON 30 NODS,
 # THE TWO VIS FRAMES WHOSE FALSE TRACE MOVED ORDERS APART HAD 0.17 AND 0.55, AND THE FAINTEST FRAME ABOVE IT 0.68
 MIN_DETECTED_FRACTION = 0.6
-DETECTED_FRACTION_QC = "SAMPLES DET FRAC"
 
 
-def last_detected_fraction(qcTable: pd.DataFrame) -> float | None:
-    """*the fraction of trace samples in which the last extraction of a QC table detected the object*
-
-    **Key Arguments:**
-
-    - ``qcTable`` -- the QC table of the recipe, read right after the extraction
-
-    **Return:**
-
-    - ``fraction`` -- the value of the last ``SAMPLES DET FRAC`` row, or *None* when there is none or it is not finite
-
-    **Usage:**
-
-    ```python
-    from soxspipe.commonutils.trace_only_slit_offsets import last_detected_fraction
-    fraction = last_detected_fraction(self.qc)
-    ```
-    """
-    if "qc_name" not in qcTable.columns:
-        return None
-    values = qcTable.loc[qcTable["qc_name"] == DETECTED_FRACTION_QC, "qc_value"]
-    if values.empty:
-        return None
-    fraction = float(values.iloc[-1])
-    return fraction if np.isfinite(fraction) else None
+def known_fraction(fraction: float | None) -> float | None:
+    """*the detected fraction, or None when it was not measured or is not finite*"""
+    return fraction if fraction is not None and np.isfinite(fraction) else None
 
 
 def trace_only_offsets(
@@ -82,8 +61,8 @@ def trace_only_offsets(
       warning. An order that takes a neighbour's offset only because no order overlaps it goes to the recipe log
     - ``traceTable`` -- the object-trace samples, with the columns ``order``, ``wavelength`` (nm) and
       ``slit_position`` (arcsec)
-    - ``detectedFraction`` -- the fraction of the trace samples in which the object was detected. Default *None*, for a
-      frame with no such QC, whose trace is then used unchecked
+    - ``detectedFraction`` -- the fraction of the trace samples in which the object was detected. When it is *None*
+      (the default) or not finite, the trace is used unchecked and the recipe log says so
 
     **Return:**
 
@@ -98,9 +77,16 @@ def trace_only_offsets(
     ```
     """
     unplaced = {int(order): NO_OFFSET for order in traceTable["order"].unique()}
-    if detectedFraction is not None and detectedFraction < MIN_DETECTED_FRACTION:
+    fraction = known_fraction(detectedFraction)
+    if fraction is None:
+        log.log(
+            RECIPE_LOG_LEVEL,
+            "The fraction of the trace samples in which the object was detected is not known, so the check for an "
+            "object too faint to line up the orders of the rectified 2D spectrum was skipped",
+        )
+    elif fraction < MIN_DETECTED_FRACTION:
         log.warning(
-            f"The object was detected in {detectedFraction:.1%} of the trace samples, under the "
+            f"The object was detected in {fraction:.1%} of the trace samples, under the "
             f"{MIN_DETECTED_FRACTION:.0%} needed, so its trace is too faint to line up the orders. The rectified 2D "
             "spectrum is uncorrected, and the object may jump along the slit at the order joins"
         )

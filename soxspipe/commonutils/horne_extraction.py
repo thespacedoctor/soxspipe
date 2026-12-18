@@ -416,6 +416,9 @@ class horne_extraction(base_util):
     objectTracePath = None
     # THE TRACE'S PIXEL TABLE, OR None WHEN THERE IS NOTHING TO EXTRACT
     orderPixelTable = None
+    # THE FRACTION OF THE TRACE SAMPLES IN WHICH THIS EXTRACTION DETECTED THE OBJECT, OR None WHEN IT SAMPLED NO TRACE.
+    # THE QC TABLE CANNOT TELL: IT ALSO HOLDS THE ROWS OF EARLIER EXTRACTIONS (DY-2649)
+    detectedFraction = None
     # THE ON-TARGET FRAMES THAT GIVE THE MERGED SPECTRUM ITS FRAME-ACCOUNTING CARDS, OR None WHEN IT GETS NONE
     onTargetFrames = None
     # THE MASK OF THE MERGED BINS THAT NO PIXEL OVERLAPS, SET BY THE SOXS LOG-GRID MERGE FOR THE QUAL COLUMN (DY-2352)
@@ -672,6 +675,7 @@ class horne_extraction(base_util):
                 slitOffsetsArcsec=self.slitOffsetsArcsec,
             )
             productPath, self.qc, self.products, _, self.orderPixelTable, _ = detector.get()
+            self.detectedFraction = detector.detectedFraction
 
         self.objectTracePath = productPath
         if not self.notFlattened:

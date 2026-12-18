@@ -73,6 +73,7 @@ class extractor_geometry(Protocol):
     skyCorrections: Mapping[int, order_sky_correction] | None
     telluricCorrection: telluric_correction | None
     clipRejectMask: np.ndarray | None
+    detectedFraction: float | None
 
 
 class rectifying_host(Protocol):
@@ -227,11 +228,7 @@ class rectified_2d_output:
         """
         from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
         from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
-        from soxspipe.commonutils.slit_illumination_offsets import (
-            SOURCE_NONE,
-            SOURCE_TRACE,
-            applied_offsets,
-        )
+        from soxspipe.commonutils.slit_illumination_offsets import SOURCE_NONE, SOURCE_TRACE, applied_offsets
         from soxspipe.commonutils.trace_only_slit_offsets import trace_only_offsets
         from soxspipe.commonutils.trace_slit_offsets import trace_fallback_offsets
 

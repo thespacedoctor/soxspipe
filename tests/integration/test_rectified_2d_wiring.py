@@ -189,6 +189,7 @@ class _FakeExtractor:
     nearSlitEdgeOrders = ()
     # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
     ordersTableProduct = None
+    detectedFraction = 0.9
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs

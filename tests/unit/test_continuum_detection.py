@@ -564,6 +564,7 @@ def test_sample_trace_records_detection_qc_for_analytic_trace(
         "SAMPLES DET FRAC",
     ]
     assert detector.qc["qc_value"].tolist() == [50, 50, 1.0]
+    assert detector.detectedFraction == 1.0
     assert [type(value) for value in detector.qc["qc_value"]] == [int, int, float]
 
 

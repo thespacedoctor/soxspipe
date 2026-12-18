@@ -419,6 +419,8 @@ def _construct_extractor(
     class TraceDetector:
         """Synthetic trace detector exposing the public result tuple."""
 
+        detectedFraction = None
+
         def __init__(self, **kwargs: object) -> None:
             captured.update(kwargs)
 
@@ -1052,6 +1054,8 @@ def test_constructor_names_products_without_a_sof_name(
         return "OBJECT_STARE.fits"
 
     class MissingTrace:
+        detectedFraction = None
+
         def __init__(self, **_: object) -> None:
             pass
 
