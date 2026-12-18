@@ -18,6 +18,7 @@ import pytest
 
 from soxspipe.commonutils.nod_shift_and_add import shift_and_add_plan
 from soxspipe.commonutils.slit_alignment import SHIFT_COLUMNS, build_two_d_map_images, slit_alignment_result
+from soxspipe.recipes.soxs_nod import soxs_nod
 from tests.integration.test_soxs_nod_cycle_characterization import (
     _ab_frames,
     _cycle_recipe,
@@ -212,7 +213,17 @@ def test_the_qcs_record_a_combined_pass_and_no_median_filled_shift(
 def test_a_throw_shorter_than_the_aperture_extracts_the_differences_separately_and_warns(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE AND ACT: A 20 PIXEL APERTURE IS 4 ARCSEC AND THE THROW IS 3 ARCSEC
+    # ARRANGE: NOTE THE ALIGNMENT THE STACKED PASS RECEIVES
+    received: list[Any] = []
+    reduce = soxs_nod._reduce_stacked_ab_pair
+
+    def record(self: Any, *args: Any, **kwargs: Any) -> Any:
+        received.append(kwargs)
+        return reduce(self, *args, **kwargs)
+
+    monkeypatch.setattr(soxs_nod, "_reduce_stacked_ab_pair", record)
+
+    # ACT: A 20 PIXEL APERTURE IS 4 ARCSEC AND THE THROW IS 3 ARCSEC
     recipe, constructions, captured = _stacked_run(log, tmp_path, monkeypatch, isStandard=False, slitLength=20)
 
     # ASSERT
@@ -220,6 +231,9 @@ def test_a_throw_shorter_than_the_aperture_extracts_the_differences_separately_a
     assert [len(call["args"][0]) for call in captured["stack_extractions"]] == [2]
     warnings = [message for level, message in log.messages if level == "warning"]
     assert any("shorter than the extraction aperture" in message for message in warnings)
+    # THE MEASURED SHIFT IS STILL HANDED ON, FOR THE 2D SPECTRUM (DY-2786)
+    assert received[0]["shiftAndAdd"] is None
+    assert received[0]["pairAlignment"].plan.orderShifts == pytest.approx({1: -3.0})
     values = _qc_values(recipe)
     assert int(values["NOD COMBINED"]) == 0
     assert int(values["NOD COMBINE FALLBACK NUM"]) == 0

@@ -11,9 +11,12 @@ The extractions are held until both have run, because only then is it known whic
 are in the 1D spectrum. One position is rectified as it is (DY-2778). Two positions are averaged with the shift of, in
 this order:
 
-1. the slit alignment, which measured it but found the throw too short to extract the average
-2. the object traces of the two extractions. They come from the stacks, which are deeper than the single frames the
-   alignment traces, so they can place an object that the alignment could not
+1. the object traces of the two extractions. They are the traces the 1D spectrum was extracted on, and they come from
+   the stacks, which are deeper than the single frames the alignment traces
+2. the slit alignment, which may have measured it and found the throw too short to extract the average
+
+The order matters because B-A is the negative of A-B: a shift that is wrong and close to zero would cancel the object.
+One mis-measured order is enough for the alignment to report a throw that is too short.
 
 When neither gives a shift, the 2D spectrum is the A-B frame alone, with a warning.
 
@@ -169,6 +172,8 @@ class nod_2d_pair:
             if plan is None:
                 self.log.warning(NO_SHIFT_MESSAGE)
             else:
+                shifts = ", ".join(f"order {order}: {shift:+.3f}" for order, shift in plan.orderShifts.items())
+                self.log.print(f"Slit shift from nod position A to B in the 2D spectrum (arcsec): {shifts}")
                 position, request = self._average_positions(request, position, positionB, plan)
         self._rectify_request = replace(request, heldPositions=())
         self._keep_requested_extraction(position, position.frame)
@@ -186,19 +191,18 @@ class nod_2d_pair:
 
         **Return:**
 
-        - ``plan`` -- the plan of the alignment, else the one the two object traces give, else *None*
+        - ``plan`` -- the plan the two object traces give, else the plan of the alignment, else *None*
         """
-        if alignment.plan is not None:
-            return alignment.plan
         if alignment.mapImages is None:
-            return None
-        return plan_from_extraction_traces(
+            return alignment.plan
+        tracePlan = plan_from_extraction_traces(
             self.log,
             positionA.orderPixelTable,
             positionB.orderPixelTable,
             alignment.mapImages,
             perOrder=self._aligns_each_order(),
         )
+        return alignment.plan if tracePlan is None else tracePlan
 
     def _average_positions(
         self: Any, request: Any, positionA: HeldPosition, positionB: HeldPosition, plan: shift_and_add_plan

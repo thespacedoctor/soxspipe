@@ -98,7 +98,7 @@ def _assert_is_average(profile: np.ndarray) -> None:
 def test_a_throw_too_short_to_extract_the_average_still_puts_both_positions_in_the_2d_spectrum(
     log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # ARRANGE: THE ALIGNMENT MEASURED THE SHIFT, BUT THE RECIPE EXTRACTS THE DIFFERENCES ONE BY ONE
+    # ARRANGE: THE ALIGNMENT MEASURED THE SHIFT. THE TRACE TABLES HAVE NO SLIT POSITIONS, SO THEY GIVE NONE
     recipe = _science(log, tmp_path, monkeypatch)
     spectra: list[Any] = []
     stack = recipe.stack_extractions
@@ -129,6 +129,19 @@ def test_with_no_order_aligned_in_both_groups_the_traces_of_the_extractions_give
     _assert_is_average(_slit_profile(tmp_path / "SYNTHETIC_2D.fits"))
     assert _provenance(tmp_path / "SYNTHETIC_2D.fits") == _provenance(tmp_path / "SYNTHETIC_SPECTRUM.fits")
     assert NO_SHIFT_MESSAGE not in _warnings(log)
+
+
+def test_a_wrong_shift_of_the_alignment_does_not_cancel_the_object_when_the_extractions_traced_it(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: B-A IS THE NEGATIVE OF A-B, SO AN AVERAGE WITH NO SHIFT IS ZERO EVERYWHERE
+    recipe = _science(log, tmp_path, monkeypatch, _traces())
+
+    # ACT
+    _reduce(recipe, shift_and_add_plan({ORDER: 0.0}, _map_images()))
+
+    # ASSERT
+    _assert_is_average(_slit_profile(tmp_path / "SYNTHETIC_2D.fits"))
 
 
 def test_a_shift_that_cannot_be_measured_leaves_the_a_minus_b_frame_and_warns(
