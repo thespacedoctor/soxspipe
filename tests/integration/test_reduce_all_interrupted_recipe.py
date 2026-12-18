@@ -294,9 +294,7 @@ def test_reduce_all_names_the_recipe_and_the_remedy_when_it_skips_a_failed_recip
     printed = [message for level, message in log.messages if level == "print"]
     skipped = [message for message in printed if "Skipped" in message]
     assert len(skipped) == 1
-    assert "mflat" in skipped[0]
-    assert SOF_NAME in skipped[0]
-    assert "-x" in skipped[0]
+    assert "soxspipe mflat sof/<SOF file> -x" in skipped[0]
 
 
 def test_reduce_all_prints_nothing_for_a_product_that_passed(
@@ -310,12 +308,13 @@ def test_reduce_all_prints_nothing_for_a_product_that_passed(
     assert _stored(workspace) == ("pass", None)
 
     # ACT
-    hasRun = collection._run_serial_recipe(
+    hasRun, skipped = collection._run_serial_recipe(
         "mflat", f"{workspace}/sof/{SOF_NAME}", {"sof": SOF_NAME, "command": "mflat"}, collection._stored_run_state
     )
 
     # ASSERT
     assert hasRun is False
+    assert skipped is None
     assert not [message for level, message in log.messages if level == "print" and "Skipped" in message]
 
 
@@ -330,13 +329,14 @@ def test_reduce_all_says_when_it_skips_a_product_that_has_no_stored_status(
         connection.execute(f"UPDATE product_frames SET {STATUS_COLUMN} = NULL")  # noqa: S608
 
     # ACT
-    hasRun = collection._run_serial_recipe(
+    hasRun, skipped = collection._run_serial_recipe(
         "mflat", f"{workspace}/sof/{SOF_NAME}", {"sof": SOF_NAME, "command": "mflat"}, collection._stored_run_state
     )
 
     # ASSERT
     assert hasRun is False
-    assert [m for level, m in log.messages if level == "print" and "Skipped" in m and SOF_NAME in m]
+    assert skipped is not None
+    assert (skipped.recipe, skipped.sofName, skipped.hasErrorLog) == ("mflat", SOF_NAME, False)
 
 
 def test_reduce_all_reads_the_stored_run_state_once_for_a_group_of_skipped_recipes(
@@ -361,7 +361,7 @@ def test_reduce_all_reads_the_stored_run_state_once_for_a_group_of_skipped_recip
 
     # ASSERT
     assert len(reads) == 1
-    assert len([message for level, message in log.messages if level == "print" and "Skipped" in message]) == 2
+    assert len([message for level, message in log.messages if level == "print" and "Skipped 2 mflat" in message]) == 1
 
 
 def _bulk_with_result(log: Any, workspace: Path, monkeypatch: pytest.MonkeyPatch, makeResult: Any) -> None:
@@ -594,7 +594,7 @@ def test_reduce_all_m_does_not_record_an_existing_product_with_no_verdict_as_pas
     assert _stored(workspace) == (None, None)
     assert _markers(workspace) == set()
     printed = [message for level, message in log.messages if level == "print"]
-    assert any("Skipped" in message and SOF_NAME in message for message in printed)
+    assert any("Skipped 1 mflat SOF:" in message for message in printed)
 
 
 def _rerun_alone_after_a_pool_break(
