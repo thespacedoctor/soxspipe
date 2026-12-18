@@ -835,6 +835,7 @@ def test_constructor_does_not_look_for_a_trace_the_recipe_knows_is_missing(
     # ASSERT
     assert detectorCall == {}
     assert extractor.traceFallback is True
+    assert extractor.detectedFraction is None
     assert extractor.orderPixelTable["order"].tolist() == [10, 11, 12]
     assert extractor.flatPassHandoff.objectTracePath is None
 
@@ -868,6 +869,7 @@ def test_constructor_takes_a_frame_with_no_trace_sample_at_all_as_a_frame_with_n
 
     # ASSERT
     assert hasTrace is noTraceFallback
+    assert extractor.detectedFraction is None
     assert extractor.traceFallback is noTraceFallback
     assert (extractor.orderPixelTable is None) is not noTraceFallback
 

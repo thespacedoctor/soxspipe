@@ -119,6 +119,8 @@ def _untraced_recipe(
             calls.append(kwargs)
             self.centre = kwargs.get("noTraceCentreArcsec") if kwargs.get("noTraceFallback") else None
             self.frame = kwargs["skySubtractedFrame"]
+            # THE SEARCH MEASURED A FRACTION BEFORE IT GAVE UP. THE BOXCAR EXTRACTION DOES NOT SEARCH
+            self.detectedFraction = 0.05 if self.centre is None else None
             if self.centre is not None:
                 self.orderPixelTable = pd.DataFrame({"order": [10, 11]})
 
@@ -373,3 +375,24 @@ def test_the_aperture_follows_the_shift_that_the_slit_alignment_gave_the_frames(
 
     # ASSERT
     assert [call.get("noTraceCentreArcsec") for call in calls][2:] == [-3.5, 4.0]
+
+
+@pytest.mark.parametrize(("recipeName", "isOffset"), [("soxs-nod", False), ("soxs-offset", True)])
+def test_the_log_of_a_boxcar_2d_spectrum_names_the_missing_trace_once_and_no_check_or_borrowed_offset(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recipeName: str, isOffset: bool
+) -> None:
+    # ARRANGE
+    recipe, _ = _untraced_recipe(log, tmp_path, monkeypatch, recipeName)
+
+    # ACT
+    _reduce(recipe)
+
+    # ASSERT: THE 2D SPECTRUM IS WRITTEN WITH NO ORDER SHIFTED
+    assert (tmp_path / "SYNTHETIC_2D.fits").is_file()
+    assert _qc(recipe, "ORD10 2D SLIT SRC") == ["none"]
+    # ONE WARNING ABOUT THE TRACE, AND ONE RECIPE LOG LINE THAT SAYS WHAT IT MEANS FOR THE 2D SPECTRUM
+    assert [text for text in _warnings(log) if "trace" in text] == [no_trace_message(isOffset)]
+    messages = [str(text) for _, text in log.messages]
+    assert sum("There is no object trace to line up the orders" in text for text in messages) == 1
+    for misleading in ("was skipped", "too faint to line up", "too scattered", "nearest order", "is not known"):
+        assert not any(misleading in text for text in messages)

@@ -187,3 +187,14 @@ def test_a_known_detected_fraction_logs_no_skipped_check(log: Any) -> None:
     trace_only_offsets(log, _trace_table(VIS_SLITS, VIS_RANGES), 0.9)
 
     assert _messages(log, RECIPE_LEVEL) == []
+
+
+@pytest.mark.parametrize("fraction", [None, 0.05])
+def test_the_table_of_a_boxcar_leaves_every_order_uncorrected_with_no_warning(log: Any, fraction: float | None) -> None:
+    # ACT: A BOXCAR HAS NO TRACE, SO ITS TABLE NAMES THE ORDERS ONLY (DY-2746)
+    filled = trace_only_offsets(log, pd.DataFrame({"order": [1, 2]}), fraction)
+
+    # ASSERT
+    assert {order: entry.source for order, entry in filled.items()} == {1: SOURCE_NONE, 2: SOURCE_NONE}
+    assert _messages(log, "warning") == []
+    assert len(_messages(log, RECIPE_LEVEL)) == 1
