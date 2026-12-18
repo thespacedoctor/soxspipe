@@ -16,6 +16,6 @@ def test_basic_checks_skip_changes_that_touch_only_the_changelog() -> None:
     workflow = yaml.load(WORKFLOW_PATH.read_text(), Loader=yaml.BaseLoader)  # noqa: S506
 
     assert workflow["on"] == {
-        "push": {"paths-ignore": ["CHANGES.md"]},
-        "pull_request": {"paths-ignore": ["CHANGES.md"]},
+        "push": {"paths-ignore": ["CHANGES.md", "changes/**"]},
+        "pull_request": {"paths-ignore": ["CHANGES.md", "changes/**"]},
     }

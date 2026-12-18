@@ -47,6 +47,10 @@ To change the temperature limit, set `nir-max-detector-temp-k` in the settings f
 
 The DO puts all stare science frames (`ECHELLE,SLIT,STARE`) of one observation block (`eso obs id`) and arm into one SOF, if they have the same slit, binning, readout speed, exposure time and other grouping keywords. Frames that differ in any of these keys go into separate SOFs. The SOF is named after the earliest frame. The `soxs_stare` recipe stacks the frames of the SOF by default. See the `stack_before_extraction` setting in [`soxs_stare`](../recipes/soxs_stare.md). To extract each frame on its own for one run, use the `--no-stack` option of `soxspipe reduce`.
 
+### Nodding frames with different exposure times
+
+Exposure time is a grouping keyword, so the DO puts the frames of a nodding template in one SOF for each exposure time. If the A and B frames have different exposure times, each SOF holds one nod position only, and nod mode cannot reduce it. The `prep` log then gives one warning for the template. It names the template, the exposure times for each arm, and stare mode. The DO still writes the SOFs. A later `prep` compares only the frames that it has not processed yet, so it may give no warning when the rest of a template arrives late. See [`soxs_nod`](../recipes/soxs_nod.md) for how to reduce them in stare mode.
+
 ### Optional calibrations of NIR nodding frames
 
 The `calibrations` list of an entry in `soxs_sof_map.yaml` names the calibrations that a SOF needs before it is complete. An entry can also have an `optional calibrations` list for each arm. The DO adds a matching product of an optional calibration to the SOF when one exists. A SOF without one is still complete.

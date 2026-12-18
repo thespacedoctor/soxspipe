@@ -32,6 +32,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A changes/<ticket>.md FILE LEFT ON main WOULD BE MISSING FROM THE RELEASE NOTES
+      - name: Reject changelog files that were not joined
+        run: |
+          set -euo pipefail
+          LEFT=$(find changes -maxdepth 1 -name '*.md' ! -name README.md)
+          if [ -n "$LEFT" ]; then
+            echo "::error::changelog files were not joined; run 'python tools/build_changelog.py' on the release branch"
+            sed 's/^/not joined: /' <<< "$LEFT"
+            exit 1
+          fi
+
       - name: Validate version and changelog heading
         id: meta
         env:

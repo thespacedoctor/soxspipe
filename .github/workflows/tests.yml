@@ -31,7 +31,7 @@ jobs:
       actions: read
     uses: thespacedoctor/reusable-workflows/.github/workflows/change-scope.yml@main
 
-  # RUNS ON EVERY CHANGE, INCLUDING A CHANGES.md-ONLY ONE. THE SCRIPT USES THE STANDARD
+  # RUNS ON EVERY CHANGE, INCLUDING A CHANGES.md-ONLY ONE. IT ALSO CHECKS THE PER-TICKET FILES IN changes/. THE SCRIPT USES THE STANDARD
   # LIBRARY ONLY, SO IT NEEDS NO PACKAGE INSTALL
   changelog:
     runs-on: ubuntu-latest

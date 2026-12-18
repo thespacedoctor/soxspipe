@@ -36,6 +36,17 @@ Two or more cycles are then combined into a sequence. The shortest sequence poss
 
 Within this schema, jittering can also be considered. In this case, the target is shifted by a slight random offset each time it is placed at slit positions A and B, avoiding putting the targets always on a bad row or column of the CCD. When including jitter an ABBA sequence becomes A $^{1}$ B $^{1}$ B $^{2}$ A $^{2}$, where the subscript indicates a location at the slit-positions A or B but now including a small random offset (a jitter). The number of different offsets in the data does not change how the recipe works. Only the `stack_before_extraction` setting does.
 
+### Frames that nod mode cannot pair
+
+Nod mode subtracts pairs of A and B frames, so the A and B frames must have the same exposure time. The recipe stops with an error in these two cases:
+
+- The SOF has frames at only one nod position (A or B).
+- The exposure times of the frames in the SOF differ.
+
+The error gives the exposure time of each frame and tells you to use [stare mode](#reduce-the-frames-in-stare-mode---stare). If the exposure times in one SOF differ, first put the frames of each exposure time in their own SOF. The data organiser already does this, and `soxspipe prep` logs a warning when it splits a nodding template.
+
+Stare mode can reduce a SOF that holds one frame. If a science SOF holds two or more frames at one position, also use `--no-stack`, because stare mode stacks a nodding SOF only when it has both positions. For a standard star, stare mode cannot reduce two or more frames at one position.
+
 ### Align and stack before extraction (default)
 
 When `stack_before_extraction` is `True` (the default), the recipe proceeds as follows.

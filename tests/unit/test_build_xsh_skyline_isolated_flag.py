@@ -12,6 +12,7 @@ import pytest
 from astropy.io import fits
 from astropy.table import Table
 
+from soxspipe.commonutils.toolkit import SKYLINE_RESOLVING_POWER, skyline_blend_widths
 from tests.unit._tools_loader import load_tool
 
 pytestmark = pytest.mark.unit
@@ -61,8 +62,8 @@ def test_each_arm_applies_its_own_scaled_widths(centreNm: float, expected: list[
 
 def test_the_widths_scale_by_the_soxs_to_xshooter_resolving_power_ratio() -> None:
     # ACT
-    visWidths = build_tool.scaled_widths("VIS")
-    nirWidths = build_tool.scaled_widths("NIR")
+    visWidths = skyline_blend_widths("xsh", "VIS")
+    nirWidths = skyline_blend_widths("xsh", "NIR")
 
     # ASSERT
     # VIS: 4770 / 8900, NIR: 6147 / 5600, TIMES THE 0.1 NM MERGE GAP AND THE 0.35 NM ISOLATION RADIUS
@@ -149,6 +150,16 @@ def test_the_shipped_xshooter_flags_match_a_rebuild_and_pin_the_arm_counts() -> 
     isNir = (wavelengths >= ARM_RANGES["NIR"][0]) & (wavelengths <= ARM_RANGES["NIR"][1])
     assert (int(isShipped[isVis].sum()), int(isVis.sum())) == (143, 308)
     assert (int(isShipped[isNir].sum()), int(isNir.sum())) == (440, 523)
+
+
+def test_the_shipped_xshooter_table_was_built_with_the_packaged_resolving_powers() -> None:
+    # ACT
+    header = fits.getheader(XSH_TABLE, ext=1)
+
+    # ASSERT
+    # WHEN THIS FAILS, REBUILD THE TABLE WITH tools/build_xsh_skyline_isolated_flag.py
+    assert {"VIS": header["RSOXVIS"], "NIR": header["RSOXNIR"]} == SKYLINE_RESOLVING_POWER["soxs"]
+    assert {"VIS": header["RXSHVIS"], "NIR": header["RXSHNIR"]} == SKYLINE_RESOLVING_POWER["xsh"]
 
 
 def test_the_soxs_sky_line_table_is_unchanged() -> None:
