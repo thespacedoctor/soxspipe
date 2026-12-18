@@ -5,14 +5,17 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pandas as pd
 import pytest
 
+from soxspipe.commonutils.keyword_lookup import AbsentKeywordError
 from soxspipe.commonutils.nod_frames import commanded_throw
 from soxspipe.commonutils.nod_shift_and_add import (
     MAX_THROW_DIFFERENCE_ARCSEC,
     plausible_plan,
     shift_and_add_plan,
 )
+from soxspipe.commonutils.slit_alignment import slit_shifts
 
 pytestmark = pytest.mark.unit
 
@@ -114,3 +117,51 @@ def test_the_throw_is_the_distance_between_the_earliest_a_and_b_frames() -> None
 def test_headers_with_no_usable_offset_give_no_throw(offset: object) -> None:
     # ACT, ASSERT
     assert commanded_throw([_frame(1.0, 2.1)], [_frame(2.0, offset)], KEYWORDS.get) is None
+
+
+def test_an_alias_with_no_header_card_gives_no_throw() -> None:
+    # ARRANGE
+    def kw(alias: str) -> str:
+        if alias == "NOD_CUMULATIVE_OFFSETY":
+            raise AbsentKeywordError(alias)
+        return KEYWORDS[alias]
+
+    # ACT, ASSERT
+    assert commanded_throw([_frame(1.0, 2.1)], [_frame(2.0, -2.5)], kw) is None
+
+
+@pytest.mark.parametrize("mjds", [(float("nan"), 1.0), (1.0, float("nan")), (float("-inf"), 1.0)])
+def test_a_date_that_is_not_finite_gives_no_throw(mjds: tuple[float, float]) -> None:
+    # ARRANGE: THE EARLIEST FRAME OF THE GROUP IS UNKNOWN
+    framesA = [_frame(mjd, offset) for mjd, offset in zip(mjds, (2.1, 3.0), strict=True)]
+
+    # ACT, ASSERT
+    assert commanded_throw(framesA, [_frame(2.0, -2.5)], KEYWORDS.get) is None
+
+
+@pytest.mark.parametrize("perOrder", [True, False])
+def test_the_throw_is_read_from_the_reference_frames_of_the_slit_alignment(log: Any, perOrder: bool) -> None:
+    # ARRANGE: JITTERED OFFSETS, WITH THE EARLIEST FRAME NOT THE FIRST OF ITS GROUP
+    groups = (
+        [_frame(5.0, 3.0), _frame(1.0, 2.1), _frame(4.0, 2.6)],
+        [_frame(6.0, -1.6), _frame(3.0, -2.0), _frame(2.0, -2.5)],
+    )
+    referenceOffsets = []
+    for frames in groups:
+        positions = pd.DataFrame(
+            {
+                "frame": [str(index) for index in range(len(frames))],
+                "mjd": [frame.header["MJD-OBS"] for frame in frames],
+                "order": 1,
+                "position_arcsec": 0.0,
+            }
+        )
+        shifts, _ = slit_shifts(log, positions, perOrder)
+        (reference,) = shifts.loc[shifts["is_reference"], "frame"]
+        referenceOffsets.append(frames[int(reference)].header["ESO SEQ CUMOFF Y"])
+
+    # ACT
+    throwArcsec = commanded_throw(*groups, KEYWORDS.get)
+
+    # ASSERT
+    assert throwArcsec == pytest.approx(abs(referenceOffsets[0] - referenceOffsets[1]))

@@ -35,7 +35,7 @@ class shift_and_add_plan:
     orderShifts: Mapping
     mapImages: object
     fallbackCount: int = 0
-    filledOrders: tuple = ()
+    filledOrders: tuple[int, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "orderShifts", MappingProxyType(dict(self.orderShifts)))

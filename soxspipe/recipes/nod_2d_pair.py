@@ -63,6 +63,11 @@ NO_SHIFT_MESSAGE = (
     "difference only, while the 1D spectrum is the median of the A-B and B-A extractions."
 )
 
+NO_THROW_MESSAGE = (
+    "The commanded throw between the nod positions could not be read from the headers, so the measured slit shift is "
+    "not checked against it."
+)
+
 
 @dataclass(frozen=True)
 class NodPairAlignment:
@@ -180,11 +185,13 @@ class nod_2d_pair:
                 self.log.warning(NO_SHIFT_MESSAGE)
             else:
                 shifts = ", ".join(f"order {order}: {shift:+.3f}" for order, shift in plan.orderShifts.items())
-                self.log.print(
-                    f"Slit shift from nod position A to B in the 2D spectrum (arcsec): {shifts}. "
-                    f"{plan.fallbackCount} of {len(plan.orderShifts)} orders took the median shift because their own "
-                    "was not measured."
+                medianNote = (
+                    f". {plan.fallbackCount} of {len(plan.orderShifts)} orders took the median shift because their "
+                    "own was not measured."
+                    if plan.fallbackCount
+                    else ""
                 )
+                self.log.print(f"Slit shift from nod position A to B in the 2D spectrum (arcsec): {shifts}{medianNote}")
                 position, request = self._average_positions(request, position, positionB, plan)
         self._rectify_request = replace(request, heldPositions=())
         self._keep_requested_extraction(position, position.frame)
@@ -205,6 +212,8 @@ class nod_2d_pair:
         - ``plan`` -- the plan the two object traces give, else the plan of the alignment, else *None*. Both are
           checked against the commanded throw
         """
+        if alignment.throwArcsec is None:
+            self.log.print(NO_THROW_MESSAGE)
         if alignment.mapImages is not None:
             tracePlan = plan_from_extraction_traces(
                 self.log,

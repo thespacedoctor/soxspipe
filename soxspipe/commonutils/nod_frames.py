@@ -71,13 +71,16 @@ def commanded_throw(allFrameA, allFrameB, kw):
 
     - ``throwArcsec`` -- the throw in arcsec, without a sign, or *None* when the headers do not give it
     """
+    offsets = []
     try:
-        offsetA, offsetB = (
-            float(min(frames, key=lambda frame: frame.header[kw("MJDOBS")]).header[kw("NOD_CUMULATIVE_OFFSETY")])
-            for frames in (allFrameA, allFrameB)
-        )
-    except (KeyError, TypeError, ValueError):
+        for frames in (allFrameA, allFrameB):
+            mjds = [float(frame.header[kw("MJDOBS")]) for frame in frames]
+            if not all(math.isfinite(mjd) for mjd in mjds):
+                return None
+            offsets.append(float(frames[mjds.index(min(mjds))].header[kw("NOD_CUMULATIVE_OFFSETY")]))
+    except (LookupError, TypeError, ValueError):
         return None
+    offsetA, offsetB = offsets
     throwArcsec = abs(offsetA - offsetB)
     return throwArcsec if math.isfinite(throwArcsec) else None
 

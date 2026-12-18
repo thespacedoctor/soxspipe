@@ -17,7 +17,7 @@ from astropy.io import fits
 
 from soxspipe.commonutils.nod_shift_and_add import shift_and_add_plan
 from soxspipe.commonutils.slit_alignment import build_two_d_map_images
-from soxspipe.recipes.nod_2d_pair import NO_SHIFT_MESSAGE, NodPairAlignment
+from soxspipe.recipes.nod_2d_pair import NO_SHIFT_MESSAGE, NO_THROW_MESSAGE, NodPairAlignment
 from tests.integration.test_nod_b_only_2d_spectrum import (
     LEVELS,
     NAMES,
@@ -180,6 +180,36 @@ def test_a_trace_shift_that_agrees_with_the_commanded_throw_is_used(
     # ASSERT
     _assert_is_average(_slit_profile(tmp_path / "SYNTHETIC_2D.fits"))
     assert NO_SHIFT_MESSAGE not in _warnings(log)
+    assert NO_THROW_MESSAGE not in _prints(log)
+
+
+def test_with_no_commanded_throw_the_log_says_once_that_the_check_was_skipped(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe = _science(log, tmp_path, monkeypatch, _traces())
+
+    # ACT
+    _reduce(recipe, None, throwArcsec=None)
+
+    # ASSERT
+    _assert_is_average(_slit_profile(tmp_path / "SYNTHETIC_2D.fits"))
+    assert _prints(log).count(NO_THROW_MESSAGE) == 1
+    assert NO_THROW_MESSAGE not in _warnings(log)
+
+
+def test_the_log_does_not_mention_the_median_shift_when_every_order_was_measured(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE
+    recipe = _science(log, tmp_path, monkeypatch)
+
+    # ACT
+    _reduce(recipe, shift_and_add_plan({ORDER: SHIFT_ARCSEC}, _map_images()))
+
+    # ASSERT
+    (line,) = [message for message in _prints(log) if "Slit shift from nod position A to B" in message]
+    assert line.endswith("order 10: -4.000")
 
 
 def test_a_trace_shift_far_from_the_commanded_throw_gives_way_to_the_alignment(
