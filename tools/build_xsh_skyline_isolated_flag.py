@@ -32,6 +32,9 @@ less finely than SOXS NIR, so its widths are a little larger (ruling of 2026-12-
 - R_XSH is the nominal X-Shooter resolving power for the 0.9 arcsec slit, from the ESO X-Shooter User Manual: VIS 8900,
   NIR 5600. The repository has no measured X-Shooter value.
 
+Both sets of values are `SKYLINE_RESOLVING_POWER` in `soxspipe.commonutils.toolkit`. The X-Shooter VIS sky tuning merges
+its calibration lines at the same widths (DY-2730), so rebuild the table when a value changes.
+
 Each arm covers the wavelength range of its shipped X-Shooter spectral format table, from the smallest `WLMIN` to the
 largest `WLMAX` of its orders. A line inside only one arm takes that arm's flag. A line in the range both arms cover is
 flagged only when the rule flags it at both arms' widths, because both arms read the one flag. A line outside both arms
@@ -52,13 +55,14 @@ import numpy as np
 import pandas as pd
 from astropy.io import fits
 
+from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT, XSH_INSTRUMENT
 from soxspipe.commonutils.toolkit import (
-    SKYLINE_ISOLATION_NM,
-    SKYLINE_MERGE_GAP_NM,
     SKYLINE_MIN_GROUP_FLUX,
     SKYLINE_MIN_LINE_FLUX,
     SKYLINE_NEIGHBOUR_FLUX_RATIO,
+    SKYLINE_RESOLVING_POWER,
     flag_isolated_skylines,
+    skyline_blend_widths,
 )
 
 STATIC_DIR = Path(__file__).resolve().parents[1] / "soxspipe" / "resources" / "static_calibrations"
@@ -67,27 +71,8 @@ SCRIPT_PATH = "tools/build_xsh_skyline_isolated_flag.py"
 ARMS = ("VIS", "NIR")
 FLAG_COLUMN = "isolated"
 
-# MEASURED SOXS SLIT1.0 RESOLVING POWER (soxs_detector_parameters.yaml, DY-2378)
-R_SOXS = {"VIS": 4770, "NIR": 6147}
 R_SOXS_SOURCE = "soxs_detector_parameters.yaml spec-res SLIT1.0"
-# NOMINAL X-SHOOTER RESOLVING POWER FOR THE 0.9 ARCSEC SLIT (ESO X-SHOOTER USER MANUAL)
-R_XSH = {"VIS": 8900, "NIR": 5600}
 R_XSH_SOURCE = "ESO X-shooter User Manual, 0.9 arcsec slit"
-
-
-def scaled_widths(arm: str) -> tuple[float, float]:
-    """*the merge gap and the isolation radius (nm) of an X-Shooter arm, scaled from the SOXS values by R_SOXS / R_XSH*
-
-    **Key Arguments:**
-
-    - ``arm`` -- ``VIS`` or ``NIR``
-
-    **Return:**
-
-    - ``widths`` -- the merge gap and the isolation radius, in nm
-    """
-    scale = R_SOXS[arm] / R_XSH[arm]
-    return SKYLINE_MERGE_GAP_NM * scale, SKYLINE_ISOLATION_NM * scale
 
 
 def arm_ranges(xshStaticDir: Path) -> dict[str, tuple[float, float]]:
@@ -129,7 +114,7 @@ def build_isolated_flags(skylinesDF: pd.DataFrame, armRanges: dict[str, tuple[fl
     isCovered = np.zeros(len(skylinesDF), dtype=bool)
     isRejected = np.zeros(len(skylinesDF), dtype=bool)
     for arm, inArm in _arm_masks(wavelengths, armRanges).items():
-        mergeNm, isolationNm = scaled_widths(arm)
+        mergeNm, isolationNm = skyline_blend_widths(XSH_INSTRUMENT, arm)
         # THE RULE RUNS OVER THE WHOLE TABLE, SO A LINE NEAR AN ARM EDGE STILL SEES ITS NEIGHBOURS
         armFlags = flag_isolated_skylines(skylinesDF, mergeNm=mergeNm, isolationNm=isolationNm)
         isCovered |= inArm
@@ -160,17 +145,18 @@ def _replace_card(header: fits.Header, keyword: str, value: str) -> None:
 
 
 def _record_rule(header: fits.Header, date: str, counts: dict[str, int]) -> None:
+    soxsR, xshR = SKYLINE_RESOLVING_POWER[SOXS_INSTRUMENT], SKYLINE_RESOLVING_POWER[XSH_INSTRUMENT]
     header["ISOMETH"] = ("merge_blended_skylines rule, scaled by R", "isolated flag rule (DY-2725)")
     header["ISODATE"] = (date, "date the isolated flag was built")
     header["ISOSCRPT"] = (SCRIPT_PATH, "script that builds the isolated flag")
-    header["RSOXVIS"] = (R_SOXS["VIS"], "SOXS VIS R the rule widths refer to")
-    header["RSOXNIR"] = (R_SOXS["NIR"], "SOXS NIR R the rule widths refer to")
+    header["RSOXVIS"] = (soxsR["VIS"], "SOXS VIS R the rule widths refer to")
+    header["RSOXNIR"] = (soxsR["NIR"], "SOXS NIR R the rule widths refer to")
     header["RSOXSRC"] = (R_SOXS_SOURCE, "source of RSOXVIS and RSOXNIR")
-    header["RXSHVIS"] = (R_XSH["VIS"], "X-Shooter VIS R used to scale the widths")
-    header["RXSHNIR"] = (R_XSH["NIR"], "X-Shooter NIR R used to scale the widths")
+    header["RXSHVIS"] = (xshR["VIS"], "X-Shooter VIS R used to scale the widths")
+    header["RXSHNIR"] = (xshR["NIR"], "X-Shooter NIR R used to scale the widths")
     header["RXSHSRC"] = (R_XSH_SOURCE, "source of RXSHVIS and RXSHNIR")
     for arm, prefix in (("VIS", "V"), ("NIR", "N")):
-        mergeNm, isolationNm = scaled_widths(arm)
+        mergeNm, isolationNm = skyline_blend_widths(XSH_INSTRUMENT, arm)
         header[f"{prefix}MERGENM"] = (round(mergeNm, 6), f"{arm} blend merge gap [nm]")
         header[f"{prefix}ISOLNM"] = (round(isolationNm, 6), f"{arm} isolation radius [nm]")
     header["NBRRATIO"] = (SKYLINE_NEIGHBOUR_FLUX_RATIO, "neighbour flux ratio that rejects a blend")
