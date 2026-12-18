@@ -92,15 +92,16 @@ def test_the_merged_vis_catalogue_is_loaded_once(
     assert loads == [1]
 
 
+@pytest.mark.parametrize("inst", ["soxs", "xsh"])
 def test_nir_calibration_lines_stay_the_isolated_flagged_lines(
-    log: object, monkeypatch: pytest.MonkeyPatch, project_skylines: None
+    log: object, monkeypatch: pytest.MonkeyPatch, project_skylines: None, inst: str
 ) -> None:
     # ARRANGE
     def refuse_load(*args: object, **kwargs: object) -> pd.DataFrame:
         raise AssertionError("the NIR path must not load the unfiltered catalogue")
 
     monkeypatch.setattr(toolkit, "get_skylines_dataframe", refuse_load)
-    extractor = _tuned_extractor(log, "NIR")
+    extractor = _tuned_extractor(log, "NIR", inst=inst)
 
     # ACT
     localSkylines, calibrationSkylines = extractor._get_local_skylines_for_order(785.0, 796.0, 4, "fit_x")
@@ -110,32 +111,48 @@ def test_nir_calibration_lines_stay_the_isolated_flagged_lines(
     assert sorted(calibrationSkylines.tolist()) == pytest.approx([385.32587, 385.3524, 390.0, 395.0])
 
 
-def test_xshooter_vis_calibration_lines_stay_the_isolated_flagged_lines(
-    log: object, monkeypatch: pytest.MonkeyPatch, project_skylines: None
+@pytest.mark.parametrize(
+    ("inst", "expected"),
+    [
+        # SOXS WIDTHS (0.1 AND 0.35 NM): THE 0.25 NM PAIR REJECTS ITSELF AND THE 0.07 NM PAIR IS ONE BLEND
+        ("soxs", [DOUBLET_CENTROID, 795.035]),
+        # SCALED BY 4770 / 8900 (0.0536 AND 0.1876 NM): THE 0.25 NM PAIR IS TWO ISOLATED LINES AND THE 0.07 NM PAIR
+        # REJECTS ITSELF
+        ("xsh", [DOUBLET_CENTROID, 790.0, 790.25]),
+    ],
+)
+def test_vis_merges_the_doublets_at_the_widths_of_its_instrument(
+    log: object, monkeypatch: pytest.MonkeyPatch, project_skylines: None, inst: str, expected: list[float]
 ) -> None:
     # ARRANGE
-    def refuse_load(*args: object, **kwargs: object) -> pd.DataFrame:
-        raise AssertionError("the X-Shooter VIS path must not load the unfiltered catalogue")
-
-    monkeypatch.setattr(toolkit, "get_skylines_dataframe", refuse_load)
-    extractor = _tuned_extractor(log, "VIS", inst="xsh")
+    catalogue = pd.DataFrame(
+        {
+            "WAVELENGTH": [785.32587, 785.35240, 790.0, 790.25, 795.0, 795.07],
+            "FLUX": [8.526, 10.799, 40.0, 40.0, 30.0, 30.0],
+            "ISOLATED": [True] * 6,
+        }
+    )
+    monkeypatch.setattr(toolkit, "get_skylines_dataframe", lambda *a, **k: catalogue)
+    extractor = _tuned_extractor(log, "VIS", inst=inst)
+    extractor.skylinesDF = catalogue
 
     # ACT
-    _, calibrationSkylines = extractor._get_local_skylines_for_order(785.0, 796.0, 4, "fit_x")
+    _, calibrationSkylines = extractor._get_local_skylines_for_order(785.0, 796.0, 4, "wavelength")
 
     # ASSERT
-    assert sorted(calibrationSkylines.tolist()) == pytest.approx([385.32587, 385.3524, 390.0, 395.0])
+    assert calibrationSkylines.tolist() == pytest.approx(expected, abs=1e-6)
 
 
-def test_global_tuning_keeps_the_isolated_flagged_lines_in_soxs_vis(
-    log: object, monkeypatch: pytest.MonkeyPatch, project_skylines: None
+@pytest.mark.parametrize("inst", ["soxs", "xsh"])
+def test_global_tuning_keeps_the_isolated_flagged_lines_in_vis(
+    log: object, monkeypatch: pytest.MonkeyPatch, project_skylines: None, inst: str
 ) -> None:
     # ARRANGE
     def refuse_load(*args: object, **kwargs: object) -> pd.DataFrame:
         raise AssertionError("the all-orders lookup must not load the unfiltered catalogue")
 
     monkeypatch.setattr(toolkit, "get_skylines_dataframe", refuse_load)
-    extractor = _tuned_extractor(log, "VIS")
+    extractor = _tuned_extractor(log, "VIS", inst=inst)
 
     # ACT
     _, calibrationSkylines = extractor._get_local_skylines_for_order(785.0, 796.0, "all", "wavelength")

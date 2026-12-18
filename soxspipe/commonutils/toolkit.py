@@ -136,6 +136,13 @@ SKYLINE_MIN_GROUP_FLUX = 5.0
 SKYLINE_ISOLATION_NM = 0.35
 # ... WITH MORE THAN THIS FRACTION OF A LINE'S FLUX MEANS THE LINE IS NOT ISOLATED
 SKYLINE_NEIGHBOUR_FLUX_RATIO = 0.2
+# THE RESOLVING POWER THE SKY-LINE WIDTHS SCALE WITH. SOXS: MEASURED, SLIT1.0 (soxs_detector_parameters.yaml spec-res,
+# DY-2378). X-SHOOTER: NOMINAL, 0.9 ARCSEC SLIT (ESO X-SHOOTER USER MANUAL). THE ISOLATED FLAG OF xsh/skylines.fits IS
+# BUILT WITH THESE VALUES, SO REBUILD IT WITH tools/build_xsh_skyline_isolated_flag.py WHEN ONE CHANGES
+SKYLINE_RESOLVING_POWER = {
+    SOXS_INSTRUMENT: {"VIS": 4770, "NIR": 6147},
+    XSH_INSTRUMENT: {"VIS": 8900, "NIR": 5600},
+}
 
 
 def order_label(order: int | float, arm: str) -> str:
@@ -4657,6 +4664,35 @@ def get_skylines_dataframe(log, settings, arm, minBrightnessVIS=5, minBrightness
     mask = skylinesDF["FLUX"] > minBrightnessVIS if arm == "VIS" else skylinesDF["FLUX"] > minBrightnessNIR
 
     return skylinesDF.loc[mask]
+
+
+def skyline_blend_widths(inst: str, arm: str) -> tuple[float, float]:
+    """*the merge gap and the isolation radius (nm) of the sky-line blend rule for an instrument arm*
+
+    The SOXS widths are scaled by the ratio of the SOXS to the instrument's resolving power in that arm, so the SOXS
+    arms get them unchanged.
+
+    **Key Arguments:**
+
+    - ``inst`` -- the instrument identifier, ``soxs`` or ``xsh``
+    - ``arm`` -- ``VIS`` or ``NIR``. Case is ignored
+
+    **Return:**
+
+    - ``mergeNm`` -- the largest gap (nm) between two lines of one blend
+    - ``isolationNm`` -- the neighbour search distance (nm)
+
+    **Usage:**
+
+    ```python
+    from soxspipe.commonutils.toolkit import merge_blended_skylines, skyline_blend_widths
+    mergeNm, isolationNm = skyline_blend_widths("xsh", "VIS")
+    calibrationLinesDF = merge_blended_skylines(skylinesDF, mergeNm=mergeNm, isolationNm=isolationNm)
+    ```
+    """
+    arm = arm.upper()
+    scale = SKYLINE_RESOLVING_POWER[SOXS_INSTRUMENT][arm] / SKYLINE_RESOLVING_POWER[inst][arm]
+    return SKYLINE_MERGE_GAP_NM * scale, SKYLINE_ISOLATION_NM * scale
 
 
 def merge_blended_skylines(
