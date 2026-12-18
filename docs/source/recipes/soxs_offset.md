@@ -43,6 +43,16 @@ The recipe resamples the ON frames through the 2D map so the object lines up alo
 
 When `stack_before_extraction` is `False`, the recipe extracts each ON/OFF cycle on its own and combines the extracted spectra.
 
+### Line up the orders in the 2D spectrum
+
+Flexure moves the slit image along the slit by an amount that differs from order to order. For SOXS VIS it moves orders 1 and 4 (r and i) one way and orders 2 and 3 (u and g) the other way. Without a correction, the object jumps along the slit where two orders join in the rectified 2D spectrum. The 1D spectrum follows the object trace, so it does not have this problem.
+
+The recipe measures no slit illumination, so it uses the object trace to line up the orders. At each join it compares the traces of the two orders, and then it shifts each order by its slit offset.
+
+- The offsets line up the orders with each other, but they do not give a true slit position. The median offset of each run of overlapping orders is zero. The recipe logs a warning that the slit positions are relative.
+- If the trace of an order is too faint or too scattered, or no neighbouring order has a usable trace, that order is not shifted. The recipe still writes the 2D spectrum, and logs a warning that names these orders.
+- The `ORD<N> 2D SLIT SRC` QC gives the source of the offset of each order: `trace` or `none`.
+
 ### Extract each cycle with `--no-stack`
 
 The `--no-stack` option sets `stack_before_extraction` to `False` for one run. It does not change your settings file. It works on `soxspipe reduce all`, `soxspipe reduce sof` and `soxspipe offset`. It has no short form.

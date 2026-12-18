@@ -22,7 +22,7 @@ the offsets of a run of overlapping orders up to one constant:
 
 An order joins a run only if its trace has at least ``MIN_TRACE_SAMPLES`` samples that scatter about the fit by no
 more than ``MAX_TRACE_SCATTER_ARCSEC``. An order in a run of one, or with no usable trace, keeps ``none``. The helper
-reads the trace table only, so the nod and offset recipes can use it too (DY-2649). It is pure Python, numpy and
+reads the trace table only, so the nod and offset recipes use it too (DY-2649). It is pure Python, numpy and
 pandas, logs through the logger it is given, and returns new objects without modifying its inputs. Only orders that
 are keys of ``resolved`` are placed.
 """

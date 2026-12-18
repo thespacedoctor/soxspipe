@@ -73,6 +73,16 @@ The `--no-stack` option sets `stack_before_extraction` to `False` for one run. I
 
 Note a boxcar extraction is also preformed alongside the Horne extraction. Use the `horne-extraction-slit-length` to control the size of the aperture used to preform the boxcar extraction on the object trace.
 
+### Line up the orders in the 2D spectrum
+
+Flexure moves the slit image along the slit by an amount that differs from order to order. For SOXS VIS it moves orders 1 and 4 (r and i) one way and orders 2 and 3 (u and g) the other way. Without a correction, the object jumps along the slit where two orders join in the rectified 2D spectrum. The 1D spectrum follows the object trace, so it does not have this problem.
+
+The recipe measures no slit illumination, so it uses the object trace to line up the orders. At each join it compares the traces of the two orders, and then it shifts each order by its slit offset. Both nod positions are averaged into one frame before this step, so they share one set of offsets and stay aligned.
+
+- The offsets line up the orders with each other, but they do not give a true slit position. The median offset of each run of overlapping orders is zero. The recipe logs a warning that the slit positions are relative.
+- If the trace of an order is too faint or too scattered, or no neighbouring order has a usable trace, that order is not shifted. The recipe still writes the 2D spectrum, and logs a warning that names these orders.
+- The `ORD<N> 2D SLIT SRC` QC gives the source of the offset of each order: `trace` or `none`.
+
 ### No object trace
 
 Each pass records whether its extractions found an object trace. `OBJECT DETECTED` is 1 when at least one nod position found a trace, and `N FRAMES NO OBJECT` counts the frames of the positions that found none. A position with no trace is left out, with a warning.
