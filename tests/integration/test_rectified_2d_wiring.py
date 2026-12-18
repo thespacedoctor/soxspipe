@@ -34,7 +34,9 @@ def _spy_2d(recipe: Any, monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> l
     """Replace the mixin's rectify, merge and write steps with spies, and return the arguments of every rectify."""
     kept: list[dict[str, Any]] = []
 
-    def rectify(extractor: Any, frame: Any, stackCounts: Any = None, unsubtractedFrame: Any = None) -> str:
+    def rectify(
+        extractor: Any, frame: Any, stackCounts: Any = None, unsubtractedFrame: Any = None, detectedFraction: Any = None
+    ) -> str:
         calls.append("rectify_2d")
         kept.append({"frame": frame, "stackCounts": stackCounts, "unsubtractedFrame": unsubtractedFrame})
         return "RECTIFIED"
@@ -187,12 +189,13 @@ class _FakeExtractor:
     nearSlitEdgeOrders = ()
     # NO PER-ORDER TABLE ROW, MATCHING horne_extraction.ordersTableProduct (DY-2718)
     ordersTableProduct = None
+    detectedFraction = 0.9
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
 
     def extract(self) -> tuple[Any, Any, Any, dict[str, float], str]:
-        return "qc", "products", pd.DataFrame({"WAVE": [500.0]}), JOINS, "extraction.fits"
+        return pd.DataFrame(), "products", pd.DataFrame({"WAVE": [500.0]}), JOINS, "extraction.fits"
 
 
 def _extracting_nod(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[dict[str, Any]]]:
@@ -211,7 +214,7 @@ def _extracting_nod(log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         scienceHeaders=[],
         sofName="SOF",
         startNightDate="2024-01-02",
-        qc="qc",
+        qc=pd.DataFrame(),
     )
     monkeypatch.setattr(import_module("soxspipe.commonutils"), "horne_extraction", _FakeExtractor)
     monkeypatch.setattr(recipe, "_extraction_read_noise", lambda frame: 3.0)

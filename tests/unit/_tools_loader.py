@@ -18,7 +18,7 @@ from types import ModuleType
 
 TOOLS_DIR = Path(__file__).resolve().parents[2] / "tools"
 PREFIX = "soxspipe_tools."
-SHARED_MODULES = ("measurement_common", "line_fitting", "spec_res_frames")
+SHARED_MODULES = ("measurement_common", "line_fitting", "spec_res_frames", "build_changelog")
 
 
 @contextmanager

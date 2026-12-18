@@ -10,6 +10,7 @@ import statistics
 from typing import TYPE_CHECKING, Any
 
 from soxspipe.commonutils.instrument_identifier import SOXS_INSTRUMENT
+from soxspipe.commonutils.sequence_airmass import EXPOSURE_TIME_TOLERANCE_SECONDS, labelled_exposure_times
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -18,6 +19,9 @@ if TYPE_CHECKING:
 NOD_MODE = "nod"
 STARE_MODE = "stare"
 AB_MODES = (NOD_MODE, STARE_MODE)
+
+# HOW THE USER REDUCES A NODDING SOF IN STARE MODE, FOR THE MESSAGES ABOUT FRAMES THAT NOD MODE CANNOT PAIR (DY-2702)
+STARE_MODE_HINT = "stare mode (the `--stare` option, or `reduce-as-stare: True` in the settings file)"
 
 
 def split_ab_frames(allObjectFrames, allFilenames, kw):
@@ -181,6 +185,68 @@ def check_ab_balance(log, allFrameAOffsets, allFrameBOffsets, mode=NOD_MODE):
     log.print(f"# PROCESSING {frameCount} WITH {len(uniqueOffsets)} UNIQUE PAIR{s} OF OFFSET LOCATIONS")
 
     return uniqueOffsets
+
+
+def check_ab_exposure_times(log, allFrameA, allFrameB, kw):
+    """*refuse a nod-mode set with frames at one position only, or with frames of different exposure times*
+
+    The data organiser puts the frames of a template in one SOF for each exposure time. If the A and B frames have
+    different exposure times, each SOF holds one position only, and nod mode has nothing to subtract (DY-2702). A
+    frame with no readable exposure time is not compared. A set with no frames is left to `check_ab_balance`.
+
+    **Key Arguments:**
+
+    - ``log`` -- logger
+    - ``allFrameA`` -- the A frames
+    - ``allFrameB`` -- the B frames
+    - ``kw`` -- the keyword lookup
+
+    **Raises:**
+
+    - ``ValueError`` -- when only one position has frames, or the exposure times of the frames differ
+    """
+    if not allFrameA and not allFrameB:
+        return
+
+    labelledA, labelledB = (
+        labelled_exposure_times([frame.header for frame in frames], kw) for frames in (allFrameA, allFrameB)
+    )
+    found = "; ".join(
+        f"{position} frames: " + ", ".join(f"{label} ({_exposure_time_text(exptime)})" for label, exptime in labelled)
+        for position, labelled in (("A", labelledA), ("B", labelledB))
+        if labelled
+    )
+    exptimes = [exptime for _, exptime in (*labelledA, *labelledB) if exptime is not None]
+
+    if not allFrameA or not allFrameB:
+        held, missing = ("A", "B") if allFrameA else ("B", "A")
+        error = (
+            f"Nod mode subtracts pairs of A and B frames, but this SOF has {held} frames and no {missing} frames "
+            f"({found}). A and B frames with different exposure times go to separate SOFs. "
+            f"Reduce the frames in {STARE_MODE_HINT}."
+        )
+        if len(labelledA) + len(labelledB) > 1:
+            # THE STACKED STARE PASS ALSO NEEDS BOTH POSITIONS, AND A STANDARD ALWAYS RUNS IT, EVEN WITH `--no-stack`
+            error += (
+                " Stare mode stacks a nodding SOF only when it has both positions, so for a science SOF of more than "
+                "one frame also use `--no-stack`, which reduces each frame on its own."
+            )
+    elif exptimes and max(exptimes) - min(exptimes) > EXPOSURE_TIME_TOLERANCE_SECONDS:
+        error = (
+            "Nod mode subtracts pairs of A and B frames, so they must all have the same exposure time, but they "
+            f"differ ({found}). Put the frames of each exposure time in their own SOF, and reduce each SOF in "
+            f"{STARE_MODE_HINT}."
+        )
+    else:
+        return
+
+    log.error(error)
+    raise ValueError(error)
+
+
+def _exposure_time_text(exptime):
+    """*an exposure time for a message, such as ``1886 s``*"""
+    return "unknown exposure time" if exptime is None else f"{exptime:.10g} s"
 
 
 def aligns_each_order(instrument, arm):

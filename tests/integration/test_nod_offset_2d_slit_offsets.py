@@ -8,6 +8,7 @@ overlap, which the helper needs to compare the orders.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import pandas as pd
 import pytest
 from astropy.io import fits
 
+from soxspipe.commonutils.log_levels import RECIPE_LOG_LEVEL
 from soxspipe.commonutils.slit_alignment import build_two_d_map_images
 from soxspipe.recipes import soxs_offset
 from soxspipe.recipes.nod_2d_pair import NodPairAlignment
@@ -31,7 +33,7 @@ OBJECT_ROWS = {"A": TRACE_ROW + 9, "B": TRACE_ROW + 5}
 JUMP_ARCSEC = 9 * (ARCSEC_PER_PIXEL[11] - ARCSEC_PER_PIXEL[10])
 SLIT_STEP_ARCSEC = 0.4
 RELATIVE_MESSAGE = "their slit positions are relative and not tied to the slit centre"
-FAINT_MESSAGE = "too faint or too scattered to measure a slit offset"
+UNCORRECTED_MESSAGE = "uncorrected"
 RECIPES = ["soxs-nod", "soxs-offset"]
 
 
@@ -59,9 +61,26 @@ def _traces(scatterArcsec: float = 0.0) -> dict[str, pd.DataFrame]:
     }
 
 
-def _reduce(log: Any, tmpPath: Path, monkeypatch: pytest.MonkeyPatch, recipeName: str, traceTables: Any) -> Any:
+def _reduce(
+    log: Any,
+    tmpPath: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recipeName: str,
+    traceTables: Any,
+    detectedFractions: dict[str, float | None] | None = None,
+    traced: str = "AB",
+) -> Any:
     """Run the stacked pass of the recipe and write its 2D spectrum."""
-    recipe = _nod(log, tmpPath, monkeypatch, "AB", recipeName, objects=_objects(), traceTables=traceTables)
+    recipe = _nod(
+        log,
+        tmpPath,
+        monkeypatch,
+        traced,
+        recipeName,
+        objects=_objects(),
+        traceTables=traceTables,
+        detectedFractions=detectedFractions,
+    )
     if recipeName == "soxs-offset":
         recipe.__class__ = soxs_offset
         stacked = recipe._reduce_stacked_offset_pair(["A", "A"], ["B", "B"], "orders.fits", False)
@@ -108,7 +127,7 @@ def test_the_orders_line_up_on_the_object_trace_and_the_log_warns_that_the_slit_
     blue, red = _peaks(tmp_path / "SYNTHETIC_2D.fits")
     assert red == pytest.approx(blue, abs=0.25 * SLIT_STEP_ARCSEC)
     assert sum(RELATIVE_MESSAGE in message for message in _warnings(log)) == 1
-    assert not any(FAINT_MESSAGE in message for message in _warnings(log))
+    assert not any(UNCORRECTED_MESSAGE in message for message in _warnings(log))
     sources = recipe.qc.set_index("qc_name")["qc_value"]
     assert [sources["ORD10 2D SLIT SRC"], sources["ORD11 2D SLIT SRC"]] == ["trace", "trace"]
 
@@ -124,7 +143,83 @@ def test_a_trace_too_faint_to_measure_leaves_the_2d_spectrum_uncorrected_and_war
     blue, red = _peaks(tmp_path / "SYNTHETIC_2D.fits")
     assert red - blue == pytest.approx(JUMP_ARCSEC, abs=0.25 * SLIT_STEP_ARCSEC)
     assert recipe.unwrittenProducts == ()
-    faint = [message for message in _warnings(log) if FAINT_MESSAGE in message]
-    assert len(faint) == 1
-    assert "orders 10, 11" in faint[0]
+    assert sum(UNCORRECTED_MESSAGE in message for message in _warnings(log)) == 1
     assert not any(RELATIVE_MESSAGE in message for message in _warnings(log))
+
+
+@pytest.mark.parametrize(
+    ("recipeName", "traced", "fractions", "isShifted"),
+    [
+        ("soxs-offset", "AB", {"A": 0.59, "B": 0.9}, False),
+        ("soxs-offset", "AB", {"A": 0.6, "B": 0.9}, True),
+        ("soxs-nod", "AB", {"A": 0.59, "B": 0.9}, False),
+        ("soxs-nod", "AB", {"A": 0.9, "B": 0.59}, False),
+        ("soxs-nod", "AB", {"A": 0.6, "B": 0.6}, True),
+        ("soxs-nod", "A", {"A": 0.9, "B": 0.05}, True),
+        ("soxs-nod", "B", {"A": 0.05, "B": 0.9}, True),
+    ],
+)
+def test_a_frame_whose_trace_was_detected_in_under_60_percent_of_the_samples_is_not_shifted(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recipeName: str,
+    traced: str,
+    fractions: dict[str, float],
+    isShifted: bool,
+) -> None:
+    # ACT: THE FITTED TRACES ARE SMOOTH, AS THEY ALSO ARE FOR A FAINT OBJECT. A NOD TAKES THE LOWER FRACTION OF THE
+    # POSITIONS THAT ITS 2D SPECTRUM HOLDS, AND A POSITION WITH NO TRACE DOES NOT COUNT
+    recipe = _reduce(log, tmp_path, monkeypatch, recipeName, _traces(), fractions, traced)
+
+    # ASSERT
+    sources = recipe.qc.set_index("qc_name")["qc_value"]
+    assert sources["ORD10 2D SLIT SRC"] == ("trace" if isShifted else "none")
+    assert (tmp_path / "SYNTHETIC_2D.fits").exists()
+    assert sum("too faint" in message for message in _warnings(log)) == (0 if isShifted else 1)
+
+
+@pytest.mark.parametrize(
+    ("recipeName", "fractions", "isShifted", "expected"),
+    [
+        ("soxs-nod", {"A": 0.9, "B": None}, True, "B-A"),
+        ("soxs-nod", {"A": None, "B": 0.9}, True, "A-B"),
+        ("soxs-nod", {"A": 0.9, "B": np.nan}, True, "B-A"),
+        ("soxs-nod", {"A": 0.5, "B": None}, False, "B-A"),
+        ("soxs-nod", {"A": None, "B": 0.5}, False, "A-B"),
+        ("soxs-nod", {"A": None, "B": None}, True, "skipped"),
+        ("soxs-offset", {"A": None, "B": None}, True, "skipped"),
+        ("soxs-nod", {"A": 0.9, "B": 0.9}, True, None),
+    ],
+)
+def test_an_unknown_detected_fraction_is_logged_and_the_known_one_is_still_checked(
+    log: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recipeName: str,
+    fractions: dict[str, float | None],
+    isShifted: bool,
+    expected: str | None,
+) -> None:
+    # ACT: AN EXTRACTION WITH NO VALUE WRITES NO QC ROW, SO THE LAST ROW OF THE TABLE IS THE ONE OF THE OTHER POSITION
+    recipe = _reduce(log, tmp_path, monkeypatch, recipeName, _traces(), fractions)
+
+    # ASSERT
+    sources = recipe.qc.set_index("qc_name")["qc_value"]
+    assert sources["ORD10 2D SLIT SRC"] == ("trace" if isShifted else "none")
+    recipeLevel = logging.getLevelName(RECIPE_LOG_LEVEL).lower()
+    lines = [str(text) for level, text in log.messages if level == recipeLevel and "detected" in str(text)]
+    assert len(lines) == (0 if expected is None else 1)
+    assert expected is None or expected in lines[0]
+
+
+def test_an_extraction_that_measures_no_detected_fraction_does_not_take_the_one_of_an_earlier_extraction(
+    log: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ARRANGE: THE FAINT A POSITION HAS NO TRACE, SO THE 2D SPECTRUM HOLDS B ALONE, WHICH MEASURED NO FRACTION
+    recipe = _reduce(log, tmp_path, monkeypatch, "soxs-nod", _traces(), {"A": 0.05, "B": None}, "B")
+
+    # ASSERT
+    assert "SAMPLES DET FRAC" in set(recipe.qc["qc_name"])
+    assert recipe.qc.set_index("qc_name")["qc_value"]["ORD10 2D SLIT SRC"] == "trace"
+    assert not any("too faint" in message for message in _warnings(log))

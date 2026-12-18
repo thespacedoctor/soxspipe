@@ -6,7 +6,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from soxspipe.commonutils.toolkit import merge_blended_skylines
+from soxspipe.commonutils.toolkit import (
+    SKYLINE_ISOLATION_NM,
+    SKYLINE_MERGE_GAP_NM,
+    merge_blended_skylines,
+    skyline_blend_widths,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -258,3 +263,13 @@ def test_missing_and_non_numeric_values_are_dropped_before_grouping() -> None:
     # ASSERT
     assert merged["WAVELENGTH"].tolist() == pytest.approx([600.0])
     assert merged["FLUX"].tolist() == pytest.approx([30.0])
+
+
+@pytest.mark.parametrize("arm", ["VIS", "NIR"])
+def test_the_soxs_blend_widths_are_the_packaged_widths_exactly(arm: str) -> None:
+    # ACT
+    widths = skyline_blend_widths("soxs", arm)
+
+    # ASSERT
+    # EXACT, NOT APPROXIMATE: A ROUNDING CHANGE HERE COULD CHANGE THE SOXS PRODUCTS (DY-2730)
+    assert widths == (SKYLINE_MERGE_GAP_NM, SKYLINE_ISOLATION_NM)

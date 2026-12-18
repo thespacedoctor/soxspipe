@@ -452,7 +452,7 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
         ) = self._split_ab_frames(allObjectFrames, allFilenames, kw)
         # THE SPLIT HOLDS THE FRAMES NOW. DROPPING THIS LIST LETS THE ALIGNED FRAMES REPLACE THE ORIGINALS IN MEMORY
         del allObjectFrames
-        self._check_ab_balance(allFrameAOffsets, allFrameBOffsets)
+        self._check_ab_balance(allFrameA, allFrameB, allFrameAOffsets, allFrameBOffsets)
 
         forceFailure = False
         shouldStack = self._should_align_and_stack()
@@ -1152,13 +1152,15 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
 
         return split_ab_frames(allObjectFrames, allFilenames, kw)
 
-    def _check_ab_balance(self, allFrameAOffsets, allFrameBOffsets):
-        """*refuse an unbalanced or A-less set of nodding frames and announce the cycles to process*
+    def _check_ab_balance(self, allFrameA, allFrameB, allFrameAOffsets, allFrameBOffsets):
+        """*refuse nodding frames that make no A-B pairs of one exposure time and announce the cycles to process*
 
-        See `check_ab_balance`.
+        See `check_ab_exposure_times` and `check_ab_balance`.
 
         **Key Arguments:**
 
+        - ``allFrameA`` -- the A frames
+        - ``allFrameB`` -- the B frames
         - ``allFrameAOffsets`` -- the cumulative offsets of the A frames
         - ``allFrameBOffsets`` -- the cumulative offsets of the B frames
 
@@ -1166,8 +1168,9 @@ class soxs_nod(nod_object_check, nod_2d_pair, extraction_stacking, base_recipe):
 
         - ``uniqueOffsets`` -- the distinct A-frame offsets
         """
-        from soxspipe.commonutils.nod_frames import check_ab_balance
+        from soxspipe.commonutils.nod_frames import check_ab_balance, check_ab_exposure_times
 
+        check_ab_exposure_times(self.log, allFrameA, allFrameB, self.kw)
         return check_ab_balance(self.log, allFrameAOffsets, allFrameBOffsets)
 
     def _reduce_each_nodding_cycle(

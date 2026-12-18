@@ -13,7 +13,9 @@ extraction and the 2D build all read, together with its source. For a SOXS order
 4. ``none`` -- no offset. The order's slit ends are not masked, and a message goes to the recipe log.
 
 The rectified 2D spectrum alone has one more source, ``trace``: an order left with ``none`` takes an offset measured
-from its object trace (``trace_slit_offsets.trace_fallback_offsets``, DY-2711).
+from its object trace (``trace_slit_offsets.trace_fallback_offsets``, DY-2711). In a nod or offset 2D spectrum, an
+order that the trace cannot place takes the offset of its nearest placed neighbour, with the source ``neighbour``
+(``trace_only_slit_offsets``, DY-2649).
 
 A NIR order borrows nothing. A borrowed frame-median offset was ruled out on 2026-12-05: on SwiftJ0840 NIR
 20260115T041050 it masked nine more orders, moved their 1D flux by up to 124% and broke the object trace.
@@ -41,6 +43,7 @@ from soxspipe.commonutils.slit_illumination import (
 __all__ = [
     "SOURCE_HALVES",
     "SOURCE_MEASURED",
+    "SOURCE_NEIGHBOUR",
     "SOURCE_NONE",
     "SOURCE_PARTNER",
     "SOURCE_TRACE",
@@ -55,6 +58,7 @@ SOURCE_HALVES = "halves"
 SOURCE_PARTNER = "partner"
 SOURCE_NONE = "none"
 SOURCE_TRACE = "trace"
+SOURCE_NEIGHBOUR = "neighbour"
 
 # THE SOXS VIS ORDERS THAT SHARE A SLIT DIRECTION, SO ONE MAY LEND ITS OFFSET TO THE OTHER UNCHANGED (DY-2646 RULING)
 VIS_PARTNER_ORDERS = {1: 4, 4: 1, 2: 3, 3: 2}

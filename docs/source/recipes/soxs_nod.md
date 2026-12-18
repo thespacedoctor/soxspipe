@@ -36,6 +36,17 @@ Two or more cycles are then combined into a sequence. The shortest sequence poss
 
 Within this schema, jittering can also be considered. In this case, the target is shifted by a slight random offset each time it is placed at slit positions A and B, avoiding putting the targets always on a bad row or column of the CCD. When including jitter an ABBA sequence becomes A $^{1}$ B $^{1}$ B $^{2}$ A $^{2}$, where the subscript indicates a location at the slit-positions A or B but now including a small random offset (a jitter). The number of different offsets in the data does not change how the recipe works. Only the `stack_before_extraction` setting does.
 
+### Frames that nod mode cannot pair
+
+Nod mode subtracts pairs of A and B frames, so the A and B frames must have the same exposure time. The recipe stops with an error in these two cases:
+
+- The SOF has frames at only one nod position (A or B).
+- The exposure times of the frames in the SOF differ.
+
+The error gives the exposure time of each frame and tells you to use [stare mode](#reduce-the-frames-in-stare-mode---stare). If the exposure times in one SOF differ, first put the frames of each exposure time in their own SOF. The data organiser already does this, and `soxspipe prep` logs a warning when it splits a nodding template.
+
+Stare mode can reduce a SOF that holds one frame. If a science SOF holds two or more frames at one position, also use `--no-stack`, because stare mode stacks a nodding SOF only when it has both positions. For a standard star, stare mode cannot reduce two or more frames at one position.
+
 ### Align and stack before extraction (default)
 
 When `stack_before_extraction` is `True` (the default), the recipe proceeds as follows.
@@ -80,8 +91,11 @@ Flexure moves the slit image along the slit by an amount that differs from order
 The recipe measures no slit illumination, so it uses the object trace to line up the orders. At each join it compares the traces of the two orders, and then it shifts each order by its slit offset. When the 2D spectrum holds both nod positions, they are averaged into one frame before this step, so they share one set of offsets and stay aligned.
 
 - The offsets line up the orders with each other, but they do not give a true slit position. The median offset of each run of overlapping orders is zero. The recipe logs a warning that the slit positions are relative.
-- If the trace of an order is too faint or too scattered, or no neighbouring order with a usable trace overlaps it in wavelength, that order is not shifted. SOXS NIR order 10 does not overlap order 11, so it is never shifted. The recipe still writes the 2D spectrum, and logs a warning that names these orders.
-- The `ORD<N> 2D SLIT SRC` QC gives the source of the offset of each order: `trace` or `none`.
+- If the object is detected in less than 60% of the trace samples (the `SAMPLES DET FRAC` QC), its trace is too faint to trust. No order is shifted, the recipe still writes the 2D spectrum, and the log warns that it is uncorrected. When the fraction is not known, the recipe skips this check and says so in the recipe log. When the two nod positions are extracted one by one, the recipe uses the lower fraction of the positions that the 2D spectrum holds. If only one of the two fractions is known, it uses that one and says so in the recipe log.
+- If the trace cannot place one order, that order takes the offset of its nearest placed order. The nearest order is the one that is the fewest orders away when the orders are sorted by wavelength, not the one with the smallest wavelength gap. The offset it takes is relative to the group of overlapping orders that the neighbour belongs to. When two placed orders are equally near, one on each side, it takes the mean of their offsets. The log warns when the trace of the order is too scattered to measure.
+- SOXS NIR order 10 does not overlap order 11 in wavelength, so it always takes the offset of its nearest placed order. This is normal: it is written to the recipe log, with no warning.
+- If the trace can place no order, the 2D spectrum is uncorrected, with a warning.
+- The `ORD<N> 2D SLIT SRC` QC gives the source of the offset of each order: `trace`, `neighbour`, or `none`.
 
 ### No object trace
 

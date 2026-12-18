@@ -423,6 +423,9 @@ class horne_extraction(base_util):
     objectTracePath = None
     # THE TRACE'S PIXEL TABLE, OR None WHEN THERE IS NOTHING TO EXTRACT
     orderPixelTable = None
+    # THE FRACTION OF THE TRACE SAMPLES IN WHICH THIS EXTRACTION DETECTED THE OBJECT, OR None WHEN IT SAMPLED NO TRACE.
+    # THE QC TABLE CANNOT TELL: IT ALSO HOLDS THE ROWS OF EARLIER EXTRACTIONS (DY-2649)
+    detectedFraction = None
     # THE ON-TARGET FRAMES THAT GIVE THE MERGED SPECTRUM ITS FRAME-ACCOUNTING CARDS, OR None WHEN IT GETS NONE
     onTargetFrames = None
     # THE MASK OF THE MERGED BINS THAT NO PIXEL OVERLAPS, SET BY THE SOXS LOG-GRID MERGE FOR THE QUAL COLUMN (DY-2352)
@@ -688,6 +691,7 @@ class horne_extraction(base_util):
             )
             try:
                 productPath, self.qc, self.products, _, self.orderPixelTable, _ = detector.get()
+                self.detectedFraction = detector.detectedFraction
             except NoObjectTraceError as error:
                 # NO SAMPLE OF ANY ORDER HOLDS A TRACE, WHICH IS ALSO A FRAME WITH NO TRACE (DY-2746)
                 self.log.print(str(error))
@@ -2491,7 +2495,7 @@ class horne_extraction(base_util):
         return extractedOrdersDF
 
     def _is_soxs_vis(self, arm):
-        """Return whether the arm is the SOXS VIS arm, the only one with the DY-1645 sky-tuning behaviour."""
+        """Return whether the arm is the SOXS VIS arm, the only one with the DY-1645 guards and r prediction."""
         return arm.upper() == "VIS" and self.inst == SOXS_INSTRUMENT
 
     def _is_soxs_nir(self, arm):
@@ -2996,16 +3000,17 @@ class horne_extraction(base_util):
     def _get_local_skylines_for_order(self, wmin, wmax, order, calibrationCol):
         """Fetch catalogue skylines within wavelength range and project to pixel/wavelength coordinates.
 
-        Returns every catalogue line in range (for plotting) and the calibration lines to match against. In SOXS VIS the
-        calibration lines of an order are the blend-merged, isolated centroids (``merge_blended_skylines``, DY-1645);
-        everywhere else they are the lines flagged ``ISOLATED``.
+        Returns every catalogue line in range (for plotting) and the calibration lines to match against. In the VIS arm
+        of both instruments the calibration lines of an order are the blend-merged, isolated centroids
+        (``merge_blended_skylines``, DY-1645 for SOXS, DY-2730 for X-Shooter); everywhere else they are the lines
+        flagged ``ISOLATED``.
         """
         import pandas as pd
 
         localSkylinesDF = self._project_skylines(self.skylinesDF, wmin, wmax, order)
         localSkylines = pd.to_numeric(localSkylinesDF[calibrationCol], errors="coerce").dropna().to_numpy()
 
-        if order != "all" and self._is_soxs_vis(self.arm):
+        if order != "all" and self.arm.upper() == "VIS":
             calibrationSkylinesDF = self._project_skylines(self._merged_skylines(), wmin, wmax, order)
         elif "ISOLATED" in self.skylinesDF.columns:
             # ISOLATED FLAG MARKS LINES SUITABLE FOR CENTROIDING
@@ -3036,17 +3041,20 @@ class horne_extraction(base_util):
         """Return the blend-merged calibration lines, built once from the catalogue without its brightness cut.
 
         ``self.skylinesDF`` drops the faint lines, but the merge needs them to weight a doublet and to find close
-        neighbours, so the full table is loaded here. ``self.skylinesDF`` itself is left as it is.
+        neighbours, so the full table is loaded here. ``self.skylinesDF`` itself is left as it is. The merge uses the
+        blend widths of the instrument (``skyline_blend_widths``).
         """
         from soxspipe.commonutils.toolkit import (
             SKYLINE_MIN_LINE_FLUX,
             get_skylines_dataframe,
             merge_blended_skylines,
+            skyline_blend_widths,
         )
 
         if self._mergedSkylinesDF is None:
             fullDF = get_skylines_dataframe(self.log, self.settings, self.arm, minBrightnessVIS=SKYLINE_MIN_LINE_FLUX)
-            self._mergedSkylinesDF = merge_blended_skylines(fullDF)
+            mergeNm, isolationNm = skyline_blend_widths(self.inst, self.arm)
+            self._mergedSkylinesDF = merge_blended_skylines(fullDF, mergeNm=mergeNm, isolationNm=isolationNm)
         return self._mergedSkylinesDF
 
     def _measure_peak_centres(self, shiftArray, skyVals, peaks):

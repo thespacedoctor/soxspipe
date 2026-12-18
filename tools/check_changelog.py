@@ -10,6 +10,10 @@ bullets match when their text is equal once trailing whitespace is stripped.
 The same bullet in two different release blocks is allowed, since a fix can legitimately
 be noted again in a later release. Only a repeat inside one block fails.
 
+Unreleased entries also live in per-ticket files, `changes/<ticket>.md`, beside the
+changelog. Each of their lines must be a typed bullet, and none may repeat a bullet of
+another file or of the unreleased block. See `changes/README.md`.
+
 **Usage:**
 
 ```bash
@@ -18,8 +22,8 @@ python tools/check_changelog.py CHANGES.md
 ```
 
 Each duplicate is printed with its block heading and the line numbers of both copies.
-Exit status is 0 when the file is clean, 1 when duplicates are found, and 2 when the
-file could not be read.
+Exit status is 0 when the files are clean, 1 when a duplicate or a malformed per-ticket
+file is found, and 2 when a file could not be read.
 """
 
 from __future__ import annotations
@@ -28,6 +32,8 @@ import argparse
 import sys
 from pathlib import Path
 from typing import NamedTuple
+
+from build_changelog import fragment_paths, fragment_problems
 
 DEFAULT_CHANGELOG = Path("CHANGES.md")
 
@@ -85,6 +91,37 @@ def find_duplicates(text: str) -> list[Duplicate]:
     return duplicates
 
 
+def find_fragment_problems(changelog: str, fragments: dict[Path, str]) -> list[str]:
+    """*find malformed lines and repeated bullets in the per-ticket files*
+
+    **Key Arguments:**
+
+    - ``changelog`` -- the changelog text, whose unreleased block the files must not repeat
+    - ``fragments`` -- the text of each per-ticket file
+
+    **Return:**
+
+    - ``problems`` -- one message per problem
+    """
+    problems = [problem for path, text in fragments.items() for problem in fragment_problems(path, text)]
+    unreleased = changelog.partition(f"\n{RELEASE_HEADING_PREFIX}")[0]
+    firstSeen = {
+        line.rstrip(): "the unreleased block" for line in unreleased.splitlines() if line.startswith(BULLET_PREFIX)
+    }
+
+    for path, text in fragments.items():
+        for line in text.splitlines():
+            if not line.startswith(BULLET_PREFIX):
+                continue
+            bullet = line.rstrip()
+            if bullet in firstSeen:
+                problems.append(f"{path}: repeats a bullet of {firstSeen[bullet]}: {bullet}")
+            else:
+                firstSeen[bullet] = str(path)
+
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     """*run the checker from the command line*
 
@@ -94,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
 
     **Return:**
 
-    - ``status`` -- 0 when the file is clean, 1 when duplicates were found, 2 when the file could not be read
+    - ``status`` -- 0 when the files are clean, 1 when a problem was found, 2 when a file could not be read
     """
     parser = argparse.ArgumentParser(description="Reject a changelog bullet repeated within one release block.")
     parser.add_argument(
@@ -104,16 +141,20 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         # utf-8-sig DROPS A LEADING BOM, WHICH WOULD OTHERWISE HIDE A ## HEADING ON LINE 1
-        text = arguments.path.read_text(encoding="utf-8-sig")
+        path = arguments.path
+        text = path.read_text(encoding="utf-8-sig")
+        fragments: dict[Path, str] = {}
+        for path in fragment_paths(arguments.path.parent):  # THE MESSAGE BELOW NAMES THE FILE BEING READ
+            fragments[path] = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError) as error:
-        print(f"{arguments.path}: could not read the changelog: {error}", file=sys.stderr)
+        print(f"{path}: could not read the file: {error}", file=sys.stderr)
         return 2
 
-    duplicates = find_duplicates(text)
-    for duplicate in duplicates:
-        print(duplicate)
+    problems = [str(duplicate) for duplicate in find_duplicates(text)] + find_fragment_problems(text, fragments)
+    for problem in problems:
+        print(problem)
 
-    return 1 if duplicates else 0
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
