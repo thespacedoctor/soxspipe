@@ -62,7 +62,7 @@ def nod_flow_recipe(log: Any, monkeypatch: pytest.MonkeyPatch, rectified: Any) -
             "_should_align_and_stack": True,
             "_copy_frames_for_cycle_pass": (),
             "_delete_stale_cycle_qc_rows": None,
-            "_align_ab_frames": ([frame], [frame], None),
+            "_align_ab_frames": ([frame], [frame], None, None),
             "_reduce_stacked_ab_pair": import_module("soxspipe.recipes.soxs_nod").StackedAbPair(
                 "STACK", JOINS, False, rectified
             ),
