@@ -45,6 +45,17 @@ The option does not change your settings file. It also works with `soxspipe redu
 
 If you set `stack_before_extraction: False` in the settings file and do not use `--no-stack`, science SOFs are extracted frame by frame or cycle by cycle. Standard stars are still stacked, and the recipe logs a warning.
 
+## Skipped recipes
+
+If an earlier run of a recipe did not pass, its product or its error log (`_ERROR.log`) is still in the workspace. `reduce all` does not run the recipe again over these files. It prints the number of SOFs that it skipped, with one line for each recipe and reason:
+
+```text
+Skipped 3 mflat SOFs: their products exist from an earlier run that did not pass. To run one again, use `soxspipe mflat sof/<SOF file> -x`.
+Skipped 1 mflat SOF: it failed in an earlier run and left an error log. To run it again, use `soxspipe mflat sof/<SOF file> -x`.
+```
+
+The message for each SOF is in the log at debug level. `soxspipe reduce sof` prints the full message for the SOF that you name, and the counts for the SOFs that it depends on.
+
 ## Show QC plots as they are saved
 
 To look at each QC plot while the pipeline runs, add the `--showplots` option:

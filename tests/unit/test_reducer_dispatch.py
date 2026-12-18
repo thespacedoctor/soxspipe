@@ -331,7 +331,10 @@ def test_run_recipe_bulk_records_status_qc_errors_and_refreshes_changed_sofs(
     output = capsys.readouterr().out
     printed = [message for level, message in log.messages if level == "print"]
     assert any("pool size of 3" in message for message in printed)
-    assert any("Skipped the mflat recipe for `previous-pass.sof`" in message for message in printed)
+    skipped = [message for message in printed if "Skipped" in message]
+    assert [message.split(":")[0] for message in skipped] == ["Skipped 1 mflat SOF", "Skipped 1 mflat SOF"]
+    details = [message for level, message in log.messages if level == "debug" and "Skipped the mflat" in message]
+    assert len(details) == 2
     assert "Number of successful mflat reductions: 1" in output
     assert "Number of failed mflat reductions: 3" in output
     assert "Number of pre-existing mflat reductions: 2" in output
@@ -590,11 +593,11 @@ def test_a_refused_run_counts_as_a_pass_only_when_every_stored_row_already_says_
     priorRows = {"A.sof": list(enumerate(storedStatuses))}
     result = {"status": "previous-pass", "sof": "A.sof", "qcTable": None, "error_message": "exists"}
 
-    outcome = reducerModule._sort_results([result], priorRows)
+    outcome = reducerModule._sort_results([result], priorRows, "mflat")
 
     assert (outcome.passing == ["A.sof"]) is isPass
     assert outcome.refused == ["A.sof"]
-    assert ("A.sof" in outcome.skipMessages) is (not isPass)
+    assert ([skipped.sofName for skipped in outcome.skipped] == ["A.sof"]) is (not isPass)
 
 
 def test_a_failed_dispatch_write_marks_no_sof_and_starts_no_worker(
