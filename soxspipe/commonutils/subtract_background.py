@@ -18,6 +18,11 @@ from soxspipe.commonutils.toolkit import quicklook_image, unpack_order_table
 
 os.environ["TERM"] = "vt100"
 
+# WIDTH OF THE FRAME BORDER THAT HOLDS NO USABLE BACKGROUND (PIXELS)
+BORDER_WIDTH = 20
+# FEWEST UNMASKED PIXELS FOR A SPLINE FIT, WHEN THE BORDER IS LEFT OUT
+MIN_FIT_PIXELS = 21
+
 
 class subtract_background:
     """
@@ -35,6 +40,8 @@ class subtract_background:
     - ``productsTable`` -- the data frame to collect output products
     - ``lamp`` -- needed for UVB flats
     - ``startNightDate`` -- YYYY-MM-DD date of the observation night. Default ""
+    - ``fitAcrossOrders`` -- on a detector whose orders run along the rows (SOXS NIR), fit across the orders and leave
+      the frame border out of the fit. Other detectors already fit across the orders and do not change. Default *False*
 
     **Usage:**
 
@@ -67,6 +74,7 @@ class subtract_background:
         productsTable=False,
         lamp="",
         startNightDate="",
+        fitAcrossOrders=False,
     ):
         self.log = log
         log.debug("instantiating a new 'subtract_background' object")
@@ -101,6 +109,9 @@ class subtract_background:
         else:
             self.axisA = "y"
             self.axisB = "x"
+
+        # THE FIT RUNS ALONG THE ROWS, SO IT TURNS ONLY WHERE THE ORDERS DO TOO
+        self.turnFit = bool(fitAcrossOrders and self.axisA == "y")
 
         from soxspipe.commonutils.toolkit import utility_setup
 
@@ -370,6 +381,14 @@ class subtract_background:
 
         - ``rowFitOrder`` -- order of the polynomial fit to flux in each row
         - ``gaussianSigma`` -- the sigma of the gaussian used to blur the final image
+
+        **Return:**
+
+        - ``backgroundMap`` -- the modelled background image. CCDData object.
+
+        With ``self.turnFit`` the columns are fitted, not the rows, and the blur runs along the rows. The frame
+        border is left out of the fit and filled from the nearest fitted column. Otherwise the border is set to zero and
+        fitted as data.
         """
         self.log.debug("starting the ``create_background_image`` method")
 
@@ -384,7 +403,11 @@ class subtract_background:
         from astropy.stats import sigma_clip
         from scipy.interpolate import splev, splrep
 
-        maskedImage = np.ma.array(self.frame.data, mask=self.frame.mask)
+        # A TURNED FIT WORKS ON THE TRANSPOSED FRAME, WHOSE ROWS CROSS THE ORDERS
+        frameData = self.frame.data.T if self.turnFit else self.frame.data
+        frameMask = self.frame.mask.T if self.turnFit else self.frame.mask
+
+        maskedImage = np.ma.array(frameData, mask=frameMask)
         # SIGMA-CLIP THE DATA
         clippedDataMask = sigma_clip(
             maskedImage,
@@ -396,21 +419,24 @@ class subtract_background:
         )
 
         # COMBINE MASK WITH THE BAD PIXEL MASK
-        mask = (clippedDataMask.mask == 1) | bad_pixels(self.frame.mask)
-        maskedImage = np.ma.array(self.frame.data, mask=mask)
+        mask = (clippedDataMask.mask == 1) | bad_pixels(frameMask)
+        maskedImage = np.ma.array(frameData, mask=mask)
 
-        maskedAsNanImage = self.frame.data.copy()
+        maskedAsNanImage = frameData.copy()
         maskedAsNanImage[mask] = np.nan
 
-        maskedAsNanImage[:20, :] = 0
-        maskedAsNanImage[-20:, :] = 0
-        maskedAsNanImage[:, -20:] = 0
-        maskedAsNanImage[:, :20] = 0
+        isBorder = np.ones(maskedAsNanImage.shape, dtype=bool)
+        isBorder[BORDER_WIDTH:-BORDER_WIDTH, BORDER_WIDTH:-BORDER_WIDTH] = False
+        if not self.turnFit:
+            maskedAsNanImage[isBorder] = 0
 
         import skimage
         from skimage.morphology import disk
 
         maskedAsNanImage = skimage.filters.median(maskedAsNanImage, footprint=disk(3))
+        if self.turnFit:
+            # ONLY AFTER THE MEDIAN FILTER: NANS IN ITS FOOTPRINT EMPTY THE GAPS BESIDE THE BORDER
+            maskedAsNanImage[isBorder] = np.nan
 
         # REMOVE -VE VALUES
         maskedAsNanImage = np.where(maskedAsNanImage < 0, 0, maskedAsNanImage)
@@ -430,9 +456,14 @@ class subtract_background:
         )
 
         # PLACEHOLDER ARRAY FOR BACKGROUND IMAGE
-        backgroundMap = np.zeros_like(self.frame)
+        backgroundMap = np.zeros_like(frameData)
+        isFitted = np.ones(len(backgroundMap), dtype=bool)
 
         for idx, row in enumerate(maskedImage):
+            if self.turnFit and row.count() < MIN_FIT_PIXELS:
+                isFitted[idx] = False
+                continue
+
             # SET X TO A MASKED RANGE ... BLANK DATA BUT WITH MASK FROM IMAGE
             xunmasked = ma.masked_array(np.linspace(0, len(row), len(row), dtype=int), mask=row.mask)
 
@@ -486,6 +517,15 @@ class subtract_background:
                 plt.xlabel("pixels along row")
                 plt.show()
 
+        if not isFitted.any():
+            self.log.warning("no scattered-light background was fitted: every pixel between the orders is masked")
+        elif not isFitted.all():
+            # FILL BEFORE THE BLUR, OR ZEROS PULL THE MODEL DOWN BESIDE THE BORDER
+            fittedRows = np.flatnonzero(isFitted)
+            backgroundMap = backgroundMap[
+                [fittedRows[np.abs(fittedRows - idx).argmin()] for idx in range(len(backgroundMap))]
+            ]
+
         quicklook_image(
             log=self.log,
             CCDObject=backgroundMap,
@@ -499,6 +539,8 @@ class subtract_background:
 
         # SET -VE T0 ZERO
         backgroundMap = np.where(backgroundMap < 0, 0, backgroundMap)
+        if self.turnFit:
+            backgroundMap = backgroundMap.T
 
         quicklook_image(
             log=self.log,

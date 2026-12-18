@@ -72,6 +72,7 @@ def _subtractor(tmp_path: Path, log: object) -> subtract_background:
     worker.frame = _frame()
     worker.axisA = "x"
     worker.axisB = "y"
+    worker.turnFit = False
     worker.settings = pipeline_settings(tmp_path)
     worker.settings["background-subtraction"] = {
         "bspline-deg": 3,
@@ -318,3 +319,143 @@ def test_subtract_records_background_qc_product(
             "label": "QC",
         }
     ]
+
+
+ORDER_ROWS = (slice(50, 80), slice(120, 150), slice(190, 220), slice(260, 290), slice(330, 360))
+BLUR_SIGMA = 10
+# THE SMOOTHING REACHES 2 SIGMA PAST THE 20 PX BORDER
+CLEAR_OF_BORDER = 20 + 2 * BLUR_SIGMA + 5
+
+
+def _scattered_light_frame(light: np.ndarray) -> CCDData:
+    """Return a frame with five bright, masked orders along the rows on top of `light`."""
+    data = light.copy()
+    mask = np.zeros(light.shape, dtype=bool)
+    for rows in ORDER_ROWS:
+        data[rows, :] += 1000.0
+        mask[rows, :] = True
+    return CCDData(data, unit=u.electron, meta=instrument_header(), mask=mask)
+
+
+def _sloping_light() -> np.ndarray:
+    """Return scattered light that changes smoothly along both axes."""
+    y, x = np.mgrid[0:410, 0:300]
+    return 20.0 + 10.0 * np.sin(y / 130.0) + 0.02 * x
+
+
+def _background(worker: subtract_background, frame: CCDData, turnFit: bool) -> np.ndarray:
+    worker.frame = frame
+    worker.turnFit = turnFit
+    return worker.create_background_image(rowFitOrder=2, gaussianSigma=BLUR_SIGMA).data
+
+
+def test_turned_fit_recovers_the_scattered_light_under_orders_along_the_rows(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fitted across the orders, the model follows the light under each order up to the frame edge (DY-2789)."""
+    monkeypatch.setattr(backgroundModule, "quicklook_image", lambda **kwargs: None)
+    light = _sloping_light()
+    worker = _subtractor(tmp_path, log)
+
+    background = _background(worker, _scattered_light_frame(light), turnFit=True)
+
+    assert background.shape == light.shape
+    for rows in ORDER_ROWS:
+        np.testing.assert_allclose(background[rows, :], light[rows, :], rtol=0.025)
+
+
+def test_turned_fit_equals_the_row_fit_of_the_transposed_frame_away_from_the_border(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Orders along the rows and orders along the columns get the same model inside the border (DY-2789)."""
+    monkeypatch.setattr(backgroundModule, "quicklook_image", lambda **kwargs: None)
+    frame = _scattered_light_frame(_sloping_light())
+    transposed = CCDData(frame.data.T.copy(), unit=u.electron, meta=instrument_header(), mask=frame.mask.T.copy())
+    worker = _subtractor(tmp_path, log)
+
+    turned = _background(worker, frame, turnFit=True)
+    rowFit = _background(worker, transposed, turnFit=False)
+
+    # THE ZEROED BORDER OF THE ROW FIT BENDS ITS SPLINE AS FAR AS THE OUTERMOST ORDERS
+    inner = (slice(ORDER_ROWS[1].start, ORDER_ROWS[-2].stop), slice(CLEAR_OF_BORDER, -CLEAR_OF_BORDER))
+    np.testing.assert_allclose(turned[inner], rowFit.T[inner], rtol=0.015)
+
+
+def test_turned_fit_returns_a_uniform_background_uniform_up_to_the_frame_edge(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The border left out of the fit does not pull the smoothed model down beside it (DY-2789)."""
+    monkeypatch.setattr(backgroundModule, "quicklook_image", lambda **kwargs: None)
+    worker = _subtractor(tmp_path, log)
+
+    background = _background(worker, _scattered_light_frame(np.ones((410, 300))), turnFit=True)
+
+    np.testing.assert_allclose(background, 1.0, rtol=1e-6)
+
+
+def test_unturned_fit_still_fits_the_rows_with_the_border_as_zeros(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SOXS VIS, X-Shooter and science frames keep the row fit and its zeroed border (DY-2789)."""
+    monkeypatch.setattr(backgroundModule, "quicklook_image", lambda **kwargs: None)
+    worker = _subtractor(tmp_path, log)
+
+    background = _background(worker, _scattered_light_frame(np.ones((410, 300))), turnFit=False)
+
+    np.testing.assert_allclose(background[200, 5:12], 0.0, atol=1e-6)
+    assert background[100, 150] == pytest.approx(1.0, rel=0.05)
+
+
+def test_turned_fit_fills_a_column_with_no_data_from_its_nearest_fitted_column(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fully masked band of columns is filled, not left at zero (DY-2789)."""
+    monkeypatch.setattr(backgroundModule, "quicklook_image", lambda **kwargs: None)
+    frame = _scattered_light_frame(np.ones((410, 300)))
+    frame.mask[:, 100:130] = True
+    worker = _subtractor(tmp_path, log)
+
+    background = _background(worker, frame, turnFit=True)
+
+    np.testing.assert_allclose(background, 1.0, rtol=1e-6)
+
+
+def test_turned_fit_of_a_fully_masked_frame_is_zero(
+    tmp_path: Path, log: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no unmasked pixel there is no light to model, so nothing is subtracted (DY-2789)."""
+    monkeypatch.setattr(backgroundModule, "quicklook_image", lambda **kwargs: None)
+    frame = _scattered_light_frame(np.ones((410, 300)))
+    frame.mask[:] = True
+
+    background = _background(_subtractor(tmp_path, log), frame, turnFit=True)
+
+    np.testing.assert_array_equal(background, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("arm", "fitAcrossOrders", "expected"),
+    [("NIR", True, True), ("NIR", False, False), ("VIS", True, False), ("VIS", False, False)],
+)
+def test_only_a_frame_with_orders_along_the_rows_turns_the_fit_on_request(
+    tmp_path: Path,
+    log: object,
+    monkeypatch: pytest.MonkeyPatch,
+    arm: str,
+    fitAcrossOrders: bool,
+    expected: bool,
+) -> None:
+    """SOXS NIR turns the fit when asked; VIS rows already cross the orders (DY-2789)."""
+    import soxspipe.commonutils.toolkit as toolkit
+
+    monkeypatch.setattr(backgroundModule, "quicklook_image", lambda **kwargs: None)
+    monkeypatch.setattr(toolkit, "utility_setup", lambda **_: (str(tmp_path), str(tmp_path)))
+    settings = pipeline_settings(tmp_path)
+    frame = _frame()
+    frame.header[keyword_lookup(log=log, settings=settings).get("SEQ_ARM")] = arm
+
+    worker = subtract_background(
+        log=log, frame=frame, orderTable="orders.fits", settings=settings, fitAcrossOrders=fitAcrossOrders
+    )
+
+    assert worker.turnFit is expected

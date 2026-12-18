@@ -298,6 +298,8 @@ def test_detrend_delegates_background_subtraction_when_enabled(
     assert received["frame"].data[0, 0] == pytest.approx(18.0)
     assert received["orderTable"] == "orders.fits"
     assert received["productsTable"].empty
+    # SCIENCE FRAMES KEEP THE ROW FIT (DY-2789)
+    assert not received.get("fitAcrossOrders", False)
 
 
 def test_clip_and_stack_clips_an_outlier_and_propagates_uncertainty(
